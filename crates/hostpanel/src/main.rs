@@ -50,6 +50,8 @@ enum Command {
 }
 
 fn main() {
+    // The keyboard's own companion, run on the real keyboard (#1528).
+    foxglove_link::reach::hand_tool(&[foxglove_link::reach::Class::Keyboard]);
     let cli = Cli::parse_from(std::env::args_os());
     if cli.command.is_some() && !matches!(cli.command, Some(Command::Run { console: false })) {
         attach_console();

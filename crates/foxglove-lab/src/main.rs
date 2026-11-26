@@ -324,6 +324,11 @@ fn connect(product: Option<String>) -> Result<Link> {
     })
 }
 fn main() -> Result<std::process::ExitCode> {
+    // The lab's own tool, run by hand on the real keyboard and lights (#1528).
+    foxglove_devices::reach::hand_tool(&[
+        foxglove_devices::reach::Class::Keyboard,
+        foxglove_devices::reach::Class::Lights,
+    ]);
     let cli = Cli::parse();
     if matches!(cli.command, Command::Behaviors) {
         let catalog = Catalog::load(cli.keymap)?;

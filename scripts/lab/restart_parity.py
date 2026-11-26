@@ -22,7 +22,7 @@ Exit 0 PASS, 1 FAIL, 2 BLOCKED (no app OK, no keyboard).
 """
 import argparse, sys
 
-from labkit import App, Checks, REAL_STORE, REPO, art_put_back, connect, feed_art_facts, feed_messages, log_lines, restart_parity, temp_config, \
+from labkit import App, Checks, REAL_STORE, REPO, art_put_back, connect, feed_art_facts, feed_messages, log_lines, require_real_keyboard, restart_parity, temp_config, \
     tool_arg, users_keyboard, wait_fact
 
 FIXTURE = REPO / 'tests' / 'art' / 'ink-fixture.bin'
@@ -104,11 +104,12 @@ def main():
     ap.add_argument('--case', choices=sorted(CASES), action='append', help='a case to run (default: all)')
     ap.add_argument('--within', type=float, default=60.0, help='seconds for the feed to publish its facts')
     args = ap.parse_args()
+    require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
     check = Checks()
     for name in args.case or sorted(CASES):
         cfg = temp_config(f'foxglove-restart-{name}-', users_keyboard() +
                           f'\n[live_wallpaper]\nenabled = true\nport = {PORT}\ntoken = "{TOKEN}"\n')
-        with App(args.app, cfg) as app:
+        with App(args.app, cfg, real_keyboard=True) as app:
             CASES[name](app, check, args.within)
     check.finish()
 

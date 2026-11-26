@@ -10,6 +10,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / 'scripts'))
 import appdata_redirect  # noqa: E402  (#894, shared with the flasher)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lab_env  # noqa: E402  (what a lab app is started with, #1528)
 
 # Absolute even when CARGO_TARGET_DIR is relative: it is relative to the repository root, as cargo
 # runs there (#618: a relative tool path crashed overlay_tray's lab cases).
@@ -286,6 +288,63 @@ def require_real_mic():
         sys.exit(2)
 
 
+REAL_KEYBOARD = lab_env.OPT_IN['real_keyboard']
+REAL_LIGHTS = lab_env.OPT_IN['real_lights']
+
+
+def real_keyboard_ok():
+    """Whether On-call set the keyboard switch (FOXGLOVE_LAB_REAL_KEYBOARD=1, #1528). A lab
+    Foxglove opens, writes and holds no keyboard; with this switch, and a case that asked for it
+    (`App(..., real_keyboard=True)`), it uses the real one."""
+    return os.environ.get(REAL_KEYBOARD) == '1'
+
+
+def require_real_keyboard():
+    """Lab cases that use the real keyboard (through the test app or the lab tool) run only with
+    On-call's keyboard switch (#1528): exit 2 (BLOCKED) otherwise, before anything is read, set
+    or started."""
+    if not real_keyboard_ok():
+        print(f'BLOCKED: this case uses the real keyboard; On-call runs it with {REAL_KEYBOARD}=1', flush=True)
+        print('RESULT BLOCKED', flush=True)
+        sys.exit(2)
+
+
+def real_lights_ok():
+    """Whether On-call set the lights switch (FOXGLOVE_LAB_REAL_LIGHTS=1, #1528). A lab Foxglove
+    opens and changes no light of the PC or the case; with this switch, and a case that asked
+    for it (`App(..., real_lights=True)`), it uses the real ones. It never opens the keyboard."""
+    return os.environ.get(REAL_LIGHTS) == '1'
+
+
+def require_real_lights():
+    """Lab cases that change the PC's or the case's real lights run only with On-call's lights
+    switch (#1528): exit 2 (BLOCKED) otherwise, before anything is read, set or started."""
+    if not real_lights_ok():
+        print(f"BLOCKED: this case changes the PC's real lights; On-call runs it with {REAL_LIGHTS}=1", flush=True)
+        print('RESULT BLOCKED', flush=True)
+        sys.exit(2)
+
+
+# This run's own local API name (#1528): every lab app serves it and every lab client asks there,
+# so nothing a case sends can reach the user's own Foxglove, and nothing of the user's reaches
+# the lab app. The app refuses to serve the user's name in a lab run.
+USER_PIPE = lab_env.user_pipe(os.environ.get('USERNAME', ''))
+PIPE = lab_env.own_pipe(os.environ.get('USERNAME', ''))
+
+
+def users_env():
+    """This process's environment without the lab app's local API name: what the user's own
+    Foxglove is started again with."""
+    return {k: v for k, v in os.environ.items() if not (k == 'FOXGLOVE_PIPE' and v == PIPE)}
+
+
+def api_pipe():
+    """Where a lab client asks: the lab app's own name while one runs (`App` sets FOXGLOVE_PIPE
+    for this process and the tools it starts), else the user's own Foxglove (the cases that
+    read the running app, which start none)."""
+    return os.environ.get('FOXGLOVE_PIPE') or USER_PIPE
+
+
 def log_lines(cfg, piece):
     """The lines of the test app's foxglove.log (in its temp config) containing `piece`."""
     log = Path(cfg) / 'logs' / 'foxglove.log'
@@ -528,17 +587,18 @@ class Checks:
 class App:
     """Runs the build under test with `env`; stops the user's Foxglove for the duration."""
 
-    def __init__(self, exe, cfg, env=None, plugins=(), real_mic=False):
+    def __init__(self, exe, cfg, env=None, plugins=(), real_mic=False, real_keyboard=False, real_lights=False):
         self.exe, self.cfg, self.plugins = tool(exe, '--app'), cfg, plugins
         # The lab's launch marker (FOXGLOVE_APP_OK=1) rides with the temp settings folder: together they
         # are a lab run to the app, whose pipe then grants the harness what it asks for without a dialog
         # (docs/local-api.md, #1449). __enter__ refuses to start anything unless On-call set the marker.
-        self.env = {**os.environ, 'FOXGLOVE_CONFIG_DIR': str(cfg), 'FOXGLOVE_APP_OK': '1', **(env or {})}
-        # The microphone switch (#1526) reaches the test app only from a case that asked for it
-        # (`real_mic=True`, the two microphone cases) and only when On-call set it: any other case
-        # starts its app without it, whatever the shell or the case's own `env` says.
-        if not (real_mic and real_mic_ok()):
-            self.env.pop(REAL_MIC, None)
+        # The environment is built, not copied (lab_env, #1528): a device switch (the microphone
+        # #1526, the keyboard, the PC's lights) reaches the test app only from a case that asked
+        # for that device and only when On-call set it, whatever the shell or the case's own
+        # `env` says; other widening switches never come from the shell; and the app serves this
+        # run's own local API name.
+        self.env = lab_env.child_env(os.environ, cfg, PIPE, env, real_mic=real_mic,
+                                     real_keyboard=real_keyboard, real_lights=real_lights)
 
     def __enter__(self):
         require_app_ok()  # every app-level case launches Foxglove: On-call's OK only
@@ -556,6 +616,9 @@ class App:
 
     def _launch(self):
         """Starts the test app and its restore guard."""
+        # From here this process and the tools it starts (the lab tool, the command-line client)
+        # ask the lab app, on its own name; restore() gives the name up again.
+        os.environ['FOXGLOVE_PIPE'] = PIPE
         try:
             self.proc = subprocess.Popen([str(self.exe)], env=self.env)
         except OSError:
@@ -566,6 +629,7 @@ class App:
         # the test app and starts the user's again once this process is gone (restore_guard.py).
         guard = Path(__file__).with_name('restore_guard.py')
         self.guard = subprocess.Popen([sys.executable, '-I', str(guard), str(os.getpid()), str(self.proc.pid), *self.previous],
+                                      env=users_env(),  # the user's app it starts again serves the user's own name
                                       creationflags=0x00000008 | 0x00000200,  # detached, its own group
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -613,8 +677,10 @@ class App:
         """Starts the user's Foxglove again by its path(s), as it was before; once only. Returns
         the paths running again."""
         previous, self.previous = self.previous, []
+        if os.environ.get('FOXGLOVE_PIPE') == PIPE:
+            del os.environ['FOXGLOVE_PIPE']  # the lab app is gone: clients ask the user's again
         for p in previous:
-            subprocess.Popen([p])
+            subprocess.Popen([p], env=users_env())
         if not previous:
             return []
         time.sleep(5)
@@ -874,7 +940,7 @@ class Api:
     """A client of Foxglove's local API over its named pipe (docs/local-api.md), as an outside tool."""
 
     def __init__(self, name, permissions, api='1.2'):
-        self.pipe = open('//./pipe/foxglove-' + re.sub(r'[^A-Za-z0-9_-]', '', os.environ['USERNAME']), 'r+b', buffering=0)
+        self.pipe = open(api_pipe(), 'r+b', buffering=0)
         self.next = 0
         try:
             self.granted = self.call('initialize', {'api': api, 'client': {'name': name, 'version': '1'},
@@ -960,7 +1026,7 @@ def restore_lights(exe, lab, original):
     if len(original) != 2:
         return print('restore_lights: no reading to restore', flush=True)
     cfg = temp_config('foxglove-restore-')
-    with App(exe, cfg) as app:
+    with App(exe, cfg, real_keyboard=True) as app:  # it sets the real keyboard's lights back (#1528)
         api = connect('test-lab-restore', ['devices.read', 'lighting.write'])
         h = original[0]
         for d in api.call('devices.list', {})['devices']:

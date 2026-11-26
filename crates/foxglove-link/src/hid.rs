@@ -8,6 +8,13 @@ use hidapi::{BusType, HidApi, HidDevice};
 use crate::protocol::{self, Hello, REPORT};
 use crate::Transport;
 
+/// `Ok` when this run may open and write the real keyboard (`foxglove_devices::reach`, #1528):
+/// asked at every open and every write here, the only place this crate does either.
+pub(crate) fn guard() -> Result<()> {
+    foxglove_devices::reach::guard(foxglove_devices::reach::Class::Keyboard)
+        .map_err(|why| anyhow!(why))
+}
+
 /// Which keyboard to use: a VID/PID (the one picked in the app), else the first Raw HID interface
 /// that answers HELLO, optionally only products whose name contains `product`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,6 +66,7 @@ impl Keyboard {
     }
 
     pub fn open_matching(api: &mut HidApi, m: &Match) -> Result<Keyboard> {
+        guard()?;
         api.refresh_devices()?;
         let api: &HidApi = api;
         let mut devices: Vec<_> = api
@@ -105,6 +113,7 @@ impl Keyboard {
 
     #[cfg(windows)]
     pub(crate) fn input(&self) -> Result<Input> {
+        guard()?;
         Input::open(self.dev.get_device_info()?.path())
     }
 
@@ -131,6 +140,7 @@ impl Keyboard {
 
 impl Transport for Keyboard {
     fn send(&self, data: &[u8]) -> Result<()> {
+        guard()?;
         let mut buf = [0u8; REPORT + 1]; // byte 0 is the report ID
         let n = data.len().min(REPORT);
         buf[1..1 + n].copy_from_slice(&data[..n]);

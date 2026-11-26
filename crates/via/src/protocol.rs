@@ -43,6 +43,16 @@ pub fn writes_switch(built: bool, env: Option<&str>) -> bool {
     built && env == Some("1")
 }
 
+/// The switch counts only in a run that may reach the real keyboard at all
+/// (`foxglove_devices::reach`): a normal run, or a lab run whose case named the keyboard.
+pub fn writes_reach(switch: bool, keyboard: bool) -> bool {
+    switch && keyboard
+}
+
+/// What the log says when the switch is set in a run that wasn't given the keyboard.
+pub const WRITES_LAB_REFUSED: &str =
+    "Foxglove: VIA/Vial writes stay off: this run (a lab or test run) wasn't given the keyboard";
+
 /// Whether Foxglove may write to VIA/Vial keyboards: [`writes_switch`] on this build and the
 /// process's environment, decided once. Off (the default), [`Guarded::with_writes`] opens
 /// read-only like [`Guarded::read_only`], and the app's VIA/Vial keymap adapters refuse every
@@ -51,8 +61,17 @@ pub fn writes_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let env = std::env::var(WRITES_ENV).ok();
-        let on = writes_switch(WRITES_BUILT, env.as_deref());
-        if on {
+        let asked = writes_switch(WRITES_BUILT, env.as_deref());
+        // The switch never widens a lab or test run that wasn't given the keyboard (#1528): the
+        // shell that starts such a run may carry it for another purpose.
+        let on = asked
+            && writes_reach(
+                true,
+                foxglove_devices::reach::allowed(foxglove_devices::reach::Class::Keyboard),
+            );
+        if asked && !on {
+            eprintln!("{}", WRITES_LAB_REFUSED);
+        } else if on {
             eprintln!("{}", WRITES_ON_BANNER);
         } else if let Some(v) = env {
             eprintln!(

@@ -44,6 +44,7 @@ _old_argv = sys.argv
 sys.argv = ['resilience.py', '--row', '1', '--lab', sys.executable]
 with mock.patch.object(subprocess, 'run', LabRun(PASS_REPORT)), \
         mock.patch.object(labkit, 'locked', lambda: True), \
+        mock.patch.object(labkit, 'require_real_keyboard', lambda: None), \
         mock.patch.object(labkit, 'REPO', TMP_REPO), \
         mock.patch.object(sys, 'exit', lambda code=None: None), \
         mock.patch('sys.stdout', io.StringIO()) as _out:

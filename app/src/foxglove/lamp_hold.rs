@@ -765,6 +765,11 @@ pub fn start() {
     if !super::scene_lamps::identity() || super::repaint_trace::disabled("lamp-hold") {
         return;
     }
+    // A lab run holds nothing of the keyboard unless its case named both the keyboard and the
+    // lights (#1528): the hold opens the keyboard's Dynamic Lighting devices.
+    if !super::lab_run::keyboard() || !super::lab_run::lights() {
+        return;
+    }
     spawn(
         Box::new(super::scene_lamps::WindowsHolds),
         Box::new(|vid, pid| {

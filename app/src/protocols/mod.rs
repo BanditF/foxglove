@@ -164,6 +164,8 @@ pub struct RawHidSubscription {
 
 impl RawHidSubscription {
     pub fn open(vid: u16, pid: u16) -> Result<Option<Box<dyn SubscriptionSender>>, Box<dyn Error>> {
+        // A lab run whose case didn't name the keyboard opens none (#1528).
+        crate::foxglove::lab_run::keyboard_guard()?;
         let api = KeyboardApi::new(vid, pid, 0xff60, None).map_err(|e| {
             format!(
                 "Could not open the RAW HID interface ({vid:04x}:{pid:04x}) to subscribe to \

@@ -973,6 +973,10 @@ mod backend {
         }
 
         fn discover(&self) -> PResult<Vec<DeviceInfo>> {
+            // No keyboard is listed in a run that may not reach one (#1528).
+            if crate::hid::guard().is_err() {
+                return Ok(Vec::new());
+            }
             let api = hidapi::HidApi::new().map_err(|e| DeviceError::Backend(e.to_string()))?;
             let mut found: Vec<DeviceInfo> = Vec::new();
             for d in api.device_list() {

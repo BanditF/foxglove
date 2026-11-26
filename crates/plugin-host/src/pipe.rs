@@ -183,8 +183,31 @@ impl Write for Conn {
 /// Serves the pipe forever: each client gets its own thread running [`crate::serve`] with a
 /// fresh [`crate::Context`] from `context`. Returns only on a setup error (for example, another
 /// process already owns the name).
-pub fn listen(context: impl Fn() -> crate::Context + Send + Sync + 'static) -> io::Result<()> {
-    listen_on(&name(), context)
+///
+/// `own_name_only` (#1528): a lab or test run serves only a name of its own
+/// (`FOXGLOVE_PIPE`, which the lab's start gives every run), never the user's. Without one it
+/// serves nothing and answers [`NOT_OWN_NAME`], before any pipe is made.
+pub fn listen(
+    own_name_only: bool,
+    context: impl Fn() -> crate::Context + Send + Sync + 'static,
+) -> io::Result<()> {
+    let name = name();
+    if !may_serve(own_name_only, &name, &default_name()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            NOT_OWN_NAME,
+        ));
+    }
+    listen_on(&name, context)
+}
+
+/// What [`listen`] answers to a lab or test run that has no name of its own.
+pub const NOT_OWN_NAME: &str = "a lab or test run serves only its own name";
+
+/// Whether a run may serve `name`: every run but a lab or test run (`own_name_only`) may serve
+/// the user's own name (`default`).
+pub fn may_serve(own_name_only: bool, name: &str, default: &str) -> bool {
+    !own_name_only || !name.eq_ignore_ascii_case(default)
 }
 
 fn listen_on(
@@ -230,6 +253,22 @@ pub fn connect() -> io::Result<std::fs::File> {
 
 #[cfg(test)]
 mod tests {
+    /// A lab or test run never serves the user's own name (#1528); a normal run is unchanged.
+    #[test]
+    fn a_lab_run_serves_only_a_name_of_its_own() {
+        let d = super::default_name();
+        assert!(super::may_serve(false, &d, &d));
+        assert!(!super::may_serve(true, &d, &d));
+        assert!(!super::may_serve(true, &d.to_uppercase(), &d));
+        let own = format!("{d}.0123abcd");
+        assert_eq!(super::pick(Some(&own)), own);
+        assert!(super::may_serve(true, &own, &d));
+        // Asked before any pipe is made.
+        let src = include_str!("pipe.rs");
+        let body = &src[src.find("pub fn listen(").unwrap()..];
+        assert!(body.find("may_serve(own_name_only").unwrap() < body.find("listen_on(").unwrap());
+    }
+
     #[test]
     fn foxglove_pipe_env_takes_only_a_suffixed_own_name() {
         let d = super::default_name();

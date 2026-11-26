@@ -19,7 +19,7 @@ import time
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from labkit import REPO, App, connect, temp_config, tool_arg, users_keyboard  # noqa: E402
+from labkit import REPO, App, connect, require_real_keyboard, temp_config, tool_arg, users_keyboard  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--app', required=True, type=tool_arg('--app'))
@@ -27,6 +27,7 @@ ap.add_argument('--lab', required=True, type=tool_arg('--lab'))
 ap.add_argument('--out', required=True)
 ap.add_argument('--serial', default='', help="the left's USB serial when more than one host-link device is attached")
 a = ap.parse_args()
+require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 os.makedirs(a.out, exist_ok=True)
 
 
@@ -104,7 +105,7 @@ def polarity(light):
 cfg = temp_config('foxglove-polarity-push-', users_keyboard())
 light_bin = str(REPO / 'tests' / 'art' / 'ink-fixture.bin')
 dark_bin = str(REPO / 'tests' / 'art' / 'dark-fixture.bin')
-with App(a.app, cfg):
+with App(a.app, cfg, real_keyboard=True):
     api = connect('polarity-push', ['devices.read', 'art.write'])
     dev = None
     for _ in range(40):

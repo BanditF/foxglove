@@ -25,7 +25,7 @@ On-call runs it; it launches Foxglove and (unless --dry-run) rewrites one flash 
 import argparse, base64, binascii, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
-from labkit import App, Checks, REPO, TARGET, feed_messages, temp_config, tool_arg, log_lines
+from labkit import App, Checks, REPO, TARGET, feed_messages, require_real_keyboard, temp_config, tool_arg, log_lines
 
 BLOB = REPO / 'tests' / 'art' / 'ink-fixture.bin'
 SUITE = REPO / 'tests' / 'hil' / 'slot-read.toml'
@@ -138,6 +138,7 @@ def main():
     ap.add_argument('--slot', type=int, default=None, help='the kept flash place to borrow (default: the first kept one)')
     ap.add_argument('--dry-run', action='store_true', help='only back up the place and verify it; nothing is written')
     args = ap.parse_args()
+    require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
     check = Checks()
     crc = binascii.crc32(BLOB.read_bytes()) & 0xffffffff
 
@@ -158,7 +159,7 @@ def main():
     kept = cfg / 'art' / f'kept-{crc:08x}.bin'
 
     def body():
-        with App(args.app, cfg):
+        with App(args.app, cfg, real_keyboard=True):
             time.sleep(8)  # the feed listens once the app is up
             art_dir = cfg / 'art'
             library = [p.name for p in art_dir.glob('*.bin') if not p.name.startswith('kept-')] if art_dir.exists() else []

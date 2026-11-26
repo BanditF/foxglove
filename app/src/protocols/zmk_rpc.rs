@@ -36,6 +36,10 @@ impl std::fmt::Display for DeviceLocked {
 impl Error for DeviceLocked {}
 
 pub fn scan_serial_ports() -> Vec<ZmkSerialDevice> {
+    // A lab run whose case didn't name the keyboard lists none (#1528).
+    if !crate::foxglove::lab_run::keyboard() {
+        return Vec::new();
+    }
     let Ok(ports) = serialport::available_ports() else {
         return Vec::new();
     };
@@ -58,7 +62,7 @@ pub fn scan_serial_ports() -> Vec<ZmkSerialDevice> {
 }
 
 pub fn scan_ble_devices() -> Result<Vec<ZmkBleDevice>, Box<dyn Error>> {
-    if !bluetooth_scan_available() {
+    if !bluetooth_scan_available() || !crate::foxglove::lab_run::keyboard() {
         return Ok(Vec::new());
     }
 
@@ -126,6 +130,8 @@ fn open_studio_link(
     transport: &ZmkTransport,
 ) -> Result<crate::foxglove::studio_session::Link, Box<dyn Error>> {
     use crate::foxglove::studio_session::Link;
+    // A lab run whose case didn't name the keyboard opens none (#1528).
+    crate::foxglove::lab_run::keyboard_guard()?;
     match transport {
         ZmkTransport::SerialPort(port_name) => {
             let line = SerialTransport::open(port_name).map_err(|e| {
@@ -159,6 +165,9 @@ fn open_studio_link(
 pub fn fetch_zmk_data(
     transport: &ZmkTransport,
 ) -> Result<(ZmkData, Option<crate::foxglove::keymap_cache::Recording>), Box<dyn Error>> {
+    // A lab run whose case didn't name the keyboard opens none (#1528): the saved keymap, if
+    // any, is what such a run shows.
+    crate::foxglove::lab_run::keyboard_guard()?;
     match transport {
         ZmkTransport::SerialPort(port_name) => {
             let (client, recording) = crate::foxglove::keymap_cache::open_serial(port_name)

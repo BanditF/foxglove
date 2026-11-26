@@ -8,18 +8,19 @@ Both halves are read back with RGB_STATE; the right half takes seconds to follow
     python scripts/lab/leases.py --app <foxglove.exe>      (exit 0 PASS, 1 FAIL)
 """
 import argparse, sys, time
-from labkit import App, tool_arg, Checks, TARGET, connect, hue_is, rgb, same, temp_config, wait
+from labkit import App, tool_arg, Checks, TARGET, connect, hue_is, require_real_keyboard, rgb, same, temp_config, wait
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'))
 ap.add_argument('--lab', default=str(TARGET / 'release' / 'foxglove-lab.exe'), type=tool_arg('--lab'))
 args = ap.parse_args()
+require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 
 cfg = temp_config('foxglove-leases-')
 check = Checks()
 RIGHT_LAG = 10  # seconds; the right half follows over the split link (median 1.7 s, max 5.9 s seen)
 
-with App(args.app, cfg) as app:
+with App(args.app, cfg, real_keyboard=True) as app:
     read = lambda: rgb(args.lab, app.env)
     perms = ['devices.read', 'lighting.write']
     a = connect('test-lab-leases-a', perms)

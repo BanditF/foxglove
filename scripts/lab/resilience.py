@@ -12,7 +12,7 @@ Typing through the sink needs an unlocked PC (BLOCKED otherwise); the layer-key 
     python scripts/lab/resilience.py --row 2a --app <foxglove.exe>      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, subprocess, time
-from labkit import App, tool_arg, Checks, REPO, TARGET, locked, temp_config
+from labkit import App, tool_arg, Checks, REPO, TARGET, locked, require_real_keyboard, temp_config
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--row', required=True, choices=['1', '2a'])
@@ -20,6 +20,7 @@ ap.add_argument('--app', type=tool_arg('--app'), help='the Foxglove build for ro
 ap.add_argument('--hold-s', type=int, default=300, help='row 2a: how long the frame must stay')
 ap.add_argument('--lab', default=str(TARGET / 'release' / 'foxglove-lab.exe'), type=tool_arg('--lab'))
 args = ap.parse_args()
+require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 check = Checks()
 
 
@@ -55,7 +56,7 @@ def typing():
 if args.row == '2a':
     cfg = temp_config('foxglove-resilience-')
     dump = cfg / 'panel.pbm'
-    with App(args.app, cfg, {'FOXGLOVE_DUMP_PANEL': str(dump)}) as app:
+    with App(args.app, cfg, {'FOXGLOVE_DUMP_PANEL': str(dump)}, real_keyboard=True) as app:
         time.sleep(15)  # the app takes the panel and streams it
         status, detail = suite('app-drives-panel', [f'{{ panel_dump = {{ path = "{dump.as_posix()}" }} }}'], app.env)
         check('the app drives the Info screen', status == 'PASS', detail)

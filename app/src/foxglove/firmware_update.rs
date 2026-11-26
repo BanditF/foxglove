@@ -480,6 +480,10 @@ fn finished(
     }
 }
 
+/// What the update page says in a lab or test run that wasn't given the keyboard (#1528).
+pub const LAB_REFUSED: &str =
+    "This is a test copy of Foxglove, so it can't update the keyboard. Use your own Foxglove to update it.";
+
 #[cfg(windows)]
 fn board() -> Result<windows_board::WindowsBoard, String> {
     windows_board::WindowsBoard::new()
@@ -708,6 +712,10 @@ mod windows_board {
 
     impl WindowsBoard {
         pub fn new() -> Result<Self, String> {
+            // A lab or test run never updates the keyboard unless its case named it (#1528).
+            if !super::super::lab_run::keyboard() {
+                return Err(super::LAB_REFUSED.into());
+            }
             let (id, link, hello) = super::super::link::host_keyboard()
                 .ok_or("No keyboard with Foxglove's firmware is connected.")?;
             // Device events wake the waits; nothing checks on a timer.
@@ -872,6 +880,7 @@ mod windows_board {
         }
 
         fn enter_bootloader(&self, half: Half) -> Result<(), String> {
+            super::super::lab_run::keyboard_guard()?;
             let cmd = protocol::settings::BOOTLOADER;
             let arm = self
                 .request(&protocol::bootloader_arm(), cmd, Duration::from_secs(1))
@@ -938,6 +947,11 @@ mod windows_board {
         }
 
         fn write(&self, volume: &Path, data: &[u8]) -> Result<(), WriteError> {
+            // Asked last, at the write itself (#1528): no image leaves a lab run that wasn't
+            // given the keyboard, so its update history gains no line either.
+            if let Err(why) = super::super::lab_run::keyboard_guard() {
+                return Err(WriteError::Failed(why.into()));
+            }
             write_image(&volume.join("flash.uf2"), data)
         }
 

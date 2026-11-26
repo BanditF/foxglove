@@ -826,6 +826,14 @@ impl Worker {
             self.relist |= had;
             return;
         }
+        // A lab run whose case didn't name the lights connects to no lighting server (#1528);
+        // the worker's unit tests have their own fake one.
+        if !cfg!(test) && !super::lab_run::lights() {
+            self.openrgb.status = None;
+            self.openrgb.backoff = None;
+            self.relist |= had;
+            return;
+        }
         let conn = self.openrgb.conn;
         let events = Arc::clone(&self.openrgb.events);
         match openrgb::connect(&self.openrgb.settings, move |e| events(conn, e)) {
@@ -2458,8 +2466,9 @@ pub fn end_scene(timeout: std::time::Duration) -> bool {
 }
 
 fn scan(worker: &mut Worker, restore: bool) {
-    // Unit tests see no real lights (#667).
-    let found = if cfg!(test) {
+    // Unit tests see no real lights (#667); nor does a lab run whose case didn't name them
+    // (#1528).
+    let found = if cfg!(test) || !super::lab_run::lights() {
         Ok(Vec::new())
     } else {
         pcl::hid::enumerate()
@@ -2503,6 +2512,10 @@ pub fn lamp_layouts() -> BTreeMap<(u16, u16), LampLayout> {
 pub fn lamp_arrays() -> Vec<LampArrayDesc> {
     use windows::Devices::Enumeration::DeviceInformation;
     use windows::Devices::Lights::LampArray;
+    // A lab run whose case didn't name the lights opens no Dynamic Lighting device (#1528).
+    if !super::lab_run::lights() {
+        return Vec::new();
+    }
     let read = || -> windows::core::Result<Vec<LampArrayDesc>> {
         let selector = LampArray::GetDeviceSelector()?;
         let list = DeviceInformation::FindAllAsyncAqsFilter(&selector)?.join()?;

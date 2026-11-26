@@ -34,7 +34,7 @@ def _import_follow():
              {'on': True, 'hue': 30, 'sat': 50, 'brt': 100, 'effect': 0}]
 
     class App:
-        def __init__(self, exe, cfg, env=None, plugins=()):
+        def __init__(self, exe, cfg, env=None, plugins=(), real_keyboard=False):
             self.env = dict(env or {})
         def __enter__(self): return self
         def __exit__(self, *exc): return False
@@ -51,7 +51,7 @@ def _import_follow():
     lab = str(Path(labkit.__file__).resolve())
     sys.argv = ['wallpaper_follow.py', '--app', lab, '--lab', lab,
                 '--we', str(we), '--walls', 'w-a', 'w-b', 'w-c']
-    with mock.patch.object(labkit, 'require_app_ok', lambda: None),             mock.patch.object(labkit, 'Checks', Checks),             mock.patch.object(labkit, 'users_keyboard', lambda: ''),             mock.patch.object(labkit, 'temp_config', lambda prefix, store='': Path(tempfile.mkdtemp(prefix=prefix))),             mock.patch.object(labkit, 'rgb', lambda lab, env: state),             mock.patch.object(labkit, 'App', App), \
+    with mock.patch.object(labkit, 'require_app_ok', lambda: None), mock.patch.object(labkit, 'require_real_keyboard', lambda: None),             mock.patch.object(labkit, 'Checks', Checks),             mock.patch.object(labkit, 'users_keyboard', lambda: ''),             mock.patch.object(labkit, 'temp_config', lambda prefix, store='': Path(tempfile.mkdtemp(prefix=prefix))),             mock.patch.object(labkit, 'rgb', lambda lab, env: state),             mock.patch.object(labkit, 'App', App), \
             mock.patch.object(labkit, 'we_stand_in', lambda we: Path(we)),             mock.patch.object(labkit, 'restore_lights', lambda *a: None),             mock.patch.object(wallpaper_check, 'windows_accent', lambda: ((250, 191, 123), 'the test stub')),             mock.patch.object(wallpaper_check, 'picked_accent', lambda: (211, 159, 63)):
         import wallpaper_follow
     sys.argv = argv

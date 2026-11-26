@@ -60,7 +60,7 @@ class FakeBoard:
 
 
 @contextlib.contextmanager
-def FakeApp(exe, cfg):
+def FakeApp(exe, cfg, real_keyboard=False):
     yield types.SimpleNamespace(env={'FOXGLOVE_CONFIG_DIR': str(cfg)})
 
 
@@ -70,6 +70,7 @@ def run_leases(broken=None):
     code = None
     try:
         with m.patch.object(labkit, 'App', FakeApp), m.patch.object(labkit, 'connect', board.connect), \
+                m.patch.object(labkit, 'require_real_keyboard', lambda: None), \
                 m.patch.object(labkit, 'rgb', lambda lab, env: [dict(h) for h in board.state]), \
                 m.patch('time.sleep', side_effect=lambda s: clock.update(t=clock['t'] + s)), \
                 m.patch('time.time', side_effect=lambda: clock['t']), contextlib.redirect_stdout(buf):

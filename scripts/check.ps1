@@ -71,6 +71,9 @@ try {
     # Source lint (#1526): a volume or mute write is named only in the guarded files (a lab or test run
     # never changes the PC's real audio); every .rs file, recursively.
     Step 'lint: audio writes only behind the guard' { python scripts/check_audio_writes.py --self-test; if (!$LASTEXITCODE) { python scripts/check_audio_writes.py } }
+    # A lab or test run opens no real keyboard or light it wasn't given, and every switch the sources read
+    # is in a list of scripts/lab/lab_env.py (#1528).
+    Step 'lint: device opens only behind the guard' { python scripts/check_lab_reach.py --self-test; if (!$LASTEXITCODE) { python scripts/check_lab_reach.py } }
     Step 'scripts: python tests' { python -m unittest discover -s scripts -p "test_*.py" }
     # The recurring ops scripts (#949) on fake inputs; window-free, no network.
     Step 'scripts: ops tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-ops.ps1 }

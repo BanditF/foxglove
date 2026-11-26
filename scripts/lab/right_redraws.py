@@ -19,7 +19,7 @@ BLOCKED). Launches nothing; makes no input (frame-dot types nothing).
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, re, subprocess, time
-from labkit import Checks, REPO, TARGET, tool_arg
+from labkit import Checks, REPO, TARGET, require_real_keyboard, tool_arg
 
 
 def parse_redraws(out):
@@ -35,6 +35,7 @@ def main():
     ap.add_argument('--within', type=float, default=5.0, help='seconds for the count to grow after a hand-back')
     ap.add_argument('--at-least', type=int, default=3, help='rewrites per take-and-hand-back cycle')
     args = ap.parse_args()
+    require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
     check = Checks()
 
     def lab(*a, timeout=60):

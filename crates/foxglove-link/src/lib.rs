@@ -23,6 +23,8 @@ pub mod health;
 pub mod hello_v2;
 #[cfg(feature = "hid")]
 pub mod hid;
+/// What this run may reach of the real keyboard (#1528): asked at every open and write.
+pub use foxglove_devices::reach;
 pub mod lamps;
 pub mod lights_owner;
 pub mod link;

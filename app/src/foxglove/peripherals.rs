@@ -455,7 +455,7 @@ struct HidppHid;
 impl HidppBatteries for HidppHid {
     fn read(&self) -> Vec<(String, Record)> {
         use std::sync::atomic::Ordering;
-        if !super::battery::logitech_on() || cfg!(test) {
+        if !super::battery::logitech_on() || cfg!(test) || super::lab_run::lab_run() {
             HIDPP_PRESENT.store(false, Ordering::Relaxed);
             return Vec::new();
         }
