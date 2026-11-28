@@ -103,13 +103,15 @@ class Pure(unittest.TestCase):
 
     def test_the_app_gets_a_built_environment_and_no_switch_from_the_shell(self):
         """#1528: whatever is set in the shell, the lab Foxglove of this case gets no device switch
-        and no widening switch, its own settings folder and this run's own local API name."""
+        and no widening switch, its own settings folder and this run's own local API name; only the
+        window switch, set by the case for its own hidden desktop (never the tray's)."""
         shell = {'PATH': 'p', 'FOXGLOVE_LAB_REAL_KEYBOARD': '1', 'FOXGLOVE_LAB_REAL_LIGHTS': '1',
+                 'FOXGLOVE_LAB_REAL_TRAY': '1', 'FOXGLOVE_LAB_REAL_WINDOWS': 'yes',
                  'FOXGLOVE_LAB_REAL_MIC': '1', 'FOXGLOVE_VIA_WRITES': '1', 'HIDEOUT_LAB': '1',
                  'FOXGLOVE_PIPE': 'stale', 'FOXGLOVE_CONFIG_DIR': 'the-users'}
         env = u.app_env('cfg', shell)
         self.assertEqual(env, {'PATH': 'p', 'FOXGLOVE_CONFIG_DIR': 'cfg', 'FOXGLOVE_APP_OK': '1',
-                               'FOXGLOVE_PIPE': u.PIPE})
+                               'FOXGLOVE_PIPE': u.PIPE, 'FOXGLOVE_LAB_REAL_WINDOWS': '1'})
         self.assertRegex(u.PIPE, r'\.lab[0-9a-f]{16}$')
         code = (LAB / 'uia_start.py').read_text(encoding='utf-8').split('"""', 2)[2]
         self.assertNotIn('**os.environ', code, 'nothing is started with a copy of the shell')

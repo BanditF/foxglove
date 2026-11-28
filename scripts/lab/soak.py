@@ -18,13 +18,16 @@ Bounded: a watchdog ends everything at --cap-min (35) whatever runs; each lab st
 timeout. Before anything starts the PC must have had no user input for --idle-s (120) seconds,
 the harness's own injections left out (labkit's rule, #618); otherwise BLOCKED. Cleanup: the test
 app is stopped by its own PID and the user's Foxglove (stopped by its
-exact name at the start) is started again by its path. It launches the app, so it runs only with
-FOXGLOVE_APP_OK=1 (On-call). The PC must stay unlocked and the keyboard untouched while it runs.
+exact name at the start) is started again by its path, to the tray. It launches the app, so it
+runs only with FOXGLOVE_APP_OK=1 (On-call). The PC must stay unlocked and the keyboard untouched
+while it runs. It uses the real keyboard and moves the app's overlay on the user's desktop, so it
+also needs On-call's keyboard and window switches (FOXGLOVE_LAB_REAL_KEYBOARD=1,
+FOXGLOVE_LAB_REAL_WINDOWS=1; BLOCKED otherwise, #1528).
 
     FOXGLOVE_APP_OK=1 python scripts/lab/soak.py --app <foxglove.exe>   (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, os, re, subprocess, threading, time
-from labkit import App, tool_arg, Checks, REPO, TARGET, Windows, connect, require_app_ok, require_real_keyboard, require_user_idle, temp_config, users_env, wait
+from labkit import App, tool_arg, Checks, REPO, TARGET, Windows, connect, require_app_ok, require_real_keyboard, require_real_windows, require_user_idle, temp_config, users_env, wait
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove build under test')
@@ -36,6 +39,7 @@ ap.add_argument('--idle-s', type=float, default=120, help="the user's idle neede
 args = ap.parse_args()
 require_app_ok()
 require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
+require_real_windows()  # the overlay on the desktop: On-call's switch only (#1528)
 require_user_idle(args.idle_s)
 if args.minutes >= args.cap_min:
     raise SystemExit('--minutes must be under --cap-min')
@@ -80,14 +84,14 @@ def redraws(env):
 
 
 cfg = temp_config('foxglove-soak-')
-with App(args.app, cfg, real_keyboard=True) as app:
+with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
     # The hard stop: the test app by its own PID, then out (App's cleanup can't run after this,
     # so the user's Foxglove is started here too).
     def hard_stop():
         print(f'SOAK: hard stop at {args.cap_min} min', flush=True)
         app.proc.kill()
         for p in app.previous:
-            subprocess.Popen([p], env=users_env())
+            subprocess.Popen([p, '--tray'], env=users_env())
         print('RESULT FAIL', flush=True)
         os._exit(1)
     watchdog = threading.Timer(args.cap_min * 60, hard_stop)

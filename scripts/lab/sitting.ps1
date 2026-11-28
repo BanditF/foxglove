@@ -2,9 +2,14 @@
 # batches H, I, R and P as a lab case, in the doc's order, one report folder. On-call runs it with
 # the PC unlocked and the user away (the H and I cases take the focus and make real input; P keeps
 # the keyboard untouched about 13 minutes). Nothing here flashes; the user's Foxglove is stopped by
-# its exact name for the stages that need it quit, and started again by its path.
+# its exact name for the stages that need it quit, and started again by its path, to the tray.
+# A lab Foxglove touches no real device and puts nothing on the desktop without On-call's switches
+# (#1528): the cases that use the keyboard need FOXGLOVE_LAB_REAL_KEYBOARD=1, and IA1-IA3
+# (overlay_tray.py) also FOXGLOVE_LAB_REAL_WINDOWS=1 and FOXGLOVE_LAB_REAL_TRAY=1; a step
+# without its switch is BLOCKED.
 #
 #   $env:FOXGLOVE_APP_OK = '1'
+#   $env:FOXGLOVE_LAB_REAL_KEYBOARD = '1'; $env:FOXGLOVE_LAB_REAL_WINDOWS = '1'; $env:FOXGLOVE_LAB_REAL_TRAY = '1'
 #   powershell -ExecutionPolicy Bypass -File scripts\lab\sitting.ps1 [-App <foxglove.exe>] [-Skip H,I,R,P]
 #
 # -App defaults to app\target\release\foxglove.exe built from this tree (its API is this tree's).
@@ -74,7 +79,8 @@ try {
         $procs | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
     }
     function Start-Foxglove {
-        foreach ($p in $script:running) { Start-Process -FilePath $p }
+        # To the tray: giving the user's app back opens no window (#1528).
+        foreach ($p in $script:running) { Start-Process -FilePath $p -ArgumentList '--tray' }
         $script:running = @()
     }
 

@@ -4,7 +4,7 @@
 # 2. The ZMK simulator's CI run for this commit (zmk-sim.yml, read with gh; #627's activity-relay).
 # 3. How each half shows up on USB (foxglove-lab usb).
 # 4. The resilience suite (tests/hil/resilience.toml, #618): it needs Foxglove quit, so a running
-#    Foxglove is stopped by its exact name and started again by its path after, only with
+#    Foxglove is stopped by its exact name and started again by its path after (to the tray), only with
 #    FOXGLOVE_APP_OK=1 (On-call); without it the stage is BLOCKED. It runs before the app stages,
 #    once the app's processes have exited (a bounded wait on their exit, no timer), with
 #    right-follows-left-activity first: its 1 s wake limit failed after the app stages and the
@@ -15,6 +15,10 @@
 #    the app speaks this tree's API, #669) and FOXGLOVE_APP_OK=1: the app-level lab cases of the stability pass
 #    (scripts/lab/overlay_tray.py: #612/#620, #601/#622, #618 agent controls; api_tools.py: #617/
 #    #623). They launch that build on a temp FOXGLOVE_CONFIG_DIR. Without them the stage is BLOCKED.
+#    A lab app touches no real device and puts nothing on the desktop without On-call's switches
+#    (#1528): overlay_tray.py needs FOXGLOVE_LAB_REAL_KEYBOARD=1, FOXGLOVE_LAB_REAL_WINDOWS=1 and
+#    FOXGLOVE_LAB_REAL_TRAY=1, lights_page.py the keyboard switch (BLOCKED without them), and
+#    api_tools.py blocks its own device checks.
 # foxglove-lab saves the underglow (RGB_STATE) when each suite starts and puts it back when it ends,
 # also after a failure or Ctrl-C (crates/foxglove-lab/src/lights.rs; two log lines: "lights saved",
 # "lights restored"). On-call no longer restores the user's look by hand after a gate run (#618
@@ -155,7 +159,8 @@ try {
                 if ($skip) { $blocked += "suite resilience ($($skip -join ', '))" }
             }
         } finally {
-            foreach ($p in ($running | Select-Object -Unique)) { Start-Process -FilePath $p }
+            # To the tray: giving the user's app back opens no window (#1528).
+            foreach ($p in ($running | Select-Object -Unique)) { Start-Process -FilePath $p -ArgumentList '--tray' }
         }
         if ($restarted) {
             # The release suite sees the app as running only once it is up (its API, its panel),

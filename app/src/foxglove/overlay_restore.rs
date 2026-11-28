@@ -193,6 +193,15 @@ pub fn make_tool_window(hwnd: isize) {
     imp::hook(hwnd);
 }
 
+/// Foxglove (#1528): cloaks the overlay window (`DWMWA_CLOAK`), for a lab run that puts nothing
+/// on the desktop: Windows never draws a cloaked window on the screen, whatever shows or moves it
+/// later, while the window stays "visible", so its frames keep running (a hidden window gets
+/// none, and the app connects and updates inside them). `Err` when Windows refused.
+#[cfg(windows)]
+pub fn cloak(hwnd: isize) -> windows::core::Result<()> {
+    imp::cloak(hwnd)
+}
+
 /// The log line when the hook kept the window minimized.
 fn kept_minimized_line(rect: Option<[i32; 4]>) -> String {
     format!(
@@ -769,6 +778,22 @@ mod imp {
         }
     }
 
+    /// [`super::cloak`].
+    pub(super) fn cloak(h: isize) -> windows::core::Result<()> {
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+        let on = windows::core::BOOL(1);
+        // SAFETY: a DWM attribute on a window of this process; a stale handle just fails. The
+        // value outlives the call.
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd(h),
+                DWMWA_CLOAK,
+                &on as *const windows::core::BOOL as *const core::ffi::c_void,
+                core::mem::size_of::<windows::core::BOOL>() as u32,
+            )
+        }
+    }
+
     /// The window's style bits (tests).
     #[cfg(test)]
     pub(super) fn style(h: isize) -> u32 {
@@ -1121,6 +1146,54 @@ mod tests {
         }
         // Older Windows has no such attribute (the read fails, `pref` stays -1).
         assert!(pref == CORNER_DO_NOT_ROUND || pref == -1, "pref {pref}");
+    }
+
+    /// #1528: on a hidden test window (never shown), the cloak a lab run's overlay gets is set
+    /// (read back as the app's own cloak).
+    #[ignore = "creates a real window; set FOXGLOVE_QUIET_DESKTOP=1 and run with --ignored on a quiet desktop"]
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_test_window_is_cloaked() {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::Graphics::Dwm::{
+            DwmGetWindowAttribute, DWMWA_CLOAKED, DWM_CLOAKED_APP,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, IsWindowVisible, WINDOW_EX_STYLE, WS_POPUP,
+        };
+        // SAFETY: a hidden window of the built-in STATIC class on this thread, destroyed below.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                16,
+                16,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a hidden test window");
+        cloak(window.0 as isize).expect("cloaked");
+        let mut state: u32 = 0;
+        // SAFETY: reads one u32 attribute into `state`; then the test window of this thread goes.
+        unsafe {
+            DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED,
+                &mut state as *mut u32 as *mut core::ffi::c_void,
+                core::mem::size_of::<u32>() as u32,
+            )
+            .expect("the cloak state");
+            assert!(!IsWindowVisible(window).as_bool(), "never shown");
+            let _ = DestroyWindow(window);
+        }
+        assert_eq!(state, DWM_CLOAKED_APP);
     }
 
     #[test]

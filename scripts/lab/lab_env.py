@@ -1,14 +1,18 @@
 """What a lab run's Foxglove is started with (#1528): its environment and its local API name.
 
-**A lab app changes nothing on the user's real devices or live app unless its case names that
-device on purpose.** The shell a case runs in is the user's: whatever switch is set there would
-reach every lab app started from it. So the app's environment is built here, from four lists
-(stdlib only; `labkit.App` and `plugin_actions.py` use it, `scripts/check_lab_reach.py` checks
-that every `FOXGLOVE_*` / `HIDEOUT_*` name the Rust sources read is in one of them):
+**A lab app changes nothing on the user's real devices or live app, and puts nothing on the
+user's desktop, unless its case names that on purpose.** The shell a case runs in is the user's:
+whatever switch is set there would reach every lab app started from it. So the app's environment
+is built here, from four lists (stdlib only; `labkit.App`, `plugin_actions.py` and
+`uia_start.py` use it, `scripts/check_lab_reach.py` checks that every `FOXGLOVE_*` / `HIDEOUT_*`
+name the Rust sources read is in one of them):
 
-- OPT_IN: one switch per class of real device. It reaches the app only when the case asked for
-  that class (`real_keyboard=True`, ...) AND On-call set the switch to `1` in the shell. Never
-  through a case's own `env`.
+- OPT_IN: one switch per class of real device, and one each for windows and the tray icon on the
+  desktop. It reaches the app only when the case asked for that class (`real_keyboard=True`, ...)
+  AND On-call set the switch to `1` in the shell. Never through a case's own `env`. The one case
+  without On-call's switch: a launch onto the lab's own hidden desktop (`hidden_desktop=True`),
+  whose windows can't reach the user's, so it gets the window switch (never the tray's: the tray
+  belongs to the user's own shell).
 - DROPPED: switches that widen what the app does or point it somewhere. Never taken from the
   shell; a case that needs one says so in its own `env`. Every `HIDEOUT_*` name is dropped too:
   a lab Foxglove is started alone, never as a part of the user's running hub.
@@ -23,6 +27,8 @@ OPT_IN = {
     'real_mic': 'FOXGLOVE_LAB_REAL_MIC',            # the real microphone's mute (#1526)
     'real_keyboard': 'FOXGLOVE_LAB_REAL_KEYBOARD',  # the real keyboard: opened, written, held
     'real_lights': 'FOXGLOVE_LAB_REAL_LIGHTS',      # the PC's and the case's real lights
+    'real_windows': 'FOXGLOVE_LAB_REAL_WINDOWS',    # windows on the desktop, and the foreground
+    'real_tray': 'FOXGLOVE_LAB_REAL_TRAY',          # a tray icon beside the user's
 }
 
 # name -> why it never comes from the shell.
@@ -90,12 +96,13 @@ def own_pipe(username):
     return user_pipe(username) + '.lab' + secrets.token_hex(8)
 
 
-def child_env(shell, cfg, pipe, case_env=None, **asked):
+def child_env(shell, cfg, pipe, case_env=None, hidden_desktop=False, **asked):
     """The environment of a lab app: `shell` without the switches, the case's own `case_env`,
-    the device switches the case asked for and On-call set, then what the harness sets."""
+    the opt-in switches the case asked for and On-call set, then what the harness sets.
+    `hidden_desktop`: the caller starts the app on a desktop of its own that no one sees."""
     unknown = set(asked) - set(OPT_IN)
     if unknown:
-        raise TypeError(f'not a device switch: {sorted(unknown)}')
+        raise TypeError(f'not an opt-in switch: {sorted(unknown)}')
     env = {k: v for k, v in shell.items() if not dropped(k)}
     env.update(case_env or {})
     for flag, name in OPT_IN.items():
@@ -103,5 +110,7 @@ def child_env(shell, cfg, pipe, case_env=None, **asked):
             del env[k]
         if asked.get(flag) and shell.get(name) == '1':
             env[name] = '1'
+    if hidden_desktop:
+        env[OPT_IN['real_windows']] = '1'
     env.update({'FOXGLOVE_CONFIG_DIR': str(cfg), 'FOXGLOVE_APP_OK': '1', 'FOXGLOVE_PIPE': pipe})
     return env

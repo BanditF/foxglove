@@ -126,7 +126,7 @@ finally:
         app.kill()
     kill_plugin()
     for p in previous:
-        subprocess.Popen([p], env=users_env())  # the user's app serves the user's own name
+        subprocess.Popen([p, '--tray'], env=users_env())  # to the tray, on the user's own name
     print('restored:', previous, flush=True)
 print('RESULT', 'PASS' if results and all(results) else 'FAIL')
 sys.exit(0 if results and all(results) else 1)

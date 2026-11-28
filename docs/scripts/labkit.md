@@ -4,6 +4,10 @@ scripts/lab/labkit.py is a stdlib-only library module (no third-party dependenci
 
 Importing labkit raises `KeyError` if the APPDATA environment variable is unset (it builds the real config paths from it at import time).
 
+## What the test app may reach
+
+A test app is a lab run: it opens no real device and puts nothing on the user's desktop (#1519, #1528). A case asks for more with `App(..., real_keyboard=True, real_lights=True, real_mic=True, real_windows=True, real_tray=True)`, naming only what it needs. Each takes effect only when On-call also set the matching `FOXGLOVE_LAB_REAL_*=1` in the shell; `require_real_keyboard()`, `require_real_windows()` and the others print BLOCKED and exit 2 before anything is started. No switch lets a lab run show a notification or ask the published update or catalogue addresses. When the case ends, the user's own Foxglove is started again to the tray (`--tray`).
+
 ## Running it from the CLI
 
     python scripts/lab/labkit.py idle [--min SECONDS]

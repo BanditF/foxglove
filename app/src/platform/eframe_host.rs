@@ -14,6 +14,9 @@ struct EframeHost<'a> {
 
 impl OverlayHost for EframeHost<'_> {
     fn set_passthrough(&mut self, enabled: bool) {
+        // Foxglove (#1528): the overlay of a lab run that shows no windows never takes the mouse.
+        #[cfg(target_os = "windows")]
+        let enabled = enabled || !crate::foxglove::lab_run::windows();
         self.ctx
             .send_viewport_cmd(egui::ViewportCommand::MousePassthrough(enabled));
     }
@@ -348,6 +351,9 @@ fn run_inner(
     devices: Vec<DiscoveredDevice>,
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] force_x11: bool,
 ) -> Result<(), eframe::Error> {
+    // Foxglove (#1528): false only in a lab run without its window switch (lab_run).
+    let on_desktop = crate::foxglove::lab_run::windows();
+
     #[allow(unused_mut)]
     let mut viewport = egui::ViewportBuilder::default()
         .with_decorations(false)
@@ -355,7 +361,10 @@ fn run_inner(
         // no Alt+Tab entry, never activated by a show or click) once it exists, see below.
         .with_taskbar(false)
         .with_active(false)
-        .with_maximized(true)
+        // Foxglove (#1528): winit shows and activates a maximized window even while it's hidden,
+        // so a run that keeps off the desktop starts unmaximized (the placement covers the
+        // display either way).
+        .with_maximized(on_desktop || !cfg!(windows))
         .with_transparent(true)
         .with_has_shadow(false)
         .with_always_on_top()
@@ -366,6 +375,12 @@ fn run_inner(
             eframe::icon_data::from_png_bytes(include_bytes!("../../resources/icon.png"))
                 .unwrap_or_default(),
         ));
+
+    // Foxglove (#1528): off the desktop, clicks pass through from the window's creation, not
+    // only once a frame asks for it.
+    if !on_desktop {
+        viewport = viewport.with_mouse_passthrough(true);
+    }
 
     #[cfg(target_os = "linux")]
     {
@@ -410,6 +425,13 @@ fn run_inner(
             #[cfg(target_os = "windows")]
             if let Some(hwnd) = hwnd {
                 crate::foxglove::overlay_restore::make_tool_window(hwnd);
+            }
+            // Foxglove (#1528): a lab run without the window switch keeps its overlay off the
+            // screen from before the first show; if Windows won't, the start ends here.
+            #[cfg(target_os = "windows")]
+            if !on_desktop {
+                let hwnd = hwnd.ok_or("no window handle to keep this lab run off the desktop")?;
+                crate::foxglove::overlay_restore::cloak(hwnd)?;
             }
 
             egui_extras::install_image_loaders(&cc.egui_ctx);

@@ -73,8 +73,8 @@ class MainCleanup(unittest.TestCase):
 
         self.assertEqual(popen_mock.call_count, 2)
         args_list = [call[0][0] for call in popen_mock.call_args_list]
-        self.assertIn(['C:/user/foxglove1.exe'], args_list)
-        self.assertIn(['C:/user/foxglove2.exe'], args_list)
+        self.assertIn(['C:/user/foxglove1.exe', '--tray'], args_list)  # #1528: no window opens
+        self.assertIn(['C:/user/foxglove2.exe', '--tray'], args_list)
         for call in popen_mock.call_args_list:  # #1528: never with a lab run's local API name
             self.assertNotIn('FOXGLOVE_PIPE', {k.upper() for k in call[1]['env']})
 

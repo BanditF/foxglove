@@ -238,8 +238,9 @@ pub fn is_app_image(path: &str) -> bool {
 pub enum FrontMove {
     /// Ask Windows for the foreground again (AttachThreadInput + SetForegroundWindow).
     Ask,
-    /// The app's own Settings window is in front: minimize it first. The test app opens Settings
-    /// at every start and a focused Settings keeps the foreground (6a2632f gate, typing-abc and
+    /// The app's own Settings window is in front: minimize it first. An app started with its
+    /// windows opens Settings at its start (a lab copy only with its window switch, #1528) and a
+    /// focused Settings keeps the foreground (6a2632f gate, typing-abc and
     /// typing-both-halves). Minimizing Settings is closing it (settings_window.rs: the app lives
     /// in the tray), the app's own path, and a minimize hands the activation to the next window
     /// from the thread that owns the foreground, so no foreground lock is in the way. No fake

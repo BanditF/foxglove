@@ -1,6 +1,6 @@
 # uia_start.py: the Settings window's UI Automation tree has the Start button (#1376)
 
-`scripts/lab/uia_start.py` starts a lab Foxglove on a hidden desktop (`quiet-launch.ps1`, a temp `FOXGLOVE_CONFIG_DIR`, a hard time limit), has `uia_tree.ps1` select the Scenes page through UI Automation (no mouse, no keys) and checks the tree. No window, focus change or tray icon reaches the user's desktop. It is the live counterpart of the unit test `the_scenes_page_has_an_effect_group_a_start_button_and_a_live_region` (`app/src/foxglove/a11y_tree_tests.rs`).
+`scripts/lab/uia_start.py` starts a lab Foxglove on a hidden desktop (`quiet-launch.ps1`, a temp `FOXGLOVE_CONFIG_DIR`, a hard time limit), has `uia_tree.ps1` select the Scenes page through UI Automation (no mouse, no keys) and checks the tree. No window, focus change or tray icon reaches the user's desktop. A lab Foxglove opens no window on its own (#1528), so the case asks for its windows on that hidden desktop (`FOXGLOVE_LAB_REAL_WINDOWS=1` in the test app's environment; On-call sets nothing), and never for the tray icon. It is the live counterpart of the unit test `the_scenes_page_has_an_effect_group_a_start_button_and_a_live_region` (`app/src/foxglove/a11y_tree_tests.rs`).
 
 ## How to run (On-call)
 

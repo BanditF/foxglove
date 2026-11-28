@@ -16,6 +16,9 @@
 //! to `failures`, and the page says "Catalog: not available yet". With the placeholder key no
 //! request goes out at all. `FOXGLOVE_PLUGIN_CATALOG_URL` points it elsewhere
 //! (tests); `FOXGLOVE_DISABLE=catalog` turns the start-up check off.
+//!
+//! A lab run (`lab_run`, #1528) asks only a catalog served on this PC's loopback address; any
+//! other address counts as "not available" and gets no request.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -317,6 +320,22 @@ fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>) -> Result<Got, Error>
     }
 }
 
+/// Whether `base` is a plain-HTTP server on this PC's loopback address: the host exactly, so no
+/// other name that merely begins like one.
+fn loopback(base: &str) -> bool {
+    let Some((authority, _)) = base
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let (host, port) = authority.split_once(':').unwrap_or((authority, "80"));
+    // Digits only: `localhost:1@other.host` names another host.
+    matches!(host, "127.0.0.1" | "localhost")
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Fetches the four files, conditionally where there's a cached copy to fall back on.
 fn fetch(
     base: &str,
@@ -328,6 +347,10 @@ fn fetch(
         || base.starts_with("http://localhost"))
     {
         return Err(format!("the catalog URL must use HTTPS: {base}").into());
+    }
+    // A lab run asks no one but a test server on this PC (#1528).
+    if super::lab_run::lab_run() && !loopback(base) {
+        return Err(Error::NotAvailable);
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
@@ -507,6 +530,35 @@ mod tests {
     fn only_https_or_local_test_servers() {
         assert!(fetch("http://example.com/", &BTreeMap::new(), &|_| None)
             .is_err_and(|e| matches!(e, Error::Failed(m) if m.contains("HTTPS"))));
+    }
+
+    /// #1528: a test build is a lab run, so the published catalog gets no request.
+    #[test]
+    fn a_lab_run_asks_only_this_pc() {
+        for base in [
+            BASE,
+            "https://127.0.0.1.example.invalid/",
+            "http://127.0.0.1.example.invalid/",
+            "http://localhost.example.invalid/",
+        ] {
+            assert_eq!(
+                fetch(base, &BTreeMap::new(), &|_| None).unwrap_err(),
+                Error::NotAvailable,
+                "{base}"
+            );
+        }
+        assert!(loopback("http://127.0.0.1:8000/plugins/v2/"));
+        assert!(loopback("http://localhost/plugins/v2/"));
+        for base in [
+            "http://127.0.0.1@example.invalid/",
+            "http://localhost:@example.invalid/",
+            "http://localhost:80@example.invalid/",
+            "http://127.0.0.1:80.example.invalid/",
+            "http://localhost:/",
+            "http://localhost",
+        ] {
+            assert!(!loopback(base), "{base}");
+        }
     }
 
     /// A server that answers one request with `status` and an empty body.

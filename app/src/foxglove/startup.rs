@@ -14,8 +14,11 @@ pub fn finish(result: Result<(), Box<dyn std::error::Error>>) {
         }
         // Written at once: the process exits below, before the stderr pipe's reader may run.
         super::app_log::early(&format!("Foxglove: could not start: {message}"));
+        // Foxglove (#1528): a lab run that shows no windows only logs it.
         #[cfg(target_os = "windows")]
-        show_message(&message);
+        if super::lab_run::windows() {
+            show_message(&message);
+        }
         std::process::exit(1);
     }
 }

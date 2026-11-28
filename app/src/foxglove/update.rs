@@ -1,5 +1,7 @@
 //! Auto-update (#65): a check at startup and on demand, a signed manifest, a verified MSI
 //! download, and a copied helper that runs the (per-user, no UAC) upgrade after the app exits.
+//! A lab run (`lab_run`) asks nothing online: no check at its start, and every request is
+//! refused before it leaves (#1528).
 use foxglove_update::{Manifest, Release, Result, Transport};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 #[derive(Clone, Default)]
@@ -37,11 +39,18 @@ mod ed_key {
         foxglove_update::public_key(s)
     }
 }
+/// What a lab run's update requests answer (#1528).
+const LAB_REFUSAL: &str = "This lab run doesn't ask the published update address";
+
 struct Http;
 impl Transport for Http {
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
         if !url.starts_with("https://") {
             return Err("Update URL must use HTTPS".into());
+        }
+        // The one way out to the network for updates, so the one guard (#1528).
+        if super::lab_run::lab_run() {
+            return Err(LAB_REFUSAL.into());
         }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(120)))
@@ -120,7 +129,8 @@ pub fn start() {
             let _ = std::fs::remove_file(p.join("error.txt"));
         }
     }
-    if key().is_ok() && startup_enabled() {
+    // A lab run starts no check of its own (#1528).
+    if !super::lab_run::lab_run() && key().is_ok() && startup_enabled() {
         let _ = std::thread::Builder::new()
             .name("update-startup".into())
             .spawn(|| {
@@ -399,5 +409,17 @@ mod tests {
             "{}",
             p.display()
         );
+    }
+
+    /// #1528: a test build is a lab run, and its requests are refused before any leaves.
+    #[test]
+    fn a_lab_run_asks_no_update_address() {
+        use foxglove_update::Transport;
+        let url = "https://api.github.com/repos/BanditF/foxglove/releases";
+        let refused = super::Http.get(url, 1).unwrap_err();
+        assert_eq!(refused.to_string(), super::LAB_REFUSAL);
+        // The HTTPS rule still comes first.
+        let plain = super::Http.get("http://127.0.0.1:9/", 1).unwrap_err();
+        assert!(plain.to_string().contains("HTTPS"));
     }
 }
