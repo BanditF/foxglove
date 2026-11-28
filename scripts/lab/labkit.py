@@ -633,7 +633,6 @@ class App:
         # the test app and starts the user's again once this process is gone (restore_guard.py).
         guard = Path(__file__).with_name('restore_guard.py')
         self.guard = subprocess.Popen([sys.executable, '-I', str(guard), str(os.getpid()), str(self.proc.pid), *self.previous],
-                                      env=users_env(),  # the user's app it starts again serves the user's own name
                                       creationflags=0x00000008 | 0x00000200,  # detached, its own group
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
