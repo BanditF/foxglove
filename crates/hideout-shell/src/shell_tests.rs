@@ -3015,6 +3015,7 @@ fn renders_the_settings_page_for_review() {
 fn renders_the_access_page_for_review() {
     use crate::access_view::{access_ui, group, ThingGroup};
     use crate::permission_dialog::{Group, ItemWord, Section, SectionItem};
+    use hideout_supervisor::contain::Held;
 
     let section = |id: &str, name: &str, items: &[(&str, &str, Group, ItemWord)]| Section {
         id: id.into(),
@@ -3034,8 +3035,9 @@ fn renders_the_access_page_for_review() {
         keep: None,
         can_change: true,
         note: None,
+        held: Held::Off,
     };
-    let groups = group(&[
+    let sections = [
         section(
             "m.mic",
             "Mic mute",
@@ -3076,6 +3078,7 @@ fn renders_the_access_page_for_review() {
                     Group::MakeChanges,
                     ItemWord::Off,
                 ),
+                ("net", "Go online", Group::Sensitive, ItemWord::Off),
             ],
         ),
         section(
@@ -3096,19 +3099,47 @@ fn renders_the_access_page_for_review() {
                 ),
             ],
         ),
-    ]);
+    ];
+    let groups = group(&sections);
+    // The same apps with the setting on and nothing that takes one out of it.
+    let kept: Vec<Section> = sections
+        .iter()
+        .cloned()
+        .map(|mut s| {
+            s.held = Held::Contained;
+            s
+        })
+        .collect();
+    let kept = group(&kept);
     let none: Vec<ThingGroup> = Vec::new();
-    for (dark, groups, note, h, file) in [
-        (true, &groups, None, 760u32, "built-access-page.png"),
-        (false, &groups, None, 760, "built-access-page-light.png"),
+    let off = Some(false);
+    for (dark, groups, contains, note, h, file) in [
+        (true, &groups, off, None, 1000u32, "built-access-page.png"),
+        (
+            false,
+            &groups,
+            off,
+            None,
+            1000,
+            "built-access-page-light.png",
+        ),
         (
             true,
             &groups,
+            off,
             Some("Turned off, but the change couldn't be saved."),
-            760,
+            1000,
             "built-access-page-note.png",
         ),
-        (true, &none, None, 240, "built-access-empty.png"),
+        (
+            true,
+            &kept,
+            Some(true),
+            None,
+            1000,
+            "built-access-page-on.png",
+        ),
+        (true, &none, off, None, 420, "built-access-empty.png"),
     ] {
         let t = theme::tokens(dark);
         let choice = if dark {
@@ -3125,7 +3156,7 @@ fn renders_the_access_page_for_review() {
                         .inner_margin(egui::Margin::same(24)),
                 )
                 .show(c, |ui| {
-                    access_ui(ui, &t, groups, note);
+                    access_ui(ui, &t, groups, contains, note);
                 });
         })
         .unwrap();
@@ -3577,6 +3608,10 @@ fn renders_the_permission_dialog_for_review() {
             removed: Vec::new(),
             same_place: false,
             view: Default::default(),
+            reach: crate::permission_dialog::Reach {
+                held: hideout_supervisor::contain::Held::Off,
+                online: false,
+            },
             error: None,
         }
     };
@@ -3624,6 +3659,7 @@ fn renders_the_permission_dialog_for_review() {
         kept_void: None,
         keep: None,
         note: crate::permission_dialog::status_note("Foxglove", &section_items()),
+        held: hideout_supervisor::contain::Held::Off,
     };
     for (dark, name) in [(true, "dark"), (false, "light")] {
         let t = crate::theme::tokens(dark);
@@ -3852,6 +3888,7 @@ fn renders_the_grants_more_header_for_review() {
             kept_void: None,
             keep: None,
             note: None,
+            held: hideout_supervisor::contain::Held::Off,
         }
     };
     let page =
@@ -3944,6 +3981,10 @@ fn renders_the_grants_more_header_for_review() {
             removed: Vec::new(),
             same_place: false,
             view: Default::default(),
+            reach: crate::permission_dialog::Reach {
+                held: hideout_supervisor::contain::Held::Off,
+                online: false,
+            },
             error: None,
         };
         let (w, h) = (760u32, 720u32);
@@ -4037,6 +4078,10 @@ fn renders_the_reask_with_allowed_before_for_review() {
             removed: Vec::new(),
             same_place: false,
             view: Default::default(),
+            reach: crate::permission_dialog::Reach {
+                held: hideout_supervisor::contain::Held::Off,
+                online: false,
+            },
             error: None,
         };
         assert_eq!(d.allow_label(), "Allow 2");
@@ -4121,6 +4166,10 @@ fn renders_the_gpu_manager_dialog_for_review() {
             removed: Vec::new(),
             same_place: false,
             view: Default::default(),
+            reach: crate::permission_dialog::Reach {
+                held: hideout_supervisor::contain::Held::Off,
+                online: false,
+            },
             error: None,
         };
         let (w, h) = (760u32, 620u32);
@@ -4176,6 +4225,7 @@ fn keep_test_dialog(
             args_open: false,
             group_ack: None,
         },
+        reach: Default::default(),
         error: None,
     }
 }
@@ -4502,6 +4552,10 @@ fn first_run_test_dialog() -> crate::permission_dialog::FirstRun {
         removed: Vec::new(),
         same_place: false,
         view: Default::default(),
+        reach: crate::permission_dialog::Reach {
+            held: hideout_supervisor::contain::Held::Off,
+            online: false,
+        },
         error: None,
     };
     FirstRun {
@@ -4801,6 +4855,10 @@ fn fr2_test_dialog() -> crate::permission_dialog::PermDialog {
             everyday_open: false,
             args_open: false,
             group_ack: Some(false),
+        },
+        reach: crate::permission_dialog::Reach {
+            held: hideout_supervisor::contain::Held::Off,
+            online: false,
         },
         error: None,
     }
@@ -5170,6 +5228,10 @@ fn renders_the_consent_copy_for_review() {
             removed: Vec::new(),
             same_place: false,
             view: Default::default(),
+            reach: crate::permission_dialog::Reach {
+                held: hideout_supervisor::contain::Held::Off,
+                online: false,
+            },
             error: None,
         }
     };

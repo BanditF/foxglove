@@ -19,6 +19,8 @@ use std::time::Duration;
 
 use hideout_registry::permission::{ItemState, Listing};
 use hideout_registry::Registry;
+use hideout_supervisor::contain::Held;
+use hideout_supervisor::words;
 
 pub const DONE: i32 = 0;
 pub const REFUSED: i32 = 1;
@@ -37,8 +39,9 @@ pub fn pipe_name(paths: &hideout_shell::paths::HubPaths) -> String {
 }
 
 /// What `permissions` prints: every item with its group, raw string, state and plain line, the
-/// program, and the list code.
-pub fn render(l: &Listing, granted: &[String], declined: &[String]) -> String {
+/// program, and the list code. `contains`: the containment setting, which decides whether a line
+/// names the items the app can do on its own (#1529).
+pub fn render(l: &Listing, granted: &[String], declined: &[String], contains: bool) -> String {
     let mut s = format!(
         "{} {} asks for {}.\nProgram: {}  sha256 {}\n",
         l.name,
@@ -88,6 +91,14 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String]) -> String {
             i.line
         ));
     }
+    let switched = l
+        .items
+        .iter()
+        .filter(|i| i.state == ItemState::Asked || granted.contains(&i.raw))
+        .map(|i| &i.raw);
+    if let Some(own) = own_items(Held::of(contains, granted), switched) {
+        s.push_str(&format!("{}\n", words::pipe_not_limited_listed(&own)));
+    }
     s.push_str(&format!(
         "List code {}. To allow: hideout modules grant {} --all-listed --listed {}\n",
         l.code(),
@@ -95,6 +106,16 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String]) -> String {
         l.code()
     ));
     s
+}
+
+/// Those of `items` that an app held as `held` can do on its own (#1529), as the pipe lists
+/// them; `None` when there are none.
+fn own_items<'a>(held: Held, items: impl Iterator<Item = &'a String>) -> Option<String> {
+    let own: Vec<&str> = items
+        .map(String::as_str)
+        .filter(|raw| held.not_limited(raw))
+        .collect();
+    (!own.is_empty()).then(|| own.join(", "))
 }
 
 fn usage(why: &str) -> (i32, String) {
@@ -110,7 +131,11 @@ pub fn permissions(home: &Path, id: &str) -> (i32, String) {
     match reg.permission_list(id) {
         Ok(l) => {
             let m = &reg.inventory.modules[id];
-            (DONE, render(&l, &m.granted, &m.declined_permissions))
+            let contains = reg.hub.appcontainer();
+            (
+                DONE,
+                render(&l, &m.granted, &m.declined_permissions, contains),
+            )
         }
         Err(e) => (REFUSED, format!("hideout: {id}: {e:?}\n")),
     }
@@ -126,12 +151,18 @@ fn exit_for(e: &str) -> i32 {
     }
 }
 
-/// What a revoke prints: what is still allowed and, when the turn-off changes how the app is
+/// What a revoke prints: what is still allowed; a line naming what was turned off that the app
+/// can still do on its own, if any (#1529); and, when the turn-off changes how the app is
 /// contained (#1451), one more line saying how that reached the app that runs. It waits for a
 /// restart's outcome for at most `wait` (the pipe serves one request at a time: no request may
 /// hold it), so the line is what is known; the exit code is the same either way.
 fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -> String {
     let mut out = format!("turned off; still allowed: {}\n", off.left.len());
+    if !off.not_limited.is_empty() {
+        let own = off.not_limited.join(", ");
+        out.push_str(&words::pipe_not_limited_turned_off(&own));
+        out.push('\n');
+    }
     if let Some(line) = off.applies.pipe_line_within(wait) {
         out.push_str(line);
         out.push('\n');
@@ -142,7 +173,6 @@ fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -
 /// What a revoke that could not be recorded prints: that it holds for now only and what to do
 /// next (with the stop, when the running app was stopped for it), then the error.
 fn not_turned_off_text(e: &hideout_supervisor::driver::NotTurnedOff) -> String {
-    use hideout_supervisor::words;
     let line = if e.stopped {
         words::PIPE_STOPPED_UNSAVED
     } else {
@@ -239,7 +269,8 @@ pub fn handle(
             };
             let Some(code) = code else {
                 let m = &reg.inventory.modules[*id];
-                let mut text = render(&list, &m.granted, &m.declined_permissions);
+                let contains = reg.hub.appcontainer();
+                let mut text = render(&list, &m.granted, &m.declined_permissions, contains);
                 text.push_str("Not allowed: --listed <code> is needed.\n");
                 return (NEEDS_OK, text);
             };
@@ -273,6 +304,13 @@ pub fn handle(
                     let mut s = String::new();
                     for g in &o.granted {
                         s.push_str(&format!("allowed   {g}\n"));
+                    }
+                    // Of what was allowed, what the app could do either way (#1529).
+                    let mut now = reg.inventory.modules[*id].granted.clone();
+                    now.extend(o.granted.iter().cloned());
+                    let held = Held::of(reg.hub.appcontainer(), &now);
+                    if let Some(own) = own_items(held, o.granted.iter()) {
+                        s.push_str(&format!("{}\n", words::pipe_not_limited_allowed(&own)));
                     }
                     for d in &o.declined {
                         s.push_str(&format!("declined  {d}\n"));
@@ -609,6 +647,11 @@ mod tests {
     }
 
     fn fx_with(name: &str, run: &[String], auto_confirm: bool) -> Fx {
+        fx_asking(name, run, auto_confirm, &["hub.notify", "ui.window"])
+    }
+
+    /// [`fx_with`] for an app that asks for `permissions`.
+    fn fx_asking(name: &str, run: &[String], auto_confirm: bool, permissions: &[&str]) -> Fx {
         std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
         let base = std::env::temp_dir().join(format!("hideout-ctl-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -622,13 +665,15 @@ mod tests {
             .iter()
             .map(|a| format!("\"{}\"", a.replace("{base}", &b).replace('\\', "/")))
             .collect();
+        let permissions: Vec<String> = permissions.iter().map(|p| format!("\"{p}\"")).collect();
         std::fs::write(
             folder.join("module.toml"),
             format!(
                 "id = \"{id}\"\nname = \"Ctl\"\nversion = \"1.0.0\"\nkind = \"adopted\"\n\
                  family = \"arete\"\nhub = \"1.0\"\nrun = [{}]\napi = {{ arete = \"1.0\" }}\n\
-                 permissions = [\"hub.notify\", \"ui.window\"]\n",
-                run.join(", ")
+                 permissions = [{}]\n",
+                run.join(", "),
+                permissions.join(", ")
             ),
         )
         .unwrap();
@@ -799,17 +844,72 @@ mod tests {
         assert!(f.hub.read(|r| r.module_grants(&f.id)).is_empty());
     }
 
+    /// #1529: the listing, a grant and a turn-off each name the items the app can do on its
+    /// own, in a line added to what they printed before; the exit codes are the same.
+    #[test]
+    fn the_pipe_names_what_the_app_can_do_on_its_own() {
+        let asks = ["files", "hub.notify", "net"];
+        let f = fx_asking("own", &own(), true, &asks);
+        let (c, text) = permissions(&f.paths.root, &f.id);
+        assert_eq!(c, DONE, "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("not limited by Hideout (the app can do these"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(lines[at + 1].starts_with("List code "), "{text}");
+        let mut named: Vec<&str> = lines[at].rsplit(": ").next().unwrap().split(", ").collect();
+        named.sort_unstable();
+        assert_eq!(named, ["files", "net"]);
+        // With the setting on, only an app that is let out of it is named.
+        let l = Registry::open_from_env(&f.paths.root)
+            .unwrap()
+            .permission_list(&f.id)
+            .unwrap();
+        let kept = render(&l, &[], &[], true);
+        assert!(!kept.contains("not limited"), "{kept}");
+        let out = render(&l, &["files".into()], &[], true);
+        assert!(out.contains("not limited by Hideout ("), "{out}");
+
+        let good = code(&f);
+        // An item that goes through Hideout adds no line.
+        let (c, t) = ask(
+            &f.pipe,
+            &format!("grant {} hub.notify --listed {good}", f.id),
+        );
+        assert_eq!(c, DONE, "{t}");
+        assert!(!t.contains("not limited"), "{t}");
+        let (c, t) = ask(&f.pipe, &format!("grant {} net --listed {good}", f.id));
+        assert_eq!(c, DONE, "{t}");
+        assert!(
+            t.contains(
+                "allowed   net\nnot limited by Hideout: net; the app can do these either way\n"
+            ),
+            "{t}"
+        );
+        let (c, t) = ask(&f.pipe, &format!("revoke {} hub.notify", f.id));
+        assert_eq!((c, t.as_str()), (DONE, "turned off; still allowed: 1\n"));
+        let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
+        assert_eq!(c, DONE, "{t}");
+        assert_eq!(
+            t,
+            "turned off; still allowed: 0\nturned off in Hideout; not limited: net; the app can \
+             still do these on its own\n"
+        );
+        assert!(state(&f).0.is_empty());
+    }
+
     /// #1451, checklist 5: every revoke that changes containment prints one of the three
     /// lines after the usual one; one that doesn't prints the usual line alone.
     #[test]
     fn a_revoke_that_changes_containment_says_how_it_reached_the_app() {
         use hideout_supervisor::driver::{Applies, TurnedOff};
-        use hideout_supervisor::words;
         let brief = Duration::from_millis(20);
         let text = |applies| {
             turned_off_text(
                 TurnedOff {
                     left: vec!["hub.notify".into()],
+                    not_limited: Vec::new(),
                     applies,
                 },
                 brief,

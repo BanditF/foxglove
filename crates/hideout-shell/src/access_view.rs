@@ -8,8 +8,11 @@
 //!
 //! Which thing a permission belongs to is the table in [`thing_of`]: prefixes of the published
 //! permission strings, so the page names no app and no vendor.
+//!
+//! Over the list, a card says what these switches limit and what they don't (#1529), and a row
+//! the app can do on its own says so under its line.
 
-use crate::permission_dialog::{Group, ItemWord, Section, CHANGE, TURN_OFF};
+use crate::permission_dialog::{row_not_limited, Group, ItemWord, Section, CHANGE, TURN_OFF};
 use crate::theme::{Rgb, Tokens};
 use eframe::egui::{self, RichText};
 
@@ -18,8 +21,25 @@ pub const TITLE: &str = "Access";
 /// A published icon name (the lock).
 pub const ICON: &str = "lock";
 
-pub const INTRO: &str = "What your apps can touch on this PC, by thing. These are the same \
+pub const INTRO: &str = "What your apps asked to use on this PC, by thing. These are the same \
      switches as on each app: turning one off here turns it off there.";
+/// The heading of the card that says how far the switches reach (#1529).
+pub const LIMITS_TITLE: &str = "What these switches limit";
+/// The card's first line. A turn-off does not close what is already open.
+pub const LIMITS_THROUGH: &str = "Everything an app does through Hideout: your keyboard, lights, \
+     status, sound, and connections Hideout opens for it. Turning one off takes effect at once; a \
+     connection already open can stay open until the app stops.";
+/// The card's second line while apps run as ordinary programs.
+pub const LIMITS_OWN: &str = "Not limited: what an app does on its own. Apps run as ordinary \
+     programs on your PC, so an app can use the network, your files and your devices whatever is \
+     set here. Those rows say “Not limited”.";
+/// The card's second line while the containment setting is on.
+pub const LIMITS_KEPT: &str = "Windows also keeps each app off the network, away from your files \
+     and away from devices, unless you allowed that. An app with “Go online” or “Read and write \
+     your files” allowed runs as an ordinary program instead; its rows say “Not limited”. An app \
+     that was already running is kept this way from its next start.";
+/// The card's last line.
+pub const LIMITS_STOP: &str = "To stop an app completely, turn it off in Apps.";
 pub const SENSITIVE: &str = "Sensitive";
 pub const EMPTY: &str = "No app has asked for anything yet.";
 
@@ -28,6 +48,12 @@ const BUTTON_W: f32 = 84.0;
 
 fn c(rgb: Rgb) -> egui::Color32 {
     egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2)
+}
+
+/// The card's lines under [`LIMITS_TITLE`]. `contains`: the containment setting.
+pub fn limits_lines(contains: bool) -> [&'static str; 3] {
+    let own = if contains { LIMITS_KEPT } else { LIMITS_OWN };
+    [LIMITS_THROUGH, own, LIMITS_STOP]
 }
 
 /// A thing on the PC that an app can touch, in the page's order.
@@ -119,6 +145,30 @@ pub struct AccessRow {
     pub line: String,
     pub word: ItemWord,
     pub sensitive: bool,
+    /// The app can do this on its own, whatever the switch says (#1529).
+    pub not_limited: bool,
+}
+
+impl AccessRow {
+    /// The line under the permission line of a row the app can do on its own.
+    pub fn not_limited_line(&self) -> Option<String> {
+        self.not_limited.then(|| row_not_limited(&self.name))
+    }
+
+    /// The row's accessible name under `thing`: what the row shows, in its order.
+    pub fn said(&self, thing: Thing) -> String {
+        let mut s = format!(
+            "{}: {}, {}, {}",
+            thing.title(),
+            self.name,
+            self.line,
+            self.word.word()
+        );
+        if let Some(line) = self.not_limited_line() {
+            s.push_str(&format!(". {line}"));
+        }
+        s
+    }
 }
 
 /// A thing and every app's item on it.
@@ -148,21 +198,31 @@ impl ThingGroup {
         ids.len()
     }
 
-    /// "2 apps, 3 allowed" (also the fold's accessible name, after the thing's title).
+    pub fn not_limited(&self) -> usize {
+        self.rows.iter().filter(|r| r.not_limited).count()
+    }
+
+    /// "2 apps, 3 allowed", then ", 1 not limited" while a row is, so a folded group says it
+    /// too (also the fold's accessible name, after the thing's title).
     pub fn summary(&self) -> String {
         let apps = match self.apps() {
             1 => "1 app".to_string(),
             n => format!("{n} apps"),
         };
-        match self.allowed() {
+        let mut s = match self.allowed() {
             0 => format!("{apps}, nothing allowed"),
             n => format!("{apps}, {n} allowed"),
+        };
+        let open = self.not_limited();
+        if open > 0 {
+            s.push_str(&format!(", {open} not limited"));
         }
+        s
     }
 }
 
 /// The apps' sections as things: sensitive things first, then the page's order; inside a thing
-/// by app name. Items that can't be allowed are left out (no app can touch them).
+/// by app name. Items that can't be allowed are left out (they have no switch).
 pub fn group(sections: &[Section]) -> Vec<ThingGroup> {
     let mut out: Vec<ThingGroup> = Vec::new();
     for s in sections {
@@ -178,6 +238,7 @@ pub fn group(sections: &[Section]) -> Vec<ThingGroup> {
                 line: i.line.clone(),
                 word: i.word,
                 sensitive: i.group == Group::Sensitive,
+                not_limited: s.held.not_limited(&i.raw),
             };
             match out.iter_mut().find(|g| g.thing == thing) {
                 Some(g) => g.rows.push(row),
@@ -243,17 +304,19 @@ fn row_ui(ui: &mut egui::Ui, t: &Tokens, g: &ThingGroup, r: &AccessRow) -> Optio
                             .size(crate::kit::SMALL)
                             .color(c(t.text_muted)),
                     );
-                    ui.add(egui::Label::new(RichText::new(&r.line).color(c(t.text))).wrap())
+                    let line = RichText::new(&r.line).color(c(t.text));
+                    let line = ui.add(egui::Label::new(line).wrap());
+                    if let Some(own) = r.not_limited_line() {
+                        let own = RichText::new(own)
+                            .size(crate::kit::SMALL)
+                            .color(c(t.text_muted));
+                        ui.add(egui::Label::new(own).wrap());
+                    }
+                    line
                 },
             )
             .inner;
-        let said = format!(
-            "{}: {}, {}, {}",
-            g.thing.title(),
-            r.name,
-            r.line,
-            r.word.word()
-        );
+        let said = r.said(g.thing);
         ui.ctx().accesskit_node_builder(l.id, |n| n.set_label(said));
         cell(ui, STATE_W, |ui| {
             ui.label(
@@ -286,17 +349,35 @@ fn row_ui(ui: &mut egui::Ui, t: &Tokens, g: &ThingGroup, r: &AccessRow) -> Optio
     out
 }
 
-/// Draws the page. `note` is a line about the last action (a turn-off that couldn't be saved).
+/// The card that says what the switches limit: plain text, no action, nothing folded.
+fn limits_ui(ui: &mut egui::Ui, t: &Tokens, contains: bool) {
+    crate::kit::card(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(LIMITS_TITLE).strong().color(c(t.text)));
+        for line in limits_lines(contains) {
+            ui.add(egui::Label::new(RichText::new(line).color(c(t.text))).wrap());
+        }
+    });
+    ui.add_space(crate::kit::GAP);
+}
+
+/// Draws the page. `contains`: the containment setting, `None` when it wasn't read (no card, so
+/// nothing is claimed). `note` is a line about the last action (a turn-off that couldn't be
+/// saved).
 pub fn access_ui(
     ui: &mut egui::Ui,
     t: &Tokens,
     groups: &[ThingGroup],
+    contains: Option<bool>,
     note: Option<&str>,
 ) -> Option<AccessAsk> {
     let mut out = None;
     ui.set_max_width(crate::kit::COLUMN);
     ui.add(egui::Label::new(RichText::new(INTRO).color(c(t.text_muted))).wrap());
     ui.add_space(crate::kit::GAP);
+    if let Some(contains) = contains {
+        limits_ui(ui, t, contains);
+    }
     if let Some(n) = note {
         ui.label(RichText::new(n).color(c(t.attention)));
         ui.add_space(crate::kit::GAP);
@@ -352,6 +433,7 @@ pub fn access_ui(
 mod tests {
     use super::*;
     use crate::permission_dialog::SectionItem;
+    use hideout_supervisor::contain::Held;
 
     fn section(id: &str, name: &str, items: &[(&str, Group, ItemWord)]) -> Section {
         Section {
@@ -372,6 +454,7 @@ mod tests {
             keep: None,
             can_change: true,
             note: None,
+            held: Held::Contained,
         }
     }
 
@@ -437,5 +520,82 @@ mod tests {
         assert_eq!(g[1].summary(), "2 apps, 1 allowed");
         assert_eq!(g[0].summary(), "1 app, nothing allowed");
         assert!(g.iter().all(|g| g.thing != Thing::Keyboard));
+    }
+
+    /// #1529: only the network, files and device rows of an app that runs as an ordinary
+    /// program are marked; the row says it after its state, and a folded group counts them.
+    #[test]
+    fn the_rows_an_app_can_do_on_its_own_say_so() {
+        let items = [
+            ("net", Group::Sensitive, ItemWord::Off),
+            ("net.connect:1.2.3.4:5", Group::Sensitive, ItemWord::Allowed),
+            ("files", Group::MakeChanges, ItemWord::Allowed),
+            ("device.hid:keyboard", Group::Sensitive, ItemWord::Waits),
+            ("lighting.write", Group::MakeChanges, ItemWord::Allowed),
+        ];
+        let marked = |held: Held| {
+            let mut s = section("m.a", "Alpha", &items);
+            s.held = held;
+            let mut raws: Vec<String> = group(&[s])
+                .iter()
+                .flat_map(|g| &g.rows)
+                .filter(|r| r.not_limited)
+                .map(|r| r.raw.clone())
+                .collect();
+            raws.sort();
+            raws
+        };
+        for held in [Held::Off, Held::Outside] {
+            assert_eq!(marked(held), ["device.hid:keyboard", "files", "net"]);
+        }
+        for held in [Held::Contained, Held::Unsaid] {
+            assert!(marked(held).is_empty(), "{held:?}");
+        }
+        let mut s = section("m.a", "Alpha", &items);
+        s.held = Held::Off;
+        let g = group(&[s]);
+        let net = g.iter().find(|g| g.thing == Thing::Network).unwrap();
+        assert_eq!(net.summary(), "1 app, 1 allowed, 1 not limited");
+        let row = net.rows.iter().find(|r| r.raw == "net").unwrap();
+        assert_eq!(
+            row.said(Thing::Network),
+            "Network: Alpha, line net, Off. Not limited: Alpha can do this on its own."
+        );
+        let through = net.rows.iter().find(|r| r.raw != "net").unwrap();
+        assert_eq!(through.not_limited_line(), None);
+        assert_eq!(
+            through.said(Thing::Network),
+            "Network: Alpha, line net.connect:1.2.3.4:5, Allowed"
+        );
+        let own = g.iter().find(|g| g.thing == Thing::Keyboard).unwrap();
+        // The device row is marked, the light row beside it is not.
+        assert_eq!(own.summary(), "1 app, 1 allowed, 1 not limited");
+    }
+
+    /// #1529: the card says which way apps run, and its words name no setting, file or Windows
+    /// feature.
+    #[test]
+    fn the_card_says_how_far_the_switches_reach() {
+        let (off, on) = (limits_lines(false), limits_lines(true));
+        assert_eq!((off[0], off[2]), (on[0], on[2]));
+        assert!(off[1].starts_with("Not limited: what an app does on its own."));
+        assert!(on[1].starts_with("Windows also keeps each app off the network"));
+        assert_eq!(off[2], "To stop an app completely, turn it off in Apps.");
+        assert!(!INTRO.contains("can touch"));
+        for line in off.iter().chain(&on).chain([&LIMITS_TITLE, &INTRO]) {
+            let l = line.to_lowercase();
+            for bad in [
+                "module",
+                "grant",
+                "hash",
+                "sandbox",
+                "contain",
+                "setting",
+                "hideout.toml",
+                "appcontainer",
+            ] {
+                assert!(!l.contains(bad), "{bad:?} in {line:?}");
+            }
+        }
     }
 }

@@ -2893,6 +2893,8 @@ fn supervisor_of(home: &Path) -> Option<Supervisor> {
 pub struct TurnedOff {
     /// What is still allowed.
     pub left: Vec<String>,
+    /// Of what was turned off, what the app can still do on its own (#1529).
+    pub not_limited: Vec<String>,
     /// What the turn-off means for the app that runs now.
     pub applies: Applies,
 }
@@ -3028,6 +3030,13 @@ fn turn_off(
         }
     };
     log::info!("permissions: {id}: turned off {items:?} by user");
+    let held = crate::contain::Held::of(contains, &left);
+    let not_limited = before
+        .iter()
+        .flatten()
+        .filter(|g| !left.contains(g) && held.not_limited(g))
+        .cloned()
+        .collect();
     let changed = contains && before.is_some_and(|b| differs(&b, &left));
     let applies = if !changed {
         Applies::Unchanged
@@ -3042,7 +3051,11 @@ fn turn_off(
             }
         }
     };
-    Ok(TurnedOff { left, applies })
+    Ok(TurnedOff {
+        left,
+        not_limited,
+        applies,
+    })
 }
 
 /// The PC's local time of day as "20:41", for the row's "Rebuilt and restarted at" line.

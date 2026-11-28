@@ -7,14 +7,14 @@
 
 use crate::dismiss::dismissed;
 use crate::egui;
-use crate::keyboard_grant::{DIALOG_FOOTER, DIALOG_ITEMS};
+use crate::keyboard_grant::{DIALOG_FOOTER, DIALOG_ITEMS, OWN_PERMISSION};
 use crate::keyboard_grant_ui::rgb as c;
 use crate::permission_dialog::{
     earlier_label, keep_understand_said, keep_warning, keyboard_line, needs_ok_heading, All,
     FirstRun, Group, ItemWord, Keep, KeepAnswer, KeepConfirm, PermAnswer, PermDialog, PermHeader,
     Section, ARGS_NOTE, ARGS_OPEN_LINES, CANCEL, CHANGE, FIRST_RUN_INTRO, HIDE, HISTORY_SHOWN,
-    KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_NOW, SHOW, TURN_ALL_OFF, TURN_OFF,
-    UNDERSTAND,
+    KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_LIMITED_ITEM, NOT_NOW, SHOW, TURN_ALL_OFF,
+    TURN_OFF, UNDERSTAND,
 };
 use crate::theme::Tokens;
 
@@ -408,6 +408,8 @@ fn everyday_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<
 /// The groups of items and the keyboard choice of one dialog, in Tab order.
 fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui::Id>) {
     let mut everyday_head = false;
+    let held = d.reach.held;
+    let local = d.stays_local();
     for g in Group::ALL {
         let n = d.group(g).count();
         if n == 0 {
@@ -451,6 +453,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                     if let Some(r) = &item.reason {
                         ui.label(fine(ui, r.replace("this app", &name)).color(c(t.text_muted)));
                     }
+                    if held.not_limited(&item.raw) {
+                        ui.label(fine(ui, NOT_LIMITED_ITEM).color(c(t.text_muted)));
+                    }
                     continue;
                 }
                 let r = ui
@@ -491,9 +496,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                 let waits = (item.sensitive && grouped == Some(false))
                     || (item.before && item.sensitive && !item.confirmed);
                 let said = if waits {
-                    format!("{}, tick I understand first", item.said())
+                    format!("{}, tick I understand first", item.said_with(held))
                 } else {
-                    item.said()
+                    item.said_with(held)
                 };
                 ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(said));
                 if r.changed() && !item.checked {
@@ -505,7 +510,7 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                 if !waits {
                     ids.push(r.id);
                 }
-                if let Some(s) = item.sub_line() {
+                if let Some(s) = item.sub_line_with(held) {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
                         ui.label(fine(ui, s).color(c(t.text_muted)));
@@ -573,7 +578,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                     for i in DIALOG_ITEMS {
                         ui.label(format!("\u{2022} {i}"));
                     }
-                    for f in DIALOG_FOOTER {
+                    for (n, f) in DIALOG_FOOTER.into_iter().enumerate() {
+                        // The first line's promise about this PC only where it holds (#1529).
+                        let f = if n == 0 && !local { OWN_PERMISSION } else { f };
                         ui.label(egui::RichText::new(f).color(c(t.text_muted)));
                     }
                     let on = check(ui, t, &mut k.on, "Allow this too");
@@ -584,7 +591,8 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
     }
 }
 
-/// The binding lines, the app path, the keep box and the list code of one dialog.
+/// The limits line, the binding lines, the app path, the keep box and the list code of one
+/// dialog.
 /// `code`: the list code is drawn here (a dialog of one app has it in its last row).
 fn binding_ui(
     ui: &mut egui::Ui,
@@ -593,6 +601,10 @@ fn binding_ui(
     ids: &mut Vec<egui::Id>,
     code: bool,
 ) {
+    if let Some(line) = d.limits_line() {
+        ui.add(egui::Label::new(egui::RichText::new(line).color(c(t.text))).wrap());
+        ui.add_space(4.0);
+    }
     let mut lines = d.binding_text().into_iter();
     if let Some(first) = lines.next() {
         ui.label(first);
@@ -600,8 +612,13 @@ fn binding_ui(
     for line in lines {
         ui.add(egui::Label::new(fine(ui, line).color(c(t.text_muted))).wrap());
     }
+    let more = d.keep_more();
     if let Some(k) = d.keep.as_mut() {
-        keep_block(ui, t, &d.name, &d.path, d.items.is_empty(), k, ids);
+        let helper = KeepHelper {
+            nothing: d.items.is_empty(),
+            more,
+        };
+        keep_block(ui, t, &d.name, &d.path, helper, k, ids);
     }
     if code {
         ui.add(
@@ -609,6 +626,14 @@ fn binding_ui(
                 .selectable(true),
         );
     }
+}
+
+/// Which helper the keep box has: the one of an app that asks for nothing, and the sentence
+/// added to it (#1529).
+#[derive(Clone, Copy)]
+struct KeepHelper {
+    nothing: bool,
+    more: Option<&'static str>,
 }
 
 /// The "Keep my OK after updates in this folder" box in the dialog, under the binding lines (so
@@ -619,7 +644,7 @@ fn keep_block(
     t: &Tokens,
     name: &str,
     path: &str,
-    nothing: bool,
+    helper: KeepHelper,
     k: &mut Keep,
     ids: &mut Vec<egui::Id>,
 ) {
@@ -641,11 +666,12 @@ fn keep_block(
     }
     let said = k.said();
     // An app that asks for nothing: the helper speaks of the OK, not of "what you allowed".
-    let desc = if nothing && !refused {
+    let mut desc = if helper.nothing && !refused {
         crate::permission_dialog::keep_helper_nothing(name, &file)
     } else {
         k.description(name, &file)
     };
+    desc.push_str(helper.more.unwrap_or(""));
     let node_desc = desc.clone();
     ui.ctx().accesskit_node_builder(r.id, |n| {
         n.set_label(said);
@@ -922,8 +948,7 @@ pub fn section_ui(
                                             .color(word_colour(t, i.word)),
                                     )
                                 });
-                                let said =
-                                    format!("{}: {}, {}", g.heading(), i.line, i.word.word());
+                                let said = s.row_said(i);
                                 ui.ctx().accesskit_node_builder(l.id, |n| n.set_label(said));
                                 cell(ui, BUTTON_W, |ui| {
                                     if i.word == ItemWord::Allowed {
@@ -937,6 +962,10 @@ pub fn section_ui(
                                     }
                                 });
                             });
+                            if let Some(line) = s.not_limited_line(i) {
+                                let text = fine(ui, line).color(c(t.text_muted));
+                                ui.add(egui::Label::new(text).wrap());
+                            }
                         }
                     });
                     ui.ctx().accesskit_node_builder(grp.response.id, |n| {

@@ -19,8 +19,8 @@ use hideout_shell::permission_dialog::{
     file_of, first_run_header, header, keep_allow_first, keep_changed_open, keep_history,
     keep_off_note, keep_void_line, Allowed, FirstRun, Group, HeaderKind, ItemWord, Keep,
     KeepAnswer, KeepConfirm, KeepRow, KeepState, KeyboardChoice, ListItem, PermAnswer, PermDialog,
-    PermHeader, Reason, Section, SectionItem, BUSY, KEEP_NOT_SAVED, KEEP_REFUSED, KEEP_SYNCED,
-    KEEP_SYNC_UNKNOWN, NOT_SAVED,
+    PermHeader, Reach, Reason, Section, SectionItem, BUSY, KEEP_NOT_SAVED, KEEP_REFUSED,
+    KEEP_SYNCED, KEEP_SYNC_UNKNOWN, NOT_SAVED,
 };
 use hideout_shell::permission_dialog_ui::{
     first_run_dialog_ui, keep_confirm_ui, perm_dialog_ui, perm_header_ui, section_ui,
@@ -28,6 +28,7 @@ use hideout_shell::permission_dialog_ui::{
 };
 use hideout_shell::theme::Tokens;
 use hideout_shell::tool_dialog::{tool_dialog_ui, ToolAnswer, ToolDialog};
+use hideout_supervisor::contain::Held;
 
 /// What the user pressed to open the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,6 +377,8 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
         }
     }
     items.sort_by_key(|i| (i.group, i.raw.clone()));
+    // #1529: what the dialog may promise, from the setting and what is allowed now.
+    let reach = reach_of(reg.hub.appcontainer(), &v);
     Ok(PermDialog {
         id: id.into(),
         name: v.listing.name.clone(),
@@ -390,8 +393,22 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
         removed: Vec::new(),
         same_place: v.same_place,
         view: Default::default(),
+        reach,
         error: None,
     })
+}
+
+fn granted_raws(v: &View) -> Vec<String> {
+    v.granted.iter().map(|i| i.raw.clone()).collect()
+}
+
+/// How far the choices of a dialog reach. `contains`: the containment setting.
+fn reach_of(contains: bool, v: &View) -> Reach {
+    let granted = granted_raws(v);
+    Reach {
+        held: Held::of(contains, &granted),
+        online: granted.iter().any(|g| g == "net" || g.starts_with("net.")),
+    }
 }
 
 /// Whether the choice is live now: set, and the binding still holds.
@@ -448,8 +465,9 @@ pub fn kept_changed(v: &View) -> bool {
             .any(|i| hideout_registry::permission::held_on_change(&i.raw))
 }
 
-/// The Permissions section of one module, or `None` when it has nothing to say.
-pub fn section_for(id: &str, v: &View) -> Option<Section> {
+/// The Permissions section of one module, or `None` when it has nothing to say. `contains`: the
+/// containment setting, which decides the rows marked not limited (#1529).
+pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
     let name = v.listing.name.clone();
     let mut items: Vec<SectionItem> = v
         .granted
@@ -564,6 +582,7 @@ pub fn section_for(id: &str, v: &View) -> Option<Section> {
         keep,
         can_change,
         note,
+        held: Held::of(contains, &granted_raws(v)),
     })
 }
 
@@ -667,6 +686,8 @@ struct Entry {
     view: View,
     enabled: bool,
     note: Option<String>,
+    /// The containment setting as read with the view (#1529).
+    contains: bool,
 }
 
 /// The dialog, header lines and Permissions sections of the Modules page.
@@ -955,6 +976,7 @@ impl PermUi {
                 any.then(|| Entry {
                     id: id.clone(),
                     enabled: reg.hub.enabled(id),
+                    contains: reg.hub.appcontainer(),
                     note: notes
                         .iter()
                         .find(|(n, _)| n == id)
@@ -1527,7 +1549,7 @@ impl PermUi {
             }
         }
         for e in &self.entries {
-            let Some(mut s) = section_for(&e.id, &e.view) else {
+            let Some(mut s) = section_for(&e.id, &e.view, e.contains) else {
                 continue;
             };
             s.note = e.note.clone().or(s.note);
@@ -2698,7 +2720,7 @@ mod tests {
             v.granted.iter().map(|i| &i.raw[..]).collect::<Vec<_>>(),
             ["hub.notify"]
         );
-        let s = section_for(ID, &v).unwrap();
+        let s = section_for(ID, &v, false).unwrap();
         let word = |raw: &str| s.items.iter().find(|i| i.raw == raw).unwrap().word;
         assert_eq!(word("hub.notify"), ItemWord::Allowed);
         assert_eq!(word("ui.window"), ItemWord::Off);
@@ -2738,6 +2760,45 @@ on = [\"open\", \"call\"]
         assert_eq!(d.allow_label(), "Allow 1");
     }
 
+    /// #1529: the dialog and the section are built from the containment setting and from what
+    /// is allowed now.
+    #[test]
+    fn the_dialog_and_section_follow_the_setting_and_what_is_allowed() {
+        let mut f = fx("reach", &["net", "ui.window"]);
+        let reach = |held, online| Reach { held, online };
+        f.ui.open(ID, Opener::TurnOn);
+        let d = f.ui.dialog.as_mut().unwrap();
+        assert_eq!(d.reach, reach(Held::Off, false));
+        d.set_checked("net", true);
+        d.items
+            .iter_mut()
+            .find(|i| i.raw == "net")
+            .unwrap()
+            .confirmed = true;
+        let a = d.allowed();
+        f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        assert_eq!(view(&f).granted.len(), 2);
+        assert_eq!(section_for(ID, &view(&f), false).unwrap().held, Held::Off);
+        let s = section_for(ID, &view(&f), true).unwrap();
+        assert_eq!(s.held, Held::Outside);
+
+        // The setting on, as the file says it.
+        let config = f.home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.reach, reach(Held::Outside, true));
+        f.ui.dialog = None;
+        f.ui.turn_off(ID, "net");
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.reach, reach(Held::Contained, false));
+        let s = section_for(ID, &view(&f), true).unwrap();
+        assert_eq!(s.held, Held::Contained);
+    }
+
     #[test]
     fn counts_agree_and_the_status_line_follows_the_item() {
         let mut f = fx(
@@ -2756,11 +2817,11 @@ on = [\"open\", \"call\"]
         assert_eq!(d.allow_label(), "Allow and start");
         allow_all(&mut f, Opener::TurnOn).unwrap();
         // Allowed: no line about empty tiles.
-        let s = section_for(ID, &view(&f)).unwrap();
+        let s = section_for(ID, &view(&f), false).unwrap();
         assert!(s.note.is_none());
         // Off: the line shows, and it goes again when the item is allowed through Change.
         f.ui.turn_off(ID, "facts.write:keyboard.*");
-        let s = section_for(ID, &view(&f)).unwrap();
+        let s = section_for(ID, &view(&f), false).unwrap();
         assert_eq!(
             s.note.as_deref(),
             Some("Vulpes can't share its status. Its tiles stay empty.")
@@ -2770,7 +2831,7 @@ on = [\"open\", \"call\"]
         a.set_checked("facts.write:keyboard.*", true);
         let a = a.allowed();
         f.ui.answer(PermAnswer::Allow(a)).unwrap();
-        assert!(section_for(ID, &view(&f)).unwrap().note.is_none());
+        assert!(section_for(ID, &view(&f), false).unwrap().note.is_none());
     }
 
     #[test]
@@ -2792,7 +2853,7 @@ on = [\"open\", \"call\"]
         let v = view(&f);
         assert_eq!(header_kind(&v, false, false), Some(HeaderKind::Cli));
         assert_eq!(
-            section_for(ID, &v).unwrap().allowed_on.as_deref(),
+            section_for(ID, &v, false).unwrap().allowed_on.as_deref(),
             Some("Allowed from the command line on 13 Nov 2026")
         );
     }
@@ -2875,7 +2936,7 @@ on = [\"open\", \"call\"]
         assert_eq!(one.title, "Vulpes has 1 thing waiting for your OK");
         assert!(!one.title.contains("new build asks"));
         // The history says what the plan's Details line says.
-        let s = section_for(ID, &v).unwrap();
+        let s = section_for(ID, &v, false).unwrap();
         let last = s.history.last().unwrap();
         assert!(
             last.starts_with("New build on ")
@@ -2928,7 +2989,7 @@ on = [\"open\", \"call\"]
         );
         assert_eq!(h.title, "Vulpes has 1 thing waiting for your OK");
         assert!(!h.title.contains("new build asks"));
-        let s = section_for(ID, &v).unwrap();
+        let s = section_for(ID, &v, false).unwrap();
         let last = s.history.last().unwrap();
         assert!(last.ends_with("1 thing still waits for you."), "{last}");
         assert!(!last.contains("asks for"), "{last}");
@@ -2952,7 +3013,7 @@ on = [\"open\", \"call\"]
             .body
             .starts_with("Its update asks for 2 new things, like \u{201c}"));
         // Section: pending says Waits, the kept grant says Allowed; the history says so.
-        let s = section_for(ID, &v).unwrap();
+        let s = section_for(ID, &v, false).unwrap();
         let word = |raw: &str| s.items.iter().find(|i| i.raw == raw).unwrap().word;
         assert_eq!(word("provide:a.read"), ItemWord::Waits);
         assert_eq!(word("hub.notify"), ItemWord::Allowed);
@@ -2992,7 +3053,7 @@ on = [\"open\", \"call\"]
         assert!(m.pending_permissions.is_empty());
         assert!(m.bound.as_ref().is_some_and(|b| !b.void));
         // The declined one says Off now, and the history is back to plain.
-        let s = section_for(ID, &v).unwrap();
+        let s = section_for(ID, &v, false).unwrap();
         assert_eq!(
             s.items
                 .iter()
@@ -3020,7 +3081,7 @@ on = [\"open\", \"call\"]
         let h = header(HeaderKind::More, ID, "Vulpes", Some((1, &p[0].line)));
         assert!(h.body.starts_with("Its update asks for one new thing: "));
         assert_eq!(
-            section_for(ID, &v).unwrap().history[0],
+            section_for(ID, &v, false).unwrap().history[0],
             "Updated to 1.1.0 on 13 Nov 2026. Your OK stayed; 1 new thing waits for it."
         );
         // The program then changes without a signed update: Changed wins over More.
@@ -3058,7 +3119,7 @@ on = [\"open\", \"call\"]
     fn nothing_asked_more_means_no_header() {
         let f = updated_with_more("quiet", &[]);
         assert_eq!(more_header(&f), None);
-        let s = section_for(ID, &view(&f)).unwrap();
+        let s = section_for(ID, &view(&f), false).unwrap();
         assert_eq!(
             s.history,
             ["Updated to 1.1.0 on 13 Nov 2026. Your OK stayed."]
@@ -3119,6 +3180,7 @@ on = [\"open\", \"call\"]
             removed: Vec::new(),
             same_place: false,
             view: Default::default(),
+            reach: Reach::default(),
             error: None,
         };
         let mut all = vec![h.title, h.body, d.title()];
@@ -3219,7 +3281,7 @@ on = [\"open\", \"call\"]
     #[test]
     fn the_section_row_follows_the_state_and_turn_on_asks_first() {
         let mut f = fx("keep-row", &["hub.notify", "ui.window"]);
-        let row = |f: &Fx| section_for(ID, &view(f)).unwrap().keep.unwrap();
+        let row = |f: &Fx| section_for(ID, &view(f), false).unwrap().keep.unwrap();
         // Nothing allowed yet: no button, the muted words.
         assert_eq!(
             row(&f).state,
@@ -3352,7 +3414,7 @@ on = [\"open\", \"call\"]
             });
             let v = reg.permission_view(ID).unwrap();
             assert!(keep_is_on(&v));
-            let row = section_for(ID, &v).unwrap().keep.unwrap();
+            let row = section_for(ID, &v, false).unwrap().keep.unwrap();
             assert_eq!(row.state, KeepState::OnHeld(line.into()));
             assert_eq!(row.word(), "On");
             assert_eq!(
@@ -3374,7 +3436,7 @@ on = [\"open\", \"call\"]
         assert!(reg.keep_followed(ID, NOW).unwrap());
         let v = view(&f);
         assert!(v.void.is_none());
-        let s = section_for(ID, &v).unwrap();
+        let s = section_for(ID, &v, false).unwrap();
         assert_eq!(s.history.len(), 1);
         assert!(
             s.history[0].starts_with("New build on ")
@@ -3396,11 +3458,11 @@ on = [\"open\", \"call\"]
         let v = view(&f);
         assert!(v.void.is_some());
         // Not saved yet: no line (the time would be the Allow time).
-        assert!(section_for(ID, &v).unwrap().kept_void.is_none());
+        assert!(section_for(ID, &v, false).unwrap().kept_void.is_none());
         reg.void_if_changed(ID, NOW).unwrap();
         let v = view(&f);
         assert!(v.void.is_some());
-        let s = section_for(ID, &v).unwrap();
+        let s = section_for(ID, &v, false).unwrap();
         assert!(s
             .kept_void
             .as_deref()
@@ -3501,7 +3563,7 @@ on = [\"open\", \"call\"]
         allow_all(&mut f, Opener::TurnOn).unwrap();
         allow_keeping(&mut f, Opener::Change, true);
         let v = view(&f);
-        let line = |v: &View| section_for(ID, v).unwrap().kept_void;
+        let line = |v: &View| section_for(ID, v, false).unwrap().kept_void;
         assert!(line(&v).is_none());
         let mut saved = v.clone();
         saved.bound.as_mut().unwrap().void = true;

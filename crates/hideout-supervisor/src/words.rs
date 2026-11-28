@@ -629,6 +629,10 @@ pub fn every_string() -> Vec<String> {
         stopped_to_apply_said("Art"),
         turned_off_restarts("Art"),
         turned_off_unreached("Art"),
+        turned_off_still_can("Art"),
+        pipe_not_limited_listed("net, files"),
+        pipe_not_limited_allowed("net, files"),
+        pipe_not_limited_turned_off("net, files"),
         NOT_SAVED_STOPPED.into(),
         NOT_SAVED.into(),
         STOPPED_UNSAVED.into(),
@@ -774,6 +778,29 @@ pub const NOT_SAVED_STOPPED: &str = "Turned off for now, but the change couldn't
 /// The Access page's line for a turn-off when nothing could tell whether the app runs.
 pub fn turned_off_unreached(name: &str) -> String {
     format!("Turned off. If {name} is running, turn it off and on again to apply.")
+}
+
+// ---- What a switch does not limit (#1529) -------------------------------------------------------
+// An app that runs as an ordinary program does some things on its own. The noun is "app".
+
+/// The Access page's status after turning off an item the app can still do on its own.
+pub fn turned_off_still_can(name: &str) -> String {
+    format!("Turned off. {name} can still do this on its own.")
+}
+
+/// The control pipe's closing line of a permission list: the raw `items`, comma-separated.
+pub fn pipe_not_limited_listed(items: &str) -> String {
+    format!("not limited by Hideout (the app can do these on its own): {items}")
+}
+
+/// The control pipe's line after a grant that allowed such items.
+pub fn pipe_not_limited_allowed(items: &str) -> String {
+    format!("not limited by Hideout: {items}; the app can do these either way")
+}
+
+/// The control pipe's line after a turn-off of such items.
+pub fn pipe_not_limited_turned_off(items: &str) -> String {
+    format!("turned off in Hideout; not limited: {items}; the app can still do these on its own")
 }
 
 /// A rebuild is carried but waits for the end of a game.
@@ -1153,6 +1180,38 @@ mod tests {
             "stopped: couldn't restart to apply; start it again from the Apps page"
         );
         assert_eq!(PIPE_NOT_RUNNING, "not running; applies at the next start");
+    }
+
+    /// #1529: what a switch does not limit, as the UX plan words it.
+    #[test]
+    fn the_not_limited_lines_read_as_the_plan_words_them() {
+        assert_eq!(
+            turned_off_still_can("Foxglove"),
+            "Turned off. Foxglove can still do this on its own."
+        );
+        assert_eq!(
+            pipe_not_limited_listed("net, files"),
+            "not limited by Hideout (the app can do these on its own): net, files"
+        );
+        assert_eq!(
+            pipe_not_limited_allowed("net"),
+            "not limited by Hideout: net; the app can do these either way"
+        );
+        assert_eq!(
+            pipe_not_limited_turned_off("files"),
+            "turned off in Hideout; not limited: files; the app can still do these on its own"
+        );
+        for s in [
+            turned_off_still_can("Foxglove"),
+            pipe_not_limited_listed("net"),
+            pipe_not_limited_allowed("net"),
+            pipe_not_limited_turned_off("net"),
+        ] {
+            let s = s.to_lowercase();
+            for bad in ["module", "hash", "grant", "sandbox", "contain"] {
+                assert!(!s.contains(bad), "{bad:?} in {s:?}");
+            }
+        }
     }
 
     #[test]

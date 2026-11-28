@@ -96,6 +96,57 @@ pub fn plan_for(granted: &[String]) -> Plan {
     }
 }
 
+/// Whether `raw` is work an ordinary program does without asking the hub: any network, the
+/// user's files, or a device ([`CAPABILITIES`]).
+pub fn direct(raw: &str) -> bool {
+    matches!(
+        Capability::parse(raw),
+        Ok(Capability::Kept(Permission::Net | Permission::Files))
+    ) || CAPABILITIES.iter().any(|(perm, _)| {
+        raw.strip_prefix(perm)
+            .is_some_and(|rest| rest.starts_with(':'))
+    })
+}
+
+/// How far an app's switches reach, as the hub's pages and dialogs may say it (#1529): from the
+/// containment setting and what the app is allowed now. Nothing here changes what is enforced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Held {
+    /// Not known (nothing was read, or the app would not start): nothing is claimed either way.
+    #[default]
+    Unsaid,
+    /// The setting is off: the app runs as an ordinary program.
+    Off,
+    /// The setting is on, and what the app is allowed runs it as an ordinary program.
+    Outside,
+    /// The setting is on and the app's next start is contained.
+    Contained,
+}
+
+impl Held {
+    /// `contains`: the containment setting. `granted`: what the app is allowed now.
+    pub fn of(contains: bool, granted: &[String]) -> Held {
+        if !contains {
+            return Held::Off;
+        }
+        match plan_for(granted) {
+            Plan::Contained(_) => Held::Contained,
+            Plan::Outside(_) => Held::Outside,
+            Plan::Refused(_) => Held::Unsaid,
+        }
+    }
+
+    /// Whether the app is known to run as an ordinary program.
+    pub fn ordinary(self) -> bool {
+        matches!(self, Held::Off | Held::Outside)
+    }
+
+    /// Whether the app can do `raw` on its own, whatever its switch says.
+    pub fn not_limited(self, raw: &str) -> bool {
+        self.ordinary() && direct(raw)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +220,62 @@ mod tests {
             plan(&caps(&["net", "secrets", "channel.offer:x"])),
             Plan::Outside(_)
         ));
+    }
+
+    /// #1529: the work an app does itself is any network, files and devices; what the hub does
+    /// for it is not.
+    #[test]
+    fn direct_work_is_the_network_files_and_devices() {
+        for raw in [
+            "net",
+            "files",
+            "device.hid:keyboard",
+            "device.hid:pc_lighting",
+            "device.hid:consumer",
+        ] {
+            assert!(direct(raw), "{raw}");
+        }
+        for raw in [
+            "net.connect:example.com:443",
+            "net.listen:4455",
+            "facts.read:clock.*",
+            "lighting.write",
+            "audio.inputs.mute",
+            "apps.watch:obs64.exe",
+            "secrets",
+            "key.events",
+            "hid.raw",
+            "provide:a.set",
+            "device.hid",
+            "device.hidden:x",
+            "not a permission",
+        ] {
+            assert!(!direct(raw), "{raw}");
+        }
+    }
+
+    /// #1529: off, nothing is held; on, only an app whose plan is a container is.
+    #[test]
+    fn held_follows_the_setting_and_what_is_allowed() {
+        let of = |on: bool, g: &[&str]| {
+            Held::of(on, &g.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(of(false, &[]), Held::Off);
+        assert_eq!(of(false, &["net"]), Held::Off);
+        assert_eq!(of(false, &["not a permission"]), Held::Off);
+        assert_eq!(of(true, &[]), Held::Contained);
+        assert_eq!(of(true, &["device.hid:keyboard"]), Held::Contained);
+        assert_eq!(of(true, &["net"]), Held::Outside);
+        assert_eq!(of(true, &["files", "lighting.write"]), Held::Outside);
+        assert_eq!(of(true, &["not a permission"]), Held::Unsaid);
+        for held in [Held::Off, Held::Outside] {
+            assert!(held.not_limited("net") && held.not_limited("files"));
+            assert!(held.not_limited("device.hid:keyboard"));
+            assert!(!held.not_limited("lighting.write"));
+        }
+        for held in [Held::Contained, Held::Unsaid, Held::default()] {
+            assert!(!held.not_limited("net"), "{held:?}");
+        }
     }
 
     #[test]

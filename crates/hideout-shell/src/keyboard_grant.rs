@@ -108,6 +108,9 @@ pub const DIALOG_ITEMS: [&str; 4] = [
     "Change what the keyboard's screens show",
     "Run its key actions, switch Foxglove profiles, pick the keyboard in front (never reset or bootloader)",
 ];
+/// The first sentence of [`DIALOG_FOOTER`]'s first line: what the Allow dialog's keyboard part
+/// says where it can't promise the rest (#1529).
+pub const OWN_PERMISSION: &str = "Each app still needs its own permission.";
 pub const DIALOG_FOOTER: [&str; 2] = [
     "Each app still needs its own permission. Nothing leaves this PC.",
     "You can turn this off any time in Apps, Foxglove.",
