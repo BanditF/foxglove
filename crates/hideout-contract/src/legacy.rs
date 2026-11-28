@@ -125,6 +125,18 @@ pub struct SecretDecl {
     pub label: String,
 }
 
+impl SecretDecl {
+    /// A name that starts with `@` would read as the part of a saved secret's name that tells
+    /// one addition of an app from another (§4.7, #1496), so no app may declare one.
+    pub(crate) fn name_is_reserved(&self) -> bool {
+        self.name.starts_with('@')
+    }
+}
+
+/// The refusal for such a name.
+pub(crate) const RESERVED_SECRET_NAME: &str =
+    "a secret's name can't start with \"@\": rename it in the app's file, then add the app again";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActionDecl {
@@ -264,6 +276,9 @@ impl Manifest {
                 "[[secrets]] needs the secrets permission",
             );
         }
+        if m.secrets.iter().any(SecretDecl::name_is_reserved) {
+            return fail(ErrorId::ManifestSecrets, RESERVED_SECRET_NAME);
+        }
         Ok(m)
     }
 
@@ -306,6 +321,25 @@ label = \"OBS password\"
             Manifest::parse(&with, APP).unwrap().secrets[0].name,
             "obs-password"
         );
+    }
+
+    #[test]
+    fn a_secret_name_cannot_start_with_an_at_sign() {
+        let decl = |name: &str| {
+            plugin(&format!(
+                "permissions = [\"secrets\"]
+[[secrets]]
+name = \"{name}\"
+label = \"Password\"
+"
+            ))
+        };
+        for name in ["@", "@token", "@0123456789abcdef/token"] {
+            let e = Manifest::check(&decl(name), APP).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestSecrets, "{name}: {e}");
+            assert!(e.to_string().contains("add the app again"), "{e}");
+        }
+        assert!(Manifest::parse(&decl("user@host"), APP).is_ok());
     }
 
     #[test]

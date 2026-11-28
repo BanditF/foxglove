@@ -9,7 +9,7 @@ use hideout_contract::panel::{self, Register, LIMITS};
 use hideout_contract::permission::key_matches;
 use hideout_contract::{Version, HUB_VERSION};
 use hideout_registry::keyboard::GRANT_AREAS;
-use hideout_registry::Registry;
+use hideout_registry::{NoAddition, Registry};
 use serde_json::{json, Map, Value};
 
 use crate::checks::HUB_OWNED;
@@ -286,6 +286,24 @@ pub fn fresh_secret() -> String {
     format!("{a:016x}{b:016x}")
 }
 
+/// Told when the hub's list of apps no longer holds the app that asks for a saved secret.
+const SECRETS_NOT_LISTED: &str = "This app is no longer in Hideout's list of apps, so no saved \
+    secret was read or changed. Add the app again, then enter its secrets again.";
+
+/// Told when the list of apps can't be read, so the hub can't tell which saved secrets are an
+/// app's. A newer hub's list may only need the newer hub. A missing `inventory.json` is an empty
+/// list, so the last step always ends it, at the cost it names. `folder` is the hub's.
+fn secrets_list_not_read(folder: &std::path::Path) -> String {
+    format!(
+        "Hideout couldn't read its list of apps, so no saved secret was read or changed. Try \
+         again, or install the latest Hideout. If it still happens, you can start a new list, \
+         but you'll have to add every app again, allow what it asks for and enter its secrets \
+         again: choose Quit Hideout in the tray menu, move inventory.json out of {}, then open \
+         Hideout and add your apps.",
+        folder.display()
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Who {
     /// Before `initialize`.
@@ -535,6 +553,13 @@ pub struct Router {
     /// an adopted module never provides one of another module's, installed or not (#1118).
     root_areas: Vec<(String, String)>,
     secret_store: Box<dyn crate::secrets::SecretStore>,
+    /// This hub's own part of every secret's name ([`crate::secrets::root`]).
+    secret_root: String,
+    /// The hub's folder, as a refusal names it.
+    secret_folder: std::path::PathBuf,
+    /// Asked at each use, so a name is never made from an addition that is gone. None: no
+    /// additions are recorded (tests).
+    secret_additions: Option<crate::secrets::Additions>,
     /// Module calls waiting for the panel host's answer, by call number.
     host_calls: HashMap<u64, HostCall>,
     next_host_call: u64,
@@ -663,7 +688,12 @@ impl Router {
             grant_seq: HashMap::new(),
             facts_decl: HashMap::new(),
             root_areas: Vec::new(),
-            secret_store: crate::secrets::default_store(),
+            // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
+            // made anywhere else never reaches the user's own store.
+            secret_store: Box::<crate::secrets::MemorySecrets>::default(),
+            secret_root: crate::secrets::root(""),
+            secret_folder: Default::default(),
+            secret_additions: None,
             host_calls: HashMap::new(),
             next_host_call: 1,
             triggers: BTreeMap::new(),
@@ -767,9 +797,42 @@ impl Router {
         self.facts_decl.insert(m.id.clone(), facts);
     }
 
-    /// Where module secrets live (Windows Credential Manager by default; tests use memory).
+    /// Where module secrets live (memory until set), under the default folder's names.
     pub fn set_secret_store(&mut self, store: Box<dyn crate::secrets::SecretStore>) {
         self.secret_store = store;
+    }
+
+    /// The running hub's secrets: kept in `store`, under the names of the hub folder `folder`
+    /// with this instance suffix, for the addition of each app that `additions` says is there
+    /// now.
+    pub fn keep_secrets(
+        &mut self,
+        store: Box<dyn crate::secrets::SecretStore>,
+        folder: &std::path::Path,
+        folder_suffix: &str,
+        additions: crate::secrets::Additions,
+    ) {
+        self.secret_store = store;
+        self.secret_folder = folder.to_path_buf();
+        self.secret_root = crate::secrets::root(folder_suffix);
+        self.secret_additions = Some(additions);
+    }
+
+    /// The names `module`'s secrets are kept under now, as a function of the secret's name; an
+    /// error (logged) when it can't be told which saved secrets are this app's.
+    fn secret_names(&self, module: &str) -> Result<impl Fn(&str) -> String, String> {
+        let addition = match &self.secret_additions {
+            Some(of) => of(module).map_err(|e| {
+                log::warn!("router: {module}: its saved secrets are not read or written: {e}");
+                match e {
+                    NoAddition::NotListed => SECRETS_NOT_LISTED.to_string(),
+                    NoAddition::ListNotRead(_) => secrets_list_not_read(&self.secret_folder),
+                }
+            })?,
+            None => None,
+        };
+        let (root, module) = (self.secret_root.clone(), module.to_string());
+        Ok(move |name: &str| crate::secrets::target(&root, &module, addition.as_deref(), name))
     }
 
     fn secret_declared(&self, module: &str, name: &str) -> bool {
@@ -781,15 +844,15 @@ impl Router {
     /// The module's declared secrets that have a value saved. The value itself never leaves
     /// the router except to its own module.
     pub fn secrets_saved(&self, module: &str) -> Vec<String> {
-        self.secrets_decl
-            .get(module)
-            .into_iter()
-            .flatten()
-            .filter(|n| {
-                self.secret_store
-                    .get(&crate::secrets::target(module, n))
-                    .is_some()
-            })
+        let Some(declared) = self.secrets_decl.get(module).filter(|d| !d.is_empty()) else {
+            return Vec::new();
+        };
+        let Ok(target) = self.secret_names(module) else {
+            return Vec::new();
+        };
+        declared
+            .iter()
+            .filter(|n| self.secret_store.get(&target(n)).is_some())
             .cloned()
             .collect()
     }
@@ -834,12 +897,11 @@ impl Router {
         if value.is_some_and(|v| v.len() > crate::secrets::MAX_SECRET) {
             return Err("That is too long (at most 2048 bytes).".into());
         }
-        self.secret_store
-            .set(&crate::secrets::target(module, name), value)
-            .map_err(|e| {
-                log::warn!("router: {module}: secret {name} not saved: {e}");
-                "Hideout couldn't save it in Windows' credential store.".to_string()
-            })
+        let target = self.secret_names(module)?(name);
+        self.secret_store.set(&target, value).map_err(|e| {
+            log::warn!("router: {module}: secret {name} not saved: {e}");
+            "Hideout couldn't save it in Windows' credential store.".to_string()
+        })
     }
 
     /// True when `module` is connected over the v1 wire (a Foxglove plugin, bridged): the hub
@@ -2289,7 +2351,7 @@ impl Router {
     /// removal stands.
     pub fn forget_secrets(&mut self, id: &str) -> Vec<Out> {
         self.secrets_decl.remove(id);
-        if let Err(e) = self.secret_store.remove_all(id) {
+        if let Err(e) = self.secret_store.remove_all(&self.secret_root, id) {
             log::warn!("router: {id}: its saved secrets were not all deleted: {e}");
         }
         Vec::new()
@@ -2763,8 +2825,10 @@ impl Router {
                 let reply = if !self.secret_declared(m, name) {
                     denied(&id, Some("not one of this module's secrets"))
                 } else if method == "secrets.get" {
-                    let value = self.secret_store.get(&crate::secrets::target(m, name));
-                    ok(&id, json!({ "value": value }))
+                    match self.secret_names(m).map(|target| target(name)) {
+                        Ok(t) => ok(&id, json!({ "value": self.secret_store.get(&t) })),
+                        Err(r) => error(&id, code::INVALID_PARAMS, "invalid params", Some(&r)),
+                    }
                 } else {
                     let value = params
                         .get("value")

@@ -122,6 +122,10 @@ every spelling of that folder.
   `FOXGLOVE_PIPE=\\.\pipe\foxglove-<user><suffix>`; the app takes only that suffixed form and
   ignores any other value. Set it only for a lab copy: a persistent value moves a real Foxglove off its normal pipe. `scripts/lab/fake_pipe_server.py <that name>` stands in for a copy
   that accepts and drops (check B3).
+- Saved secrets are per folder too (#1496, contract §7.4): a lab hub's are
+  `Hideout<suffix>/...` in Credential Manager, never the user's hub's `Hideout/...`. A new lab
+  folder starts with none. The same holds for a developer hub whose default folder is another
+  one because `LOCALAPPDATA` was redirected.
 - `HIDEOUT_CONFIG_DIR` set to `%LOCALAPPDATA%\Hideout` is the user's hub, not a lab hub: same
   names, and lab mode stays refused.
 

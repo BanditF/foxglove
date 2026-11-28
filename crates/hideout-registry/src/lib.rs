@@ -82,6 +82,56 @@ pub fn dev_folders_from_env() -> bool {
     false
 }
 
+/// Why [`secrets_addition`] can't say which addition of an app the hub holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoAddition {
+    /// The saved list of apps holds no such app.
+    NotListed,
+    /// The saved list of apps could not be read (the reason, for the log).
+    ListNotRead(String),
+}
+
+impl std::fmt::Display for NoAddition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoAddition::NotListed => f.write_str("not in the list of apps"),
+            NoAddition::ListNotRead(why) => write!(f, "the list of apps can't be read: {why}"),
+        }
+    }
+}
+
+/// Which addition of app `id` the hub folder `home` holds right now ([`Installed::addition`]),
+/// for the names of its saved secrets. `Ok(None)`: an app added before additions were
+/// recorded, or a lab module. An error means no saved secret may be read or written for `id`.
+/// It reads the saved file only and writes nothing.
+pub fn secrets_addition(home: &Path, id: &str) -> Result<Option<String>, NoAddition> {
+    let inventory = Inventory::load(&home.join("inventory.json"))
+        .map_err(|e| NoAddition::ListNotRead(e.to_string()))?;
+    match inventory.modules.get(id).filter(|m| m.source != LAB) {
+        Some(m) => Ok(m.addition.clone()),
+        // A lab module is in memory only: its folder is what adds it.
+        None if lab::lab_mode_from_env(home) == LabMode::On
+            && LabMode::modules_dir(home).join(id).is_dir() =>
+        {
+            Ok(None)
+        }
+        None => Err(NoAddition::NotListed),
+    }
+}
+
+/// A value no earlier addition of any app had: the clock and this process under an OS-seeded
+/// hash.
+fn new_addition() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let n = RandomState::new().hash_one((now, std::process::id()));
+    format!("{n:016x}")
+}
+
 /// The two developer switches, kept apart on purpose: neither implies the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DevFlags {
@@ -565,6 +615,7 @@ impl Registry {
                 one_run: None,
                 keyboard: None,
                 identity: None,
+                addition: None,
             },
         );
         self.inventory.grant(&m.id, &m.permissions);
@@ -626,6 +677,7 @@ impl Registry {
                 one_run: None,
                 keyboard: None,
                 identity: None,
+                addition: None,
             },
         );
         if self.hub.enabled_set(&head.id).is_none() {
@@ -982,6 +1034,8 @@ impl Registry {
             None
         };
         let mut old = old;
+        // The same app as the record's: only then do its saved secrets stay its own (#1496).
+        let mut same_app = true;
         if let Some(o) = old.as_mut() {
             if !o.same_origin(
                 &source,
@@ -990,6 +1044,7 @@ impl Registry {
                 sideload_folder.as_deref(),
             ) {
                 void_carried(o, now);
+                same_app = false;
             }
         }
         let entry = Installed {
@@ -1023,6 +1078,12 @@ impl Registry {
             // The grant is for the adopted legacy module only; a catalog install never has one.
             keyboard: None,
             identity: None,
+            // Kept over an update or repair; new for an app that was not added, and for one
+            // from another origin than the record's.
+            addition: old
+                .as_ref()
+                .filter(|_| same_app)
+                .map_or_else(|| Some(new_addition()), |o| o.addition.clone()),
         };
         self.inventory.modules.insert(m.id.clone(), entry);
         self.inventory.ask(&m.id, &m.permissions);
@@ -1070,22 +1131,38 @@ impl Registry {
         if self.running.contains_key(&m.id) {
             return Err(Failure::Running(m.id));
         }
+        // Asked before the record's copy of the file is replaced.
+        let mut same_app = old.as_ref().is_some_and(|o| self.same_program(&m, &exe, o));
         let mut old = old;
         if let Some(o) = old.as_mut() {
             if !o.same_origin(ADOPTED, None, m.kind, None) {
                 void_carried(o, now);
+                same_app = false;
+            }
+        }
+        // Kept when the same program is registered again (an update, a repair, a go-back);
+        // new for an app that was not added, and for another program or other arguments.
+        let addition = match old.as_ref().filter(|_| same_app) {
+            Some(o) => o.addition.clone(),
+            None => Some(new_addition()),
+        };
+        // Saved before the record's copy of the file is replaced: should anything after this
+        // stop, the record that stays no longer reads the earlier app's secrets, whatever its
+        // copy then names (#1496).
+        if !same_app {
+            if let Some(o) = self.inventory.modules.get_mut(&m.id) {
+                o.addition = addition.clone();
+                self.save_inventory()?;
             }
         }
         let text = std::fs::read(folder.join("module.toml"))?;
         let dir = self.module_dir(&m.id, &m.version);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("module.toml"), text)?;
-        if let Some(o) = old.as_ref().filter(|o| o.version != m.version) {
-            // The record of the version it replaces goes; its data folder, if any, stays.
-            let prev = self.module_dir(&m.id, &o.version);
-            let _ = std::fs::remove_file(prev.join("module.toml"));
-            let _ = std::fs::remove_dir(prev);
-        }
+        let replaced = old
+            .as_ref()
+            .filter(|o| o.version != m.version)
+            .map(|o| self.module_dir(&m.id, &o.version));
         let entry = Installed {
             version: m.version.clone(),
             kind: m.kind,
@@ -1117,11 +1194,51 @@ impl Registry {
             // program's path and hash at every launch, never carried by the id.
             keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
             identity: None,
+            addition,
         };
         self.inventory.modules.insert(m.id.clone(), entry);
         self.inventory.ask(&m.id, &m.permissions);
         self.save_inventory()?;
+        if let Some(prev) = replaced {
+            // The record of the version it replaced goes; its data folder, if any, stays.
+            let _ = std::fs::remove_file(prev.join("module.toml"));
+            let _ = std::fs::remove_dir(prev);
+        }
         Ok(self.inventory.modules[&m.id].clone())
+    }
+
+    /// Whether `new`, whose program is `exe`, runs what the still-added record `old` runs, for
+    /// its saved secrets (#1496): the same program path and the same `run[1..]`. New bytes at
+    /// that path are an update; a rebuild elsewhere in an enrolled dev folder counts too. What
+    /// `old` runs is read from its copy of the file, else from its binding; with neither it is
+    /// not known to be the same.
+    fn same_program(&self, new: &Module, exe: &Path, old: &Installed) -> bool {
+        let canonical = |p: &Path| {
+            keyboard::canonical_path(p).unwrap_or_else(|_| p.to_string_lossy().into_owned())
+        };
+        let recorded = self.manifest(&new.id).and_then(|m| {
+            let run = m.run?;
+            let (program, args) = run.split_first()?;
+            Some((program.clone(), args.to_vec()))
+        });
+        let bound = || {
+            old.bound
+                .as_ref()
+                .filter(|b| !b.exe_path.is_empty())
+                .map(|b| (b.exe_path.clone(), b.run_args.clone()))
+        };
+        let Some((program, args)) = recorded.or_else(bound) else {
+            return false;
+        };
+        if new.run.as_ref().and_then(|r| r.get(1..)) != Some(args.as_slice()) {
+            return false;
+        }
+        let path = canonical(exe);
+        keyboard::same_path(&canonical(Path::new(&program)), &path)
+            || old
+                .bound
+                .as_ref()
+                .is_some_and(|b| self.dev_enrolment(&new.id, old, b, &path).is_some())
     }
 
     /// The shallow check of an `adopted` module (§7.4): `run[0]` exists. A missing path is

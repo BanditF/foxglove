@@ -343,6 +343,90 @@ fn secrets_are_kept_by_the_hub_and_read_by_their_module_only() {
     ));
 }
 
+/// What must hold: a module reads only what is filed under the addition it has now, and when
+/// the hub can't tell which that is, nothing is read or changed and the answer says what to do.
+#[test]
+fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
+    use hideout_registry::NoAddition;
+    use hideout_router::secrets::MemorySecrets;
+    let addition = std::sync::Arc::new(std::sync::Mutex::new(Ok(Some("a1".to_string()))));
+    let now_added = addition.clone();
+    let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
+    router.keep_secrets(
+        Box::new(MemorySecrets::default()),
+        std::path::Path::new(r"C:\test\hub folder"),
+        "",
+        Box::new(move |_| now_added.lock().unwrap().clone()),
+    );
+    router.add_module(entry());
+    let text = format!(
+        "{}\n[[secrets]]\nname = \"pw\"\nlabel = \"Password\"\n",
+        MANIFEST.replace(
+            "description =",
+            "permissions = [\"secrets\"]\ndescription ="
+        )
+    );
+    router.apply_manifest(&Module::parse(&text, &Context::default()).unwrap());
+    let conn = router.connect(Origin::Bridged(ID.into()));
+    let now = Instant::now();
+    router.receive(conn, &initialize().to_string(), now);
+    let ask = |r: &mut Router, n: i64, method: &str, params: serde_json::Value| {
+        let line = json!({"jsonrpc":"2.0","id": n,"method": method,"params": params});
+        r.receive(conn, &line.to_string(), now)
+            .into_iter()
+            .find_map(|o| match o {
+                Out::Send(_, v) if v["id"] == n => Some(v),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let pw = json!({"name": "pw"});
+    router.set_secret(ID, "pw", Some("first".into()), 1);
+    assert_eq!(
+        ask(&mut router, 2, "secrets.get", pw.clone())["result"],
+        json!({"value": "first"})
+    );
+    // Removed and added again, the old value still in the store.
+    *addition.lock().unwrap() = Ok(Some("a2".into()));
+    assert_eq!(
+        ask(&mut router, 3, "secrets.get", pw.clone())["result"],
+        json!({"value": null})
+    );
+    assert!(router.secrets_saved(ID).is_empty());
+    // Not in the list: refused, saying to add it again.
+    *addition.lock().unwrap() = Err(NoAddition::NotListed);
+    let refused = ask(&mut router, 8, "secrets.get", pw.clone());
+    let reason = refused["error"]["data"]["reason"].as_str().unwrap();
+    assert!(reason.contains("Add the app again"), "{refused}");
+    // Which one is unknown: refused both ways, with a next step, its cost and the folder.
+    *addition.lock().unwrap() = Err(NoAddition::ListNotRead("unreadable".into()));
+    let refused = ask(&mut router, 4, "secrets.get", pw.clone());
+    let reason = refused["error"]["data"]["reason"].as_str().unwrap();
+    for said in [
+        "install the latest Hideout",
+        "you'll have to add every app again",
+        "choose Quit Hideout in the tray menu",
+        r"move inventory.json out of C:\test\hub folder, then open Hideout",
+    ] {
+        assert!(reason.contains(said), "{refused}");
+    }
+    let set = json!({"name": "pw", "value": "x"});
+    assert!(ask(&mut router, 5, "secrets.set", set)
+        .get("error")
+        .is_some());
+    assert!(router.secrets_saved(ID).is_empty());
+    assert!(matches!(
+        &router.set_secret(ID, "pw", Some("x".into()), 6)[..],
+        [Out::HubResult { result: Err(_), .. }]
+    ));
+    // Nothing was changed by the refused writes.
+    *addition.lock().unwrap() = Ok(Some("a1".into()));
+    assert_eq!(
+        ask(&mut router, 7, "secrets.get", pw)["result"],
+        json!({"value": "first"})
+    );
+}
+
 /// #1013: a real SDK plugin over the bridge, whose loop is busy ticking a timer (as the focus
 /// timer's is), answers the hub's `action.invoke` at once, and the action reaches its loop.
 /// Before, the SDK knew only Foxglove's `action.invoked` notification, so the call was never

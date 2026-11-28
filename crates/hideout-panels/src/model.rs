@@ -396,6 +396,12 @@ impl PanelHost {
         self.secrets_saved.insert(module.into(), saved);
     }
 
+    /// The module's app was added anew: what the form showed as saved may not be its own. It
+    /// is forgotten, so the next draw asks the hub again.
+    pub fn secrets_stale(&mut self, module: &str) {
+        self.secrets_saved.remove(module);
+    }
+
     /// The user saved a secret in the form. Shown as saved at once; a refusal shows the reason
     /// and asks again.
     pub fn set_secret(&mut self, module: &str, name: &str, value: String) {

@@ -859,6 +859,14 @@
       "id": "manifest.run",
       "note": "adopted needs an absolute run[0]."
     },
+    "manifests/invalid/secrets-reserved-name.toml": {
+      "spec": [
+        "4.2"
+      ],
+      "result": "invalid",
+      "id": "manifest.secrets",
+      "note": "A secret's name can't start with \"@\"."
+    },
     "manifests/invalid/secrets-without-permission.toml": {
       "spec": [
         "4.2"
