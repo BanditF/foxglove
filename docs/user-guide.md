@@ -691,8 +691,27 @@ Windows' **Settings > System > Sound > Volume mixer > Reset** puts every app bac
 iCUE) start or quit, so their tiles show up. It keeps a list of those apps on this PC only.
 **Settings → Forget seen apps** clears that list.
 
-To try things without touching your real settings, start Foxglove with `FOXGLOVE_CONFIG_DIR`
-set to another folder: every settings file goes there instead. Such a copy also stays out of your
-way: it opens no window, adds no tray icon, shows no notification and checks for no updates. To
-see its windows, also set `FOXGLOVE_LAB_REAL_WINDOWS=1`; for its tray icon,
-`FOXGLOVE_LAB_REAL_TRAY=1`.
+To try Foxglove without touching your real settings, run a test copy from PowerShell:
+
+1. Open a new PowerShell window.
+2. Choose an empty settings folder:
+   `$env:FOXGLOVE_CONFIG_DIR = "$env:TEMP\foxglove-try"`
+3. Allow the copy's windows:
+   `$env:FOXGLOVE_LAB_REAL_WINDOWS = "1"`
+4. Allow its tray icon:
+   `$env:FOXGLOVE_LAB_REAL_TRAY = "1"`
+5. Start it:
+   `& "$env:LOCALAPPDATA\Programs\Foxglove\foxglove.exe"`
+6. When you're done, choose **Quit** from the copy's tray icon. If your usual Foxglove is running,
+   there are two icons.
+7. Close that PowerShell window.
+
+The test copy doesn't open your keyboard, change lights or volume, control Wallpaper Engine, show
+notifications, or ask online for updates or the published plugin catalog.
+
+**Set both steps 3 and 4.** Without them the copy can run unseen, and starting it again won't show
+it. To stop an unseen copy:
+
+1. Quit your usual Foxglove from its tray icon.
+2. In Task Manager's **Details** tab, end `foxglove.exe`.
+3. Start your usual Foxglove from the Start menu.

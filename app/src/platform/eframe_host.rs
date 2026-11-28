@@ -376,6 +376,12 @@ fn run_inner(
                 .unwrap_or_default(),
         ));
 
+    // Foxglove (#1528): off the desktop, clicks pass through from the window's creation, not
+    // only once a frame asks for it.
+    if !on_desktop {
+        viewport = viewport.with_mouse_passthrough(true);
+    }
+
     #[cfg(target_os = "linux")]
     {
         viewport = viewport.with_window_type(egui::X11WindowType::Utility);

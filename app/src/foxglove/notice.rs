@@ -177,6 +177,7 @@ mod imp {
     pub fn show(title: &str, text: &str) {
         // A lab run shows no notification and leaves the user's identity alone (#1528).
         if super::super::lab_run::lab_run() {
+            eprintln!("Foxglove: notice not shown (a lab or test run): {title}");
             return;
         }
         if let Err(e) = register() {

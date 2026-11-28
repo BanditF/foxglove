@@ -323,10 +323,17 @@ fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>) -> Result<Got, Error>
 /// Whether `base` is a plain-HTTP server on this PC's loopback address: the host exactly, so no
 /// other name that merely begins like one.
 fn loopback(base: &str) -> bool {
-    ["http://127.0.0.1", "http://localhost"].iter().any(|host| {
-        base.strip_prefix(host)
-            .is_some_and(|rest| rest.starts_with(':') || rest.starts_with('/'))
-    })
+    let Some((authority, _)) = base
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let (host, port) = authority.split_once(':').unwrap_or((authority, "80"));
+    // Digits only: `localhost:1@other.host` names another host.
+    matches!(host, "127.0.0.1" | "localhost")
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Fetches the four files, conditionally where there's a cached copy to fall back on.
@@ -542,7 +549,16 @@ mod tests {
         }
         assert!(loopback("http://127.0.0.1:8000/plugins/v2/"));
         assert!(loopback("http://localhost/plugins/v2/"));
-        assert!(!loopback("http://127.0.0.1@example.invalid/"));
+        for base in [
+            "http://127.0.0.1@example.invalid/",
+            "http://localhost:@example.invalid/",
+            "http://localhost:80@example.invalid/",
+            "http://127.0.0.1:80.example.invalid/",
+            "http://localhost:/",
+            "http://localhost",
+        ] {
+            assert!(!loopback(base), "{base}");
+        }
     }
 
     /// A server that answers one request with `status` and an empty body.
