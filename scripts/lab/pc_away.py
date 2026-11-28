@@ -44,7 +44,7 @@ import threading
 import time
 from pathlib import Path
 
-from labkit import (App, Checks, REAL_CONFIG, REPO, TARGET, connect, log_lines, require_app_ok, require_user_idle,
+from labkit import (App, Checks, REAL_CONFIG, REPO, TARGET, connect, log_lines, require_app_ok, require_real_keyboard, require_user_idle,
                     restore_lights, rgb, set_lights, temp_config, tool_arg, user_idle, users_keyboard, wait)
 
 AWAY_LINE = 'PC state to the keyboard: away (display off)'
@@ -210,6 +210,7 @@ def main():
     ap.add_argument('--history', action='store_true', help="also read the user's foxglove.log for real display edges")
     args = ap.parse_args()
     require_app_ok()
+    require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
     require_user_idle(120)
     check = Checks()
     if args.history:
@@ -223,7 +224,7 @@ def main():
     cfg = temp_config('foxglove-pc-away-', users_keyboard())
     hook = cfg.parent / 'away.txt'
     hook.write_text('display on\n', encoding='utf-8')
-    app = App(args.app, cfg, env={'FOXGLOVE_AWAY_OVERRIDE': str(hook), 'FOXGLOVE_APP_OK': '1'})  # the hook arms only with the lab marker
+    app = App(args.app, cfg, env={'FOXGLOVE_AWAY_OVERRIDE': str(hook), 'FOXGLOVE_APP_OK': '1'}, real_keyboard=True)  # the hook arms only with the lab marker
     app.__enter__()
     had = list(app.previous)
     lights = {'original': None}

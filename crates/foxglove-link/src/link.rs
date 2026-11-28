@@ -752,6 +752,8 @@ mod hid_open {
     impl Link {
         /// A link to the first keyboard matching `m` that answers HELLO.
         pub fn hid(m: Match) -> Result<Link> {
+            // Refused here too, so a run that may not reach the keyboard starts no link at all.
+            crate::hid::guard()?;
             let mut api = hidapi::HidApi::new()?;
             Ok(Link::start(Box::new(move || {
                 let kb = Keyboard::open_matching(&mut api, &m)?;

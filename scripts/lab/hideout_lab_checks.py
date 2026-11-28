@@ -319,9 +319,11 @@ def encoded(script):
 
 # ---- the hub on a hidden desktop -------------------------------------------------------------------
 
-def hidden_ps(script):
-    """Runs `script` in a PowerShell that never shows a console."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith('HIDEOUT_DEV_')}  # quiet-launch passes ours on
+def hidden_ps(script, env=None):
+    """Runs `script` in a PowerShell that never shows a console. `env`: the environment a caller
+    built for what the script starts (a lab Foxglove, #1528); else this process's."""
+    if env is None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith('HIDEOUT_DEV_')}  # quiet-launch passes ours on
     return subprocess.Popen(
         [POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded(script)],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

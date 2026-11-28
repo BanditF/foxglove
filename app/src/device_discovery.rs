@@ -17,8 +17,8 @@ struct HidInfo {
 }
 
 fn scan_all_hid() -> Vec<HidInfo> {
-    // Unit tests see no real devices (#667).
-    if cfg!(test) {
+    // Unit tests see no real devices (#667); nor does a lab run without the keyboard (#1528).
+    if cfg!(test) || !crate::foxglove::lab_run::keyboard() {
         return Vec::new();
     }
     let Ok(api) = hidapi::HidApi::new() else {

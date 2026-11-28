@@ -9,12 +9,14 @@ touched. Whatever Foxglove was running is stopped first and started again after 
     python scripts/lab/plugin_actions.py --app <foxglove.exe>
 Build first: scripts/pack-plugin.ps1 plugin-focus-timer, cargo build --release -p foxglove-cli
 -p foxglove-lab. Exit code 0 on PASS, 1 on FAIL, 2 when BLOCKED (the PC is locked: Windows then
-delivers no hotkeys at all, so the case needs an unlocked session).
+delivers no hotkeys at all, so the case needs an unlocked session; or On-call's keyboard switch
+FOXGLOVE_LAB_REAL_KEYBOARD=1 isn't set: the case types on the real keyboard, #1528).
 """
 import argparse, ctypes, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
-from labkit import REPO, TARGET, tool_arg  # absolute paths, relative ones from the repo root (#618)
+from labkit import PIPE, REPO, TARGET, require_real_keyboard, tool_arg, users_env  # absolute paths, relative ones from the repo root (#618)
+import lab_env
 PLUGIN = 'org.foxglove.focus-timer'
 # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
 # sessions' work and must never be stopped.
@@ -26,6 +28,7 @@ ap.add_argument('--plugin', type=tool_arg('--plugin', 'dir'), default=str(TARGET
 ap.add_argument('--cli', type=tool_arg('--cli'), default=str(TARGET / 'release' / 'foxglove-cli.exe'))
 ap.add_argument('--lab', type=tool_arg('--lab'), default=str(TARGET / 'release' / 'foxglove-lab.exe'))
 args = ap.parse_args()
+require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 for p in (args.plugin / 'plugin.toml',):
     if not p.exists():
         sys.exit(f'missing {p}')
@@ -42,7 +45,12 @@ for k in (Path(os.environ['APPDATA']) / 'Foxglove' / 'config').glob('keymap-*.st
     shutil.copy(k, cfg)  # so the runner can resolve &kp
 (cfg / 'foxglove.toml').write_text(
     f'schema = 1\n\n[plugins.bindings.F13]\nplugin = "{PLUGIN}"\naction = "pause"\n', encoding='utf-8')
-env = {**os.environ, 'FOXGLOVE_CONFIG_DIR': str(cfg)}
+# The test app's environment is built, not copied (lab_env, #1528): no switch from the shell, the
+# keyboard switch this case asked for, and this run's own local API name, which the command-line
+# client and the lab tool below ask too. This case never set the lab's launch marker, and doesn't now.
+env = lab_env.child_env(os.environ, cfg, PIPE, real_keyboard=True)
+if os.environ.get('FOXGLOVE_APP_OK') != '1':
+    del env['FOXGLOVE_APP_OK']
 
 results = []
 def check(name, ok, detail):
@@ -118,7 +126,7 @@ finally:
         app.kill()
     kill_plugin()
     for p in previous:
-        subprocess.Popen([p])
+        subprocess.Popen([p], env=users_env())  # the user's app serves the user's own name
     print('restored:', previous, flush=True)
 print('RESULT', 'PASS' if results and all(results) else 'FAIL')
 sys.exit(0 if results and all(results) else 1)

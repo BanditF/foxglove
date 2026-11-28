@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use foxglove_devices::reach::{self, Class};
 use foxglove_devices::{
     Backend, BackendId, Device, DeviceError, DeviceId, DeviceInfo, EventSink, Result,
 };
@@ -43,6 +44,7 @@ impl HidTransport {
         drain: bool,
         accept: impl Fn(&Report) -> bool,
     ) -> Result<Report> {
+        reach::guard_device(Class::Keyboard)?;
         let dev = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if drain {
             // A late reply to an earlier read would pass for this one's data.
@@ -188,6 +190,10 @@ impl Backend for ViaBackend {
     }
 
     fn discover(&self) -> Result<Vec<DeviceInfo>> {
+        // No keyboard is listed in a run that may not reach one (#1528).
+        if !reach::allowed(Class::Keyboard) {
+            return Ok(Vec::new());
+        }
         let api = HidApi::new().map_err(|e| DeviceError::Backend(e.to_string()))?;
         // Only Raw HID interfaces get their location looked up.
         let interfaces: Vec<Interface> = api
@@ -207,6 +213,7 @@ impl ViaBackend {
     /// [`Backend::open`], as the VIA device itself: for the real-board write test (#723), which
     /// needs its explicit lighting save and layout options next to the device layer's calls.
     pub fn open_via(&self, info: &DeviceInfo) -> Result<ViaDevice<HidTransport>> {
+        reach::guard_device(Class::Keyboard)?;
         let rules = self.rules();
         let def = rules.definition(info.id.vid, info.id.pid).cloned();
         if def.is_none() && !self.generic {

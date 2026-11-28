@@ -16,12 +16,16 @@ per-plugin secret store (#213/#249).
   (copied from the real foxglove.toml's [pc_lighting]) goes back in a `finally`.
 - lighting.set_sync on the keyboard (#617, #606): flipped, read back, one "lighting sync" log
   line; put back in a `finally`.
+- The two device checks each need On-call's own switch (#1528), as a lab Foxglove opens neither
+  device without it: FOXGLOVE_LAB_REAL_LIGHTS=1 for the case zone, FOXGLOVE_LAB_REAL_KEYBOARD=1
+  for the lighting sync. Without its switch a check is BLOCKED (exit 2) and touches nothing.
 
     python scripts/lab/api_tools.py --app <foxglove.exe>   (exit 0 PASS, 1 FAIL)
 """
 import argparse, json, os, subprocess, tomllib
 from pathlib import Path
-from labkit import App, tool_arg, Checks, connect, real_mic_ok, temp_config, wait
+from labkit import (App, tool_arg, Checks, REAL_KEYBOARD, REAL_LIGHTS, connect, real_keyboard_ok, real_lights_ok, real_mic_ok,
+                    temp_config, wait)
 
 COREAUDIO = Path(__file__).with_name('coreaudio.ps1')
 REAL_STORE = Path(os.environ['APPDATA']) / 'Foxglove' / 'foxglove.toml'
@@ -59,7 +63,8 @@ check = Checks()
 
 saved, store = user_pc_lighting()
 cfg = temp_config('foxglove-apitools-', store)
-with App(args.app, cfg, real_mic=True):  # reaches the app only when On-call set the switch (#1526)
+# Each switch reaches the app only when On-call set it (#1526, #1528); one never opens another's device.
+with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
     api = connect('test-lab-api-tools', ['facts.read:mic.*', 'audio.inputs.read', 'audio.inputs.mute', 'secrets',
                                          'devices.read', 'lighting.write'])
     print('granted:', api.granted, flush=True)
@@ -113,9 +118,16 @@ with App(args.app, cfg, real_mic=True):  # reaches the app only when On-call set
 
     # Case zones (#617): set, read back, log line, the user's colour back.
     pcs = lambda: api.call('pc_lighting.list', {})
-    ok, listed = wait(pcs, lambda l: any(d['writable'] and d['zones'] for d in l['devices']), 10)
+    if real_lights_ok():
+        ok, listed = wait(pcs, lambda l: any(d['writable'] and d['zones'] for d in l['devices']), 10)
+    else:  # the test app lists and changes no light of the PC (#1528)
+        listed = {'devices': []}
+        check('pc_lighting.set_zone', False, f"this check changes the PC's real lights; On-call runs it with {REAL_LIGHTS}=1",
+              blocked=True)
     dev = next((d for d in listed['devices'] if d['writable'] and d['zones']), None)
-    if not dev:
+    if not real_lights_ok():
+        pass
+    elif not dev:
         check('pc_lighting.set_zone', False, 'no writable PC lighting device on this PC', blocked=True)
     else:
         zone = dev['zones'][0]
@@ -143,7 +155,9 @@ with App(args.app, cfg, real_mic=True):  # reaches the app only when On-call set
 
     # Lighting sync (#617, #606): flip, read back, log line, put back.
     board = next((d for d in api.call('devices.list', {})['devices'] if 'settings' in d['caps'] and d['connected']), None)
-    if not board:
+    if not real_keyboard_ok():  # the test app opens no keyboard (#1528)
+        check('lighting.set_sync', False, f'this check uses the real keyboard; On-call runs it with {REAL_KEYBOARD}=1', blocked=True)
+    elif not board:
         check('lighting.set_sync', False, 'no keyboard with Foxglove\'s host link connected', blocked=True)
     else:
         was = api.call('lighting.sync', {'device': board['id']})['on']

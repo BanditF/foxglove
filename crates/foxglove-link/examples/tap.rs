@@ -8,6 +8,8 @@ use foxglove_link::hid::Match;
 use foxglove_link::link::Link;
 
 fn main() -> anyhow::Result<()> {
+    // Run by hand on the real keyboard (#1528).
+    foxglove_link::reach::hand_tool(&[foxglove_link::reach::Class::Keyboard]);
     let mut args = std::env::args().skip(1);
     let product = args.next().filter(|p| !p.is_empty());
     let seconds: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(30);

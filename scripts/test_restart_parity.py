@@ -208,10 +208,19 @@ class Gating(unittest.TestCase):
     def test_the_case_refuses_without_the_ok(self):
         env = {k: v for k, v in os.environ.items() if k != 'FOXGLOVE_APP_OK'}
         env.setdefault('USERNAME', 'test')
+        env['FOXGLOVE_LAB_REAL_KEYBOARD'] = '1'  # past the keyboard switch (#1528); the launch is still refused
         r = subprocess.run([sys.executable, str(LAB / 'restart_parity.py'), '--app', sys.executable],
                            capture_output=True, text=True, env=env, cwd=LAB, timeout=60)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('FOXGLOVE_APP_OK=1', r.stdout)
+
+    def test_the_case_refuses_without_the_keyboard_switch(self):
+        env = {k: v for k, v in os.environ.items() if k != 'FOXGLOVE_LAB_REAL_KEYBOARD'}
+        env.setdefault('USERNAME', 'test')
+        r = subprocess.run([sys.executable, str(LAB / 'restart_parity.py'), '--app', sys.executable],
+                           capture_output=True, text=True, env=env, cwd=LAB, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('FOXGLOVE_LAB_REAL_KEYBOARD=1', r.stdout)
 
 
 if __name__ == '__main__':

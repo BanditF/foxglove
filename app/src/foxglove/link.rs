@@ -75,7 +75,8 @@ pub fn discover_links() -> Vec<Arc<Link>> {
 fn keyboards() -> Option<std::collections::BTreeSet<(u16, u16)>> {
     // Unit tests never reach the keyboard on this PC: its LED counts leaked into led_map's
     // tests, and a lab run on the keyboard must not see a second host (#667).
-    if cfg!(test) {
+    // Nor does a lab run whose case didn't name the keyboard (#1528): none is listed.
+    if cfg!(test) || !super::lab_run::keyboard() {
         return Some(Default::default());
     }
     let api = hidapi::HidApi::new().ok()?;
@@ -108,6 +109,8 @@ pub fn shared(vid: u16, pid: u16) -> Result<Arc<Link>, String> {
     if cfg!(test) {
         return Err("unit tests open no keyboard".into());
     }
+    // A lab run whose case didn't name the keyboard opens none (#1528), so nothing holds it.
+    super::lab_run::keyboard_guard()?;
     let mut links = LINKS
         .get_or_init(Default::default)
         .lock()

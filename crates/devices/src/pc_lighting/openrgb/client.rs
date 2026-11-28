@@ -14,6 +14,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::wire::{self, id, Controller, Header, Packet, HEADER_LEN};
+use crate::reach::{self, Class};
 use crate::{DeviceError, Result, Rgb};
 
 /// What the server tells the host without being asked.
@@ -41,13 +42,15 @@ pub struct Client {
 impl Client {
     /// Connects, negotiates the protocol version (at most [`wire::CLIENT_PROTOCOL`]) and names
     /// this client `name` in OpenRGB's list. `timeout` bounds the connect and every answer.
-    /// `events` is called on the reader thread for each [`Event`].
+    /// `events` is called on the reader thread for each [`Event`]. Refused, before anything is
+    /// connected, in a run that may not reach the PC's lights ([`crate::reach`]).
     pub fn connect(
         addr: SocketAddr,
         name: &str,
         timeout: Duration,
         events: impl FnMut(Event) + Send + 'static,
     ) -> Result<Client> {
+        reach::guard_device(Class::Lights)?;
         let stream = TcpStream::connect_timeout(&addr, timeout).map_err(io_error)?;
         stream.set_nodelay(true).map_err(io_error)?;
         stream.set_write_timeout(Some(timeout)).map_err(io_error)?;
@@ -271,6 +274,7 @@ pub mod fake {
     impl Fake {
         /// Serves one client: `controllers` are block builders taking the negotiated version.
         pub fn start(answers: Answers, controllers: Vec<Build>) -> Fake {
+            crate::reach::stand_in(Class::Lights); // this test's thread connects to the stand-in
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let got: Arc<Mutex<Vec<Packet>>> = Arc::default();
@@ -468,6 +472,7 @@ mod tests {
         // A port nothing listens on, held for the whole test: the local end of a live
         // connection is bound but not listening, so a connect to it is refused, and the OS
         // hands that port to no other bind (a freed port could go to a parallel test).
+        crate::reach::stand_in(Class::Lights); // a port of this test's own on 127.0.0.1, no real server
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let held = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let addr = held.local_addr().unwrap();

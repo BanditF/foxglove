@@ -14,6 +14,7 @@ use hidapi::{HidApi, HidDevice};
 
 use super::probe::Candidate;
 use super::{Transport, LONG_LEN, REPORT_SHORT};
+use crate::reach::{self, Class};
 use crate::{DeviceError, Result};
 
 /// One slice of a wait on a device with two collections.
@@ -25,8 +26,11 @@ pub struct HidTransport {
 }
 
 impl HidTransport {
-    /// Opens a candidate's collections. A short twin that won't open is left out.
+    /// Opens a candidate's collections. A short twin that won't open is left out. Refused, before
+    /// anything is opened, in a run that may not reach the PC's lit peripherals
+    /// ([`crate::reach`]).
     pub fn open(c: &Candidate) -> Result<Self> {
+        reach::guard_device(Class::Lights)?;
         let api = HidApi::new().map_err(|e| DeviceError::Backend(e.to_string()))?;
         let open = |path: &str| -> Result<HidDevice> {
             let path =

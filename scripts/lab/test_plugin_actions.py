@@ -35,7 +35,9 @@ def load(plugin):
             out = f'focus.paused = false\nfocus.remaining = {max(10, 100 - 10 * state["reads"])}\n'
         return subprocess.CompletedProcess(args, 0, stdout=out, stderr='')
 
+    import labkit  # the keyboard switch is On-call's; the board here is a fake
     with mock.patch.object(sys, 'argv', argv), mock.patch.object(sys, 'stdout', io.StringIO()), \
+            mock.patch.object(labkit, 'require_real_keyboard', lambda: None), \
             mock.patch.object(sys, 'exit', side_effect=lambda code=None: state['exits'].append(code)), \
             mock.patch.object(subprocess, 'run', side_effect=run), \
             mock.patch.object(subprocess, 'Popen', return_value=mock.MagicMock()), \

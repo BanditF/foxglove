@@ -19,13 +19,14 @@ Build first: cargo build --release -p plugin-focus-timer -p foxglove-cli -p foxg
 """
 import argparse, re, shutil, subprocess, time
 from pathlib import Path
-from labkit import App, tool_arg, Checks, REPO, TARGET, hue_is, kill, locked, ps, restore_lights, rgb, same, temp_config, wait
+from labkit import App, tool_arg, Checks, REPO, TARGET, hue_is, kill, locked, ps, require_real_keyboard, restore_lights, rgb, same, temp_config, wait
 
 PLUGIN = 'org.foxglove.focus-timer'
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'))
 ap.add_argument('--target', default=str(TARGET), type=tool_arg('--target', 'dir'), help='where focus-timer.exe, foxglove-cli and foxglove-lab are built')
 args = ap.parse_args()
+require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 release = Path(args.target) / 'release'
 lab, cli = release / 'foxglove-lab.exe', release / 'foxglove-cli.exe'
 
@@ -49,7 +50,7 @@ original = rgb(lab, {**__import__('os').environ})
 print('lights before:', original, flush=True)
 
 with App(args.app, cfg, {'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1', 'FOXGLOVE_PLUGINS_AUTOINSTALL': str(stage),
-                         'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['focus-timer']) as app:
+                         'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['focus-timer'], real_keyboard=True) as app:
     def facts():
         out = subprocess.run([str(cli), 'facts', 'focus.*'], capture_output=True, text=True, env=app.env).stdout
         return dict(re.findall(r'^(focus\.\w+) = (.*)$', out, re.M))

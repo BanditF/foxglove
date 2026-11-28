@@ -21,7 +21,7 @@ needs the keyboard (BLOCKED without it).
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, subprocess, time
-from labkit import (App, AppGone, Checks, REPO, TARGET, connect, require_app_ok, restore_lights, rgb, temp_config,
+from labkit import (App, AppGone, Checks, REPO, TARGET, connect, require_app_ok, require_real_keyboard, restore_lights, rgb, temp_config,
                     tool_arg, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -30,6 +30,7 @@ ap.add_argument('--lab', default=str(TARGET / 'release' / 'foxglove-lab.exe'), t
 ap.add_argument('--skip-guard', action='store_true', help='leave out the split-link drop (GA build)')
 args = ap.parse_args()
 require_app_ok()
+require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 check = Checks()
 
 RGB_EFF = 11  # ZMK's &rgb_ug RGB_EFF: the next effect, as the key
@@ -99,7 +100,7 @@ def matches(p, state):
 
 cfg = temp_config('foxglove-lights-page-')
 original = []
-with App(args.app, cfg) as app:
+with App(args.app, cfg, real_keyboard=True) as app:
     api = connect('test-lab-lights-page', ['devices.read'])
     device = next((d['id'] for d in api.call('devices.list', {})['devices'] if 'lighting' in d['caps']), None)
     original = rgb(args.lab, app.env)

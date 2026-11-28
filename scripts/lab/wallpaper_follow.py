@@ -27,7 +27,7 @@ here; whether the colours look like the wallpaper is the sitting's one eyes step
 """
 import argparse, json, os, re, tempfile, time
 from pathlib import Path
-from labkit import (App, Checks, TARGET, log_lines, require_app_ok, restore_lights, rgb, temp_config, tool_arg,
+from labkit import (App, Checks, TARGET, log_lines, require_app_ok, require_real_keyboard, restore_lights, rgb, temp_config, tool_arg,
                     users_keyboard, wait, we_stand_in)
 from wallpaper_check import STEAM_WE, colour, expected, manifest_accent, picked_accent, windows_accent
 
@@ -40,6 +40,7 @@ ap.add_argument('--walls', nargs=3, default=['fury-pattern', 'hearth-cauldron', 
                 metavar=('PALETTE_A', 'PALETTE_B', 'NO_PALETTE'))
 args = ap.parse_args()
 require_app_ok()
+require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 check = Checks()
 LEFT_S, RIGHT_S = 3, 10  # the left within ~1 s plus the log's 1 s grain; the right over the relay
 
@@ -86,7 +87,7 @@ print('remembered keyboard for the test app:', KEYBOARD.strip().replace('\n', ';
 cfg = temp_config('foxglove-wallpaper-follow-', '[lighting]\nfollow_wallpaper = true\n' + KEYBOARD)
 original = rgb(args.lab, dict(os.environ))
 with App(args.app, cfg, env={'FOXGLOVE_WALLPAPER_OVERRIDE': str(over),
-                             'FOXGLOVE_WALLPAPER_ENGINE_DIR': str(we_stand_in(args.we))}) as app:
+                             'FOXGLOVE_WALLPAPER_ENGINE_DIR': str(we_stand_in(args.we))}, real_keyboard=True) as app:
     read = lambda: rgb(args.lab, app.env)
     hs = lambda h: (lambda s: len(s) == 2 and all(near((x['hue'], x['sat']), h) for x in s))
     left = lambda h: (lambda s: len(s) >= 1 and near((s[0]['hue'], s[0]['sat']), h))

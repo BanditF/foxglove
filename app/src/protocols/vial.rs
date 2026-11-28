@@ -28,6 +28,8 @@ impl VialProtocol {
     pub fn connect(vid: u16, pid: u16) -> Result<Self, Box<dyn Error>> {
         // A read timeout keeps command/response round trips bounded so the HID
         // reader loop stays responsive between commands.
+        // A lab run whose case didn't name the keyboard opens none (#1528).
+        crate::foxglove::lab_run::keyboard_guard()?;
         let api = KeyboardApi::new(vid, pid, 0xff60, Some(250))
             .map_err(|e| format!("Failed to connect to device ({vid:04x}:{pid:04x}): {e}"))?;
 

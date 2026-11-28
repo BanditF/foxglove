@@ -101,6 +101,21 @@ class Pure(unittest.TestCase):
         for banned in ('-AllowRunning', '-ArgList', '--tray', 'Stop-Process', 'taskkill'):
             self.assertNotIn(banned, text)
 
+    def test_the_app_gets_a_built_environment_and_no_switch_from_the_shell(self):
+        """#1528: whatever is set in the shell, the lab Foxglove of this case gets no device switch
+        and no widening switch, its own settings folder and this run's own local API name."""
+        shell = {'PATH': 'p', 'FOXGLOVE_LAB_REAL_KEYBOARD': '1', 'FOXGLOVE_LAB_REAL_LIGHTS': '1',
+                 'FOXGLOVE_LAB_REAL_MIC': '1', 'FOXGLOVE_VIA_WRITES': '1', 'HIDEOUT_LAB': '1',
+                 'FOXGLOVE_PIPE': 'stale', 'FOXGLOVE_CONFIG_DIR': 'the-users'}
+        env = u.app_env('cfg', shell)
+        self.assertEqual(env, {'PATH': 'p', 'FOXGLOVE_CONFIG_DIR': 'cfg', 'FOXGLOVE_APP_OK': '1',
+                               'FOXGLOVE_PIPE': u.PIPE})
+        self.assertRegex(u.PIPE, r'\.lab[0-9a-f]{16}$')
+        code = (LAB / 'uia_start.py').read_text(encoding='utf-8').split('"""', 2)[2]
+        self.assertNotIn('**os.environ', code, 'nothing is started with a copy of the shell')
+        self.assertIn('hidden_ps(launch_script(args.app, cfg, desktop, args.seconds), env=env)', code)
+        self.assertIn('env=env, timeout=seconds + 30', code)
+
     def test_uia_command_attaches_by_pid_and_selects_scenes(self):
         cmd = u.uia_command(r'C:\Temp\t.json')
         self.assertIn('-ProcessId {pid}', cmd)

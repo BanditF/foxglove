@@ -40,6 +40,8 @@ const USAGE: &str = "usage: via_write_test <vvvv:pppp> [--definition FILE] [--ge
                      save-unchanged> [--apply] [--leave]";
 
 fn main() -> ExitCode {
+    // Run by hand on the real keyboard (#1528).
+    foxglove_devices::reach::hand_tool(&[foxglove_devices::reach::Class::Keyboard]);
     match run(std::env::args().skip(1).collect()) {
         Ok(true) => {
             println!("RESULT PASS");

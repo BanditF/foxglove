@@ -444,6 +444,16 @@ mod imp {
         use super::super::lamp_hold::{
             retry_not_found, NotHeld, OpenFail, NOT_FOUND, RETRY_BACKOFF,
         };
+        // A lab run whose case didn't name the lights opens no Dynamic Lighting device
+        // (#1528): none is listed for it.
+        if !super::super::lab_run::lights() {
+            return Ok(Counted {
+                found: Vec::new(),
+                listed: 0,
+                skipped: 0,
+                not_held: Vec::new(),
+            });
+        }
         let selector = LampArray::GetDeviceSelector()?;
         // The enabled/present/connected state rides along so a failed open can say it (the
         // plain listing when Windows refuses the extra keys).
@@ -561,6 +571,14 @@ mod imp {
 
     /// One `LampArray.FromIdAsync`, joined (on the caller's worker thread).
     fn open_id(id: &str) -> Result<LampArray, super::super::lamp_hold::OpenFail> {
+        // Asked last, at the open itself (#1528): a lab run whose case didn't name the lights
+        // opens no Dynamic Lighting device, so none is held or written.
+        if let Err(why) = super::super::lab_run::lights_guard() {
+            return Err(super::super::lamp_hold::OpenFail {
+                code: 0,
+                text: why.to_string(),
+            });
+        }
         let hid = windows::core::HSTRING::from(id);
         LampArray::FromIdAsync(&hid)
             .and_then(|op| op.join())
@@ -759,6 +777,10 @@ mod imp {
 
     /// Opens one LampArray by Windows' device id (the lease target's lamps).
     fn open_by_id(id: &str) -> Vec<Box<dyn LampDevice>> {
+        // Asked last, at the open itself (#1528).
+        if !super::super::lab_run::lights() {
+            return Vec::new();
+        }
         let hid = windows::core::HSTRING::from(id);
         match LampArray::FromIdAsync(&hid).and_then(|op| op.join()) {
             Ok(array) => vec![Box::new(Device {
@@ -775,6 +797,9 @@ mod imp {
 
     impl super::super::lamp_sources::Arrays for super::WindowsArrays {
         fn listed(&self) -> Vec<String> {
+            if !super::super::lab_run::lights() {
+                return Vec::new();
+            }
             let list = LampArray::GetDeviceSelector()
                 .and_then(|s| DeviceInformation::FindAllAsyncAqsFilter(&s))
                 .and_then(|op| op.join());

@@ -8,6 +8,11 @@
 //! - **the PC's audio (#1526): no volume or mute of a real device or app is changed**, master
 //!   volume is never engaged and no journal claims the user's sessions ([`start`], which tells
 //!   `foxglove_panel::audio_reach`, the guard at the Core Audio calls themselves);
+//! - **the keyboard and the PC's lights (#1528): none is listed, opened or written**, so no
+//!   keyboard is held and no firmware is sent ([`start`], which tells
+//!   `foxglove_devices::reach`, the guard at the device calls themselves). Each has its own
+//!   switch ([`REAL_KEYBOARD`], [`REAL_LIGHTS`]); one never opens the other;
+//! - the user's own local API pipe name is never served (`api`, `foxglove_plugin_host::pipe`);
 //! - smaller things asked here with [`lab_run`]: no fresh copy after a GPU reset, the real
 //!   update folder isn't read, the notifications' icon isn't pointed at the lab's folder.
 //!
@@ -16,12 +21,34 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use foxglove_devices::reach::{self as device_reach, Class};
 use foxglove_panel::audio_reach::{self, Reach};
 
 /// On-call's explicit switch: with `1`, a lab run may set the real default communications
 /// microphone's mute (the lab cases that exercise exactly that: `scripts/lab/mic_mute.py`,
 /// `scripts/lab/api_tools.py`). Never an output volume; means nothing in a normal run.
 pub const REAL_MIC: &str = "FOXGLOVE_LAB_REAL_MIC";
+
+/// On-call's explicit switch: with `1`, a lab run may open and write the real keyboard (the lab
+/// cases that need it pass `real_keyboard=True` to `scripts/lab/labkit.py`, which drops this
+/// from every other case). Means nothing in a normal run.
+pub const REAL_KEYBOARD: &str = "FOXGLOVE_LAB_REAL_KEYBOARD";
+
+/// On-call's explicit switch: with `1`, a lab run may open and write the PC's and the case's
+/// real lights (`scripts/lab/api_tools.py`). Means nothing in a normal run, and never opens the
+/// keyboard.
+pub const REAL_LIGHTS: &str = "FOXGLOVE_LAB_REAL_LIGHTS";
+
+/// What a lab run's start says when the keyboard is off.
+pub const KEYBOARD_OFF: &str = "Foxglove: keyboard: off for this run (a lab or test run); no keyboard is opened, held or updated";
+/// What a lab run's start says when the lab's keyboard switch opened the keyboard.
+pub const KEYBOARD_ON: &str =
+    "Foxglove: keyboard: the real keyboard is used in this lab run (the lab's keyboard switch)";
+/// What a lab run's start says when the PC's lights are off.
+pub const LIGHTS_OFF: &str = "Foxglove: lights: off for this run (a lab or test run); no light of the PC or the case is opened or changed";
+/// What a lab run's start says when the lab's lights switch opened the PC's lights.
+pub const LIGHTS_ON: &str =
+    "Foxglove: lights: the PC's real lights are used in this lab run (the lab's lights switch)";
 
 /// Whether this process was started as a lab or test run: its settings folder is set and isn't
 /// the real one. The same rule as the plugin auto-install hook (`plugin_install`), asked there.
@@ -61,13 +88,64 @@ pub fn start() -> Reach {
             "Foxglove: audio: off for this run (a lab or test run); no volume or mute is changed"
         ),
     }
+    start_devices();
     reach
+}
+
+/// Says what this run may do with the real keyboard and the PC's real lights, each by its own
+/// switch; one fixed log line per class in a lab run. Until this is called neither is allowed
+/// (`foxglove_devices::reach`).
+fn start_devices() {
+    let lab = lab_run();
+    for (class, name, off, on) in [
+        (Class::Keyboard, REAL_KEYBOARD, KEYBOARD_OFF, KEYBOARD_ON),
+        (Class::Lights, REAL_LIGHTS, LIGHTS_OFF, LIGHTS_ON),
+    ] {
+        let asked = switch_asked(cfg!(test), std::env::var_os(name).as_deref());
+        let reach = device_reach::set(class, device_reach::decide(lab, asked));
+        let line = match reach {
+            device_reach::Reach::Real => on,
+            device_reach::Reach::Off => off,
+        };
+        if lab && !cfg!(test) {
+            eprintln!("{line}");
+        }
+    }
+}
+
+/// Whether this run may open and write the real keyboard (`foxglove_devices::reach`).
+pub fn keyboard() -> bool {
+    device_reach::allowed(Class::Keyboard)
+}
+
+/// Whether this run may open and write the PC's and the case's real lights.
+pub fn lights() -> bool {
+    device_reach::allowed(Class::Lights)
+}
+
+/// `Ok` when this run may open and write the real keyboard; the fixed refusal otherwise.
+pub fn keyboard_guard() -> Result<(), &'static str> {
+    device_reach::guard(Class::Keyboard)
+}
+
+/// `Ok` when this run may open and write the PC's real lights; the fixed refusal otherwise.
+pub fn lights_guard() -> Result<(), &'static str> {
+    device_reach::guard(Class::Lights)
+}
+
+/// What a lab run's start says when it leaves the local API out.
+pub const PIPE_REFUSED: &str = "Foxglove: local API: off for this run (a lab or test run was not given its own name); the lab's start gives each run its own";
+
+/// Whether a lab switch counts: only its value `1`, and never in a test build, whatever the
+/// environment of the shell that runs the tests says.
+fn switch_asked(test_build: bool, value: Option<&std::ffi::OsStr>) -> bool {
+    !test_build && value.is_some_and(|v| v == "1")
 }
 
 /// Whether the lab's microphone switch counts: only its value `1`, and never in a test build,
 /// whatever the environment of the shell that runs the tests says.
 fn real_mic_asked(test_build: bool, value: Option<&std::ffi::OsStr>) -> bool {
-    !test_build && value.is_some_and(|v| v == "1")
+    switch_asked(test_build, value)
 }
 
 #[cfg(test)]
@@ -134,6 +212,52 @@ mod tests {
         assert!(src.contains("real_mic_asked(cfg!(test), std::env::var_os(REAL_MIC)"));
     }
 
+    /// Every test build leaves the keyboard and the PC's lights out of reach, whatever the
+    /// shell's switches say, and one class's switch never opens the other.
+    #[test]
+    fn a_test_build_never_reaches_the_keyboard_or_the_lights() {
+        use std::ffi::OsStr;
+        start();
+        assert!(!keyboard());
+        assert!(!lights());
+        assert!(keyboard_guard().is_err());
+        assert!(lights_guard().is_err());
+        let one = Some(OsStr::new("1"));
+        assert!(switch_asked(false, one));
+        assert!(!switch_asked(true, one));
+        assert!(!switch_asked(false, None));
+        assert!(!switch_asked(false, Some(OsStr::new("yes"))));
+        let src = include_str!("lab_run.rs");
+        assert!(src.contains("switch_asked(cfg!(test), std::env::var_os(name)"));
+        assert!(src.contains("(Class::Keyboard, REAL_KEYBOARD, KEYBOARD_OFF, KEYBOARD_ON)"));
+        assert!(src.contains("(Class::Lights, REAL_LIGHTS, LIGHTS_OFF, LIGHTS_ON)"));
+        assert_ne!(REAL_KEYBOARD, REAL_LIGHTS);
+        // A normal run reaches both whatever the switches say.
+        use device_reach::{decide, Reach as R};
+        assert_eq!(decide(false, false), R::Real);
+        assert_eq!(decide(true, false), R::Off);
+        // The start lines are fixed words: no path, no device.
+        for line in [
+            KEYBOARD_OFF,
+            KEYBOARD_ON,
+            LIGHTS_OFF,
+            LIGHTS_ON,
+            PIPE_REFUSED,
+        ] {
+            assert!(line.starts_with("Foxglove: "));
+            assert!(!line.contains('/') && !line.contains('{'));
+        }
+    }
+
+    /// A lab run never serves the user's own local API name: the listener is told this is one.
+    #[test]
+    fn the_local_api_is_told_a_lab_run() {
+        let api = include_str!("api.rs");
+        assert!(api.contains("let lab = super::lab_run::lab_run();"));
+        assert!(api.contains("pipe::listen(lab, move || Context {"));
+        assert!(api.contains("super::lab_run::PIPE_REFUSED"));
+    }
+
     /// The run says what it may reach before any feature starts, and the knob (the one that
     /// follows the audio sessions and engages master volume) asks before it starts.
     #[test]
@@ -151,6 +275,7 @@ mod tests {
             "foxglove::hub_link::start()",
             "foxglove::gpu_reset::start()",
             "foxglove::update::start()",
+            "discover_devices()",
             "platform::run(",
         ] {
             assert!(said < main.find(later).expect(later), "{later} comes first");

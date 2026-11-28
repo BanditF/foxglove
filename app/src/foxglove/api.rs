@@ -38,7 +38,9 @@ pub fn start() {
     // Supervised (#587): a restart opens the pipe again.
     #[cfg(windows)]
     let _ = super::services::spawn_supervised("api-pipe", move || {
-        let result = foxglove_plugin_host::pipe::listen(move || Context {
+        // A lab or test run serves only a name of its own, never the user's (#1528).
+        let lab = super::lab_run::lab_run();
+        let result = foxglove_plugin_host::pipe::listen(lab, move || Context {
             facts: super::devices::bus().facts().clone(),
             devices: Arc::new(AppDevices),
             client: Client::Tool(Arc::new(
@@ -47,8 +49,12 @@ pub fn start() {
             app_version: env!("CARGO_PKG_VERSION").into(),
             limits: Limits::default(),
         });
-        if let Err(e) = result {
-            eprintln!("Foxglove API: the pipe isn't available: {e}");
+        match result {
+            Err(e) if e.to_string() == foxglove_plugin_host::pipe::NOT_OWN_NAME => {
+                eprintln!("{}", super::lab_run::PIPE_REFUSED)
+            }
+            Err(e) => eprintln!("Foxglove API: the pipe isn't available: {e}"),
+            Ok(()) => {}
         }
     });
 }

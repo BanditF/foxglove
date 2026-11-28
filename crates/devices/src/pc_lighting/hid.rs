@@ -6,10 +6,15 @@ use std::ffi::CString;
 use hidapi::HidApi;
 
 use super::{HidEntry, HidWriter};
+use crate::reach::{self, Class};
 use crate::{DeviceError, Result};
 
 /// Every HID interface present now. Call it on an arrival or removal event, not on a timer.
+/// None in a run that may not reach the PC's lights ([`crate::reach`]).
 pub fn enumerate() -> Result<Vec<HidEntry>> {
+    if !reach::allowed(Class::Lights) {
+        return Ok(Vec::new());
+    }
     let api = HidApi::new().map_err(|e| DeviceError::Backend(e.to_string()))?;
     Ok(api
         .device_list()
@@ -40,6 +45,7 @@ impl PathWriter {
 
 impl HidWriter for PathWriter {
     fn send(&mut self, reports: &[Vec<u8>]) -> Result<()> {
+        reach::guard_device(Class::Lights)?;
         let api = HidApi::new().map_err(|e| DeviceError::Backend(e.to_string()))?;
         let dev = api
             .open_path(&self.path)

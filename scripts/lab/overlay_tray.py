@@ -61,7 +61,7 @@ test app ends mid-run the run stops with one FAIL saying how (exit code, its log
 """
 import argparse, ctypes, json, subprocess, time
 from labkit import (App, AppGone, tool_arg, Checks, REPO, TARGET, Windows, art_reapply_lines, away, centre,
-                    click_through, connect, covering, injecting, log_lines, outside, require_app_ok, require_user_idle, same_box, temp_config,
+                    click_through, connect, covering, injecting, log_lines, outside, require_app_ok, require_real_keyboard, require_user_idle, same_box, temp_config,
                     users_keyboard, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -74,6 +74,7 @@ ap.add_argument('--real-clicks', action='store_true',
                 help="the sitting's I1-I4 with real mouse clicks (SendInput) on lab probe windows: PC unlocked, user away")
 args = ap.parse_args()
 require_app_ok()
+require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 if args.focus or args.real_clicks:
     require_user_idle(120)
 check = Checks()
@@ -503,7 +504,7 @@ CONNECTED = "the overlay connected to the keyboard's keymap"
 KEYS_S = 30  # the overlay's connect plus a fresh keymap read over USB
 print('remembered keyboard for the test app:', KEYBOARD.strip().replace('\n', '; ') or 'none', flush=True)
 cfg = temp_config('foxglove-overlay-tray-', KEYBOARD)
-with App(args.app, cfg) as app:
+with App(args.app, cfg, real_keyboard=True) as app:
     api = connect('test-lab-overlay-tray', PERMISSIONS)
     granted = set(api.granted)
     try:

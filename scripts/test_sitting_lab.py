@@ -126,7 +126,8 @@ class Scripts(unittest.TestCase):
     def test_right_redraws_is_blocked_without_a_redraw_count(self):
         # A "lab" that prints no RIGHT_REDRAWS line (no HELLO bit 25, or not the lab): BLOCKED, and
         # nothing after the first status read runs.
-        r = run('right_redraws.py', '--lab', sys.executable)
+        # The stand-in lab is no lab tool, so the keyboard switch (#1528) opens nothing here.
+        r = run('right_redraws.py', '--lab', sys.executable, env={'FOXGLOVE_LAB_REAL_KEYBOARD': '1'})
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('BLOCKED the right reports its redraw count', r.stdout)
         self.assertNotIn('cycle 1', r.stdout)

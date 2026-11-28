@@ -109,6 +109,8 @@ pub fn require_hid(vid: u16, pid: u16) -> Result<(), String> {
     if cfg!(test) {
         return Err("unit tests open no keyboard".into());
     }
+    // Nor does a lab run whose case didn't name the keyboard (#1528).
+    super::lab_run::keyboard_guard()?;
     let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
     let present = api.device_list().any(|d| {
         hid_matches(
