@@ -205,9 +205,9 @@ fn mic_disabled(list: Option<&str>) -> bool {
         .any(|s| s.trim().eq_ignore_ascii_case("mic"))
 }
 
-/// The hub's saved secrets: in `store`, under this folder's own names (`suffix`; the default
-/// folder's are the installed hub's), for the addition of each app that the saved list of apps
-/// holds when a secret is used.
+/// The hub's saved secrets: in `store`, under this folder's own names (`suffix`,
+/// `HubPaths::secrets_suffix`; only the installed folder's are the installed hub's), for the
+/// addition of each app that the saved list of apps holds when a secret is used.
 fn keep_secrets(
     router: &mut Router,
     home: &Path,
@@ -221,14 +221,18 @@ fn keep_secrets(
 
 /// Starts the router and the supervisor; the panel feed is for the shell (§5): every module's
 /// manifest is loaded into the router (`ui.register` checked against its panels and actions)
-/// and handed to the panel host (tiles, `when`, Keys and Settings). `suffix` is the folder's
-/// (`HubPaths::instance_suffix`): the pipes and the modules' `HIDEOUT_PIPE` carry it. `fresh`
-/// is the Modules page's list, which the inventory watch keeps current.
+/// and handed to the panel host (tiles, `when`, Keys and Settings). The pipes and the modules'
+/// `HIDEOUT_PIPE` carry the folder's suffix (`HubPaths::instance_suffix`). `fresh` is the
+/// Modules page's list, which the inventory watch keeps current. `secrets` is where the apps'
+/// saved secrets live: the hub gives Windows' credential store, a test one in memory.
 pub fn start(
-    home: &Path,
-    suffix: &str,
+    paths: &hideout_shell::paths::HubPaths,
     fresh: crate::modules_page::Fresh,
+    secrets: Box<dyn hideout_router::secrets::SecretStore>,
 ) -> (Hub, Supervisor, HubFeed) {
+    let home = paths.root.as_path();
+    let suffix = paths.instance_suffix();
+    let suffix = suffix.as_str();
     // Lab mode (#1001, docs/hideout-lab.md): said once, refused with its reason. A build
     // without `lab-switches` has none.
     let lab_mode = hideout_registry::lab::lab_mode_from_env(home);
@@ -256,12 +260,7 @@ pub fn start(
         );
     }
     let mut router = Router::new(Settings::default(), approver(lab && !tools_ask));
-    keep_secrets(
-        &mut router,
-        home,
-        suffix,
-        hideout_router::secrets::system_store(),
-    );
+    keep_secrets(&mut router, home, &paths.secrets_suffix(), secrets);
     // What the user allowed to programs outside Hideout, kept by program file (S1).
     router.load_tools(
         hideout_registry::tools::ToolStore::at(home)
@@ -650,6 +649,54 @@ mod tests {
         }
     }
 
+    const VAULT: &str = "example.side.vault";
+
+    /// Adds version `version` of a service app with one declared secret, from the folder `src`,
+    /// to the hub folder `home`. It is not turned on, and its program does not exist.
+    fn add_vault(home: &Path, src: &Path, version: &str) {
+        std::fs::create_dir_all(src).unwrap();
+        std::fs::write(
+            src.join("module.toml"),
+            format!(
+                "id = \"{VAULT}\"\nname = \"Vault\"\nversion = \"{version}\"\n\
+                 kind = \"service\"\nfamily = \"third-party\"\nhub = \"1.0\"\n\
+                 visibility = \"private\"\nrun = [\"missing.exe\"]\n\
+                 permissions = [\"secrets\"]\n\
+                 [[secrets]]\nname = \"token\"\nlabel = \"Token\"\n"
+            ),
+        )
+        .unwrap();
+        hideout_registry::Registry::open(home, true)
+            .unwrap()
+            .install(src, "2026-11-28T00:00:00Z")
+            .unwrap();
+    }
+
+    /// #1496, window-free, the hub's start itself on a temp folder: the router it builds keeps
+    /// secrets in the store it is given, under this folder's own names and the app's addition.
+    #[cfg(windows)]
+    #[test]
+    fn the_started_hub_keeps_secrets_under_its_folders_names() {
+        let base = std::env::temp_dir().join(format!("hideout-rs-started-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        add_vault(&home, &base.join("app"), "0.1.0");
+        let paths = hideout_shell::paths::HubPaths::in_folder(&home);
+        let saved = Saved::default();
+        let (hub, _sup, _feed) = start(&paths, Default::default(), Box::new(saved.clone()));
+        hub.act(|r| r.set_secret(VAULT, "token", Some("one".into()), 1));
+        let suffix = paths.secrets_suffix();
+        assert_eq!(suffix.len(), 17, "{suffix}");
+        let addition = hideout_registry::secrets_addition(&home, VAULT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.names(),
+            [format!("Hideout{suffix}/{VAULT}/@{addition}/token")]
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// #1496, window-free, the hub's own wiring on a temp folder: an app keeps its secrets over
     /// an update and a restart; a hub with another folder suffix has its own names; and an app
     /// added again after a removal that deleted nothing reads none of the old values.
@@ -658,24 +705,10 @@ mod tests {
         let base = std::env::temp_dir().join(format!("hideout-rs-secrets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
-        let id = "example.side.vault";
+        let id = VAULT;
         let open = || hideout_registry::Registry::open(&home, true).unwrap();
-        let add = |version: &str| {
-            let src = base.join(version);
-            std::fs::create_dir_all(&src).unwrap();
-            std::fs::write(
-                src.join("module.toml"),
-                format!(
-                    "id = \"{id}\"\nname = \"Vault\"\nversion = \"{version}\"\n\
-                     kind = \"service\"\nfamily = \"third-party\"\nhub = \"1.0\"\n\
-                     visibility = \"private\"\nrun = [\"missing.exe\"]\n\
-                     permissions = [\"secrets\"]\n\
-                     [[secrets]]\nname = \"token\"\nlabel = \"Token\"\n"
-                ),
-            )
-            .unwrap();
-            open().install(&src, "2026-11-28T00:00:00Z").unwrap();
-        };
+        // One source folder: the same app each time.
+        let add = |version: &str| add_vault(&home, &base.join("app"), version);
         let saved = Saved::default();
         let start = |suffix: &str| {
             let mut router = Router::new(Settings::default(), approver(false));

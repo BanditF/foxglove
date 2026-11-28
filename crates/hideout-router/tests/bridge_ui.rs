@@ -347,6 +347,7 @@ fn secrets_are_kept_by_the_hub_and_read_by_their_module_only() {
 /// the hub can't tell which that is, nothing is read or changed and the answer says what to do.
 #[test]
 fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
+    use hideout_registry::NoAddition;
     use hideout_router::secrets::MemorySecrets;
     let addition = std::sync::Arc::new(std::sync::Mutex::new(Ok(Some("a1".to_string()))));
     let now_added = addition.clone();
@@ -391,11 +392,19 @@ fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
         json!({"value": null})
     );
     assert!(router.secrets_saved(ID).is_empty());
+    // Not in the list: refused, saying to add it again.
+    *addition.lock().unwrap() = Err(NoAddition::NotListed);
+    let refused = ask(&mut router, 8, "secrets.get", pw.clone());
+    let reason = refused["error"]["data"]["reason"].as_str().unwrap();
+    assert!(reason.contains("Add the app again"), "{refused}");
     // Which one is unknown: refused both ways, with a next step.
-    *addition.lock().unwrap() = Err("unreadable".into());
+    *addition.lock().unwrap() = Err(NoAddition::ListNotRead("unreadable".into()));
     let refused = ask(&mut router, 4, "secrets.get", pw.clone());
     let reason = refused["error"]["data"]["reason"].as_str().unwrap();
-    assert!(reason.contains("Restart Hideout"), "{refused}");
+    assert!(
+        reason.contains("move the file inventory.json out of Hideout's folder"),
+        "{refused}"
+    );
     let set = json!({"name": "pw", "value": "x"});
     assert!(ask(&mut router, 5, "secrets.set", set)
         .get("error")

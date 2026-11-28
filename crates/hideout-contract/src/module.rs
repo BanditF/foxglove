@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capability::{pattern_ok, Capability};
 use crate::error::{fail, Error, ErrorId};
-use crate::legacy::{ActionDecl, SecretDecl, SettingDecl, SettingKind};
+use crate::legacy::{ActionDecl, SecretDecl, SettingDecl, SettingKind, RESERVED_SECRET_NAME};
 use crate::{legacy, Version, HUB_VERSION};
 
 /// The `hub` a legacy manifest reads as (§4.10).
@@ -1150,6 +1150,9 @@ impl Module {
             && !permissions.contains(&Capability::Kept(crate::permission::Permission::Secrets))
         {
             return fail(ManifestSecrets, "[[secrets]] needs the secrets permission");
+        }
+        if raw.secrets.iter().any(SecretDecl::name_is_reserved) {
+            return fail(ManifestSecrets, RESERVED_SECRET_NAME);
         }
         let mcp_tools: Vec<McpTool> = raw
             .mcp

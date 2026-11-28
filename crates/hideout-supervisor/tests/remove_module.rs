@@ -152,6 +152,41 @@ fn removing_a_module_deletes_the_secrets_stored_for_it_and_no_others() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
+/// What must hold: Remove in a hub on another folder deletes that hub's own secrets for the
+/// app and no others: the installed hub's secrets for the same app stay.
+#[test]
+fn removing_in_a_hub_on_another_folder_deletes_only_that_hubs_secrets() {
+    use hideout_router::secrets::target as named;
+    let id = format!("example.lab.rm-suffix-{}", std::process::id());
+    let other = format!("{id}x");
+    let home = home_with(&id, false);
+    let suffix = ".0123456789abcdef";
+    let root = format!("Hideout{suffix}");
+    let mut saved = Saved::default();
+    let mut kept = vec![
+        target(&id, "token"),
+        named("Hideout", &id, Some("a1"), "token"),
+        named(&root, &other, None, "token"),
+    ];
+    let ours = [
+        named(&root, &id, None, "token"),
+        named(&root, &id, Some("a1"), "token"),
+    ];
+    for t in kept.iter().chain(&ours) {
+        saved.set(t, Some("v")).unwrap();
+    }
+    let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
+    router.keep_secrets(Box::new(saved.clone()), suffix, Box::new(|_| Ok(None)));
+    let (events, _rx) = mpsc::channel();
+    let sup = Supervisor::start(&home, Hub::new(router, events));
+    sup.remove(&id).unwrap();
+    assert!(!installed(&home, &id));
+    kept.sort();
+    assert_eq!(saved.names(), kept);
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
 /// What must hold: once the app's record is gone its stored secrets are deleted, also when the
 /// rest of Remove failed (here a file of its copy is in use).
 #[test]

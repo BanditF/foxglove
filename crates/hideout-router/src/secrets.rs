@@ -29,7 +29,8 @@ pub trait SecretStore: Send {
 
 /// How the hub's list of apps says which addition of an app it holds now
 /// (`hideout_registry::secrets_addition`). An error means no saved secret is that app's.
-pub type Additions = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send>;
+pub type Additions =
+    Box<dyn Fn(&str) -> Result<Option<String>, hideout_registry::NoAddition> + Send>;
 
 /// What every credential name of one hub starts with, before the `/`. `folder_suffix` is the
 /// hub's instance suffix: empty for the default folder (the installed hub's names), else

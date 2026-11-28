@@ -240,7 +240,10 @@ fn unix_ms() -> u64 {
 /// in the hub that holds the folder's supervisor lock: a second hub on the same folder only
 /// brings the first one's window up, and must never start or take back modules.
 #[cfg(windows)]
-fn start(paths: &hideout_shell::paths::HubPaths) -> Started {
+fn start(
+    paths: &hideout_shell::paths::HubPaths,
+    secrets: Box<dyn hideout_router::secrets::SecretStore>,
+) -> Started {
     use hideout_shell::logfile::FileLog;
     match FileLog::open(&paths.logs_dir(), log::LevelFilter::Info) {
         Ok(l) => {
@@ -284,8 +287,7 @@ fn start(paths: &hideout_shell::paths::HubPaths) -> Started {
     };
     let (safe_by_closes, exit) = closes_and_exit(&paths.root, unix_ms());
     let fresh = modules_page::Fresh::default();
-    let (router, supervisor, feed) =
-        router_start::start(&paths.root, &paths.instance_suffix(), fresh.clone());
+    let (router, supervisor, feed) = router_start::start(paths, fresh.clone(), secrets);
     // A search in progress picks up after the supervisor started nothing (safe mode, #1033).
     let finder = hideout_supervisor::finder::Finder::start(
         &paths.root,
@@ -378,7 +380,7 @@ fn main() {
     // A sign-in start opens the hand-over event before the router's first fact (slice 3).
     #[cfg(windows)]
     signin_signal::install(std::env::args().any(|a| a == "--tray"), paths.overridden);
-    let mut started = start(&paths);
+    let mut started = start(&paths, hideout_router::secrets::system_store());
     if started.owner {
         // Quit, the session's end and Ctrl+C mark the run clean (#1033).
         let home = paths.root.clone();
@@ -841,7 +843,9 @@ mod tests {
         std::env::set_var("HIDEOUT_CONFIG_DIR", &dir);
         std::env::set_var("USERNAME", format!("hideouttest{}", std::process::id()));
         let paths = hideout_shell::paths::HubPaths::in_folder(&dir);
-        let started = start(&paths);
+        // Secrets in memory: no test holds the user's credential store.
+        let memory = || Box::new(hideout_router::secrets::MemorySecrets::default());
+        let started = start(&paths, memory());
         assert!(started.hooks.is_some(), "the supervisor didn't start");
         log::logger().flush();
         let text = std::fs::read_to_string(paths.logs_dir().join("hideout.log")).unwrap();
@@ -852,7 +856,7 @@ mod tests {
         // A second hub on the same folder starts neither router nor supervisor, and doesn't
         // count as a close of the first (#1033).
         let run = hideout_supervisor::closes::HubRun::load(&paths.root);
-        let second = start(&paths);
+        let second = start(&paths, memory());
         assert!(second.hooks.is_none() && second._router.is_none() && !second.owner);
         assert_eq!(hideout_supervisor::closes::HubRun::load(&paths.root), run);
         assert!(started.owner && run.running.is_some());

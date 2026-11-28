@@ -9,7 +9,7 @@ use hideout_contract::panel::{self, Register, LIMITS};
 use hideout_contract::permission::key_matches;
 use hideout_contract::{Version, HUB_VERSION};
 use hideout_registry::keyboard::GRANT_AREAS;
-use hideout_registry::Registry;
+use hideout_registry::{NoAddition, Registry};
 use serde_json::{json, Map, Value};
 
 use crate::checks::HUB_OWNED;
@@ -286,10 +286,15 @@ pub fn fresh_secret() -> String {
     format!("{a:016x}{b:016x}")
 }
 
-/// Told when the hub can't tell which saved secrets are an app's (its list of apps can't be
-/// read, or no longer holds the app).
-const SECRETS_UNSURE: &str = "Hideout couldn't check which saved secrets belong to this app, \
-    so none were read or changed. Restart Hideout and try again.";
+/// Told when the hub's list of apps no longer holds the app that asks for a saved secret.
+const SECRETS_NOT_LISTED: &str = "This app is no longer in Hideout's list of apps, so no saved \
+    secret was read or changed. Add the app again, then enter its secrets again.";
+
+/// Told when the list of apps can't be read, so the hub can't tell which saved secrets are an
+/// app's. A missing `inventory.json` is an empty list, so the last step always ends it.
+const SECRETS_LIST_NOT_READ: &str = "Hideout couldn't read its list of apps, so no saved secret \
+    was read or changed. Try again. If it happens again, close Hideout, move the file \
+    inventory.json out of Hideout's folder, open Hideout and add your apps again.";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Who {
@@ -805,7 +810,11 @@ impl Router {
         let addition = match &self.secret_additions {
             Some(of) => of(module).map_err(|e| {
                 log::warn!("router: {module}: its saved secrets are not read or written: {e}");
-                SECRETS_UNSURE.to_string()
+                match e {
+                    NoAddition::NotListed => SECRETS_NOT_LISTED,
+                    NoAddition::ListNotRead(_) => SECRETS_LIST_NOT_READ,
+                }
+                .to_string()
             })?,
             None => None,
         };
