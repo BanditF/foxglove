@@ -3164,6 +3164,142 @@ fn renders_the_access_page_for_review() {
     }
 }
 
+/// Review images of the "Not limited" states (#1529), both themes
+/// (`built-not-limited-*.png`): the Allow dialog with the setting off, with it on, and with it
+/// on while the app asks for the network and files, and the Permissions section marked and not.
+#[test]
+fn renders_the_not_limited_states_for_review() {
+    use crate::permission_dialog::{
+        Group, ItemWord, Keep, KeyboardChoice, ListItem, Reach, Section, SectionItem,
+    };
+    use crate::permission_dialog_ui::{perm_dialog_ui, section_ui};
+    use hideout_supervisor::contain::Held;
+
+    // (permission, the registry's line for it, its group)
+    const EVERY: [(&str, &str, Group); 5] = [
+        (
+            "device.hid:keyboard",
+            "Talk to your keyboard (USB)",
+            Group::Sensitive,
+        ),
+        ("key.events", "See every key you press", Group::Sensitive),
+        ("net", "Go online", Group::Sensitive),
+        (
+            "audio.inputs.mute",
+            "Mute and unmute your microphones",
+            Group::MakeChanges,
+        ),
+        ("files", "Read and write your files", Group::MakeChanges),
+    ];
+    // The same without the network and the files.
+    const NOTHING_OUT: [(&str, &str, Group); 2] = [EVERY[1], EVERY[3]];
+
+    let dialog = |rows: &[(&str, &str, Group)], held: Held| {
+        let mut d = keep_test_dialog(0, Some(Keep::offered(false)));
+        d.items = rows
+            .iter()
+            .map(|(raw, line, group)| {
+                let sensitive = *group == Group::Sensitive;
+                ListItem {
+                    raw: (*raw).into(),
+                    line: (*line).into(),
+                    group: *group,
+                    allowable: true,
+                    sensitive,
+                    reason: None,
+                    checked: !sensitive,
+                    confirmed: false,
+                    new: false,
+                    before: false,
+                    asked: false,
+                }
+            })
+            .collect();
+        d.keyboard = Some(KeyboardChoice {
+            on: false,
+            expanded: true,
+        });
+        d.view.everyday_open = true;
+        d.reach = Reach {
+            held,
+            online: false,
+        };
+        d
+    };
+    let section = |name: &str, held: Held| {
+        let items = EVERY
+            .iter()
+            .map(|(raw, line, group)| SectionItem {
+                raw: (*raw).into(),
+                line: (*line).into(),
+                group: *group,
+                word: if *raw == "net" {
+                    ItemWord::Off
+                } else {
+                    ItemWord::Allowed
+                },
+            })
+            .collect();
+        Section {
+            id: name.into(),
+            name: name.into(),
+            items,
+            allowed_on: Some("Allowed in Hideout on 28 Nov 2026".into()),
+            history: Vec::new(),
+            kept_void: None,
+            keep: None,
+            can_change: true,
+            note: None,
+            held,
+        }
+    };
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        let t = theme::tokens(dark);
+        let choice = if dark {
+            ThemeChoice::Dark
+        } else {
+            ThemeChoice::Light
+        };
+        for (state, rows, held) in [
+            ("off", &EVERY[..], Held::Off),
+            ("on", &NOTHING_OUT[..], Held::Contained),
+            ("on-asks", &EVERY[..], Held::Contained),
+        ] {
+            let mut d = dialog(rows, held);
+            let (w, h) = (760u32, 1500u32);
+            let Some(rgba) = rasterise_in(choice, w, h, Vec::new(), |ctx| {
+                ctx.style_mut(|s| s.animation_time = 0.0);
+                egui::CentralPanel::default().show(ctx, |_| {});
+                perm_dialog_ui(ctx, &t, &mut d, true);
+            }) else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            save_png(
+                &format!("built-not-limited-dialog-{state}-{tag}.png"),
+                w,
+                h,
+                rgba,
+            );
+        }
+        let (marked, unmarked) = (
+            section("Marked app", Held::Off),
+            section("Unmarked app", Held::Contained),
+        );
+        let (w, h) = (760u32, 900u32);
+        let rgba = rasterise_in(choice, w, h, Vec::new(), |ctx| {
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                section_ui(ui, &t, &marked, true);
+                ui.add_space(24.0);
+                section_ui(ui, &t, &unmarked, true);
+            });
+        })
+        .unwrap();
+        save_png(&format!("built-not-limited-section-{tag}.png"), w, h, rgba);
+    }
+}
+
 /// The Start with Windows section with its dialog open, for the UX review (H5.2).
 #[test]
 fn renders_the_start_with_windows_dialog_for_review() {

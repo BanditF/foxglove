@@ -511,9 +511,17 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                     ids.push(r.id);
                 }
                 if let Some(s) = item.sub_line_with(held) {
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        ui.label(fine(ui, s).color(c(t.text_muted)));
+                    ui.scope(|ui| {
+                        // The not limited line is as tall as its text, not as a row of controls:
+                        // under several items it would push the group's "I understand" out of
+                        // the list's visible part (#1529).
+                        if held.not_limited(&item.raw) {
+                            ui.spacing_mut().interact_size.y = 0.0;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.label(fine(ui, s).color(c(t.text_muted)));
+                        });
                     });
                 }
                 if grouped.is_some() {

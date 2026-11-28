@@ -879,6 +879,8 @@ mod tests {
         );
         assert_eq!(c, DONE, "{t}");
         assert!(!t.contains("not limited"), "{t}");
+        // The grant changed the list, so its code is read again.
+        let good = code(&f);
         let (c, t) = ask(&f.pipe, &format!("grant {} net --listed {good}", f.id));
         assert_eq!(c, DONE, "{t}");
         assert!(
