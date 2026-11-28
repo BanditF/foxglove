@@ -9,7 +9,10 @@ that device on purpose. Two things keep it so, and this check fails when either 
 
 1. Device opens. Every `.rs` file under ROOTS (recursively, test code included, comments left
    out) that names a call which lists or opens a real keyboard or light (OPENS: `HidApi::new`,
-   `KeyboardApi::new`, `serialport::`, `open_serial(`, `open_ble(`, `LampArray::FromIdAsync`)
+   `KeyboardApi::new`, `serialport::`, `open_serial(`, `open_ble(`, `LampArray::FromIdAsync`,
+   `SerialTransport::open`, `PlatformBleTransport::connect_device`, `open_path(`,
+   `open_device(`; and, in the device crates only (SCOPED), `TcpStream::connect` and
+   `CreateFileW`, which the rest of the code uses for sockets and files that are no device)
    must be in GUARDED. An entry names the guard the file must still call, which refuses a run
    that may not reach that device (`foxglove_devices::reach`, the app's `lab_run`), or `None`
    with the reason the file needs none. A file not listed fails; so does a listed file that
@@ -31,7 +34,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'lab'))
 from check_audio_writes import code, rust_files  # noqa: E402  (the same comment-blind reader)
 import lab_env  # noqa: E402
 
-OPENS = ('HidApi::new', 'KeyboardApi::new', 'serialport::', 'open_serial(', 'open_ble(', 'LampArray::FromIdAsync')
+OPENS = ('HidApi::new', 'KeyboardApi::new', 'serialport::', 'open_serial(', 'open_ble(', 'LampArray::FromIdAsync',
+         'SerialTransport::open', 'PlatformBleTransport::connect_device', 'open_path(', 'open_device(',
+         'TcpStream::connect', 'CreateFileW')
+# Calls that mean a device only where devices are spoken to: elsewhere they open the app's own
+# sockets, pipes and files (the live feed, the local API, the hub), which are no device.
+DEVICE_CRATES = ('crates/devices/', 'crates/via/', 'crates/foxglove-link/', 'crates/hostpanel/',
+                 'crates/foxglove-lab/')
+SCOPED = {'TcpStream::connect': DEVICE_CRATES, 'CreateFileW': DEVICE_CRATES}
 OPEN = re.compile('|'.join(re.escape(o) for o in OPENS))
 NAME = re.compile(r'"((?:FOXGLOVE|HIDEOUT)_[A-Z0-9_]+)"')
 
@@ -53,21 +63,25 @@ GUARDED = {
     'app/src/foxglove/pc_lights.rs': ('lab_run::lights()', LIGHTS),
     'app/src/foxglove/scene_lamps.rs': ('lab_run::lights_guard()', LIGHTS),
     'crates/devices/src/pc_lighting/hid.rs': ('reach::guard_device(Class::Lights)', LIGHTS),
-    'crates/devices/src/hidpp/hid.rs':
-        (None, 'battery reads of a wireless mouse or headset; the app starts none in a lab or test run (peripherals.rs)'),
+    'crates/devices/src/hidpp/hid.rs': ('reach::guard_device(Class::Lights)', LIGHTS),
+    'crates/devices/src/pc_lighting/openrgb/client.rs': ('reach::guard_device(Class::Lights)', LIGHTS),
     'crates/via/src/hid.rs': ('reach::guard_device(Class::Keyboard)', KEYBOARD),
     'crates/via/src/location.rs': (None, 'an ignored test somebody runs by hand; it only lists'),
     'crates/foxglove-link/src/link.rs': ('crate::hid::guard()', KEYBOARD),
     'crates/foxglove-link/src/devices.rs': ('crate::hid::guard()', KEYBOARD),
+    'crates/foxglove-link/src/hid.rs': ('guard()?', KEYBOARD),
+    'crates/foxglove-link/src/hid_input_windows.rs':
+        (None, 'its open is called only from hid.rs of the same crate, behind that guard'),
     'crates/hostpanel/src/main.rs': ('reach::hand_tool(', HAND_TOOL),
     'crates/foxglove-lab/src/rates.rs': (None, "the lab tool's own measurement; main.rs says it is run by hand"),
     'crates/foxglove-lab/src/studio.rs': (None, "the lab tool's own keyboard session; main.rs says it is run by hand"),
 }
 
 
-def opens(text):
-    """(line number, call) for every device open named in `text` outside comments."""
-    return [(n, m.group(0)) for n, line in enumerate(code(text).split('\n'), 1) for m in OPEN.finditer(line)]
+def opens(text, rel):
+    """(line number, call) for every device open named in `text` (file `rel`) outside comments."""
+    return [(n, m.group(0)) for n, line in enumerate(code(text).split('\n'), 1) for m in OPEN.finditer(line)
+            if rel.startswith(SCOPED.get(m.group(0), ''))]
 
 
 def check_opens(files, guarded=None):
@@ -75,7 +89,7 @@ def check_opens(files, guarded=None):
     guarded = GUARDED if guarded is None else guarded
     problems, used = [], set()
     for rel in sorted(files):
-        found = opens(files[rel])
+        found = opens(files[rel], rel)
         if not found:
             continue
         if rel not in guarded:
@@ -129,9 +143,17 @@ def self_test():
     for line in ('let api = HidApi::new()?;', 'let api = hidapi::HidApi::new_without_enumerate();',
                  'KeyboardApi::new(vid, pid, 0xff60, None)', 'serialport::available_ports()',
                  'serialport::new(port, 115_200).open()', 'StudioClient::open_serial(&port)',
-                 'StudioClient::<T>::open_ble(id)', 'LampArray::FromIdAsync(&id)'):
+                 'StudioClient::<T>::open_ble(id)', 'LampArray::FromIdAsync(&id)',
+                 'SerialTransport::open(&port)', 'PlatformBleTransport::connect_device(&id).await',
+                 'api.open_path(&c.path)', 'api.open_device(&api, &info)'):
         assert check_opens({f: f'fn f() {{ {line} }}\n'}, {}), line
         assert not check_opens({f: f'// {line}\n/* {line} */\nfn f() {{}}\n'}, {}), line
+    for line in ('TcpStream::connect_timeout(&addr, timeout)', 'TcpStream::connect(addr)',
+                 'CreateFileW(PCWSTR(path.as_ptr()), 0, share, None, OPEN_EXISTING, flags, None)'):
+        for crate in DEVICE_CRATES:  # a device where devices are spoken to...
+            assert check_opens({crate + 'src/y.rs': f'fn f() {{ {line} }}\n'}, {}), (crate, line)
+        for other in ('app/src/foxglove/live_feed.rs', 'crates/plugin-host/src/pipe.rs'):  # ...no device elsewhere
+            assert not check_opens({other: f'fn f() {{ {line} }}\n'}, {}), (other, line)
     opened = 'fn f() { guard()?; HidApi::new() }\n'
     assert not check_opens({f: opened}, {f: ('guard()?', 'why')})
     assert not check_opens({f: opened}, {f: (None, 'why')})

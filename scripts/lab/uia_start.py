@@ -50,7 +50,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hideout_lab_checks import POWERSHELL, QUIET, hidden_ps, launcher_verdict, ps_quote, stop_script  # noqa: E402
-from labkit import Checks, REAL_CONFIG, require_app_ok, temp_config, tool_arg  # noqa: E402
+import lab_env  # noqa: E402
+from labkit import Checks, PIPE, REAL_CONFIG, require_app_ok, temp_config, tool_arg  # noqa: E402
 
 UIA = Path(__file__).resolve().parent / 'uia_tree.ps1'
 PAGE = 'Scenes'
@@ -61,6 +62,13 @@ POLITE = 1        # UIA LiveSetting: 0 off, 1 polite, 2 assertive
 
 
 # ---- pure parts (tested window-free in scripts/test_uia_start.py) --------------------------------------
+
+def app_env(cfg, shell=None):
+    """The environment the launcher, and so the lab Foxglove, is started with (lab_env, #1528):
+    built, not copied. No device or widening switch comes from the shell, and this case asks for
+    no real device, so the app opens none; it serves this run's own local API name."""
+    return lab_env.child_env(os.environ if shell is None else shell, cfg, PIPE)
+
 
 def launch_script(exe, cfg, desktop, seconds):
     """The PowerShell text that starts Foxglove through quiet-launch.ps1: the config folder is the
@@ -140,9 +148,9 @@ def page_missing(output):
 
 # ---- the run -----------------------------------------------------------------------------------------
 
-def uia_read(desktop, out_file, page, seconds=60):
-    """uia_tree.ps1 on the lab desktop (attach mode). Returns (exit code, last words)."""
-    env = {**os.environ, 'FOXGLOVE_APP_OK': '1'}
+def uia_read(desktop, out_file, page, env, seconds=60):
+    """uia_tree.ps1 on the lab desktop (attach mode), in the built environment `env`. Returns
+    (exit code, last words)."""
     r = subprocess.run([POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(QUIET), '-Desktop', desktop,
                         '-Run', uia_command(out_file, page), '-RunTimeoutSec', str(seconds)], capture_output=True,
                        text=True, env=env, timeout=seconds + 30, creationflags=0x08000000)
@@ -188,7 +196,8 @@ def main():
     print(f'lab desktop {desktop}; config {cfg}; to end it by hand: scripts/lab/quiet-launch.ps1 -Stop {desktop}', flush=True)
     deadline = time.time() + args.seconds - 30
     try:
-        launcher = started['launcher'] = hidden_ps(launch_script(args.app, cfg, desktop, args.seconds))
+        env = app_env(cfg)
+        launcher = started['launcher'] = hidden_ps(launch_script(args.app, cfg, desktop, args.seconds), env=env)
         said = []
         if not launcher_verdict(launcher, said, 60):
             why = ''.join(said).strip()[:300] or 'it said nothing'
@@ -201,7 +210,7 @@ def main():
         tree, page_opened, last = None, True, ''
         for attempt in range(1, ATTEMPTS + 1):
             Path(out_file).unlink(missing_ok=True)
-            rc, last = uia_read(desktop, out_file, PAGE if page_opened else None)
+            rc, last = uia_read(desktop, out_file, PAGE if page_opened else None, env)
             tree = load_tree(out_file)
             print(f'uia_tree try {attempt}: exit {rc}, {len(nodes_of(tree)) if tree else 0} nodes', flush=True)
             if rc == 3 and 'BLOCKED' in last:

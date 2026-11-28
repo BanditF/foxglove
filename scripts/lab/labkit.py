@@ -333,9 +333,9 @@ PIPE = lab_env.own_pipe(os.environ.get('USERNAME', ''))
 
 
 def users_env():
-    """This process's environment without the lab app's local API name: what the user's own
-    Foxglove is started again with."""
-    return {k: v for k, v in os.environ.items() if not (k == 'FOXGLOVE_PIPE' and v == PIPE)}
+    """This process's environment without any local API name: what the user's own Foxglove is
+    started again with, so it serves its own name whatever this run, or the shell, had set."""
+    return {k: v for k, v in os.environ.items() if k.upper() != 'FOXGLOVE_PIPE'}
 
 
 def api_pipe():

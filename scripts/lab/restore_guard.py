@@ -13,6 +13,7 @@ exactly foxglove running, the user's paths are started again. After a clean run 
 done both, so the guard finds Foxglove running and ends without touching anything.
 """
 import ctypes
+import os
 import subprocess
 import sys
 import time
@@ -26,6 +27,12 @@ def foxglove_running():
                           '@(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Count'],
                          capture_output=True, text=True).stdout.strip()
     return out not in ('', '0')
+
+
+def users_env():
+    """This process's environment without any local API name (#1528): the user's Foxglove serves
+    its own name, whatever the lab run had set. (labkit.users_env; this file imports stdlib only.)"""
+    return {k: v for k, v in os.environ.items() if k.upper() != 'FOXGLOVE_PIPE'}
 
 
 def main(lab_pid, app_pid, paths):
@@ -52,8 +59,9 @@ def main(lab_pid, app_pid, paths):
         k.CloseHandle(app)
         time.sleep(1)  # its HID handles go with it
     if paths and not foxglove_running():
+        env = users_env()
         for p in paths:
-            subprocess.Popen([p], creationflags=0x00000008 | 0x00000200)  # detached, own group
+            subprocess.Popen([p], env=env, creationflags=0x00000008 | 0x00000200)  # detached, own group
 
 
 if __name__ == '__main__':

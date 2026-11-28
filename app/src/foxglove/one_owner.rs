@@ -58,7 +58,10 @@ pub fn line(c: &Coexistence, pipe: &str) -> Option<String> {
 #[cfg(windows)]
 /// Probes the real name before the API pipe is claimed, and logs.
 pub fn check() {
-    let pipe = foxglove_plugin_host::pipe::name();
+    // A lab or test run without a name of its own probes nothing: never the user's name (#1528).
+    let Some(pipe) = foxglove_plugin_host::pipe::own_name(super::lab_run::lab_run()) else {
+        return;
+    };
     log_for(&pipe, Expect::HIDEOUT);
 }
 

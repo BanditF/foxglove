@@ -155,9 +155,33 @@ class OwnApiName(unittest.TestCase):
         with Shell(FOXGLOVE_PIPE=labkit.PIPE):
             self.assertNotIn('FOXGLOVE_PIPE', labkit.users_env())
             self.assertEqual(labkit.api_pipe(), labkit.PIPE)
+        # A stale name of another run, left in the shell, never reaches the user's app either.
+        stale = labkit.USER_PIPE + '.lab0123456789abcdef'
+        with Shell(FOXGLOVE_PIPE=stale):
+            self.assertNotIn('FOXGLOVE_PIPE', labkit.users_env())
+            sys.path.insert(0, str(LAB))
+            try:
+                import restore_guard
+            finally:
+                sys.path.remove(str(LAB))
+            self.assertNotIn('FOXGLOVE_PIPE', restore_guard.users_env())
+            self.assertEqual(restore_guard.users_env(), labkit.users_env())
+
         with Shell(FOXGLOVE_PIPE=None):
             self.assertEqual(labkit.api_pipe(), labkit.USER_PIPE)
             self.assertEqual(labkit.users_env(), dict(os.environ))
+
+    def test_every_restart_of_the_users_app_drops_the_lab_name(self):
+        """The user's app is started again from its saved paths (`Popen([p]`): always with
+        users_env(), in every lab script."""
+        starts = re.compile(r'subprocess\.Popen\(\[p\][^\n]*')
+        found = {p.name: starts.findall(p.read_text(encoding='utf-8')) for p in sorted(LAB.glob('*.py'))
+                 if not p.name.startswith('test_')}
+        found = {name: calls for name, calls in found.items() if calls}
+        self.assertEqual(sorted(found), ['labkit.py', 'plugin_actions.py', 'restore_guard.py', 'soak.py'])
+        for name, calls in found.items():
+            for call in calls:
+                self.assertRegex(call, r'env=(users_env\(\)|env\b)', name)
 
     def test_no_lab_script_names_the_users_api_itself(self):
         """Every client goes through labkit (api_pipe), so it asks the lab app while one runs."""

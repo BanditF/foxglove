@@ -88,7 +88,24 @@ pub fn hand_tool(classes: &[Class]) {
 
 /// This run's reach of `class`; `Off` until [`set`] said otherwise.
 pub fn reach(class: Class) -> Reach {
+    #[cfg(any(test, feature = "mock"))]
+    if STAND_IN.with(|s| s.get()) {
+        return Reach::Real;
+    }
     cell(class).get().copied().unwrap_or(Reach::Off)
+}
+
+#[cfg(any(test, feature = "mock"))]
+thread_local! {
+    static STAND_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a test whose device is an in-process stand-in (the fake OpenRGB server on 127.0.0.1):
+/// the calling test thread, and only it, passes the guards from here on. Test builds only.
+#[cfg(any(test, feature = "mock"))]
+#[doc(hidden)]
+pub fn stand_in() {
+    STAND_IN.with(|s| s.set(true));
 }
 
 /// Whether this run may open and write `class`.
@@ -138,6 +155,18 @@ mod tests {
             assert!(!allowed(class));
             assert_eq!(guard(class), Err(class.refused()));
         }
+    }
+
+    /// A stand-in opens the guards for its own test thread only.
+    #[test]
+    fn a_stand_in_opens_only_its_own_thread() {
+        std::thread::spawn(|| {
+            stand_in();
+            assert!(allowed(Class::Lights));
+        })
+        .join()
+        .unwrap();
+        assert!(!allowed(Class::Lights));
     }
 
     /// The refusals name no device and no path.

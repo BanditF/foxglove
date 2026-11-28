@@ -55,7 +55,10 @@ pub struct HubPipe;
 impl Connect for HubPipe {
     fn open(&self) -> Result<Ends, Refused> {
         use foxglove_plugin::owner::{open_verified, Expect, Probe, TIMEOUT};
-        let name = foxglove_plugin_host::pipe::name();
+        // A lab or test run without a name of its own asks nobody: never the user's hub (#1528).
+        let Some(name) = foxglove_plugin_host::pipe::own_name(super::lab_run::lab_run()) else {
+            return Err(Refused::Free);
+        };
         match open_verified(&name, Expect::HIDEOUT, TIMEOUT) {
             Ok(file) => {
                 let w = file

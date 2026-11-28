@@ -204,6 +204,13 @@ pub fn listen(
 /// What [`listen`] answers to a lab or test run that has no name of its own.
 pub const NOT_OWN_NAME: &str = "a lab or test run serves only its own name";
 
+/// The name this run may serve or ask: [`name`], or `None` for a lab or test run
+/// (`own_name_only`) that was given no name of its own, which leaves the user's name alone.
+pub fn own_name(own_name_only: bool) -> Option<String> {
+    let name = name();
+    may_serve(own_name_only, &name, &default_name()).then_some(name)
+}
+
 /// Whether a run may serve `name`: every run but a lab or test run (`own_name_only`) may serve
 /// the user's own name (`default`).
 pub fn may_serve(own_name_only: bool, name: &str, default: &str) -> bool {
