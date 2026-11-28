@@ -91,6 +91,10 @@ fn build_tray_icon() -> Result<(TrayIcon, crate::foxglove::tray::Controls), Stri
 }
 
 pub fn create_tray_icon(on_settings: Arc<dyn Fn() + Send + Sync>) -> Tray {
+    // Foxglove (#1528): a lab run adds no tray icon unless its switch asks (lab_run).
+    if !crate::foxglove::lab_run::tray() {
+        return Tray::none();
+    }
     crate::foxglove::services::spawn_named("tray-menu", {
         let on_settings = on_settings.clone();
         move || {
@@ -162,8 +166,9 @@ pub fn create_tray_icon(on_settings: Arc<dyn Fn() + Send + Sync>) -> Tray {
 }
 
 impl Tray {
-    /// Foxglove (#1143 P5): no tray at all, for `--module`: the hub draws the one tray. No icon,
-    /// menu or thread is made, and a taskbar restart makes none.
+    /// Foxglove (#1143 P5): no tray at all, for `--module` (the hub draws the one tray) and for a
+    /// lab run without its tray switch (#1528). No icon, menu or thread is made, and a taskbar
+    /// restart makes none.
     pub fn none() -> Tray {
         #[cfg(target_os = "linux")]
         {

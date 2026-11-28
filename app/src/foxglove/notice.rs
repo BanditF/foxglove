@@ -11,6 +11,9 @@
 //!   may hold that back, as it does for any app.
 //! - The left screen's notifications (`notifications`) mirror other apps' Windows notifications
 //!   and are untouched.
+//! - **None from a lab run (#1528):** a copy with its own settings folder (`lab_run`) sends none
+//!   to the wallpaper, shows no Windows notification and writes nothing under the user's
+//!   registry identity. Its log still says each notice. No switch opens this.
 //!
 //! Tests never show a real Windows notification: under `cfg(test)` [`toast`] records instead.
 
@@ -54,6 +57,10 @@ pub fn show(kind: Kind, title: &str, body: &str, level: Level) {
 
 #[cfg(not(test))]
 fn route(note: Note) -> Result<(), Note> {
+    // A lab run's notice stays off the user's wallpaper (#1528); [`toast`] shows none either.
+    if super::lab_run::lab_run() {
+        return Err(note);
+    }
     super::live_feed::notify(note)
 }
 
@@ -154,10 +161,6 @@ mod imp {
         let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
             .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
         key.set_value("DisplayName", &"Foxglove")?;
-        // A lab run never points the user's notifications at its own (temporary) folder (#1526).
-        if super::super::lab_run::lab_run() {
-            return Ok(());
-        }
         if let Some(dir) =
             super::super::store::path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
         {
@@ -172,6 +175,10 @@ mod imp {
     }
 
     pub fn show(title: &str, text: &str) {
+        // A lab run shows no notification and leaves the user's identity alone (#1528).
+        if super::super::lab_run::lab_run() {
+            return;
+        }
         if let Err(e) = register() {
             eprintln!("Foxglove: can't register for notifications: {e}");
         }
@@ -199,6 +206,26 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1528: a lab run's notice goes nowhere. Source checks: the Windows calls and the live
+    /// route are left out of test builds, so no test can reach them.
+    #[test]
+    fn a_lab_run_asks_before_any_notification() {
+        let src = include_str!("notice.rs").replace("\r\n", "\n");
+        // The code only, not this module's own strings.
+        let code = &src[..src.find("mod tests {").unwrap()];
+        let after = |head: &str| &code[code.find(head).expect(head)..];
+        let route = after("#[cfg(not(test))]\nfn route(");
+        assert!(
+            route.find("lab_run::lab_run()").unwrap()
+                < route.find("live_feed::notify(note)").unwrap()
+        );
+        let show = after("    pub fn show(title: &str, text: &str) {");
+        assert!(show.find("lab_run::lab_run()").unwrap() < show.find("register()").unwrap());
+        // The registry is written in `register` only, and `show` is its one caller.
+        assert_eq!(code.matches("register()").count(), 2);
+        assert_eq!(code.matches("CURRENT_USER").count(), 1);
+    }
 
     #[test]
     fn toast_text_is_escaped() {

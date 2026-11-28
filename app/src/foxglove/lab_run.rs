@@ -13,8 +13,18 @@
 //!   `foxglove_devices::reach`, the guard at the device calls themselves). Each has its own
 //!   switch ([`REAL_KEYBOARD`], [`REAL_LIGHTS`]); one never opens the other;
 //! - the user's own local API pipe name is never served (`api`, `foxglove_plugin_host::pipe`);
-//! - smaller things asked here with [`lab_run`]: no fresh copy after a GPU reset, the real
-//!   update folder isn't read, the notifications' icon isn't pointed at the lab's folder.
+//! - **the user's desktop (#1528): no window is put on it and none takes the foreground**
+//!   ([`windows`]: the overlay is made but kept off the screen, Settings doesn't open, a start
+//!   failure is only logged), **and no tray icon is added** ([`tray()`]). Each has its own switch
+//!   ([`REAL_WINDOWS`], [`REAL_TRAY`]); one never opens the other. Keeping the overlay off the
+//!   screen is done on Windows only;
+//! - **no notification reaches the user** (no toast, none through the wallpaper) and the
+//!   notification identity in the user's registry isn't written (`notice`); no switch opens this;
+//! - **the published update and plugin catalogue addresses aren't asked** (`update`,
+//!   `catalog_refresh`; a catalogue served on this PC's loopback address still is); no switch
+//!   opens this either;
+//! - smaller things asked here with [`lab_run`]: no fresh copy after a GPU reset, and the real
+//!   update folder isn't read.
 //!
 //! A normal run (no `FOXGLOVE_CONFIG_DIR`, or it names the real folder) is unchanged.
 
@@ -39,6 +49,17 @@ pub const REAL_KEYBOARD: &str = "FOXGLOVE_LAB_REAL_KEYBOARD";
 /// keyboard.
 pub const REAL_LIGHTS: &str = "FOXGLOVE_LAB_REAL_LIGHTS";
 
+/// On-call's explicit switch: with `1`, a lab run puts its windows on the desktop as a normal run
+/// does: the overlay is shown, Settings opens, and a start failure is said in a message box (the
+/// lab cases that need it pass `real_windows=True` to `scripts/lab/labkit.py`; a launch onto the
+/// lab's own hidden desktop sets it too). Means nothing in a normal run, and never adds the tray
+/// icon.
+pub const REAL_WINDOWS: &str = "FOXGLOVE_LAB_REAL_WINDOWS";
+
+/// On-call's explicit switch: with `1`, a lab run adds its tray icon
+/// (`scripts/lab/overlay_tray.py`). Means nothing in a normal run, and never shows a window.
+pub const REAL_TRAY: &str = "FOXGLOVE_LAB_REAL_TRAY";
+
 /// What a lab run's start says when the keyboard is off.
 pub const KEYBOARD_OFF: &str = "Foxglove: keyboard: off for this run (a lab or test run); no keyboard is opened, held or updated";
 /// What a lab run's start says when the lab's keyboard switch opened the keyboard.
@@ -49,6 +70,20 @@ pub const LIGHTS_OFF: &str = "Foxglove: lights: off for this run (a lab or test 
 /// What a lab run's start says when the lab's lights switch opened the PC's lights.
 pub const LIGHTS_ON: &str =
     "Foxglove: lights: the PC's real lights are used in this lab run (the lab's lights switch)";
+/// What a lab run's start says when it shows no windows.
+pub const WINDOWS_OFF: &str =
+    "Foxglove: windows: off for this run (a lab or test run); none is put on the desktop";
+/// What a lab run's start says when the lab's window switch lets its windows show.
+pub const WINDOWS_ON: &str =
+    "Foxglove: windows: shown on the desktop in this lab run (the lab's window switch)";
+/// What a lab run's start says when it adds no tray icon.
+pub const TRAY_OFF: &str = "Foxglove: tray icon: none in this run (a lab or test run)";
+/// What a lab run's start says when the lab's tray switch lets it add one.
+pub const TRAY_ON: &str = "Foxglove: tray icon: added in this lab run (the lab's tray switch)";
+/// What every lab run's start says about notifications.
+pub const NOTICES_OFF: &str = "Foxglove: notifications: off for this run (a lab or test run); none is shown and none is registered with Windows";
+/// What every lab run's start says about the published update and catalogue addresses.
+pub const ONLINE_OFF: &str = "Foxglove: updates and the plugin catalogue: the published ones aren't asked in this run (a lab or test run)";
 
 /// Whether this process was started as a lab or test run: its settings folder is set and isn't
 /// the real one. The same rule as the plugin auto-install hook (`plugin_install`), asked there.
@@ -89,7 +124,48 @@ pub fn start() -> Reach {
         ),
     }
     start_devices();
+    start_desktop();
     reach
+}
+
+/// Says what this run may put on the user's desktop and ask online: one fixed log line for each
+/// in a lab run.
+fn start_desktop() {
+    if lab_run() && !cfg!(test) {
+        for line in [
+            if windows() { WINDOWS_ON } else { WINDOWS_OFF },
+            if tray() { TRAY_ON } else { TRAY_OFF },
+            NOTICES_OFF,
+            ONLINE_OFF,
+        ] {
+            eprintln!("{line}");
+        }
+    }
+}
+
+/// Whether this run may put its windows on the desktop and take the foreground: every normal
+/// run, and a lab run only by its switch ([`REAL_WINDOWS`]). Read once.
+pub fn windows() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        let asked = switch_asked(cfg!(test), std::env::var_os(REAL_WINDOWS).as_deref());
+        desktop_allowed(lab_run(), asked)
+    })
+}
+
+/// Whether this run may add a tray icon: every normal run, and a lab run only by its switch
+/// ([`REAL_TRAY`]). Read once.
+pub fn tray() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        let asked = switch_asked(cfg!(test), std::env::var_os(REAL_TRAY).as_deref());
+        desktop_allowed(lab_run(), asked)
+    })
+}
+
+/// [`windows`]'s and [`tray()`]'s rule.
+fn desktop_allowed(lab: bool, asked: bool) -> bool {
+    !lab || asked
 }
 
 /// Says what this run may do with the real keyboard and the PC's real lights, each by its own
@@ -247,6 +323,103 @@ mod tests {
             assert!(line.starts_with("Foxglove: "));
             assert!(!line.contains('/') && !line.contains('{'));
         }
+    }
+
+    /// Every test build keeps off the desktop, whatever the shell's switches say; a normal run
+    /// needs no switch.
+    #[test]
+    fn a_test_build_puts_nothing_on_the_desktop() {
+        start();
+        assert!(!windows());
+        assert!(!tray());
+        assert!(desktop_allowed(false, false));
+        assert!(desktop_allowed(false, true));
+        assert!(desktop_allowed(true, true));
+        assert!(!desktop_allowed(true, false));
+        let src = include_str!("lab_run.rs");
+        for name in ["REAL_WINDOWS", "REAL_TRAY"] {
+            let asks = format!("switch_asked(cfg!(test), std::env::var_os({name})");
+            assert!(src.contains(&asks), "{name}");
+        }
+        assert_ne!(REAL_WINDOWS, REAL_TRAY);
+        for line in [
+            WINDOWS_OFF,
+            WINDOWS_ON,
+            TRAY_OFF,
+            TRAY_ON,
+            NOTICES_OFF,
+            ONLINE_OFF,
+        ] {
+            assert!(line.starts_with("Foxglove: "));
+            assert!(!line.contains('/') && !line.contains('{'));
+        }
+    }
+
+    /// The places that would reach the desktop each ask first. Source checks: the calls
+    /// themselves need a window or a tray, which no test makes on the user's desktop.
+    #[test]
+    fn each_way_onto_the_desktop_asks() {
+        let src = |name: &str| {
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name))
+                .unwrap()
+                .replace("\r\n", "\n")
+        };
+        // The text of the function whose head is `head`, to its closing brace.
+        let body = |text: &str, head: &str| {
+            let start = text.find(head).expect(head);
+            let indent = start - text[..start].trim_end_matches(' ').len();
+            let close = format!("\n{}}}", " ".repeat(indent));
+            let end = start + text[start..].find(&close).expect("the end");
+            text[start..end].to_string()
+        };
+        // `ask` comes before `reach` in that function.
+        let asks_first = |file: &str, head: &str, ask: &str, reach: &str| {
+            let text = body(&src(file), head);
+            let asked = text.find(ask).unwrap_or_else(|| panic!("{file}: {ask}"));
+            let reached = text
+                .find(reach)
+                .unwrap_or_else(|| panic!("{file}: {reach}"));
+            assert!(asked < reached, "{file}: {ask} comes first");
+        };
+        asks_first(
+            "tray.rs",
+            "pub fn create_tray_icon(",
+            "if !crate::foxglove::lab_run::tray() {",
+            "spawn_named(",
+        );
+        asks_first(
+            "overlay_window.rs",
+            "fn open_settings(",
+            "if !crate::foxglove::lab_run::windows() {",
+            "settings_visible = true",
+        );
+        asks_first(
+            "foxglove/focus.rs",
+            "pub fn to_foreground(",
+            "if !super::lab_run::windows() {",
+            "SetForegroundWindow(HWND(",
+        );
+        asks_first(
+            "foxglove/startup.rs",
+            "pub fn finish(",
+            "if super::lab_run::windows() {",
+            "show_message(&message)",
+        );
+        asks_first(
+            "platform/eframe_host.rs",
+            "fn run_inner(",
+            "if !on_desktop {",
+            "OverlayApp::new(",
+        );
+        let host = src("platform/eframe_host.rs");
+        assert!(host.contains("let on_desktop = crate::foxglove::lab_run::windows();"));
+        assert!(host.contains(".with_maximized(on_desktop || !cfg!(windows))"));
+        assert!(host.contains("overlay_restore::cloak(hwnd)?;"));
+        assert!(body(&host, "fn set_passthrough(")
+            .contains("enabled || !crate::foxglove::lab_run::windows()"));
+        let overlay = src("overlay_window.rs");
+        assert!(overlay.contains("tray_start()\n"));
+        assert!(overlay.contains("&& crate::foxglove::lab_run::windows(),"));
     }
 
     /// A lab run never serves the user's own local API name: the listener is told this is one.

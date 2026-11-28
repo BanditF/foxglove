@@ -325,6 +325,46 @@ def require_real_lights():
         sys.exit(2)
 
 
+# On-call's switches for the user's desktop (#1528): a lab Foxglove puts no window there, takes no
+# foreground and adds no tray icon without them (app/src/foxglove/lab_run.rs). No switch lets it
+# show a notification.
+REAL_WINDOWS = lab_env.OPT_IN['real_windows']
+REAL_TRAY = lab_env.OPT_IN['real_tray']
+
+
+def real_windows_ok():
+    """Whether On-call set the window switch (FOXGLOVE_LAB_REAL_WINDOWS=1, #1528). With it, and a
+    case that asked for it (`App(..., real_windows=True)`), the lab Foxglove shows its overlay and
+    Settings on the desktop and may take the foreground. It never adds the tray icon."""
+    return os.environ.get(REAL_WINDOWS) == '1'
+
+
+def require_real_windows():
+    """Lab cases that need the app's windows on the desktop run only with On-call's window switch
+    (#1528): exit 2 (BLOCKED) otherwise, before anything is read, set or started."""
+    if not real_windows_ok():
+        print(f"BLOCKED: this case puts Foxglove's windows on the desktop; On-call runs it with {REAL_WINDOWS}=1",
+              flush=True)
+        print('RESULT BLOCKED', flush=True)
+        sys.exit(2)
+
+
+def real_tray_ok():
+    """Whether On-call set the tray switch (FOXGLOVE_LAB_REAL_TRAY=1, #1528). With it, and a case
+    that asked for it (`App(..., real_tray=True)`), the lab Foxglove adds its tray icon. It never
+    shows a window."""
+    return os.environ.get(REAL_TRAY) == '1'
+
+
+def require_real_tray():
+    """Lab cases that need the app's tray icon run only with On-call's tray switch (#1528): exit 2
+    (BLOCKED) otherwise, before anything is read, set or started."""
+    if not real_tray_ok():
+        print(f"BLOCKED: this case adds a Foxglove tray icon; On-call runs it with {REAL_TRAY}=1", flush=True)
+        print('RESULT BLOCKED', flush=True)
+        sys.exit(2)
+
+
 # This run's own local API name (#1528): every lab app serves it and every lab client asks there,
 # so nothing a case sends can reach the user's own Foxglove, and nothing of the user's reaches
 # the lab app. The app refuses to serve the user's name in a lab run.
@@ -587,18 +627,20 @@ class Checks:
 class App:
     """Runs the build under test with `env`; stops the user's Foxglove for the duration."""
 
-    def __init__(self, exe, cfg, env=None, plugins=(), real_mic=False, real_keyboard=False, real_lights=False):
+    def __init__(self, exe, cfg, env=None, plugins=(), real_mic=False, real_keyboard=False, real_lights=False,
+                 real_windows=False, real_tray=False):
         self.exe, self.cfg, self.plugins = tool(exe, '--app'), cfg, plugins
         # The lab's launch marker (FOXGLOVE_APP_OK=1) rides with the temp settings folder: together they
         # are a lab run to the app, whose pipe then grants the harness what it asks for without a dialog
         # (docs/local-api.md, #1449). __enter__ refuses to start anything unless On-call set the marker.
-        # The environment is built, not copied (lab_env, #1528): a device switch (the microphone
-        # #1526, the keyboard, the PC's lights) reaches the test app only from a case that asked
-        # for that device and only when On-call set it, whatever the shell or the case's own
-        # `env` says; other widening switches never come from the shell; and the app serves this
-        # run's own local API name.
+        # The environment is built, not copied (lab_env, #1528): an opt-in switch (the microphone
+        # #1526, the keyboard, the PC's lights, windows, the tray icon) reaches the test app only
+        # from a case that asked for it and only when On-call set it, whatever the shell or the
+        # case's own `env` says; other widening switches never come from the shell; and the app
+        # serves this run's own local API name.
         self.env = lab_env.child_env(os.environ, cfg, PIPE, env, real_mic=real_mic,
-                                     real_keyboard=real_keyboard, real_lights=real_lights)
+                                     real_keyboard=real_keyboard, real_lights=real_lights,
+                                     real_windows=real_windows, real_tray=real_tray)
 
     def __enter__(self):
         require_app_ok()  # every app-level case launches Foxglove: On-call's OK only
@@ -683,7 +725,8 @@ class App:
         if os.environ.get('FOXGLOVE_PIPE') == PIPE:
             del os.environ['FOXGLOVE_PIPE']  # the lab app is gone: clients ask the user's again
         for p in previous:
-            subprocess.Popen([p], env=users_env())
+            # To the tray: giving the user's app back opens no window (#1528).
+            subprocess.Popen([p, '--tray'], env=users_env())
         if not previous:
             return []
         time.sleep(5)

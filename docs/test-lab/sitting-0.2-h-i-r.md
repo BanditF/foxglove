@@ -24,8 +24,13 @@ H 3, I 3, R 4, P 14; the P stage keeps the keyboard untouched about 13 minutes):
 
 ```powershell
 $env:FOXGLOVE_APP_OK = '1'
+$env:FOXGLOVE_LAB_REAL_KEYBOARD = '1'; $env:FOXGLOVE_LAB_REAL_WINDOWS = '1'; $env:FOXGLOVE_LAB_REAL_TRAY = '1'
 powershell -ExecutionPolicy Bypass -File scripts\lab\sitting.ps1
 ```
+
+A test app touches no real device and puts nothing on the desktop without these switches (#1528):
+the steps that use the keyboard need the first, and IA1–IA3 all three. A step without its switch
+is BLOCKED.
 
 `-App <foxglove.exe>` (default `app\target\release\foxglove.exe`, built from this tree), `-Skip
 H,I,R,P` to leave batches out, `-Monitor SAM` for the HUD's monitor. After the release gate:
@@ -78,7 +83,7 @@ The report folder keeps every stage's output and HA5's frames (PNG) for a later 
 ## Batch R: right screen after #621 (#613 acceptance)
 
 Needs firmware with HELLO bits 24–25 on both halves (main since 1ebdf9d). Foxglove quit (the
-runner stops it by its exact name and starts it again by its path).
+runner stops it by its exact name and starts it again by its path, to the tray).
 
 - `RA1` `sitting/right-redraw-after-select-while-idle`: a SELECT while the right is dark is drawn when a LEFT tap wakes it: RGB_STATE right on, the redraw count up, readback Bandit_Emblem (#621 check 3).
 - `RA2` `right_redraws.py`: three take-and-hand-back cycles of the LEDs (SET_FRAME, as the window's preview does) each rewrite the right panel (#621 check 4).
@@ -97,7 +102,7 @@ lab launch), so a stray variable in a user's run is ignored. Needs both halves o
 - `PA1` `pc_away.py` (a test app with the hook): on connect the app says "awake (keyboard connected)"; `foxglove-lab status`: `PC_STATE` held, reason 0 (the lease). With both halves' underglow off by the user's choice, the run turns it on for the run and puts it back.
 - `PA2` (old P1–P3) the hook says "display off": "PC state to the keyboard: away (display off)" and `foxglove-lab rgb-watch` sees both halves dark within 2 s; then "display on": "awake, wake (display on)", both lit within 2 s, and the right's readback changes within 5 s (its art moves). Then "locked" alone tells the keyboard nothing and both stay lit (#609 decision 1), and "unlocked" sends "awake, wake (session unlocked)".
 - `PA3` `foxglove-lab pc-state`: `state` Awake, `reason` 0, and the app's last PC-state line is awake, before the quit (#651's first try quit while the last state sent was away).
-- `PA4` (old P4–P6) the test app is stopped (Quit sends nothing more), no key is pressed, and `rgb-watch` segments with `pc-state` reads between them (about every 2 minutes, up to 700 s): reason 0 (the lease) first, then the keyboard goes dark on its own and the hold ends (reason 4). Then the user's Foxglove starts again by its path. Input meanwhile makes the dark step BLOCKED, not FAIL. `--history` also lists the real display edges of the user's own nights from their foxglove.log (measured, never caused).
+- `PA4` (old P4–P6) the test app is stopped (Quit sends nothing more), no key is pressed, and `rgb-watch` segments with `pc-state` reads between them (about every 2 minutes, up to 700 s): reason 0 (the lease) first, then the keyboard goes dark on its own and the hold ends (reason 4). Then the user's Foxglove starts again by its path, to the tray. Input meanwhile makes the dark step BLOCKED, not FAIL. `--history` also lists the real display edges of the user's own nights from their foxglove.log (measured, never caused).
 
 ## Z: case zone 1 back to its colour
 

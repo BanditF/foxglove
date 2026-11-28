@@ -34,6 +34,10 @@ pub fn bring_to_front(ctx: &egui::Context, viewport: egui::ViewportId, hwnd: Opt
 /// `SetForegroundWindow` alone on a native window (Windows), from any thread: no fake input.
 #[cfg(windows)]
 pub fn to_foreground(hwnd: isize) {
+    // Foxglove (#1528): a lab run that shows no windows never takes the foreground.
+    if !super::lab_run::windows() {
+        return;
+    }
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
     // SAFETY: a plain call on a window handle; a stale one just fails.

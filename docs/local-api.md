@@ -451,7 +451,7 @@ Each check:
 - sends a conditional GET (`If-None-Match`) for each file;
 - after a failure, backs off for 15 min, then 1 h, 6 h and 24 h, persisted in `[plugins.refresh]`. **Check now** ignores the backoff.
 
-`FOXGLOVE_PLUGIN_CATALOG_URL` points the download elsewhere (HTTPS, or a localhost test server), and `FOXGLOVE_DISABLE=catalog` turns the start-up check off.
+`FOXGLOVE_PLUGIN_CATALOG_URL` points the download elsewhere (HTTPS, or a localhost test server), and `FOXGLOVE_DISABLE=catalog` turns the start-up check off. A lab or test run (a copy with its own settings folder, #1528) asks only a server on this PC's loopback address (`http://127.0.0.1` or `http://localhost`); for any other address it sends nothing and says the catalog is not available.
 
 **What's checked:**
 - **Install:** the archive's SHA-256 must be in the catalog and not yanked or revoked, its manifest must match the entry's id and version, and the unpacked files must match exactly.

@@ -9,8 +9,9 @@ has stopped the user's app and started the test app:
 
 It waits for the lab's process to end (at most GUARD_S, then it gives up and does nothing), then:
 the test app still running is stopped by its own PID (never by name); with no process named
-exactly foxglove running, the user's paths are started again. After a clean run App has already
-done both, so the guard finds Foxglove running and ends without touching anything.
+exactly foxglove running, the user's paths are started again, to the tray (`--tray`, so no
+window opens; #1528). After a clean run App has already done both, so the guard finds Foxglove
+running and ends without touching anything.
 """
 import ctypes
 import os
@@ -61,7 +62,7 @@ def main(lab_pid, app_pid, paths):
     if paths and not foxglove_running():
         env = users_env()
         for p in paths:
-            subprocess.Popen([p], env=env, creationflags=0x00000008 | 0x00000200)  # detached, own group
+            subprocess.Popen([p, '--tray'], env=env, creationflags=0x00000008 | 0x00000200)  # detached, own group
 
 
 if __name__ == '__main__':

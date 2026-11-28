@@ -37,7 +37,11 @@ Run from the checkout in PowerShell. `$exe` values are your paths.
    registered: ...") and exits 1.
 4. **Start the demo hub (UNVERIFIED).** Same command plus `-Launch` (implies `-Adopt`). Starts
    `hideout.exe` with the demo environment and records its pid in `<demo>\hub.pid`. This is the
-   only switch that starts anything. Expect the hub window with the Apps page.
+   only switch that starts anything. Expect the hub window with the Apps page. The demo Foxglove
+   has its own data folder, so it is a lab run: `-Launch` also sets
+   `FOXGLOVE_LAB_REAL_WINDOWS=1` for the child processes so its windows can open (#1528). It adds
+   no tray icon of its own, shows no notification and asks no published update or catalogue
+   address.
 5. **See the modules (UNVERIFIED).** Expected: a Foxglove page and three tiles (Keyboard, Keyboard
    lights, Keyboard art), and an "AI" page and tile (Vulpes). Vulpes starts when its page is
    opened or a method it provides is called (`activation on = open, call`); a cold tile reads "Not
@@ -119,7 +123,8 @@ never by name). If the module is still in its 30 s grace, `-Clean` may fail to d
 - That the demo hub shows both modules, that the grants flow works, and that both go live (the
   Vulpes `initialize` version equal to the manifest's, Foxglove's equal to `app/Cargo.toml`).
 - That the module child inherits `FOXGLOVE_CONFIG_DIR` from the hub (the hub's launch values are
-  fixed by contract 7.5; whether the rest of the environment passes through is not checked).
+  fixed by contract 7.5; whether the rest of the environment passes through is not checked). The
+  same applies to `FOXGLOVE_LAB_REAL_WINDOWS`.
 - Whether the hub starts Foxglove at hub start (default activation `enable`). There is no hub
   mode that suppresses this; the only guarantee is that the script starts nothing without
   `-Launch`.

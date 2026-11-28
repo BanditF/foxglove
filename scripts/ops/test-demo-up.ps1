@@ -14,7 +14,8 @@ try {
     $fox = Join-Path $tmp 'foxglove.exe'; Set-Content $fox 'x'
     $log = Join-Path $tmp 'mock.log'
     $mock = Join-Path $tmp 'hideout.cmd'
-    Set-Content $mock "@echo %1 %2 cfg=%HIDEOUT_CONFIG_DIR% fg=%FOXGLOVE_CONFIG_DIR%>>`"$log`"" -Encoding ASCII
+    Remove-Item Env:FOXGLOVE_LAB_REAL_WINDOWS -ErrorAction SilentlyContinue   # whatever the shell had
+    Set-Content $mock "@echo %1 %2 cfg=%HIDEOUT_CONFIG_DIR% fg=%FOXGLOVE_CONFIG_DIR% win=%FOXGLOVE_LAB_REAL_WINDOWS%;>>`"$log`"" -Encoding ASCII
     $mdir = Join-Path $tmp 'arete-mod'; New-Item -ItemType Directory $mdir | Out-Null
     $aretePath = $arete.Replace('\', '/')
     Set-Content (Join-Path $mdir 'module.toml') "id = `"vulpes`"`nversion = `"0.1.0`"`nkind = `"adopted`"`nrun = [`"$aretePath`", `"hub`"]`n"
@@ -108,6 +109,9 @@ try {
     $home2 = Join-Path $tmp 'demo2'
     $o = & $ps -NoProfile -File $script_ -AreteModuleDir $mdir -HideoutExe $mock -FoxgloveExe $fox -DemoHome $home2 -Launch 2>&1 | Out-String
     Check '-Launch: starts the hub and records its pid' ($LASTEXITCODE -eq 0 -and $o -match 'started demo hub pid' -and (Test-Path (Join-Path $home2 'hub.pid')))
+    Start-Sleep -Milliseconds 800
+    $started = @(Get-Content $log | Where-Object { $_ -notmatch '--adopt' })
+    Check '-Launch: only the started hub is asked for the demo windows' (($started -match 'win=1;').Count -ge 1 -and -not (Get-Content $log | Where-Object { $_ -match '--adopt' -and $_ -match 'win=1;' }))
 
     # -SensorsExe: the PC sensors app's files are only placed next to the hideout.exe in use; nothing is adopted
     $sens = Join-Path $tmp 'sensors.exe'; Set-Content $sens 'sensors build'

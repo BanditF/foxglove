@@ -15,7 +15,9 @@ auto-installed (test hook). Checks, on the real keyboard:
 
 --real-obs: against real OBS instead (WebSocket server on, port 4455). The person at the PC saves its
 password in the Plugins tab of the Foxglove window the script opens (the secret store is per plugin,
-so a password saved earlier is used as is). The script only watches and tells the person at the PC what to click in OBS:
+so a password saved earlier is used as is). That window is on the user's desktop, so this mode also
+needs On-call's window switch (FOXGLOVE_LAB_REAL_WINDOWS=1, #1528); without --real-obs the lab app
+shows no window. The script only watches and tells the person at the PC what to click in OBS:
 recording, pause, resume, a scene switch, stop, quit, start again. Recording only: if streaming
 ever shows, the run fails.
 Build first: cargo build --release -p plugin-broadcast-status -p foxglove-cli -p foxglove-lab.
@@ -23,7 +25,7 @@ Build first: cargo build --release -p plugin-broadcast-status -p foxglove-cli -p
 import argparse, os, re, secrets, shutil, subprocess, time
 from pathlib import Path
 
-from labkit import App, tool_arg, Checks, REPO, TARGET, hue_is, require_real_keyboard, restore_lights, rgb, same, temp_config, wait
+from labkit import App, tool_arg, Checks, REPO, TARGET, hue_is, require_real_keyboard, require_real_windows, restore_lights, rgb, same, temp_config, wait
 from obs_mock import ObsMock
 
 HERE = Path(__file__).resolve().parent
@@ -33,6 +35,8 @@ ap.add_argument('--target', default=str(TARGET), type=tool_arg('--target', 'dir'
 ap.add_argument('--real-obs', action='store_true', help='watch real OBS; a person clicks in OBS when asked')
 args = ap.parse_args()
 require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
+if args.real_obs:
+    require_real_windows()  # the password is saved by hand in the app's window (#1528)
 
 PLUGIN = 'org.foxglove.broadcast-status'
 release = Path(args.target) / 'release'
@@ -64,7 +68,8 @@ else:
 RIGHT_LAG = 10
 try:
     with App(args.app, cfg, {'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1', 'FOXGLOVE_PLUGINS_AUTOINSTALL': str(stage),
-                             'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['broadcast-status'], real_keyboard=True) as app:
+                             'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['broadcast-status'], real_keyboard=True,
+             real_windows=args.real_obs) as app:
         def facts():
             out = subprocess.run([str(cli), 'facts', 'broadcast.*'], capture_output=True, text=True, env=app.env).stdout
             return dict(re.findall(r'^broadcast\.(\w+) = (.*)$', out, re.M))

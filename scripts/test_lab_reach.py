@@ -26,6 +26,7 @@ finally:
     sys.path.remove(str(SCRIPTS))
 
 KEYBOARD, LIGHTS, MIC = 'FOXGLOVE_LAB_REAL_KEYBOARD', 'FOXGLOVE_LAB_REAL_LIGHTS', 'FOXGLOVE_LAB_REAL_MIC'
+WINDOWS, TRAY = 'FOXGLOVE_LAB_REAL_WINDOWS', 'FOXGLOVE_LAB_REAL_TRAY'
 
 
 class Shell:
@@ -56,14 +57,17 @@ def scripts_with(text):
 
 class DeviceSwitches(unittest.TestCase):
     def test_a_device_case_refuses_without_its_own_switch(self):
+        every = {KEYBOARD, LIGHTS, MIC, WINDOWS, TRAY}
         for name, ok, require in ((KEYBOARD, labkit.real_keyboard_ok, labkit.require_real_keyboard),
-                                  (LIGHTS, labkit.real_lights_ok, labkit.require_real_lights)):
-            with Shell(**{KEYBOARD: None, LIGHTS: None, MIC: None}):
+                                  (LIGHTS, labkit.real_lights_ok, labkit.require_real_lights),
+                                  (WINDOWS, labkit.real_windows_ok, labkit.require_real_windows),
+                                  (TRAY, labkit.real_tray_ok, labkit.require_real_tray)):
+            with Shell(**dict.fromkeys(every)):
                 self.assertFalse(ok())
                 with self.assertRaises(SystemExit) as e:
                     require()
                 self.assertEqual(e.exception.code, 2)
-                for other in {KEYBOARD, LIGHTS, MIC} - {name}:  # one switch never stands for another
+                for other in every - {name}:  # one switch never stands for another
                     os.environ[other] = '1'
                 self.assertFalse(ok())
                 os.environ[name] = 'true'  # only 1 counts
@@ -74,13 +78,15 @@ class DeviceSwitches(unittest.TestCase):
 
     def test_a_switch_reaches_the_app_only_when_asked_and_set(self):
         app = lambda **kw: labkit.App(SOME_EXE, Path('cfg'), **kw).env
-        flags = {'real_keyboard': KEYBOARD, 'real_lights': LIGHTS, 'real_mic': MIC}
-        with Shell(**{KEYBOARD: None, LIGHTS: None, MIC: None}):
+        flags = {'real_keyboard': KEYBOARD, 'real_lights': LIGHTS, 'real_mic': MIC,
+                 'real_windows': WINDOWS, 'real_tray': TRAY}
+        self.assertEqual(flags, lab_env.OPT_IN)
+        with Shell(**dict.fromkeys(flags.values())):
             for flag, name in flags.items():
                 self.assertNotIn(name, app())
                 self.assertNotIn(name, app(**{flag: True}))
                 self.assertNotIn(name, app(env={name: '1'}, **{flag: True}))
-        with Shell(**{KEYBOARD: '1', LIGHTS: '1', MIC: '1'}):
+        with Shell(**dict.fromkeys(flags.values(), '1')):
             self.assertFalse(set(flags.values()) & set(app()))
             for flag, name in flags.items():
                 env = app(**{flag: True})
@@ -92,6 +98,33 @@ class DeviceSwitches(unittest.TestCase):
             self.assertNotIn(KEYBOARD, app(real_keyboard=True))
         with self.assertRaises(TypeError):
             lab_env.child_env({}, 'cfg', 'pipe', real_devices=True)
+
+    def test_a_hidden_desktop_launch_gets_the_window_switch_and_never_the_trays(self):
+        for shell in ({}, {WINDOWS: '0', TRAY: '1'}):
+            env = lab_env.child_env(shell, 'cfg', 'pipe', hidden_desktop=True)
+            self.assertEqual(env[WINDOWS], '1')
+            self.assertNotIn(TRAY, env)
+            self.assertNotIn(WINDOWS, lab_env.child_env(shell, 'cfg', 'pipe'))
+        # Only a launch onto the lab's own desktop says so.
+        self.assertEqual(scripts_with('hidden_desktop=True'), ['uia_start.py'])
+        uia = (LAB / 'uia_start.py').read_text(encoding='utf-8')
+        self.assertIn('launcher = started[\'launcher\'] = hidden_ps(launch_script(', uia)
+
+    def test_the_cases_that_use_the_users_desktop(self):
+        """Each case that asks for windows or the tray icon on the user's desktop is listed here,
+        and asks On-call's switch before anything starts."""
+        windows = ['broadcast.py', 'overlay_tray.py', 'soak.py']
+        self.assertEqual(scripts_with('real_windows='), windows)
+        self.assertEqual(scripts_with('real_tray=True'), ['overlay_tray.py'])
+        for name, require, flag in [(n, 'require_real_windows()', 'real_windows=') for n in windows] + [
+                ('overlay_tray.py', 'require_real_tray()', 'real_tray=True')]:
+            text = (LAB / name).read_text(encoding='utf-8')
+            self.assertRegex(text, r'\n\s*' + re.escape(require), name)
+            self.assertLess(text.index(require + '  #'), text.index(flag), name)
+        # broadcast.py opens a window only for the person using real OBS.
+        broadcast = (LAB / 'broadcast.py').read_text(encoding='utf-8')
+        self.assertIn('if args.real_obs:\n    require_real_windows()', broadcast)
+        self.assertIn('real_windows=args.real_obs', broadcast)
 
     def test_the_cases_that_use_a_real_device(self):
         """Each case that hands a switch to its app is listed here, and asks On-call's switch
@@ -179,16 +212,21 @@ class OwnApiName(unittest.TestCase):
             self.assertEqual(labkit.users_env(), dict(os.environ))
 
     def test_every_restart_of_the_users_app_drops_the_lab_name(self):
-        """The user's app is started again from its saved paths (`Popen([p]`): always with
-        users_env(), in every lab script."""
-        starts = re.compile(r'subprocess\.Popen\(\[p\][^\n]*')
+        """The user's app is started again from its saved paths (`Popen([p`): always to the tray,
+        so no window opens, and with users_env(), in every lab script."""
+        starts = re.compile(r'subprocess\.Popen\(\[p\b[^\n]*')
         found = {p.name: starts.findall(p.read_text(encoding='utf-8')) for p in sorted(LAB.glob('*.py'))
                  if not p.name.startswith('test_')}
         found = {name: calls for name, calls in found.items() if calls}
         self.assertEqual(sorted(found), ['labkit.py', 'plugin_actions.py', 'restore_guard.py', 'soak.py'])
         for name, calls in found.items():
             for call in calls:
-                self.assertRegex(call, r'env=(users_env\(\)|env\b)', name)
+                self.assertRegex(call, r"^subprocess\.Popen\(\[p, '--tray'\], env=(users_env\(\)|env\b)", name)
+        # The PowerShell sittings give the app back the same way.
+        for path in (LAB / 'sitting.ps1', SCRIPTS / 'release-test.ps1'):
+            lines = [x for x in path.read_text(encoding='utf-8').splitlines() if 'Start-Process -FilePath $p' in x]
+            self.assertEqual(len(lines), 1, path.name)
+            self.assertIn("-ArgumentList '--tray'", lines[0], path.name)
 
     def test_no_lab_script_names_the_users_api_itself(self):
         """Every client goes through labkit (api_pipe), so it asks the lab app while one runs."""

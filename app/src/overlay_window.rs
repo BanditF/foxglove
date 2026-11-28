@@ -51,7 +51,9 @@ impl OverlayApp {
             ui: UiState {
                 // Foxglove: a start in the tray (`--tray`: sign-in, On-call's restarts) keeps it
                 // closed (#992).
-                settings_visible: !crate::foxglove::settings_open::tray_start(),
+                // Foxglove (#1528): never at a lab run's start unless it shows windows.
+                settings_visible: !crate::foxglove::settings_open::tray_start()
+                    && crate::foxglove::lab_run::windows(),
                 settings_error: None,
                 settings_warning: None,
                 mouse_passthrough: None,
@@ -183,6 +185,11 @@ impl OverlayApp {
     /// minimized, behind other windows, on another display or made but hidden: it's shown
     /// whatever its state (settings_open.rs). The first frame of a new opening shows it itself.
     fn open_settings(&mut self, ctx: &egui::Context) {
+        // Foxglove (#1528): a lab run that shows no windows opens none, whatever asked.
+        if !crate::foxglove::lab_run::windows() {
+            eprintln!("Foxglove: Settings stays closed: this lab run shows no windows");
+            return;
+        }
         if self.ui.settings_visible {
             self.ui.settings_window.reshow(ctx);
         }

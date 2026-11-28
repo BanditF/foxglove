@@ -2,7 +2,9 @@ r"""UI Automation tree of the Foxglove Settings window on the Scenes page (#1376
 
 Starts a lab Foxglove on its own hidden desktop through scripts/lab/quiet-launch.ps1 (a private
 desktop, a hard time limit, a kill-on-close job), on a temp FOXGLOVE_CONFIG_DIR (never the user's
-settings), so no window, focus change or tray icon reaches the user's desktop. A start without `--tray`
+settings), so no window, focus change or tray icon reaches the user's desktop. The app is told it
+may show windows (FOXGLOVE_LAB_REAL_WINDOWS, set by this case itself: they open on the lab desktop
+only; a lab app shows none otherwise, #1528) and a start without `--tray`
 opens Settings by itself. Then uia_tree.ps1 attaches to that pid ON THE LAB DESKTOP and, through UI
 Automation only (no mouse, no keys), selects the Scenes page and dumps the tree. Checks, with the names
 app/src/foxglove/a11y_tree_tests.rs `the_scenes_page_has_an_effect_group_a_start_button_and_a_live_region` uses:
@@ -66,8 +68,9 @@ POLITE = 1        # UIA LiveSetting: 0 off, 1 polite, 2 assertive
 def app_env(cfg, shell=None):
     """The environment the launcher, and so the lab Foxglove, is started with (lab_env, #1528):
     built, not copied. No device or widening switch comes from the shell, and this case asks for
-    no real device, so the app opens none; it serves this run's own local API name."""
-    return lab_env.child_env(os.environ if shell is None else shell, cfg, PIPE)
+    no real device, so the app opens none; it serves this run's own local API name. It may show
+    windows: it starts on the lab's own hidden desktop (`hidden_desktop`), never the user's."""
+    return lab_env.child_env(os.environ if shell is None else shell, cfg, PIPE, hidden_desktop=True)
 
 
 def launch_script(exe, cfg, desktop, seconds):

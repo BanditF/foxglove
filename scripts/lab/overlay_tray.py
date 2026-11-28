@@ -45,7 +45,10 @@ and the re-apply hooks, read back through the local API (API 1.6) and the test a
   from a background process carries no foreground right): --real-clicks (IA3) then covers it.
 
 It launches the build under test on a temp FOXGLOVE_CONFIG_DIR (the user's Foxglove is stopped by
-its exact name and started again by its path), so it runs only with FOXGLOVE_APP_OK=1 (On-call).
+its exact name and started again by its path, to the tray), so it runs only with FOXGLOVE_APP_OK=1
+(On-call). Its cases are about the overlay, Settings and the tray icon on the user's desktop and
+use the real keyboard, so it also needs On-call's FOXGLOVE_LAB_REAL_KEYBOARD=1,
+FOXGLOVE_LAB_REAL_WINDOWS=1 and FOXGLOVE_LAB_REAL_TRAY=1 (BLOCKED otherwise, #1528).
 The keyboard cases need the keyboard (BLOCKED without it); the guard case a dev build. When the
 test app ends mid-run the run stops with one FAIL saying how (exit code, its log's last lines).
 
@@ -61,7 +64,8 @@ test app ends mid-run the run stops with one FAIL saying how (exit code, its log
 """
 import argparse, ctypes, json, subprocess, time
 from labkit import (App, AppGone, tool_arg, Checks, REPO, TARGET, Windows, art_reapply_lines, away, centre,
-                    click_through, connect, covering, injecting, log_lines, outside, require_app_ok, require_real_keyboard, require_user_idle, same_box, temp_config,
+                    click_through, connect, covering, injecting, log_lines, outside, require_app_ok, require_real_keyboard,
+                    require_real_tray, require_real_windows, require_user_idle, same_box, temp_config,
                     users_keyboard, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -75,6 +79,8 @@ ap.add_argument('--real-clicks', action='store_true',
 args = ap.parse_args()
 require_app_ok()
 require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
+require_real_windows()  # the overlay and Settings on the desktop: On-call's switch only (#1528)
+require_real_tray()  # the tray icon the tray cases click: On-call's switch only (#1528)
 if args.focus or args.real_clicks:
     require_user_idle(120)
 check = Checks()
@@ -504,7 +510,7 @@ CONNECTED = "the overlay connected to the keyboard's keymap"
 KEYS_S = 30  # the overlay's connect plus a fresh keymap read over USB
 print('remembered keyboard for the test app:', KEYBOARD.strip().replace('\n', '; ') or 'none', flush=True)
 cfg = temp_config('foxglove-overlay-tray-', KEYBOARD)
-with App(args.app, cfg, real_keyboard=True) as app:
+with App(args.app, cfg, real_keyboard=True, real_windows=True, real_tray=True) as app:
     api = connect('test-lab-overlay-tray', PERMISSIONS)
     granted = set(api.granted)
     try:

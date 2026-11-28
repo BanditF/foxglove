@@ -692,4 +692,7 @@ iCUE) start or quit, so their tiles show up. It keeps a list of those apps on th
 **Settings → Forget seen apps** clears that list.
 
 To try things without touching your real settings, start Foxglove with `FOXGLOVE_CONFIG_DIR`
-set to another folder: every settings file goes there instead.
+set to another folder: every settings file goes there instead. Such a copy also stays out of your
+way: it opens no window, adds no tray icon, shows no notification and checks for no updates. To
+see its windows, also set `FOXGLOVE_LAB_REAL_WINDOWS=1`; for its tray icon,
+`FOXGLOVE_LAB_REAL_TRAY=1`.

@@ -16,8 +16,9 @@ Through `-File`, `-Run` is one string.
 quiet-launch.ps1 -Exe C:\path\foxglove.exe -Env @{FOXGLOVE_CONFIG_DIR='C:\lab\cfg'} -TimeoutSec 120
 #   -> QUIET-LAUNCH desktop=ql-1a2b3c4d pid=1234 image=foxglove.exe timeout=120
 
-# start, run a UIA client on that desktop, tear down
-quiet-launch.ps1 -Exe C:\path\foxglove.exe -Env @{FOXGLOVE_CONFIG_DIR='C:\lab\cfg'} `
+# start with its windows (on the hidden desktop), run a UIA client there, tear down
+quiet-launch.ps1 -Exe C:\path\foxglove.exe `
+    -Env @{FOXGLOVE_CONFIG_DIR='C:\lab\cfg'; FOXGLOVE_LAB_REAL_WINDOWS='1'} `
     -Run 'C:\...\scripts\lab\uia_tree.ps1 -ProcessId {pid} -Expect Button:Start'
 
 # attach to a live launch / end it
@@ -35,6 +36,11 @@ default 120), `-Run` (repeatable from `-Command`), `-RunTimeoutSec` (per run, de
 (`Local\quiet-launch-<name>`, set once the child runs), `-OutFile` (also append the printed lines).
 
 Exit codes: 0 ok (or the last `-Run`'s exit code), 3 refused, 4 hard limit hit, 5 launch failed.
+
+A Foxglove with its own `FOXGLOVE_CONFIG_DIR` is a lab run: on any desktop, this one included, it
+opens no window, adds no tray icon and shows no notification (#1528). To read its windows through
+UIA, put `FOXGLOVE_LAB_REAL_WINDOWS='1'` in `-Env`. Set that only for a launch through this script:
+the same variable on a plain launch puts the windows on the user's desktop.
 
 ## UIA on the hidden desktop
 
@@ -80,7 +86,8 @@ The private desktop only isolates windows the child creates itself. These go aro
   copy that starts later, or one under another image name.
 - **URLs and files opened with ShellExecute** hand off to a running browser or Explorer on the default
   desktop. Lab programs must not open links or documents.
-- **Toast notifications and DCOM out-of-process servers** are shown by the user's shell/session.
+- **Toast notifications and DCOM out-of-process servers** are shown by the user's shell/session. A
+  Foxglove lab run shows no notification (#1528); other programs still can.
 - **Elevation prompts** (`runas`) switch the screen to the secure desktop mid-game. Lab programs
   must not elevate.
 - **Windows Terminal as the default terminal:** a console grandchild may be handed to a terminal window

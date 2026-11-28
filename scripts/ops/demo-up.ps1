@@ -5,6 +5,9 @@
 #       DRY RUN (default): prints the plan and the checks; writes nothing, runs nothing.
 #   ... -Adopt    registers the two modules in the demo folder (`hideout.exe --adopt`: no window, starts nothing).
 #   ... -Launch   does -Adopt, then starts the demo hub. This is the only switch that starts anything.
+#       The demo's Foxglove is a lab run (its own data folder), which puts no window on the desktop on
+#       its own: -Launch asks for the demo's windows (FOXGLOVE_LAB_REAL_WINDOWS=1, child processes only).
+#       It still shows no notification and asks no published update or catalogue address (#1528).
 #   ... -Rollback [-Launch]  stops the demo hub, then (with -Launch) starts -FoxgloveExe with NO arguments and no demo
 #       environment: Foxglove on its own, as today. Touches no data (the demo folder stays unless -Clean).
 #   Foxglove's exe: every build is copied into ONE fixed app folder, <DemoHome>\apps\foxglove\foxglove.exe, and that
@@ -239,6 +242,7 @@ function Invoke-DemoUp {
         Write-Host 'next     : in the hub, Found on this PC: Add PC sensors, then Allow what it asks for'
     }
     $env:HIDEOUT_CONFIG_DIR = $hubHome; $env:FOXGLOVE_CONFIG_DIR = $fgData
+    $windowsBefore = $env:FOXGLOVE_LAB_REAL_WINDOWS
     try {
         $utf8 = New-Object Text.UTF8Encoding $false
         if (-not $already['vulpes']) {
@@ -254,12 +258,17 @@ function Invoke-DemoUp {
         }
         foreach ($id in 'vulpes', 'foxglove') { Write-Host ('check    : inventory has {0}: {1}' -f $id, (Test-Registered $hubHome $id)) }
         if ($Launch) {
+            # The demo is there to be looked at: its Foxglove may put windows on the desktop (#1528).
+            $env:FOXGLOVE_LAB_REAL_WINDOWS = '1'
             $p = Start-Process -FilePath $HideoutExe -PassThru
             Set-Content -Path $pidFile -Value $p.Id
             Write-Host "started demo hub pid $($p.Id) (pid file $pidFile). Undo: demo-up.ps1 -Down -Clean -DemoHome '$demo'"
             Write-Host "check    : log $hubHome\logs\hideout.log; the hub window is the demo (docs/hideout-demo.md)"
         }
-    } finally { Remove-Item Env:HIDEOUT_CONFIG_DIR, Env:FOXGLOVE_CONFIG_DIR -ErrorAction SilentlyContinue }
+    } finally {
+        Remove-Item Env:HIDEOUT_CONFIG_DIR, Env:FOXGLOVE_CONFIG_DIR -ErrorAction SilentlyContinue
+        $env:FOXGLOVE_LAB_REAL_WINDOWS = $windowsBefore   # $null takes it out again
+    }
     0
 }
 
