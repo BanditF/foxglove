@@ -8,6 +8,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 LAB = SCRIPTS / 'lab'
@@ -150,6 +151,12 @@ class OwnApiName(unittest.TestCase):
         self.assertRegex(a[len(user):], r'^\.lab[0-9a-f]{16}$')  # the only shape the app serves beside its default
         self.assertTrue(labkit.PIPE.startswith(labkit.USER_PIPE + '.lab'))
         self.assertNotEqual(labkit.PIPE, labkit.USER_PIPE)
+
+    def test_a_second_lab_app_is_refused_while_one_is_up(self):
+        never = AssertionError('the refusal comes before any process is looked at')
+        with Shell(FOXGLOVE_PIPE=labkit.PIPE), mock.patch.object(labkit, 'require_app_ok'),                 mock.patch.object(labkit, 'ps', side_effect=never),                 mock.patch.object(labkit.subprocess, 'Popen', side_effect=never):
+            with self.assertRaises(RuntimeError):
+                labkit.App(SOME_EXE, Path('cfg')).__enter__()
 
     def test_the_users_app_is_started_again_without_the_lab_name(self):
         with Shell(FOXGLOVE_PIPE=labkit.PIPE):

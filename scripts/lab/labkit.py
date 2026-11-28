@@ -602,6 +602,10 @@ class App:
 
     def __enter__(self):
         require_app_ok()  # every app-level case launches Foxglove: On-call's OK only
+        # One App at a time: a second one would stop the first lab app, start it again later as if
+        # it were the user's, and share this run's API name with it.
+        if os.environ.get('FOXGLOVE_PIPE') == PIPE:
+            raise RuntimeError('a lab app of this run is still up: leave it before starting another')
         # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
         # sessions' work and must never be stopped.
         # Then a wait on those processes' own exit (an event, at most 20 s) in place of a fixed 2 s:

@@ -89,7 +89,7 @@ pub fn hand_tool(classes: &[Class]) {
 /// This run's reach of `class`; `Off` until [`set`] said otherwise.
 pub fn reach(class: Class) -> Reach {
     #[cfg(any(test, feature = "mock"))]
-    if STAND_IN.with(|s| s.get()) {
+    if STAND_IN.with(|s| s.get()) == Some(class) {
         return Reach::Real;
     }
     cell(class).get().copied().unwrap_or(Reach::Off)
@@ -97,15 +97,16 @@ pub fn reach(class: Class) -> Reach {
 
 #[cfg(any(test, feature = "mock"))]
 thread_local! {
-    static STAND_IN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static STAND_IN: std::cell::Cell<Option<Class>> = const { std::cell::Cell::new(None) };
 }
 
 /// For a test whose device is an in-process stand-in (the fake OpenRGB server on 127.0.0.1):
-/// the calling test thread, and only it, passes the guards from here on. Test builds only.
+/// the calling test thread, and only it, passes the guards of `class` from here on, and of no
+/// other class. Test builds only.
 #[cfg(any(test, feature = "mock"))]
 #[doc(hidden)]
-pub fn stand_in() {
-    STAND_IN.with(|s| s.set(true));
+pub fn stand_in(class: Class) {
+    STAND_IN.with(|s| s.set(Some(class)));
 }
 
 /// Whether this run may open and write `class`.
@@ -157,12 +158,13 @@ mod tests {
         }
     }
 
-    /// A stand-in opens the guards for its own test thread only.
+    /// A stand-in opens the guard of its own class, for its own test thread only.
     #[test]
     fn a_stand_in_opens_only_its_own_thread() {
         std::thread::spawn(|| {
-            stand_in();
+            stand_in(Class::Lights);
             assert!(allowed(Class::Lights));
+            assert!(!allowed(Class::Keyboard));
         })
         .join()
         .unwrap();

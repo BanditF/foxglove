@@ -274,7 +274,7 @@ pub mod fake {
     impl Fake {
         /// Serves one client: `controllers` are block builders taking the negotiated version.
         pub fn start(answers: Answers, controllers: Vec<Build>) -> Fake {
-            crate::reach::stand_in(); // this test's thread connects to the stand-in
+            crate::reach::stand_in(Class::Lights); // this test's thread connects to the stand-in
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let got: Arc<Mutex<Vec<Packet>>> = Arc::default();
@@ -472,7 +472,7 @@ mod tests {
         // A port nothing listens on, held for the whole test: the local end of a live
         // connection is bound but not listening, so a connect to it is refused, and the OS
         // hands that port to no other bind (a freed port could go to a parallel test).
-        crate::reach::stand_in(); // a port of this test's own on 127.0.0.1, no real server
+        crate::reach::stand_in(Class::Lights); // a port of this test's own on 127.0.0.1, no real server
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let held = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let addr = held.local_addr().unwrap();
