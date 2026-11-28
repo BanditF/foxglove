@@ -26,6 +26,9 @@
 //! - smaller things asked here with [`lab_run`]: no fresh copy after a GPU reset, and the real
 //!   update folder isn't read.
 //!
+//! One thing only such a run answers: the display watcher's lab hook (`overlay_restore`), a
+//! private window message counted as a change of monitors.
+//!
 //! A normal run (no `FOXGLOVE_CONFIG_DIR`, or it names the real folder) is unchanged.
 
 use std::path::{Path, PathBuf};

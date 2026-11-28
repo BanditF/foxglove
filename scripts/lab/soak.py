@@ -7,8 +7,10 @@ on a temp FOXGLOVE_CONFIG_DIR for 30 minutes while the keyboard goes through
      puts the lease back (foxglove-lab's pc_away, #618),
   2. one right re-link (the dev build's split-guard hook, D7 0B: the left drops the split link
      once and the relay comes back; BLOCKED on a GA build), and
-  3. one display change (the lab hook: the overlay minimized, WM_DISPLAYCHANGE posted to the app's
-     display watcher; overlay.window must be back on screen),
+  3. one display change (the lab hook: the overlay minimized, then labkit's display_change, which
+     this lab run's app counts as changed monitors, a plain posted WM_DISPLAYCHANGE being ignored,
+     #1189; after the app's 2.5 s settle overlay.window must be back on screen, with its
+     "(display change)" restore line),
 
 then idles to the 30-minute mark. At the end: the app still runs, foxglove.log has no error lines
 (panics, "error", "failed", "can't"; --allow takes a regex for a known-harmless line), the right's
@@ -27,7 +29,8 @@ FOXGLOVE_LAB_REAL_WINDOWS=1; BLOCKED otherwise, #1528).
     FOXGLOVE_APP_OK=1 python scripts/lab/soak.py --app <foxglove.exe>   (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, os, re, subprocess, threading, time
-from labkit import App, tool_arg, Checks, REPO, TARGET, Windows, connect, require_app_ok, require_real_keyboard, require_real_windows, require_user_idle, temp_config, users_env, wait
+from labkit import (App, tool_arg, Checks, REPO, TARGET, Windows, connect, log_lines, require_app_ok, require_real_keyboard,
+                    require_real_windows, require_user_idle, temp_config, users_env, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove build under test')
@@ -118,16 +121,20 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
               blocked=status == 'BLOCKED')
 
         win = Windows(app.proc.pid)
-        o = None
+        o, lines = None, []
         try:
             o = api.call('overlay.window', {})
             hwnd = win.overlay(o['rect'])
             win.minimize(hwnd)
+            before = len(log_lines(cfg, '(display change)'))
             win.display_change()
             ok, o = wait(lambda: api.call('overlay.window', {}), lambda o: not o['iconic'] and o['on_screen'], 10)
+            # The probe waits for a restore in progress, so its line is in the log by now.
+            lines = [l for l in log_lines(cfg, '(display change)')[before:] if 'restored to' in l]
         except RuntimeError as e:
             ok, o = False, str(e)
-        check('3. display change (lab hook): the overlay is back on screen', ok, o)
+        check('3. display change (lab hook): the overlay is back on screen', ok and bool(lines),
+              {'overlay': o, 'restore line': lines[-1:]})
 
         remaining = start + args.minutes * 60 - time.time()
         print(f'idling {remaining / 60:.1f} more min to the {args.minutes:.0f}-minute mark', flush=True)

@@ -470,6 +470,28 @@ fn display_event() {
     display_settle().event(monitors);
 }
 
+/// The lab hook for a display change (`scripts/lab/labkit.py`, `Windows.display_change`): a
+/// private message (`WM_APP` + n) to the display watcher's window. A lab can't change the real
+/// monitors, and a posted `WM_DISPLAYCHANGE` finds them as they were, which does nothing. A lab
+/// run ([`super::lab_run`]) counts this one as changed monitors; a normal run ignores it.
+const LAB_DISPLAY_CHANGE: u32 = 0x8000 + 0x612;
+
+/// Logged for each lab hook taken; the lab waits for it.
+const LAB_DISPLAY_CHANGE_LINE: &str =
+    "Foxglove: lab hook: a posted display change counts as changed monitors";
+
+/// Whether the display watcher takes `message` as the lab hook.
+fn lab_change_asked(message: u32, lab_run: impl FnOnce() -> bool) -> bool {
+    message == LAB_DISPLAY_CHANGE && lab_run()
+}
+
+/// The lab hook: a display change whose settled monitors count as new ones.
+fn lab_display_event() {
+    eprintln!("{LAB_DISPLAY_CHANGE_LINE}");
+    display_settle().forget();
+    display_event();
+}
+
 fn request_now(trigger: Trigger) {
     if defer_while_away(trigger, super::away::away()) {
         DEFERRED.store(true, Ordering::Relaxed);
@@ -927,6 +949,10 @@ mod imp {
             let _ = std::panic::catch_unwind(super::display_event);
             return LRESULT(0);
         }
+        if super::lab_change_asked(message, crate::foxglove::lab_run::lab_run) {
+            let _ = std::panic::catch_unwind(super::lab_display_event);
+            return LRESULT(0);
+        }
         // SAFETY: the default handling for this window's other messages.
         unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
     }
@@ -1194,6 +1220,16 @@ mod tests {
             let _ = DestroyWindow(window);
         }
         assert_eq!(state, DWM_CLOAKED_APP);
+    }
+
+    #[test]
+    fn the_lab_display_change_counts_in_a_lab_run_only() {
+        assert!(lab_change_asked(LAB_DISPLAY_CHANGE, || true));
+        assert!(!lab_change_asked(LAB_DISPLAY_CHANGE, || false));
+        // WM_DISPLAYCHANGE, WM_USER and WM_APP are never the hook.
+        for other in [0x007E, 0x0400, 0x8000] {
+            assert!(!lab_change_asked(other, || true), "{other:#x}");
+        }
     }
 
     #[test]
