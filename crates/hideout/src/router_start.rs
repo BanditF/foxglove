@@ -4,6 +4,7 @@
 //! `foxglove.exe` doesn't own it; `<suffix>` names a hub folder other than the default (#1010). Then the supervisor (H2.5, §7.7): it takes back what the last hub left
 //! running and starts the enabled modules. No window.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc;
 
@@ -216,7 +217,7 @@ fn keep_secrets(
 ) {
     let at = home.to_path_buf();
     let additions = move |id: &str| hideout_registry::secrets_addition(&at, id);
-    router.keep_secrets(store, suffix, Box::new(additions));
+    router.keep_secrets(store, home, suffix, Box::new(additions));
 }
 
 /// Starts the router and the supervisor; the panel feed is for the shell (§5): every module's
@@ -500,8 +501,11 @@ fn watch_inventory(
     let mut late = std::collections::BTreeSet::<String>::new();
     // R3: the rebuild watches follow the enrolled apps; synced at start and at each change.
     let mut rebuilds = <crate::rebuild_start::Watches>::default();
+    // Which addition of each app the last read held (`Installed::addition`).
+    let mut additions = BTreeMap::new();
     if let Ok(reg) = hideout_registry::Registry::open_from_env(&at) {
         rebuilds.sync(&reg, &sup);
+        additions = additions_of(&reg);
     }
     let watched = crate::inventory_watch::start(
         home,
@@ -535,6 +539,14 @@ fn watch_inventory(
                     return;
                 }
             };
+            // An app added anew has none of the earlier saved secrets: its form asks again.
+            let now = additions_of(&reg);
+            for (id, addition) in &now {
+                if additions.get(id) != Some(addition) {
+                    side.secrets_stale(id);
+                }
+            }
+            additions = now;
             // A dev-folder move whose chain no longer holds goes void on disk before the file is
             // read for the grants, so a refused build is never left `on` (re-ask, not a revive).
             let _ = reg.void_unchained_dev_keyboards(&hideout_supervisor::now_utc());
@@ -601,6 +613,15 @@ fn watch_inventory(
             "inventory watch not started: {e}; installs and removals show at the next start"
         );
     }
+}
+
+/// Each app's id and the addition of it that `reg` holds.
+fn additions_of(reg: &hideout_registry::Registry) -> BTreeMap<String, Option<String>> {
+    reg.inventory
+        .modules
+        .iter()
+        .map(|(id, m)| (id.clone(), m.addition.clone()))
+        .collect()
 }
 
 /// The tray names a module whose manifest asks for a newer hub by its head's name (#1096): the
@@ -760,6 +781,85 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(saved.names(), [first.as_str()]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1496, window-free: a settings form that showed a saved secret keeps it over an update,
+    /// and asks again once the watch reads that the app was added anew, with no restart. Start
+    /// event: each add; stop event: the feed's wake; 10 s is the fallback only.
+    #[cfg(windows)]
+    #[test]
+    fn a_form_asks_about_secrets_again_when_its_app_is_added_anew() {
+        use hideout_shell::hideout_panels::{Inbound, PanelFeed, PanelHost};
+        let base = std::env::temp_dir().join(format!("hideout-rs-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        add_vault(&home, &base.join("app"), "0.1.0");
+        let mut router = Router::new(Settings::default(), approver(false));
+        keep_secrets(&mut router, &home, "", Box::new(Saved::default()));
+        router.load_registry(&hideout_registry::Registry::open_from_env(&home).unwrap());
+        let (events, rx) = mpsc::channel();
+        let hub = Hub::new(router, events);
+        hub.set_folder_suffix(&hideout_router::server::folder_suffix(&home));
+        let (side, mut feed) = panel_feed::feed(hub.clone());
+        let (woke, wakes) = mpsc::channel::<()>();
+        let woke = std::sync::Mutex::new(woke);
+        feed.set_waker(Box::new(move || {
+            let _ = woke.lock().unwrap().send(());
+        }));
+        let answers = side.clone();
+        std::thread::spawn(move || {
+            for o in rx {
+                answers.on_router(&o);
+            }
+        });
+        let sup = Supervisor::start(&home, hub.clone());
+        let fresh = crate::modules_page::Fresh::default();
+        watch_inventory(&home, side, hub.clone(), sup, fresh.clone(), no_apps(&home));
+        hub.act(|r| r.set_secret(VAULT, "token", Some("one".into()), 1));
+
+        // The form's draws until it shows `want`: each asks, then sends what was queued.
+        let mut host = PanelHost::default();
+        let shows = |host: &mut PanelHost, feed: &mut panel_feed::HubFeed, want: bool| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < until {
+                let _ = host.pump(feed, std::time::Instant::now());
+                let saved = host.secret_saved(VAULT, "token");
+                host.send_out(feed);
+                if saved == want {
+                    return true;
+                }
+                let _ = wakes.recv_timeout(std::time::Duration::from_millis(200));
+            }
+            false
+        };
+        assert!(
+            shows(&mut host, &mut feed, true),
+            "the form never showed it"
+        );
+
+        // An update of the same app: its secrets stay, and the form is left alone.
+        add_vault(&home, &base.join("app"), "0.2.0");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !fresh
+            .take()
+            .is_some_and(|l| l.iter().any(|m| m.version == "0.2.0"))
+        {
+            assert!(std::time::Instant::now() < until, "the update wasn't read");
+            let _ = wakes.recv_timeout(std::time::Duration::from_millis(200));
+        }
+        let seen = feed.drain();
+        let stale = Inbound::SecretsStale {
+            module: VAULT.into(),
+        };
+        assert!(!seen.contains(&stale), "{seen:?}");
+
+        // Added from another folder: another app under the same id.
+        add_vault(&home, &base.join("other"), "0.3.0");
+        assert!(
+            shows(&mut host, &mut feed, false),
+            "the form still says saved"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

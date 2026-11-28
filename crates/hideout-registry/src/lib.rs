@@ -1140,16 +1140,29 @@ impl Registry {
                 same_app = false;
             }
         }
+        // Kept when the same program is registered again (an update, a repair, a go-back);
+        // new for an app that was not added, and for another program or other arguments.
+        let addition = match old.as_ref().filter(|_| same_app) {
+            Some(o) => o.addition.clone(),
+            None => Some(new_addition()),
+        };
+        // Saved before the record's copy of the file is replaced: should anything after this
+        // stop, the record that stays no longer reads the earlier app's secrets, whatever its
+        // copy then names (#1496).
+        if !same_app {
+            if let Some(o) = self.inventory.modules.get_mut(&m.id) {
+                o.addition = addition.clone();
+                self.save_inventory()?;
+            }
+        }
         let text = std::fs::read(folder.join("module.toml"))?;
         let dir = self.module_dir(&m.id, &m.version);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("module.toml"), text)?;
-        if let Some(o) = old.as_ref().filter(|o| o.version != m.version) {
-            // The record of the version it replaces goes; its data folder, if any, stays.
-            let prev = self.module_dir(&m.id, &o.version);
-            let _ = std::fs::remove_file(prev.join("module.toml"));
-            let _ = std::fs::remove_dir(prev);
-        }
+        let replaced = old
+            .as_ref()
+            .filter(|o| o.version != m.version)
+            .map(|o| self.module_dir(&m.id, &o.version));
         let entry = Installed {
             version: m.version.clone(),
             kind: m.kind,
@@ -1181,16 +1194,16 @@ impl Registry {
             // program's path and hash at every launch, never carried by the id.
             keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
             identity: None,
-            // Kept when the same program is registered again (an update, a repair, a go-back);
-            // new for an app that was not added, and for another program or other arguments.
-            addition: old
-                .as_ref()
-                .filter(|_| same_app)
-                .map_or_else(|| Some(new_addition()), |o| o.addition.clone()),
+            addition,
         };
         self.inventory.modules.insert(m.id.clone(), entry);
         self.inventory.ask(&m.id, &m.permissions);
         self.save_inventory()?;
+        if let Some(prev) = replaced {
+            // The record of the version it replaced goes; its data folder, if any, stays.
+            let _ = std::fs::remove_file(prev.join("module.toml"));
+            let _ = std::fs::remove_dir(prev);
+        }
         Ok(self.inventory.modules[&m.id].clone())
     }
 

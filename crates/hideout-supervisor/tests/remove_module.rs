@@ -176,7 +176,12 @@ fn removing_in_a_hub_on_another_folder_deletes_only_that_hubs_secrets() {
         saved.set(t, Some("v")).unwrap();
     }
     let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
-    router.keep_secrets(Box::new(saved.clone()), suffix, Box::new(|_| Ok(None)));
+    router.keep_secrets(
+        Box::new(saved.clone()),
+        &home,
+        suffix,
+        Box::new(|_| Ok(None)),
+    );
     let (events, _rx) = mpsc::channel();
     let sup = Supervisor::start(&home, Hub::new(router, events));
     sup.remove(&id).unwrap();

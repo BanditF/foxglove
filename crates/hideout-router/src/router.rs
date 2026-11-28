@@ -291,10 +291,18 @@ const SECRETS_NOT_LISTED: &str = "This app is no longer in Hideout's list of app
     secret was read or changed. Add the app again, then enter its secrets again.";
 
 /// Told when the list of apps can't be read, so the hub can't tell which saved secrets are an
-/// app's. A missing `inventory.json` is an empty list, so the last step always ends it.
-const SECRETS_LIST_NOT_READ: &str = "Hideout couldn't read its list of apps, so no saved secret \
-    was read or changed. Try again. If it happens again, close Hideout, move the file \
-    inventory.json out of Hideout's folder, open Hideout and add your apps again.";
+/// app's. A newer hub's list may only need the newer hub. A missing `inventory.json` is an empty
+/// list, so the last step always ends it, at the cost it names. `folder` is the hub's.
+fn secrets_list_not_read(folder: &std::path::Path) -> String {
+    format!(
+        "Hideout couldn't read its list of apps, so no saved secret was read or changed. Try \
+         again, or install the latest Hideout. If it still happens, you can start a new list, \
+         but you'll have to add every app again, allow what it asks for and enter its secrets \
+         again: choose Quit Hideout in the tray menu, move inventory.json out of {}, then open \
+         Hideout and add your apps.",
+        folder.display()
+    )
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Who {
@@ -547,6 +555,8 @@ pub struct Router {
     secret_store: Box<dyn crate::secrets::SecretStore>,
     /// This hub's own part of every secret's name ([`crate::secrets::root`]).
     secret_root: String,
+    /// The hub's folder, as a refusal names it.
+    secret_folder: std::path::PathBuf,
     /// Asked at each use, so a name is never made from an addition that is gone. None: no
     /// additions are recorded (tests).
     secret_additions: Option<crate::secrets::Additions>,
@@ -682,6 +692,7 @@ impl Router {
             // made anywhere else never reaches the user's own store.
             secret_store: Box::<crate::secrets::MemorySecrets>::default(),
             secret_root: crate::secrets::root(""),
+            secret_folder: Default::default(),
             secret_additions: None,
             host_calls: HashMap::new(),
             next_host_call: 1,
@@ -791,15 +802,18 @@ impl Router {
         self.secret_store = store;
     }
 
-    /// The running hub's secrets: kept in `store`, under the names of the hub folder with this
-    /// instance suffix, for the addition of each app that `additions` says is there now.
+    /// The running hub's secrets: kept in `store`, under the names of the hub folder `folder`
+    /// with this instance suffix, for the addition of each app that `additions` says is there
+    /// now.
     pub fn keep_secrets(
         &mut self,
         store: Box<dyn crate::secrets::SecretStore>,
+        folder: &std::path::Path,
         folder_suffix: &str,
         additions: crate::secrets::Additions,
     ) {
         self.secret_store = store;
+        self.secret_folder = folder.to_path_buf();
         self.secret_root = crate::secrets::root(folder_suffix);
         self.secret_additions = Some(additions);
     }
@@ -811,10 +825,9 @@ impl Router {
             Some(of) => of(module).map_err(|e| {
                 log::warn!("router: {module}: its saved secrets are not read or written: {e}");
                 match e {
-                    NoAddition::NotListed => SECRETS_NOT_LISTED,
-                    NoAddition::ListNotRead(_) => SECRETS_LIST_NOT_READ,
+                    NoAddition::NotListed => SECRETS_NOT_LISTED.to_string(),
+                    NoAddition::ListNotRead(_) => secrets_list_not_read(&self.secret_folder),
                 }
-                .to_string()
             })?,
             None => None,
         };

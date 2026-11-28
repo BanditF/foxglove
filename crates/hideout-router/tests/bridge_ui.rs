@@ -354,6 +354,7 @@ fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
     let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
     router.keep_secrets(
         Box::new(MemorySecrets::default()),
+        std::path::Path::new(r"C:\test\hub folder"),
         "",
         Box::new(move |_| now_added.lock().unwrap().clone()),
     );
@@ -397,14 +398,18 @@ fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
     let refused = ask(&mut router, 8, "secrets.get", pw.clone());
     let reason = refused["error"]["data"]["reason"].as_str().unwrap();
     assert!(reason.contains("Add the app again"), "{refused}");
-    // Which one is unknown: refused both ways, with a next step.
+    // Which one is unknown: refused both ways, with a next step, its cost and the folder.
     *addition.lock().unwrap() = Err(NoAddition::ListNotRead("unreadable".into()));
     let refused = ask(&mut router, 4, "secrets.get", pw.clone());
     let reason = refused["error"]["data"]["reason"].as_str().unwrap();
-    assert!(
-        reason.contains("move the file inventory.json out of Hideout's folder"),
-        "{refused}"
-    );
+    for said in [
+        "install the latest Hideout",
+        "you'll have to add every app again",
+        "choose Quit Hideout in the tray menu",
+        r"move inventory.json out of C:\test\hub folder, then open Hideout",
+    ] {
+        assert!(reason.contains(said), "{refused}");
+    }
     let set = json!({"name": "pw", "value": "x"});
     assert!(ask(&mut router, 5, "secrets.set", set)
         .get("error")

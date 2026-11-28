@@ -1832,6 +1832,11 @@ error 5.
     same path are the same app, and so is a program elsewhere inside the dev folder the app is
     enrolled in. When neither the record's copy of the file nor a binding says what it ran, it
     is not known to be the same.
+  - So an `adopted` app registered again with a changed program path or changed arguments, an
+    update included (the dev folder case above aside), needs its secrets entered again in its
+    settings: the values saved before show as not saved.
+  - The new `addition` is saved before the record's copy of the file is replaced, so a
+    registration that fails part way and is tried again never keeps the earlier one.
   - A record without an `addition` was added by an earlier hub and keeps none while it stays the
     same app.
   - An earlier hub that rewrites `inventory.json` drops `addition`, a field it doesn't know.
@@ -1881,9 +1886,13 @@ started with it redirected has its own names. Windows works the installed folder
 `addition` from `inventory.json` each time it uses a secret, so an app added again reads nothing
 an earlier addition left behind. When it can't tell which addition an app has, `secrets.get` and
 `secrets.set` are refused with what to do next, and nothing is read or changed: an app that is
-no longer in the list is added again; for a list that can't be read the user tries again, and if
-that keeps failing closes the hub, moves `inventory.json` out of its folder, opens it and adds
-the apps again. A lab app (in memory only) has no `addition`: its names are its lab folder's own
+no longer in the list is added again; for a list that can't be read the user tries again or
+installs the latest Hideout (a newer hub may have written it). If it still fails, the user can
+start a new list: choose Quit Hideout in the tray menu, move `inventory.json` out of the hub's
+folder (the refusal names it), open Hideout and add the apps. A new list costs what the old one
+held: each app is added again, its permissions allowed again and its secrets entered again, and
+the list forgets which versions were already seen (`seen`, the rollback memory, §7.3). An open
+settings form asks again which secrets are saved when its app gets a new `addition`. A lab app (in memory only) has no `addition`: its names are its lab folder's own
 and stay while that folder does.
 
 **Permission steps (#1178).** `hideout modules permissions <id>` (read-only, works without the hub)

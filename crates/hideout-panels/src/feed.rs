@@ -64,6 +64,8 @@ pub enum Inbound {
     SettingRefused { module: String, reason: String },
     /// The answer to `SecretsStatus`: the saved secret names.
     SecretsSaved { module: String, names: Vec<String> },
+    /// The module's app was added anew: which secrets it has saved is to be asked again.
+    SecretsStale { module: String },
     /// Saving a secret failed, with the reason.
     SecretRefused { module: String, reason: String },
     /// A module's manifest (§4.7): its tiles with `when`, actions and settings.
@@ -206,6 +208,10 @@ impl PanelHost {
                 }
                 Inbound::SecretsSaved { module, names } => {
                     self.secrets_result(&module, names.into_iter().collect());
+                    changed = true;
+                }
+                Inbound::SecretsStale { module } => {
+                    self.secrets_stale(&module);
                     changed = true;
                 }
                 Inbound::SecretRefused { module, reason } => {

@@ -205,6 +205,39 @@ fn an_adopted_app_keeps_its_addition_for_the_same_program_only() {
     assert_new(&unknown, &[&back], "unknown");
 }
 
+/// What must hold: a registration that fails part way, tried again, never lets another program
+/// keep the earlier app's addition.
+#[test]
+fn a_failed_registration_never_hands_the_addition_to_another_program() {
+    let home = temp("unsaved-home");
+    let folder = temp("unsaved-file");
+    let apps = temp("unsaved-apps");
+    let one = apps.join("one").join("a.exe");
+    let other = apps.join("other").join("a.exe");
+    let register = |program: &Path, version: &str| {
+        adopted_file(&folder, program, &[], version);
+        let mut reg = Registry::open(&home, true).unwrap();
+        reg.register_adopted(&folder, NOW).map(|m| m.addition)
+    };
+    let saved = || secrets_addition(&home, ID).unwrap();
+
+    // The list can't be saved (it is written through this name): nothing changes.
+    let first = register(&one, "0.1.0").unwrap();
+    let blocked = home.join("inventory.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(register(&other, "0.1.0").is_err());
+    assert_eq!(saved(), first);
+    std::fs::remove_dir(&blocked).unwrap();
+    let second = register(&other, "0.1.0").unwrap();
+    assert_new(&second, &[&first], "after a failed save");
+
+    // The record's copy of the file can't be written: the list already holds a new addition.
+    let blocked = home.join("modules").join(ID).join("0.2.0");
+    std::fs::write(&blocked, b"in the way").unwrap();
+    assert!(register(&one, "0.2.0").is_err());
+    assert_new(&saved(), &[&first, &second], "after a failed copy");
+}
+
 /// A rebuild at another path inside the dev folder the app is enrolled in is the same app; a
 /// program outside it is not.
 #[test]

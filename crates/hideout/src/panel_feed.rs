@@ -215,6 +215,13 @@ impl RouterSide {
         });
     }
 
+    /// The module's app was added anew: the settings form asks again which secrets are saved.
+    pub fn secrets_stale(&self, module: &str) {
+        self.0.push(Inbound::SecretsStale {
+            module: module.to_string(),
+        });
+    }
+
     /// Asks the shell for a frame (the Modules page has a fresh list, #1054.1).
     pub fn wake(&self) {
         self.0.wake();
