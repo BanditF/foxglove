@@ -82,6 +82,38 @@ pub fn dev_folders_from_env() -> bool {
     false
 }
 
+/// Which addition of app `id` the hub folder `home` holds right now ([`Installed::addition`]),
+/// for the names of its saved secrets. `Ok(None)`: an app added before additions were
+/// recorded, or a lab module. An error (the list of apps can't be read, or holds no such app)
+/// means no saved secret may be read or written for `id`. It reads the saved file only and
+/// writes nothing.
+pub fn secrets_addition(home: &Path, id: &str) -> Result<Option<String>, String> {
+    let inventory = Inventory::load(&home.join("inventory.json")).map_err(|e| e.to_string())?;
+    match inventory.modules.get(id).filter(|m| m.source != LAB) {
+        Some(m) => Ok(m.addition.clone()),
+        // A lab module is in memory only: its folder is what adds it.
+        None if lab::lab_mode_from_env(home) == LabMode::On
+            && LabMode::modules_dir(home).join(id).is_dir() =>
+        {
+            Ok(None)
+        }
+        None => Err(format!("{id} is not in the list of apps")),
+    }
+}
+
+/// A value no earlier addition of any app had: the clock and this process under an OS-seeded
+/// hash.
+fn new_addition() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let n = RandomState::new().hash_one((now, std::process::id()));
+    format!("{n:016x}")
+}
+
 /// The two developer switches, kept apart on purpose: neither implies the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DevFlags {
@@ -565,6 +597,7 @@ impl Registry {
                 one_run: None,
                 keyboard: None,
                 identity: None,
+                addition: None,
             },
         );
         self.inventory.grant(&m.id, &m.permissions);
@@ -626,6 +659,7 @@ impl Registry {
                 one_run: None,
                 keyboard: None,
                 identity: None,
+                addition: None,
             },
         );
         if self.hub.enabled_set(&head.id).is_none() {
@@ -1023,6 +1057,10 @@ impl Registry {
             // The grant is for the adopted legacy module only; a catalog install never has one.
             keyboard: None,
             identity: None,
+            // Kept over an update or repair; new for an app that was not added.
+            addition: old
+                .as_ref()
+                .map_or_else(|| Some(new_addition()), |o| o.addition.clone()),
         };
         self.inventory.modules.insert(m.id.clone(), entry);
         self.inventory.ask(&m.id, &m.permissions);
@@ -1117,6 +1155,10 @@ impl Registry {
             // program's path and hash at every launch, never carried by the id.
             keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
             identity: None,
+            // Kept when registering again; new for an app that was not added.
+            addition: old
+                .as_ref()
+                .map_or_else(|| Some(new_addition()), |o| o.addition.clone()),
         };
         self.inventory.modules.insert(m.id.clone(), entry);
         self.inventory.ask(&m.id, &m.permissions);

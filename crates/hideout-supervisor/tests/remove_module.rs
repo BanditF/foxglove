@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hideout_registry::Registry;
-use hideout_router::secrets::{target, MemorySecrets, SecretStore};
+use hideout_router::secrets::{MemorySecrets, SecretStore};
 use hideout_router::server::Hub;
 use hideout_router::{Router, Settings};
 use hideout_supervisor::driver::Supervisor;
@@ -50,6 +50,11 @@ fn home_with(id: &str, enabled: bool) -> PathBuf {
     home
 }
 
+/// The default folder's credential name for an app added before additions were recorded.
+fn target(id: &str, name: &str) -> String {
+    hideout_router::secrets::target("Hideout", id, None, name)
+}
+
 /// Secrets in memory the test can look at after the router took the store. Never the user's
 /// own credential store.
 #[derive(Clone, Default)]
@@ -62,8 +67,8 @@ impl SecretStore for Saved {
     fn set(&mut self, target: &str, value: Option<&str>) -> Result<(), String> {
         self.0.lock().unwrap().set(target, value)
     }
-    fn remove_all(&mut self, module: &str) -> Result<(), String> {
-        self.0.lock().unwrap().remove_all(module)
+    fn remove_all(&mut self, root: &str, module: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove_all(root, module)
     }
 }
 

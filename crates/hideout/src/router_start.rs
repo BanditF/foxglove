@@ -205,6 +205,20 @@ fn mic_disabled(list: Option<&str>) -> bool {
         .any(|s| s.trim().eq_ignore_ascii_case("mic"))
 }
 
+/// The hub's saved secrets: in `store`, under this folder's own names (`suffix`; the default
+/// folder's are the installed hub's), for the addition of each app that the saved list of apps
+/// holds when a secret is used.
+fn keep_secrets(
+    router: &mut Router,
+    home: &Path,
+    suffix: &str,
+    store: Box<dyn hideout_router::secrets::SecretStore>,
+) {
+    let at = home.to_path_buf();
+    let additions = move |id: &str| hideout_registry::secrets_addition(&at, id);
+    router.keep_secrets(store, suffix, Box::new(additions));
+}
+
 /// Starts the router and the supervisor; the panel feed is for the shell (§5): every module's
 /// manifest is loaded into the router (`ui.register` checked against its panels and actions)
 /// and handed to the panel host (tiles, `when`, Keys and Settings). `suffix` is the folder's
@@ -242,6 +256,12 @@ pub fn start(
         );
     }
     let mut router = Router::new(Settings::default(), approver(lab && !tools_ask));
+    keep_secrets(
+        &mut router,
+        home,
+        suffix,
+        hideout_router::secrets::system_store(),
+    );
     // What the user allowed to programs outside Hideout, kept by program file (S1).
     router.load_tools(
         hideout_registry::tools::ToolStore::at(home)
@@ -603,6 +623,111 @@ mod tests {
     /// An app watch control whose facts go nowhere.
     fn no_apps(home: &Path) -> hideout_appwatch::Control {
         hideout_appwatch::Control::new(home, Box::new(|_| {}))
+    }
+
+    /// Secrets in memory that the test shares with its routers. Never the user's own
+    /// credential store.
+    #[derive(Clone, Default)]
+    struct Saved(std::sync::Arc<std::sync::Mutex<hideout_router::secrets::MemorySecrets>>);
+
+    impl hideout_router::secrets::SecretStore for Saved {
+        fn get(&self, target: &str) -> Option<String> {
+            self.0.lock().unwrap().get(target)
+        }
+        fn set(&mut self, target: &str, value: Option<&str>) -> Result<(), String> {
+            self.0.lock().unwrap().set(target, value)
+        }
+        fn remove_all(&mut self, root: &str, module: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove_all(root, module)
+        }
+    }
+
+    impl Saved {
+        fn names(&self) -> Vec<String> {
+            let mut v: Vec<String> = self.0.lock().unwrap().0.keys().cloned().collect();
+            v.sort();
+            v
+        }
+    }
+
+    /// #1496, window-free, the hub's own wiring on a temp folder: an app keeps its secrets over
+    /// an update and a restart; a hub with another folder suffix has its own names; and an app
+    /// added again after a removal that deleted nothing reads none of the old values.
+    #[test]
+    fn saved_secrets_belong_to_one_hub_folder_and_one_addition() {
+        let base = std::env::temp_dir().join(format!("hideout-rs-secrets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let id = "example.side.vault";
+        let open = || hideout_registry::Registry::open(&home, true).unwrap();
+        let add = |version: &str| {
+            let src = base.join(version);
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(
+                src.join("module.toml"),
+                format!(
+                    "id = \"{id}\"\nname = \"Vault\"\nversion = \"{version}\"\n\
+                     kind = \"service\"\nfamily = \"third-party\"\nhub = \"1.0\"\n\
+                     visibility = \"private\"\nrun = [\"missing.exe\"]\n\
+                     permissions = [\"secrets\"]\n\
+                     [[secrets]]\nname = \"token\"\nlabel = \"Token\"\n"
+                ),
+            )
+            .unwrap();
+            open().install(&src, "2026-11-28T00:00:00Z").unwrap();
+        };
+        let saved = Saved::default();
+        let start = |suffix: &str| {
+            let mut router = Router::new(Settings::default(), approver(false));
+            keep_secrets(&mut router, &home, suffix, Box::new(saved.clone()));
+            router.load_registry(&open());
+            router
+        };
+        let none: [&str; 0] = [];
+
+        add("0.1.0");
+        let mut installed = start("");
+        installed.set_secret(id, "token", Some("one".into()), 1);
+        let addition = open().inventory.modules[id].addition.clone().unwrap();
+        let first = format!("Hideout/{id}/@{addition}/token");
+        assert_eq!(saved.names(), [first.as_str()]);
+        add("0.2.0");
+        assert_eq!(installed.secrets_saved(id), ["token"], "after an update");
+        assert_eq!(start("").secrets_saved(id), ["token"], "after a restart");
+
+        // The same app record in a hub with another folder.
+        let mut other = start(".0123456789abcdef");
+        assert_eq!(other.secrets_saved(id), none);
+        other.set_secret(id, "token", Some("two".into()), 2);
+        let theirs = format!("Hideout.0123456789abcdef/{id}/@{addition}/token");
+        assert_eq!(saved.names(), [theirs.as_str(), first.as_str()]);
+        other.set_secret(id, "token", None, 3);
+        assert_eq!(saved.names(), [first.as_str()]);
+
+        // Removed with no hub deleting anything, then added again.
+        open().remove(id).unwrap();
+        assert_eq!(installed.secrets_saved(id), none, "while removed");
+        add("0.2.0");
+        assert_eq!(
+            installed.secrets_saved(id),
+            none,
+            "the same run reads them again"
+        );
+        assert_eq!(start("").secrets_saved(id), none, "a new run reads them");
+        assert_eq!(saved.names(), [first.as_str()]);
+
+        // A list that can't be read: nothing is written.
+        std::fs::write(home.join("inventory.json"), b"{ not json").unwrap();
+        let out = installed.set_secret(id, "token", Some("three".into()), 4);
+        assert!(
+            matches!(
+                &out[..],
+                [hideout_router::Out::HubResult { result: Err(_), .. }]
+            ),
+            "{out:?}"
+        );
+        assert_eq!(saved.names(), [first.as_str()]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// #1054.1–2, window-free: the watch's chain on a temp hub folder with a real router,

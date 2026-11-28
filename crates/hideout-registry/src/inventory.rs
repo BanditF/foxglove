@@ -86,6 +86,12 @@ pub struct Installed {
     /// record from before it existed, which behaves exactly as it always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<Identity>,
+    /// Made when the app was added and kept for as long as it stays added: its saved secrets are
+    /// filed under it ([`crate::secrets_addition`]), so a later add of the same id reads none of
+    /// them. None for an app added before this was recorded (its names have no such part) and
+    /// for a lab module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addition: Option<String>,
 }
 
 /// The identity a module's grants are bound to (trust model §3-4). Dormant in S1: it is stored

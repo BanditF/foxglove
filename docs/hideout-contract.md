@@ -672,8 +672,9 @@ plug-ins** (no dylibs, no scripts in the hub).
   no vendor could detect it; the user's choice of folder is the control there. Plug-in, network
   and virtual drives are refused by drive kind whatever the tool.
 - **Remove from Hideout (#1293).** Stops the app, forgets its grants and deletes the secrets
-  stored for it in Hideout (every name saved under its id, so a later app with the same id starts
-  with none); an adopted app keeps its own install and settings.
+  stored for it in Hideout (every name saved under its id in this hub folder); an adopted app
+  keeps its own install and settings. A later app with the same id starts with none, also when
+  that deletion failed or the app was removed while the hub wasn't running (§7.4, Secret names).
 - **Sign-in fact (#1307).** `module.<id>.starts_at_sign_in` (read-only) says whether the hub starts
   at sign-in.
 - A `runtime`'s processes belong to the service that launched them, inside that service's Job
@@ -1808,7 +1809,8 @@ error 5.
       "footprint": [],
       "previous": "0.3.2",
       "granted": ["<permission>"],
-      "pending_permissions": []
+      "pending_permissions": [],
+      "addition": "<16 hex digits>"
     }
   },
   "seen": { "<anchor id>": { "root_version": 1, "epoch": 0, "catalogs": { "<source id>": 12 } } }
@@ -1820,6 +1822,10 @@ error 5.
 - `source` and `anchor` name the module source and trust anchor it came from (§13). `sideload`
   is a source id reserved for developer mode.
 - `seen` is anti-rollback state per anchor. It never goes down.
+- (#1496) `addition` is made when the app is added, by every route that records it, and kept
+  while it stays added (update, repair, go back, turn off and on, restart). It goes with the
+  record. The app's secrets are filed under it (§7.4, Secret names). A record without one was
+  added by an earlier hub and keeps none.
 - (#1155-B) An adopted `foxglove` may carry `"keyboard": {"state": "on" | "off" | "void", "path",
   "sha256", "at", "reason"}`, the user's keyboard grant (§6.3). Written only by the registry
   crate; an unknown or broken value reads as no grant and the file still loads.
@@ -1849,6 +1855,16 @@ the first failure, with its error id.
 | **update** | Install the new version beside the old. If it adds permissions, wait (§6.4). Then hot swap (§7.6) at the right moment (§7.6, "when"). Record `previous`. |
 | **rollback** | Only if the previous folder exists: hot swap back to it, shallow verify first. A revoked version is refused (`trust.revoked`). |
 | **remove** | Stop it and end its Job Object. Delete its secrets, undo its `footprint`, delete its version folders, then `data\` per `[lifecycle] data` (`ask` without a terminal is `keep`). Remove the records. First-party modules installed by Hideout itself (not ones added from the `apps` folder next to hideout.exe, which are adopted) offer **Turn off**, not Remove (UX7). |
+
+**Secret names (#1496).** In Credential Manager a secret is `<root>/<id>/@<addition>/<name>`,
+or `<root>/<id>/<name>` for an app whose record has no `addition` (§7.3). `<root>` is `Hideout`
+for the default hub folder and `Hideout<suffix>` (§8.2) for any other, so a lab or test hub never
+reads, writes or deletes the default hub's secrets. The hub reads `addition` from
+`inventory.json` each time it uses a secret, so an app added again reads nothing an earlier
+addition left behind. When it can't tell which addition an app has, `secrets.get` and
+`secrets.set` are refused with what to do next, and nothing is read or changed. A lab app (in
+memory only) has no `addition`: its names are its lab folder's own and stay while that folder
+does.
 
 **Permission steps (#1178).** `hideout modules permissions <id>` (read-only, works without the hub)
 prints every item (group, raw string, plain line, state), the program path and hash and the **list
@@ -2255,7 +2271,8 @@ Rules:
   default folder is the default hub, with no suffix. The same `<user><suffix>` names the hub's
   other per-user objects: the `foxglove-<user><suffix>` alias, the lab-only
   `hideout-capture-<user><suffix>` (#1008) and `hideout-lab-<user><suffix>` (#1014) pipes, the
-  single-instance and supervisor locks, and the modules' Job Objects. A module never derives
+  single-instance and supervisor locks, and the modules' Job Objects; `<suffix>` is also part of
+  its saved secrets' names (§7.4). A module never derives
   the name: it opens `HIDEOUT_PIPE` (§7.5), which the hub sets to the pipe it serves. An
   outside tool that wants a lab hub is given that hub's name.
 - **Modules** connect with their launch token.
