@@ -61,6 +61,28 @@ impl Instances {
     }
 }
 
+/// Whether the process recorded for `id` runs now, as an ordinary program: how an app runs, not
+/// how it would start next (#1529). False when nothing says so. Reads only.
+#[cfg(windows)]
+pub fn runs_ordinary(home: &Path, id: &str) -> bool {
+    let Some(record) = Instances::load(home).modules.remove(id) else {
+        return false;
+    };
+    let Ok(p) = crate::win::Process::open(record.pid) else {
+        return false;
+    };
+    // Another start time: Windows gave the pid to another process.
+    if !p.running() || record.started.is_some_and(|s| p.started().ok() != Some(s)) {
+        return false;
+    }
+    matches!(crate::sandbox::is_app_container(&p), Ok(false))
+}
+
+#[cfg(not(windows))]
+pub fn runs_ordinary(_home: &Path, _id: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +107,35 @@ mod tests {
         assert_eq!(Instances::load(&dir), i);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Instances::load(&dir), Instances::default());
+    }
+
+    /// #1529: only the very process a record names, running outside a container, counts.
+    #[cfg(windows)]
+    #[test]
+    fn an_app_runs_ordinary_only_when_its_recorded_process_does() {
+        let dir = std::env::temp_dir().join(format!("hideout-ordinary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // This test process stands in for an app: nothing is started.
+        let pid = std::process::id();
+        let started = crate::win::Process::open(pid).unwrap().started().unwrap();
+        let record = |started| Record {
+            instance: 1,
+            pid,
+            started: Some(started),
+            token: "t".into(),
+            exe: "C:/m/a.exe".into(),
+            sha256: "00".into(),
+            job: String::new(),
+        };
+        assert!(!runs_ordinary(&dir, "a.here"));
+        let mut i = Instances::default();
+        i.modules.insert("a.here".into(), record(started));
+        i.modules.insert("a.other".into(), record(started + 1));
+        i.save(&dir).unwrap();
+        assert!(runs_ordinary(&dir, "a.here"));
+        assert!(!runs_ordinary(&dir, "a.other"));
+        assert!(!runs_ordinary(&dir, "a.absent"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

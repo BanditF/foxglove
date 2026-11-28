@@ -17,6 +17,8 @@ use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_shell::access_view::{self, AccessAsk, ThingGroup};
 use hideout_shell::permission_dialog::Section;
+use hideout_supervisor::contain::Open;
+use hideout_supervisor::instances::runs_ordinary;
 
 /// Counts the Apps page's re-reads of the permissions (a grant, a turn-off, a module's start).
 static PERMS_READ: AtomicU64 = AtomicU64::new(0);
@@ -43,6 +45,22 @@ enum After {
     Restarts,
     /// Nothing could tell whether the app runs.
     Unreached,
+    /// Turning it off doesn't limit it (#1529): why.
+    Still(Open),
+}
+
+/// What the turn-off's reply says it meant. What stays not limited comes first: nothing about
+/// a restart changes that. `not_limited`: what was turned off and stays open, each with why.
+fn after_of(not_limited: &[(String, Open)], raw: &str, restarts: bool, unreached: bool) -> After {
+    if let Some((_, why)) = not_limited.iter().find(|(r, _)| r == raw) {
+        After::Still(*why)
+    } else if restarts {
+        After::Restarts
+    } else if unreached {
+        After::Unreached
+    } else {
+        After::Nothing
+    }
 }
 
 /// What a turn-off says: the note when it wasn't saved, else "Turned off", with what it meant
@@ -53,6 +71,11 @@ fn turned_off_said(note: Option<&str>, name: Option<&str>, after: After) -> Stri
         (Some(n), ..) => n.to_string(),
         (None, Some(name), After::Restarts) => words::turned_off_restarts(name),
         (None, Some(name), After::Unreached) => words::turned_off_unreached(name),
+        (None, Some(name), After::Still(why)) => match why {
+            Open::Own => words::turned_off_still_can(name),
+            Open::Devices => words::turned_off_still_devices(name),
+            Open::Served => words::turned_off_still_served(name),
+        },
         _ => "Turned off".to_string(),
     }
 }
@@ -63,25 +86,34 @@ pub struct AccessPage {
     /// Every app with permissions, by id (their state facts are the event that re-reads).
     ids: Vec<String>,
     groups: Vec<ThingGroup>,
+    /// The containment setting as last read with the permissions; `None` when it couldn't be.
+    contains: Option<bool>,
     seen: Vec<Option<serde_json::Value>>,
     stamp: u64,
     note: Option<String>,
     said: Vec<String>,
 }
 
-/// The sections of every app that has permissions, as the Apps page builds them.
-fn sections(home: &std::path::Path) -> Vec<Section> {
+/// The sections of every app that has permissions, as the Apps page builds them, and the
+/// containment setting they were built with (`None` when nothing could be read).
+fn sections(home: &std::path::Path) -> (Vec<Section>, Option<bool>) {
     let Ok(reg) = Registry::open_from_env(home) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    reg.inventory
+    let contains = reg.hub.appcontainer();
+    let sections = reg
+        .inventory
         .modules
         .keys()
         .filter_map(|id| {
             let view = reg.permission_view(id).ok()?;
-            crate::permission_actions::section_for(id, &view)
+            let mut s = crate::permission_actions::section_for(id, &view, contains)?;
+            // How the app runs now counts over how it would start next (#1529).
+            s.held = s.held.as_run(runs_ordinary(home, id));
+            Some(s)
         })
-        .collect()
+        .collect();
+    (sections, Some(contains))
 }
 
 impl AccessPage {
@@ -91,6 +123,7 @@ impl AccessPage {
             hub,
             ids: Vec::new(),
             groups: Vec::new(),
+            contains: None,
             seen: Vec::new(),
             stamp: PERMS_READ.load(Ordering::Relaxed),
             note: None,
@@ -102,9 +135,10 @@ impl AccessPage {
 
     /// Reads the permissions again (after an action and on a change; never per frame).
     fn refresh(&mut self) {
-        let s = sections(&self.home);
+        let (s, contains) = sections(&self.home);
         self.ids = s.iter().map(|s| s.id.clone()).collect();
         self.groups = access_view::group(&s);
+        self.contains = contains;
     }
 
     /// Re-reads when the Apps page did, or when an app's state fact changed (its start can void
@@ -135,10 +169,11 @@ impl AccessPage {
         self.note = None;
         // The app restarts when the turn-off changes how it is contained (#1451): said with
         // the turn-off. How the restart ended is the Apps page's row to say.
+        let restarts = matches!(&r, Ok(off) if off.applies.restarts());
+        let unreached = matches!(&r, Ok(off) if off.applies.unreached());
         let after = match &r {
-            Ok(off) if off.applies.restarts() => After::Restarts,
-            Ok(off) if off.applies.unreached() => After::Unreached,
-            _ => After::Nothing,
+            Ok(off) => after_of(&off.not_limited, raw, restarts, unreached),
+            Err(_) => After::Nothing,
         };
         let name = self
             .groups
@@ -195,7 +230,8 @@ impl hideout_shell::Page for AccessPage {
             .id_salt("hub.access.scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                access_view::access_ui(ui, t, &self.groups, self.note.as_deref())
+                let note = self.note.as_deref();
+                access_view::access_ui(ui, t, &self.groups, self.contains, note)
             })
             .inner;
         match ask {
@@ -234,6 +270,61 @@ mod tests {
             turned_off_said(Some(NOT_SAVED), Some("Art"), After::Restarts),
             NOT_SAVED
         );
+    }
+
+    /// #1529: a turn-off that doesn't limit what it names says so, by why, ahead of what a
+    /// restart would say; a failed save still says it wasn't saved.
+    #[test]
+    fn a_turn_off_says_what_the_app_can_still_do() {
+        let open = [
+            ("net".to_string(), Open::Own),
+            ("device.hid:keyboard".to_string(), Open::Devices),
+            ("secrets".to_string(), Open::Served),
+        ];
+        let said = |raw| turned_off_said(None, Some("Art"), after_of(&open, raw, true, false));
+        assert_eq!(said("net"), "Turned off. Art can still do this on its own.");
+        assert_eq!(
+            said("device.hid:keyboard"),
+            "Turned off. Art can still do this while any device permission is allowed: Windows \
+             treats them as one."
+        );
+        assert_eq!(
+            said("secrets"),
+            "Turned off. Hideout serves these to Art whatever is set here."
+        );
+        let still = after_of(&open, "net", true, false);
+        assert_eq!(
+            turned_off_said(Some(NOT_SAVED), Some("Art"), still),
+            NOT_SAVED
+        );
+        // Another item's reason says nothing about this one.
+        assert_eq!(said("files"), "Turned off. Art restarts to apply.");
+        let through = after_of(&open, "lighting.write", false, false);
+        assert_eq!(turned_off_said(None, Some("Art"), through), "Turned off");
+    }
+
+    /// #1529: a registry that can't be read picks no card.
+    #[test]
+    fn an_unread_registry_claims_nothing() {
+        let home = std::env::temp_dir().join(format!("hideout-access-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("inventory.json"), "not json").unwrap();
+        let (list, contains) = sections(&home);
+        assert!(list.is_empty());
+        assert_eq!(contains, None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// #1529: nor does a settings file that can't be read.
+    #[test]
+    fn an_unreadable_settings_file_claims_nothing() {
+        let home = std::env::temp_dir().join(format!("hideout-access-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("hideout.toml"), "not toml [").unwrap();
+        let (list, contains) = sections(&home);
+        assert!(list.is_empty());
+        assert_eq!(contains, None);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// One test: the flags are process-wide.

@@ -7,14 +7,14 @@
 
 use crate::dismiss::dismissed;
 use crate::egui;
-use crate::keyboard_grant::{DIALOG_FOOTER, DIALOG_ITEMS};
+use crate::keyboard_grant::{DIALOG_FOOTER, DIALOG_ITEMS, OWN_PERMISSION};
 use crate::keyboard_grant_ui::rgb as c;
 use crate::permission_dialog::{
-    earlier_label, keep_understand_said, keep_warning, keyboard_line, needs_ok_heading, All,
-    FirstRun, Group, ItemWord, Keep, KeepAnswer, KeepConfirm, PermAnswer, PermDialog, PermHeader,
-    Section, ARGS_NOTE, ARGS_OPEN_LINES, CANCEL, CHANGE, FIRST_RUN_INTRO, HIDE, HISTORY_SHOWN,
-    KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_NOW, SHOW, TURN_ALL_OFF, TURN_OFF,
-    UNDERSTAND,
+    earlier_label, item_mark, keep_understand_said, keep_warning, keyboard_line, needs_ok_heading,
+    All, FirstRun, Group, ItemWord, Keep, KeepAnswer, KeepConfirm, PermAnswer, PermDialog,
+    PermHeader, Section, ARGS_NOTE, ARGS_OPEN_LINES, CANCEL, CHANGE, FIRST_RUN_INTRO, HIDE,
+    HISTORY_SHOWN, KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_NOW, SHOW, TURN_ALL_OFF,
+    TURN_OFF, UNDERSTAND,
 };
 use crate::theme::Tokens;
 
@@ -408,6 +408,11 @@ fn everyday_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<
 /// The groups of items and the keyboard choice of one dialog, in Tab order.
 fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui::Id>) {
     let mut everyday_head = false;
+    let held = d.held();
+    let local = d.stays_local();
+    // The limits line under the list already says what an ordinary program is not limited in,
+    // and the binding lines where to turn things off.
+    let said_below = held.ordinary() && !d.items.is_empty();
     for g in Group::ALL {
         let n = d.group(g).count();
         if n == 0 {
@@ -431,6 +436,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
         };
         let said = format!("{heading}, {n} item{}", if n == 1 { "" } else { "s" });
         let note = (g == Group::Sensitive).then(|| d.sensitive_note());
+        // With one "I understand" for the group, it and what it covers come before the items,
+        // so a short window shows both without scrolling the list.
+        let ack_first = g == Group::Sensitive && d.view.group_ack.is_some();
         let grp = ui.vertical(|ui| {
             ui.add_space(6.0);
             ui.label(
@@ -438,6 +446,22 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                     .strong()
                     .color(group_colour(t, g)),
             );
+            if ack_first {
+                if let Some(note) = &note {
+                    ui.add_space(2.0);
+                    ui.label(fine(ui, note).color(c(t.text_muted)));
+                }
+                ui.add_space(4.0);
+                let mut on = d.group_understood();
+                let u = check(ui, t, &mut on, UNDERSTAND);
+                let said = format!("{UNDERSTAND}: {}", d.sensitive_note());
+                ui.ctx().accesskit_node_builder(u.id, |n| n.set_label(said));
+                if u.changed() {
+                    d.set_group_ack(on);
+                }
+                ids.push(u.id);
+                ui.add_space(4.0);
+            }
             let name = d.name.clone();
             let grouped = d.view.group_ack;
             for item in d.items.iter_mut().filter(|i| i.group == g) {
@@ -450,6 +474,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                     });
                     if let Some(r) = &item.reason {
                         ui.label(fine(ui, r.replace("this app", &name)).color(c(t.text_muted)));
+                    }
+                    if let Some(why) = held.open(&item.raw) {
+                        ui.label(fine(ui, item_mark(why)).color(c(t.text_muted)));
                     }
                     continue;
                 }
@@ -491,9 +518,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                 let waits = (item.sensitive && grouped == Some(false))
                     || (item.before && item.sensitive && !item.confirmed);
                 let said = if waits {
-                    format!("{}, tick I understand first", item.said())
+                    format!("{}, tick I understand first", item.said_with(held))
                 } else {
-                    item.said()
+                    item.said_with(held)
                 };
                 ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(said));
                 if r.changed() && !item.checked {
@@ -505,10 +532,18 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                 if !waits {
                     ids.push(r.id);
                 }
-                if let Some(s) = item.sub_line() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        ui.label(fine(ui, s).color(c(t.text_muted)));
+                if let Some(s) = item.sub_line_with(held) {
+                    ui.scope(|ui| {
+                        // The not limited line is as tall as its text, not as a row of controls:
+                        // under several items it would push the group's "I understand" out of
+                        // the list's visible part (#1529).
+                        if held.not_limited(&item.raw) {
+                            ui.spacing_mut().interact_size.y = 0.0;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.label(fine(ui, s).color(c(t.text_muted)));
+                        });
                     });
                 }
                 if grouped.is_some() {
@@ -533,20 +568,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                 }
             }
             d.sync_group_ack();
-            if let Some(note) = note {
+            if let Some(note) = note.filter(|_| !ack_first) {
                 ui.add_space(2.0);
                 ui.label(fine(ui, note).color(c(t.text_muted)));
-            }
-            if g == Group::Sensitive && d.view.group_ack.is_some() {
-                ui.add_space(4.0);
-                let mut on = d.group_understood();
-                let u = check(ui, t, &mut on, UNDERSTAND);
-                let said = format!("{UNDERSTAND}: {}", d.sensitive_note());
-                ui.ctx().accesskit_node_builder(u.id, |n| n.set_label(said));
-                if u.changed() {
-                    d.set_group_ack(on);
-                }
-                ids.push(u.id);
             }
         });
         ui.ctx().accesskit_node_builder(grp.response.id, |n| {
@@ -573,7 +597,12 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                     for i in DIALOG_ITEMS {
                         ui.label(format!("\u{2022} {i}"));
                     }
-                    for f in DIALOG_FOOTER {
+                    for (n, f) in DIALOG_FOOTER.into_iter().enumerate() {
+                        if n == 1 && said_below {
+                            continue;
+                        }
+                        // The first line's promise about this PC only where it holds (#1529).
+                        let f = if n == 0 && !local { OWN_PERMISSION } else { f };
                         ui.label(egui::RichText::new(f).color(c(t.text_muted)));
                     }
                     let on = check(ui, t, &mut k.on, "Allow this too");
@@ -584,7 +613,8 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
     }
 }
 
-/// The binding lines, the app path, the keep box and the list code of one dialog.
+/// The limits line, the binding lines, the app path, the keep box and the list code of one
+/// dialog.
 /// `code`: the list code is drawn here (a dialog of one app has it in its last row).
 fn binding_ui(
     ui: &mut egui::Ui,
@@ -593,6 +623,10 @@ fn binding_ui(
     ids: &mut Vec<egui::Id>,
     code: bool,
 ) {
+    if let Some(line) = d.limits_line() {
+        ui.add(egui::Label::new(egui::RichText::new(line).color(c(t.text))).wrap());
+        ui.add_space(4.0);
+    }
     let mut lines = d.binding_text().into_iter();
     if let Some(first) = lines.next() {
         ui.label(first);
@@ -600,8 +634,13 @@ fn binding_ui(
     for line in lines {
         ui.add(egui::Label::new(fine(ui, line).color(c(t.text_muted))).wrap());
     }
+    let more = d.keep_more();
     if let Some(k) = d.keep.as_mut() {
-        keep_block(ui, t, &d.name, &d.path, d.items.is_empty(), k, ids);
+        let helper = KeepHelper {
+            nothing: d.items.is_empty(),
+            more,
+        };
+        keep_block(ui, t, &d.name, &d.path, helper, k, ids);
     }
     if code {
         ui.add(
@@ -609,6 +648,14 @@ fn binding_ui(
                 .selectable(true),
         );
     }
+}
+
+/// Which helper the keep box has: the one of an app that asks for nothing, and the sentence
+/// added to it (#1529).
+#[derive(Clone, Copy)]
+struct KeepHelper {
+    nothing: bool,
+    more: Option<&'static str>,
 }
 
 /// The "Keep my OK after updates in this folder" box in the dialog, under the binding lines (so
@@ -619,7 +666,7 @@ fn keep_block(
     t: &Tokens,
     name: &str,
     path: &str,
-    nothing: bool,
+    helper: KeepHelper,
     k: &mut Keep,
     ids: &mut Vec<egui::Id>,
 ) {
@@ -641,11 +688,12 @@ fn keep_block(
     }
     let said = k.said();
     // An app that asks for nothing: the helper speaks of the OK, not of "what you allowed".
-    let desc = if nothing && !refused {
+    let mut desc = if helper.nothing && !refused {
         crate::permission_dialog::keep_helper_nothing(name, &file)
     } else {
         k.description(name, &file)
     };
+    desc.push_str(helper.more.unwrap_or(""));
     let node_desc = desc.clone();
     ui.ctx().accesskit_node_builder(r.id, |n| {
         n.set_label(said);
@@ -838,6 +886,37 @@ fn cell<R>(
     )
 }
 
+/// A row's left cell: the permission's line and, directly under it, its not limited line. The
+/// returned response is the permission's line, whose accessible name carries both; the mark has
+/// no node of its own.
+fn line_cell(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    w: f32,
+    line: &str,
+    mark: Option<&str>,
+) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(w, 24.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let l = cell(ui, w, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(line).color(c(t.text))).wrap())
+            })
+            .inner;
+            if let Some(mark) = mark {
+                let text = fine(ui, mark).color(c(t.text_muted));
+                let m = ui.add(egui::Label::new(text).wrap());
+                ui.ctx().accesskit_node_builder(m.id, |n| n.set_hidden());
+            }
+            l
+        },
+    )
+    .inner
+}
+
 fn word_colour(t: &Tokens, w: ItemWord) -> egui::Color32 {
     c(match w {
         ItemWord::Allowed => t.ok,
@@ -909,12 +988,10 @@ pub fn section_ui(
                         // Fixed columns: the line, the state word, the Turn off button.
                         let line_w = (ui.available_width() - STATE_W - BUTTON_W - 16.0).max(160.0);
                         for i in items {
-                            ui.horizontal(|ui| {
+                            let mark = s.not_limited_line(i);
+                            ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let l = cell(ui, line_w, |ui| {
-                                    ui.label(egui::RichText::new(&i.line).color(c(t.text)))
-                                })
-                                .inner;
+                                let l = line_cell(ui, t, line_w, &i.line, mark.as_deref());
                                 cell(ui, STATE_W, |ui| {
                                     ui.label(
                                         egui::RichText::new(i.word.word())
@@ -922,15 +999,19 @@ pub fn section_ui(
                                             .color(word_colour(t, i.word)),
                                     )
                                 });
-                                let said =
-                                    format!("{}: {}, {}", g.heading(), i.line, i.word.word());
+                                let said = s.row_said(i);
                                 ui.ctx().accesskit_node_builder(l.id, |n| n.set_label(said));
                                 cell(ui, BUTTON_W, |ui| {
                                     if i.word == ItemWord::Allowed {
                                         let b = ui.button(TURN_OFF);
                                         let said = format!("{TURN_OFF}: {}", i.line);
-                                        ui.ctx()
-                                            .accesskit_node_builder(b.id, |n| n.set_label(said));
+                                        let about = mark.clone();
+                                        ui.ctx().accesskit_node_builder(b.id, |n| {
+                                            n.set_label(said);
+                                            if let Some(about) = about {
+                                                n.set_description(about);
+                                            }
+                                        });
                                         if b.clicked() {
                                             out = Some((SectionAsk::TurnOff(i.raw.clone()), b.id));
                                         }

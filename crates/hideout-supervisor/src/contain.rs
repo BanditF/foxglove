@@ -96,6 +96,128 @@ pub fn plan_for(granted: &[String]) -> Plan {
     }
 }
 
+/// Whether `raw` names a device whose work the app does itself ([`CAPABILITIES`]).
+fn device(raw: &str) -> bool {
+    CAPABILITIES.iter().any(|(perm, _)| {
+        raw.strip_prefix(perm)
+            .is_some_and(|rest| rest.starts_with(':'))
+    })
+}
+
+/// Whether `raw` is something an ordinary program can do without the hub: any network or one
+/// address or port, the user's files, a device ([`CAPABILITIES`]) or raw device data, audio,
+/// seeing which programs run, keys, and a secret kept elsewhere on the PC. The hub checks these
+/// only for work it is asked to do, or has no check for them at all.
+pub fn direct(raw: &str) -> bool {
+    const FAMILIES: &[&str] = &[
+        "net.connect:",
+        "net.listen:",
+        "audio.",
+        "apps.watch:",
+        "secrets.ref:",
+    ];
+    matches!(
+        Capability::parse(raw),
+        Ok(Capability::Kept(Permission::Net | Permission::Files))
+    ) || matches!(raw, "key.events" | "hid.raw")
+        || FAMILIES.iter().any(|f| raw.starts_with(f))
+        || device(raw)
+}
+
+/// Why a switch doesn't limit what it names (#1529), in the order lists and replies say them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Open {
+    /// The app can do it on its own.
+    Own,
+    /// A contained app with any device allowed: Windows has one capability for all devices.
+    Devices,
+    /// The hub serves it to an app that declares it, whatever is allowed here.
+    Served,
+}
+
+/// How far an app's switches reach, as the hub's pages and dialogs may say it (#1529): from the
+/// containment setting and what the app is allowed now. Nothing here changes what is enforced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Held {
+    /// Not known (nothing was read, or the app would not start): nothing is claimed either way,
+    /// apart from what holds in every state ([`Held::open`]).
+    #[default]
+    Unsaid,
+    /// The setting is off: the app runs as an ordinary program.
+    Off,
+    /// The app runs as an ordinary program although the setting is on: what it is allowed runs
+    /// it that way, or it is running from before that could apply.
+    Outside,
+    /// The setting is on and the app's next start is contained, with no device allowed.
+    Contained,
+    /// Contained, with a device allowed: no single device is then kept from the app.
+    ContainedDevices,
+}
+
+impl Held {
+    /// `contains`: the containment setting. `granted`: what the app is allowed now.
+    pub fn of(contains: bool, granted: &[String]) -> Held {
+        if !contains {
+            return Held::Off;
+        }
+        match plan_for(granted) {
+            Plan::Contained(caps) if caps.is_empty() => Held::Contained,
+            Plan::Contained(_) => Held::ContainedDevices,
+            Plan::Outside(_) => Held::Outside,
+            Plan::Refused(_) => Held::Unsaid,
+        }
+    }
+
+    /// `self` for an app seen running as an ordinary program (`ordinary_now`): how it runs now
+    /// counts over how it would start next.
+    pub fn as_run(self, ordinary_now: bool) -> Held {
+        match self {
+            Held::Off => Held::Off,
+            _ if ordinary_now => Held::Outside,
+            held => held,
+        }
+    }
+
+    /// `self` for a list of what an app asks for (`items`): a contained app that asks for any
+    /// device is told what allowing one means.
+    pub fn asking<'a>(self, mut items: impl Iterator<Item = &'a str>) -> Held {
+        match self {
+            Held::Contained if items.any(device) => Held::ContainedDevices,
+            held => held,
+        }
+    }
+
+    /// Whether the app is known to run as an ordinary program.
+    pub fn ordinary(self) -> bool {
+        matches!(self, Held::Off | Held::Outside)
+    }
+
+    /// Whether the app is known to run contained.
+    pub fn contained(self) -> bool {
+        matches!(self, Held::Contained | Held::ContainedDevices)
+    }
+
+    /// Why the switch of `raw` doesn't limit it, or `None` when nothing says it doesn't.
+    /// `secrets` and `ui.window` are open in every state: the hub has no check that turning them
+    /// off would change.
+    pub fn open(self, raw: &str) -> Option<Open> {
+        match raw {
+            "secrets" => Some(Open::Served),
+            "ui.window" => Some(Open::Own),
+            _ if self.ordinary() && direct(raw) => Some(Open::Own),
+            _ if self == Held::ContainedDevices && (device(raw) || raw == "hid.raw") => {
+                Some(Open::Devices)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `raw` is marked as not limited by its switch.
+    pub fn not_limited(self, raw: &str) -> bool {
+        self.open(raw).is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +291,143 @@ mod tests {
             plan(&caps(&["net", "secrets", "channel.offer:x"])),
             Plan::Outside(_)
         ));
+    }
+
+    /// #1529: what an ordinary program can do without the hub is marked; what only the hub can
+    /// do for it is not.
+    #[test]
+    fn direct_work_is_what_needs_no_hub() {
+        for raw in [
+            "net",
+            "files",
+            "net.connect:example.com:443",
+            "net.listen:tcp:127.0.0.1:4455",
+            "audio.inputs.read",
+            "audio.inputs.mute",
+            "apps.watch:obs64.exe",
+            "secrets.ref:vault/item",
+            "key.events",
+            "hid.raw",
+            "device.hid:keyboard",
+            "device.hid:pc_lighting",
+            "device.hid:consumer",
+        ] {
+            assert!(direct(raw), "{raw}");
+        }
+        for raw in [
+            "facts.read:clock.*",
+            "lighting.write",
+            "provide:a.set",
+            "secrets",
+            "ui.window",
+            "device.hid",
+            "device.hidden:x",
+            "not a permission",
+        ] {
+            assert!(!direct(raw), "{raw}");
+        }
+    }
+
+    fn held(on: bool, g: &[&str]) -> Held {
+        Held::of(on, &g.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    /// #1529: off, nothing is held; on, only an app whose plan is a container is.
+    #[test]
+    fn held_follows_the_setting_and_what_is_allowed() {
+        assert_eq!(held(false, &[]), Held::Off);
+        assert_eq!(held(false, &["net"]), Held::Off);
+        assert_eq!(held(false, &["not a permission"]), Held::Off);
+        assert_eq!(held(true, &[]), Held::Contained);
+        assert_eq!(held(true, &["device.hid:keyboard"]), Held::ContainedDevices);
+        assert_eq!(held(true, &["net"]), Held::Outside);
+        assert_eq!(held(true, &["files", "lighting.write"]), Held::Outside);
+        assert_eq!(held(true, &["device.hid:keyboard", "files"]), Held::Outside);
+        assert_eq!(held(true, &["not a permission"]), Held::Unsaid);
+    }
+
+    /// #1529: how an app runs now counts over how it would start next.
+    #[test]
+    fn an_app_seen_running_ordinary_is_shown_that_way() {
+        for h in [
+            Held::Unsaid,
+            Held::Outside,
+            Held::Contained,
+            Held::ContainedDevices,
+        ] {
+            assert_eq!(h.as_run(true), Held::Outside, "{h:?}");
+            assert_eq!(h.as_run(false), h, "{h:?}");
+        }
+        assert_eq!(Held::Off.as_run(true), Held::Off);
+    }
+
+    /// #1529: which rows are marked, and why.
+    #[test]
+    fn the_marks_follow_how_the_app_runs() {
+        for h in [Held::Off, Held::Outside] {
+            for raw in [
+                "net",
+                "files",
+                "net.connect:example.com:443",
+                "audio.inputs.mute",
+                "apps.watch:obs64.exe",
+                "secrets.ref:vault/item",
+                "key.events",
+                "hid.raw",
+                "device.hid:keyboard",
+                "ui.window",
+            ] {
+                assert_eq!(h.open(raw), Some(Open::Own), "{h:?} {raw}");
+            }
+            assert_eq!(h.open("lighting.write"), None);
+        }
+        for h in [Held::Contained, Held::Unsaid, Held::default()] {
+            for raw in [
+                "net",
+                "files",
+                "audio.inputs.mute",
+                "hid.raw",
+                "device.hid:keyboard",
+            ] {
+                assert_eq!(h.open(raw), None, "{h:?} {raw}");
+            }
+        }
+        // One capability covers every device: all of them and raw device data are marked.
+        let devices = Held::ContainedDevices;
+        for raw in ["device.hid:keyboard", "device.hid:consumer", "hid.raw"] {
+            assert_eq!(devices.open(raw), Some(Open::Devices), "{raw}");
+        }
+        for raw in ["net", "files", "audio.inputs.mute", "lighting.write"] {
+            assert_eq!(devices.open(raw), None, "{raw}");
+        }
+        // In every state.
+        for h in [
+            Held::Unsaid,
+            Held::Off,
+            Held::Outside,
+            Held::Contained,
+            Held::ContainedDevices,
+        ] {
+            assert_eq!(h.open("secrets"), Some(Open::Served), "{h:?}");
+            assert_eq!(h.open("ui.window"), Some(Open::Own), "{h:?}");
+        }
+    }
+
+    /// #1529: a contained app that asks for a device is told what allowing one means.
+    #[test]
+    fn asking_for_a_device_marks_the_devices() {
+        let asks = ["lighting.write", "device.hid:keyboard"];
+        assert_eq!(
+            Held::Contained.asking(asks.into_iter()),
+            Held::ContainedDevices
+        );
+        assert_eq!(
+            Held::Contained.asking(["hid.raw"].into_iter()),
+            Held::Contained
+        );
+        for h in [Held::Unsaid, Held::Off, Held::Outside] {
+            assert_eq!(h.asking(asks.into_iter()), h);
+        }
     }
 
     #[test]

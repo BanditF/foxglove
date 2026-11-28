@@ -9,6 +9,7 @@
 //! "hash" or an id, except the selectable path and the list code.
 
 use hideout_contract::permission::OneRun;
+use hideout_supervisor::contain::{Held, Open};
 
 pub const ALLOW_NONE: &str = "Allow none";
 /// The button of an app that asks for nothing (there is nothing to count).
@@ -188,6 +189,59 @@ pub fn keep_warning(name: &str, file: &str) -> String {
         "Any app saved in this folder as {file} gets what you allowed {name}, except Sensitive \
          items and the keyboard. Only do this for a folder where only you put apps."
     )
+}
+
+/// Added to the box's helper while the list has an item that stays not limited (#1529).
+pub const KEEP_NOT_LIMITED: &str = " Items marked “Not limited” stay that way.";
+
+/// Under an item of the dialog that the app can do on its own, whatever is chosen (#1529).
+pub const NOT_LIMITED_ITEM: &str = "Not limited: the app can do this even if you don't allow it.";
+/// [`NOT_LIMITED_ITEM`] at the end of the item's accessible name.
+pub const NOT_LIMITED_ITEM_SAID: &str =
+    ", not limited: the app can do this even if you don't allow it";
+/// Under an item Hideout serves to an app that asks for it, whatever is chosen.
+pub const SERVED_ITEM: &str = "Not limited: Hideout serves these whatever is set here.";
+pub const SERVED_ITEM_SAID: &str = ", not limited: Hideout serves these whatever is set here";
+/// Under a device item of a contained app that has, or asks for, any device.
+pub const DEVICES_ITEM: &str =
+    "Not limited while any device permission is allowed: Windows treats them as one.";
+pub const DEVICES_ITEM_SAID: &str =
+    ", not limited while any device permission is allowed: Windows treats them as one";
+
+/// The line under an item of the dialog whose switch doesn't limit it.
+pub fn item_mark(why: Open) -> &'static str {
+    match why {
+        Open::Own => NOT_LIMITED_ITEM,
+        Open::Devices => DEVICES_ITEM,
+        Open::Served => SERVED_ITEM,
+    }
+}
+
+/// [`item_mark`] at the end of the item's accessible name.
+pub fn item_mark_said(why: Open) -> &'static str {
+    match why {
+        Open::Own => NOT_LIMITED_ITEM_SAID,
+        Open::Devices => DEVICES_ITEM_SAID,
+        Open::Served => SERVED_ITEM_SAID,
+    }
+}
+
+/// Under a row of the Access page or a Permissions section that the app can do on its own.
+pub fn row_not_limited(name: &str) -> String {
+    format!("Not limited: {name} can do this on its own.")
+}
+
+/// The line under such a row, for each reason.
+pub fn row_mark(why: Open, name: &str) -> String {
+    match why {
+        Open::Own => row_not_limited(name),
+        Open::Devices | Open::Served => item_mark(why).to_string(),
+    }
+}
+
+/// A network permission, any of them.
+fn is_network(raw: &str) -> bool {
+    raw == "net" || raw.starts_with("net.")
 }
 
 /// The accessible name of the "I understand" under the box.
@@ -504,6 +558,23 @@ impl ListItem {
         (self.raw == "facts.write:keyboard.*").then_some("which keyboard, battery, layer, lights")
     }
 
+    /// The sub-line the dialog draws: [`item_mark`] for an item its switch doesn't limit,
+    /// else [`Self::sub_line`]. `held`: [`PermDialog::held`].
+    pub fn sub_line_with(&self, held: Held) -> Option<&'static str> {
+        held.open(&self.raw)
+            .map(item_mark)
+            .or_else(|| self.sub_line())
+    }
+
+    /// [`Self::said`], ending with the not limited line where the item is drawn with it.
+    pub fn said_with(&self, held: Held) -> String {
+        let mut s = self.said();
+        if let Some(why) = held.open(&self.raw) {
+            s.push_str(item_mark_said(why));
+        }
+        s
+    }
+
     /// "<plain line>. This lets <name> <risk sentence>." under a sensitive item.
     pub fn confirm_line(&self, name: &str) -> String {
         format!(
@@ -588,6 +659,16 @@ pub struct KeyboardChoice {
     pub expanded: bool,
 }
 
+/// How far the dialog's choices reach (#1529): decides what the dialog may promise. It changes
+/// nothing Allow records. The default claims nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// How the app runs, from the setting and what it is allowed now.
+    pub held: Held,
+    /// A network permission, asking an AI service or making pictures is already allowed.
+    pub online: bool,
+}
+
 /// The dialog's state while it is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermDialog {
@@ -614,6 +695,8 @@ pub struct PermDialog {
     pub same_place: bool,
     /// How the dialog is presented (first-run slice FR2); no effect on what Allow records.
     pub view: View,
+    /// What the choices limit (#1529).
+    pub reach: Reach,
     /// An inline failure under the buttons (busy, not saved).
     pub error: Option<String>,
 }
@@ -673,38 +756,104 @@ impl PermDialog {
     }
 
     /// "<name> asks for these <N> things. Each app that uses them still needs its own
-    /// permission. Nothing leaves this PC." (the last sentence goes when the network is asked).
-    /// One item reads "asks for 1 thing"; none, "<name> doesn't ask for anything."
+    /// permission." One item reads "asks for 1 thing"; none, "<name> doesn't ask for
+    /// anything." "Nothing leaves this PC." follows only while [`Self::stays_local`].
     pub fn intro(&self) -> String {
         let n = self.items.len();
-        if n == 0 {
-            return format!(
-                "{} doesn't ask for anything. Nothing leaves this PC.",
-                self.name
-            );
-        }
-        let never = n - self.allowable().count();
-        let mut s = if n == 1 {
-            format!("{} asks for 1 thing.", self.name)
-        } else {
-            format!("{} asks for these {n} things.", self.name)
+        let mut s = match n {
+            0 => format!("{} doesn't ask for anything.", self.name),
+            1 => format!("{} asks for 1 thing.", self.name),
+            _ => format!("{} asks for these {n} things.", self.name),
         };
-        if never > 0 {
-            s.push_str(&format!(" {never} can't be allowed."));
+        if n > 0 {
+            let never = n - self.allowable().count();
+            if never > 0 {
+                s.push_str(&format!(" {never} can't be allowed."));
+            }
+            s.push_str(if n == 1 {
+                " Each app that uses it still needs its own permission."
+            } else {
+                " Each app that uses them still needs its own permission."
+            });
         }
-        s.push_str(if n == 1 {
-            " Each app that uses it still needs its own permission."
-        } else {
-            " Each app that uses them still needs its own permission."
-        });
-        if !self
-            .items
-            .iter()
-            .any(|i| i.raw == "net" || i.raw.starts_with("net."))
-        {
+        if self.stays_local() {
             s.push_str(" Nothing leaves this PC.");
         }
         s
+    }
+
+    /// How far these choices reach: [`Reach::held`], with the devices marked when a contained
+    /// app asks for one.
+    pub fn held(&self) -> Held {
+        self.reach
+            .held
+            .asking(self.allowable().map(|i| i.raw.as_str()))
+    }
+
+    /// Whether the dialog may say that nothing leaves this PC (#1529): only while the app is
+    /// contained after Allow, with no network, AI service or picture-making permission held,
+    /// and none of those or the files asked. Whether the service that answers a question or
+    /// makes a picture is on this PC is not known here.
+    pub fn stays_local(&self) -> bool {
+        self.held().contained()
+            && !self.reach.online
+            && !self.items.iter().any(|i| {
+                is_network(&i.raw)
+                    || i.raw == "files"
+                    || i.raw.starts_with("ai.ask:")
+                    || i.raw == "image.generate"
+            })
+    }
+
+    /// What the choices of this dialog do not limit (#1529): one line over the binding lines.
+    /// `None` when it is not known how the app runs.
+    pub fn limits_line(&self) -> Option<String> {
+        let name = &self.name;
+        let held = self.held();
+        let own = "what it does on its own (such as network, files, devices and sound) is not \
+                   limited.";
+        let served = || {
+            self.items
+                .iter()
+                .any(|i| held.open(&i.raw) == Some(Open::Served))
+        };
+        let asks_out = || self.allowable().any(|i| i.raw == "net" || i.raw == "files");
+        Some(match held {
+            Held::Unsaid => return None,
+            Held::Off | Held::Outside if self.items.is_empty() => {
+                format!("{name} runs as an ordinary program on your PC: {own}")
+            }
+            Held::Off | Held::Outside => {
+                let except = if served() {
+                    ", except on items marked “Not limited”"
+                } else {
+                    ""
+                };
+                format!(
+                    "Your choices limit what {name} does through Hideout{except}. It runs as an \
+                     ordinary program on your PC: {own}"
+                )
+            }
+            Held::Contained | Held::ContainedDevices if asks_out() => format!(
+                "Windows keeps {name} off the network and away from your files. If you allow \
+                 “Go online” or “Read and write your files”, it runs as an ordinary program \
+                 instead: then nothing it does on its own (such as network, files, devices, \
+                 keys and sound) is limited."
+            ),
+            Held::Contained | Held::ContainedDevices => format!(
+                "Windows also keeps {name} off the network and away from your files, apart \
+                 from its own folder."
+            ),
+        })
+    }
+
+    /// The keep box's added sentence (#1529), while the box is offered and an item of the list
+    /// stays not limited for a new build too.
+    pub fn keep_more(&self) -> Option<&'static str> {
+        let offered = self.keep.as_ref().is_some_and(|k| !k.is_refused());
+        let held = self.held();
+        (offered && held == Held::Off && self.allowable().any(|i| held.not_limited(&i.raw)))
+            .then_some(KEEP_NOT_LIMITED)
     }
 
     /// The lines that explain the marks: what is pre-checked from before, and what a command
@@ -1014,8 +1163,8 @@ impl PermDialog {
             .count()
     }
 
-    /// "Foxglove can: use your keyboard and PC lights, read and save its own files, and go
-    /// online." Built from the asks, sensitive ones first, never written per app. `None` when
+    /// "Foxglove can: use your keyboard and PC lights, go online, and read and write your
+    /// files." Built from the asks, sensitive ones first, never written per app. `None` when
     /// nothing in the list says what the app can do, and for a re-ask of new items only.
     pub fn capability_line(&self) -> Option<String> {
         if self.reason == Some(Reason::More) {
@@ -1074,7 +1223,9 @@ impl PermDialog {
             (true, true) => "your devices and the internet directly",
             (true, false) => "your devices directly",
             (false, true) => "the internet directly",
-            (false, false) => "things beyond what Hideout can limit",
+            (false, false) => {
+                return format!("Hideout can't limit what {} does with these.", self.name)
+            }
         };
         format!(
             "These let {} reach {what}. Hideout can't limit what it does with them.",
@@ -1167,10 +1318,15 @@ impl PermDialog {
         }
     }
 
-    /// The accessible description: intro plus the binding lines, and the state of the keep box.
+    /// The accessible description: intro, the limits line and the binding lines, and the state
+    /// of the keep box.
     pub fn said(&self) -> String {
         let lines = self.binding_text();
-        let mut s = format!("{} {} {}", self.intro(), lines[0], self.path);
+        let mut s = self.intro();
+        if let Some(limits) = self.limits_line() {
+            s.push_str(&format!(" {limits}"));
+        }
+        s.push_str(&format!(" {} {}", lines[0], self.path));
         if let Some(args) = self.args_said() {
             s.push_str(&format!(" {args}"));
         }
@@ -1196,7 +1352,7 @@ pub fn can_phrase(raw: &str) -> &'static str {
         "device.hid:vendor" => "talk to other devices from the same maker",
         "hid.raw" => "talk to your devices directly",
         "key.events" => "see every key you press",
-        "files" => "read and save its own files",
+        "files" => "read and write your files",
         r if r == "net" || r.starts_with("net.") => "go online",
         r if r.starts_with("provide:gpu.") => "answer every app's AI requests",
         r if r.starts_with("ai.ask:") => "send questions to an AI service",
@@ -1270,6 +1426,8 @@ pub struct Section {
     pub can_change: bool,
     /// A line under the section (a turn-off's consequence, or a failure).
     pub note: Option<String>,
+    /// How the app runs (#1529): which rows are marked not limited.
+    pub held: Held,
 }
 
 impl Section {
@@ -1282,6 +1440,20 @@ impl Section {
 
     pub fn heading(&self) -> String {
         format!("{} \u{b7} {SECTION_LABEL}", self.name)
+    }
+
+    /// The line under a row whose switch doesn't limit it (#1529).
+    pub fn not_limited_line(&self, i: &SectionItem) -> Option<String> {
+        self.held.open(&i.raw).map(|why| row_mark(why, &self.name))
+    }
+
+    /// A row's accessible name: its group, line and state, then its not limited line.
+    pub fn row_said(&self, i: &SectionItem) -> String {
+        let mut s = format!("{}: {}, {}", i.group.heading(), i.line, i.word.word());
+        if let Some(line) = self.not_limited_line(i) {
+            s.push_str(&format!(". {line}"));
+        }
+        s
     }
 
     /// The group's accessible name ("Make changes when an app asks, 4 items").
@@ -1526,7 +1698,235 @@ mod tests {
             removed: Vec::new(),
             same_place: false,
             view: Default::default(),
+            reach: Reach {
+                held: Held::Contained,
+                online: false,
+            },
             error: None,
+        }
+    }
+
+    /// [`dialog`] for an app held as `held`, asking for `items` as well.
+    fn held_dialog(held: Held, items: &[&str]) -> PermDialog {
+        let mut d = dialog();
+        d.reach.held = held;
+        d.items
+            .extend(items.iter().map(|r| item(r, Group::Sensitive, true, false)));
+        d
+    }
+
+    /// #1529: "Nothing leaves this PC." only while the app is still contained after Allow, holds
+    /// no network or AI service permission and asks for none of those or the files.
+    #[test]
+    fn nothing_leaves_this_pc_is_said_only_while_it_holds() {
+        const LOCAL: &str = "Nothing leaves this PC.";
+        let d = held_dialog(Held::Contained, &[]);
+        assert!(d.stays_local() && d.intro().ends_with(LOCAL));
+        let lists: [&[&str]; 2] = [&[], &["net"]];
+        for held in [Held::Unsaid, Held::Off, Held::Outside] {
+            for items in lists {
+                let d = held_dialog(held, items);
+                assert!(!d.stays_local() && !d.said().contains(LOCAL), "{held:?}");
+            }
+        }
+        // A device asked or allowed leaves it contained.
+        assert!(held_dialog(Held::ContainedDevices, &[]).stays_local());
+        for raw in [
+            "net",
+            "net.connect:host:1",
+            "files",
+            "ai.ask:chat",
+            "image.generate",
+        ] {
+            let d = held_dialog(Held::Contained, &[raw]);
+            assert!(!d.stays_local() && !d.said().contains(LOCAL), "{raw}");
+        }
+        // Allowed before and not asked again: it is still online.
+        let mut d = held_dialog(Held::Contained, &[]);
+        d.reach.online = true;
+        assert!(!d.stays_local() && !d.said().contains(LOCAL));
+        // A dialog that was told nothing claims nothing.
+        assert_eq!(Reach::default().held, Held::Unsaid);
+    }
+
+    /// #1529: the line over the binding lines says what the choices do not limit, in the words
+    /// for how the app runs, and is spoken between the intro and those lines.
+    #[test]
+    fn the_limits_line_follows_how_the_app_runs() {
+        const OWN: &str = "Your choices limit what Foxglove does through Hideout. It runs as an \
+             ordinary program on your PC: what it does on its own (such as network, files, \
+             devices and sound) is not limited.";
+        for held in [Held::Off, Held::Outside] {
+            let mut d = held_dialog(held, &["net"]);
+            assert_eq!(d.limits_line().as_deref(), Some(OWN), "{held:?}");
+            assert!(d.said().starts_with(&format!("{} {OWN} ", d.intro())));
+            d.items.clear();
+            assert_eq!(
+                d.limits_line().as_deref(),
+                Some(
+                    "Foxglove runs as an ordinary program on your PC: what it does on its own \
+                     (such as network, files, devices and sound) is not limited."
+                )
+            );
+        }
+        for raw in ["net", "files"] {
+            assert_eq!(
+                held_dialog(Held::Contained, &[raw])
+                    .limits_line()
+                    .as_deref(),
+                Some(
+                    "Windows keeps Foxglove off the network and away from your files. If you \
+                     allow \u{201c}Go online\u{201d} or \u{201c}Read and write your files\u{201d}, \
+                     it runs as an ordinary program instead: then nothing it does on its own \
+                     (such as network, files, devices, keys and sound) is limited."
+                ),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            held_dialog(Held::Contained, &["net.connect:host:1"])
+                .limits_line()
+                .as_deref(),
+            Some(
+                "Windows also keeps Foxglove off the network and away from your files, apart \
+                 from its own folder."
+            )
+        );
+        // Only an item Hideout serves whatever is chosen is outside what the choices limit.
+        assert!(held_dialog(Held::Off, &["secrets"])
+            .limits_line()
+            .unwrap()
+            .starts_with(
+                "Your choices limit what Foxglove does through Hideout, except on items marked \
+                 \u{201c}Not limited\u{201d}. It runs"
+            ));
+        let d = held_dialog(Held::Unsaid, &["net"]);
+        assert_eq!(d.limits_line(), None);
+        assert!(!d.said().contains("ordinary program") && !d.said().contains("Windows"));
+    }
+
+    /// #1529: an item whose switch doesn't limit it says why under its line and at the end of
+    /// its name; the others read as they did.
+    #[test]
+    fn an_item_the_app_can_do_on_its_own_says_so() {
+        for raw in [
+            "net",
+            "files",
+            "device.hid:keyboard",
+            "key.events",
+            "net.connect:host:1",
+        ] {
+            let i = item(raw, Group::Sensitive, true, false);
+            for held in [Held::Off, Held::Outside] {
+                assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM), "{raw}");
+                assert_eq!(
+                    i.said_with(held),
+                    format!(
+                        "{}, not limited: the app can do this even if you don't allow it",
+                        i.said()
+                    )
+                );
+            }
+            for held in [Held::Contained, Held::Unsaid] {
+                assert_eq!(i.sub_line_with(held), i.sub_line(), "{raw}");
+                assert_eq!(i.said_with(held), i.said());
+            }
+        }
+        let i = item("facts.write:keyboard.*", Group::ShareStatus, false, false);
+        assert_eq!(i.sub_line_with(Held::Off), i.sub_line());
+        assert_eq!(i.said_with(Held::Off), i.said());
+        // Whatever the setting says.
+        for held in [Held::Unsaid, Held::Off, Held::Contained] {
+            let i = item("secrets", Group::Sensitive, true, false);
+            assert_eq!(i.sub_line_with(held), Some(SERVED_ITEM));
+            assert!(i.said_with(held).ends_with(SERVED_ITEM_SAID));
+            let i = item("ui.window", Group::MakeChanges, false, false);
+            assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM));
+        }
+    }
+
+    /// #1529: while a contained app has or asks for a device, every device item says Windows
+    /// treats them as one.
+    #[test]
+    fn a_device_asked_marks_every_device_item() {
+        let d = held_dialog(Held::Contained, &["device.hid:keyboard", "hid.raw"]);
+        assert_eq!(d.held(), Held::ContainedDevices);
+        for i in &d.items {
+            let marked = i.raw.starts_with("device.hid:") || i.raw == "hid.raw";
+            assert_eq!(
+                i.sub_line_with(d.held()) == Some(DEVICES_ITEM),
+                marked,
+                "{}",
+                i.raw
+            );
+        }
+        // Nothing asked or allowed: no device mark.
+        let d = held_dialog(Held::Contained, &["net"]);
+        assert_eq!(d.held(), Held::Contained);
+    }
+
+    /// #1529: the keep box adds its sentence only while it can be ticked, the setting is off and
+    /// the list has a marked item; its label is as it was.
+    #[test]
+    fn the_keep_box_adds_what_stays_not_limited() {
+        let with = |held, keep, items: &[&str]| PermDialog {
+            keep,
+            ..held_dialog(held, items)
+        };
+        let offered = || Some(Keep::offered(false));
+        let d = with(Held::Off, offered(), &["net"]);
+        assert_eq!(d.keep_more(), Some(KEEP_NOT_LIMITED));
+        assert_eq!(
+            KEEP_LABEL,
+            "Keep my OK after updates in this folder, except Sensitive and keyboard"
+        );
+        // The same list without its one marked item.
+        let mut unmarked = with(Held::Off, offered(), &[]);
+        unmarked.items.retain(|i| i.raw != "key.events");
+        for d in [
+            unmarked,
+            with(Held::Off, Some(Keep::refused()), &["net"]),
+            with(Held::Off, None, &["net"]),
+            with(Held::Outside, offered(), &["net"]),
+            with(Held::Contained, offered(), &["net"]),
+            with(Held::Contained, offered(), &["secrets"]),
+            with(Held::Unsaid, offered(), &["net"]),
+        ] {
+            assert_eq!(d.keep_more(), None, "{:?}", d.reach);
+        }
+    }
+
+    /// #1529: the new words keep to the window's vocabulary.
+    #[test]
+    fn the_not_limited_words_use_app_and_name_no_mechanism() {
+        let mut all = vec![
+            KEEP_NOT_LIMITED.to_string(),
+            NOT_LIMITED_ITEM.to_string(),
+            NOT_LIMITED_ITEM_SAID.to_string(),
+            row_not_limited("Gizmo"),
+            SERVED_ITEM.to_string(),
+            SERVED_ITEM_SAID.to_string(),
+            DEVICES_ITEM.to_string(),
+            DEVICES_ITEM_SAID.to_string(),
+        ];
+        let lists: [&[&str]; 2] = [&[], &["net"]];
+        for held in [
+            Held::Off,
+            Held::Outside,
+            Held::Contained,
+            Held::ContainedDevices,
+        ] {
+            for items in lists {
+                let mut d = held_dialog(held, items);
+                d.name = "Gizmo".into();
+                all.push(d.limits_line().unwrap());
+            }
+        }
+        for line in &all {
+            let low = line.to_lowercase();
+            for word in ["module", "hash", "grant", "sandbox", "contain", "microsoft"] {
+                assert!(!low.contains(word), "{line:?} says {word:?}");
+            }
         }
     }
 
@@ -2131,7 +2531,7 @@ mod tests {
         ]);
         assert_eq!(
             d.capability_line().unwrap(),
-            "Foxglove can: use your keyboard and PC lights, go online, and read and save its own files."
+            "Foxglove can: use your keyboard and PC lights, go online, and read and write your files."
         );
         let one = fr2_dialog(&[("net", true)]);
         assert_eq!(one.capability_line().unwrap(), "Foxglove can: go online.");
@@ -2145,6 +2545,28 @@ mod tests {
         let mut more = d.clone();
         more.reason = Some(Reason::More);
         assert_eq!(more.capability_line(), None);
+    }
+
+    /// #1529: with no device or network among the asks, the note under the sensitive group says
+    /// its one thing once.
+    #[test]
+    fn the_sensitive_note_without_devices_or_network_says_it_once() {
+        let lists: [&[(&str, bool)]; 4] = [
+            &[("key.events", true)],
+            &[("ai.ask:chat", true)],
+            &[("secrets.ref:token", true)],
+            &[("provide:gpu.*", true), ("ui.window", false)],
+        ];
+        for list in lists {
+            assert_eq!(
+                fr2_dialog(list).sensitive_note(),
+                format!(
+                    "Hideout can't limit what {} does with these.",
+                    fr2_dialog(list).name
+                ),
+                "{list:?}"
+            );
+        }
     }
 
     /// Every sensitive ask is in the line, whatever it is (no product list behind it).
@@ -2201,6 +2623,7 @@ mod tests {
             d.everyday_label(),
             d.title(),
             d.intro(),
+            d.limits_line().unwrap(),
             "Hideout never allows this for this app.".to_string(),
             needs_ok_heading(4),
             ALLOW_AND_START.to_string(),
@@ -2291,10 +2714,15 @@ mod tests {
         }
     }
 
+    /// How the spoken text begins: the intro, then the limits line.
+    fn said_head(d: &PermDialog) -> String {
+        format!("{} {}", d.intro(), d.limits_line().unwrap())
+    }
+
     /// The dialog's spoken text as it was before the arguments were part of it.
     fn said_before(d: &PermDialog) -> String {
         let [a, b, c] = d.binding_lines();
-        format!("{} {a} {} {b} {c}", d.intro(), d.path)
+        format!("{} {a} {} {b} {c}", said_head(d), d.path)
     }
 
     /// 1: an app without arguments has the dialog and the spoken text it had.
@@ -2349,7 +2777,7 @@ mod tests {
             format!(
                 "{} {a} {} Runs with 2 arguments: \u{201c}--profile\u{201d} \
                  \u{201c}work files\u{201d} {b} {c}",
-                d.intro(),
+                said_head(&d),
                 d.path
             )
         );
@@ -2573,7 +3001,7 @@ mod tests {
                  whatever it is given, so Hideout asks again each time Foxglove starts. To be \
                  asked only once, use a version of Foxglove that has its own program file. You \
                  can turn each one off any time in Apps, Foxglove.",
-                d.intro()
+                said_head(&d)
             )
         );
         let w = one_run(
