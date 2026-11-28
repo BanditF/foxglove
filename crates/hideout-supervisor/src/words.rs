@@ -3,6 +3,8 @@
 //! "Wording"). Plain words only: no state ids, error ids, exit codes, pids, hashes or Job Object
 //! words ("Never shown"); those go to the log and Copy diagnostics.
 
+use crate::contain::Open;
+
 /// The stopped card's title, the Modules row and the panel header for `crash-stopped`.
 pub const STOPPED: &str = "Stopped after 5 crashes";
 /// The crash bar's second line.
@@ -630,9 +632,8 @@ pub fn every_string() -> Vec<String> {
         turned_off_restarts("Art"),
         turned_off_unreached("Art"),
         turned_off_still_can("Art"),
-        pipe_not_limited_listed("net, files"),
-        pipe_not_limited_allowed("net, files"),
-        pipe_not_limited_turned_off("net, files"),
+        turned_off_still_devices("Art"),
+        turned_off_still_served("Art"),
         NOT_SAVED_STOPPED.into(),
         NOT_SAVED.into(),
         STOPPED_UNSAVED.into(),
@@ -656,6 +657,11 @@ pub fn every_string() -> Vec<String> {
         not_carried(NotCarried::AllowedFromCommandLine, ""),
         not_carried(NotCarried::OutsideDevFolders, ""),
     ]);
+    for why in [Open::Own, Open::Devices, Open::Served] {
+        v.push(pipe_not_limited_listed(why, "net, files"));
+        v.push(pipe_not_limited_allowed(why, "net, files"));
+        v.push(pipe_not_limited_turned_off(why, "net, files"));
+    }
     for w in [
         NewBuild::Kept,
         NewBuild::AsksMore(1),
@@ -781,26 +787,59 @@ pub fn turned_off_unreached(name: &str) -> String {
 }
 
 // ---- What a switch does not limit (#1529) -------------------------------------------------------
-// An app that runs as an ordinary program does some things on its own. The noun is "app".
+// An app that runs as an ordinary program does some things on its own, a contained app with a
+// device allowed has them all, and the hub serves some whatever is allowed. The noun is "app".
 
 /// The Access page's status after turning off an item the app can still do on its own.
 pub fn turned_off_still_can(name: &str) -> String {
     format!("Turned off. {name} can still do this on its own.")
 }
 
-/// The control pipe's closing line of a permission list: the raw `items`, comma-separated.
-pub fn pipe_not_limited_listed(items: &str) -> String {
-    format!("not limited by Hideout (the app can do these on its own): {items}")
+/// The same, for a device while another device permission is allowed.
+pub fn turned_off_still_devices(name: &str) -> String {
+    format!("Turned off. {name} can still do this while any device permission is allowed: Windows treats them as one.")
+}
+
+/// The same, for what the hub serves whatever is allowed.
+pub fn turned_off_still_served(name: &str) -> String {
+    format!("Turned off. Hideout serves these to {name} whatever is set here.")
+}
+
+/// The control pipe's closing line of a permission list: the raw `items`, comma-separated, that
+/// are open for the reason `why`.
+pub fn pipe_not_limited_listed(why: Open, items: &str) -> String {
+    match why {
+        Open::Own => format!("not limited by Hideout (the app can do these on its own): {items}"),
+        Open::Devices => format!(
+            "not limited while any device permission is allowed (Windows treats them as one): {items}"
+        ),
+        Open::Served => format!("served by Hideout whatever is set here: {items}"),
+    }
 }
 
 /// The control pipe's line after a grant that allowed such items.
-pub fn pipe_not_limited_allowed(items: &str) -> String {
-    format!("not limited by Hideout: {items}; the app can do these either way")
+pub fn pipe_not_limited_allowed(why: Open, items: &str) -> String {
+    match why {
+        Open::Own => format!(
+            "not limited by Hideout: {items}; the app can do these even if you don't allow them"
+        ),
+        Open::Devices | Open::Served => pipe_not_limited_listed(why, items),
+    }
 }
 
 /// The control pipe's line after a turn-off of such items.
-pub fn pipe_not_limited_turned_off(items: &str) -> String {
-    format!("turned off in Hideout; not limited: {items}; the app can still do these on its own")
+pub fn pipe_not_limited_turned_off(why: Open, items: &str) -> String {
+    match why {
+        Open::Own => format!(
+            "turned off in Hideout; not limited: {items}; the app can still do these on its own"
+        ),
+        Open::Devices => format!(
+            "turned off in Hideout; not limited while any device permission is allowed (Windows treats them as one): {items}"
+        ),
+        Open::Served => {
+            format!("turned off in Hideout; still served whatever is set here: {items}")
+        }
+    }
 }
 
 /// A rebuild is carried but waits for the end of a game.
@@ -1182,7 +1221,7 @@ mod tests {
         assert_eq!(PIPE_NOT_RUNNING, "not running; applies at the next start");
     }
 
-    /// #1529: what a switch does not limit, as the UX plan words it.
+    /// #1529: what a switch does not limit, as the UX plan and its review word it.
     #[test]
     fn the_not_limited_lines_read_as_the_plan_words_them() {
         assert_eq!(
@@ -1190,25 +1229,53 @@ mod tests {
             "Turned off. Foxglove can still do this on its own."
         );
         assert_eq!(
-            pipe_not_limited_listed("net, files"),
+            turned_off_still_devices("Foxglove"),
+            "Turned off. Foxglove can still do this while any device permission is allowed: Windows treats them as one."
+        );
+        assert_eq!(
+            turned_off_still_served("Foxglove"),
+            "Turned off. Hideout serves these to Foxglove whatever is set here."
+        );
+        assert_eq!(
+            pipe_not_limited_listed(Open::Own, "net, files"),
             "not limited by Hideout (the app can do these on its own): net, files"
         );
         assert_eq!(
-            pipe_not_limited_allowed("net"),
-            "not limited by Hideout: net; the app can do these either way"
+            pipe_not_limited_listed(Open::Served, "secrets"),
+            "served by Hideout whatever is set here: secrets"
         );
         assert_eq!(
-            pipe_not_limited_turned_off("files"),
+            pipe_not_limited_allowed(Open::Own, "net"),
+            "not limited by Hideout: net; the app can do these even if you don't allow them"
+        );
+        assert_eq!(
+            pipe_not_limited_turned_off(Open::Own, "files"),
             "turned off in Hideout; not limited: files; the app can still do these on its own"
         );
-        for s in [
+        assert_eq!(
+            pipe_not_limited_turned_off(Open::Served, "secrets"),
+            "turned off in Hideout; still served whatever is set here: secrets"
+        );
+        let mut all = vec![
             turned_off_still_can("Foxglove"),
-            pipe_not_limited_listed("net"),
-            pipe_not_limited_allowed("net"),
-            pipe_not_limited_turned_off("net"),
-        ] {
+            turned_off_still_devices("Foxglove"),
+            turned_off_still_served("Foxglove"),
+        ];
+        for why in [Open::Own, Open::Devices, Open::Served] {
+            all.push(pipe_not_limited_listed(why, "x"));
+            all.push(pipe_not_limited_allowed(why, "x"));
+            all.push(pipe_not_limited_turned_off(why, "x"));
+        }
+        for s in all {
             let s = s.to_lowercase();
-            for bad in ["module", "hash", "grant", "sandbox", "contain"] {
+            for bad in [
+                "module",
+                "hash",
+                "grant",
+                "sandbox",
+                "contain",
+                "either way",
+            ] {
                 assert!(!s.contains(bad), "{bad:?} in {s:?}");
             }
         }

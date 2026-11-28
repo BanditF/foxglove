@@ -489,6 +489,20 @@ fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
     img.save(dir.join(name)).unwrap();
 }
 
+/// [`save_png`] that, without `HIDEOUT_REVIEW_DIR`, writes inside the build's own target
+/// folder, never a folder other builds share.
+fn save_png_in_target(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
+    if std::env::var_os("HIDEOUT_REVIEW_DIR").is_some() {
+        return save_png(name, w, h, rgba);
+    }
+    // <target>\<profile>\deps\<this test program>
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.ancestors().nth(3).unwrap().join("tmp").join("review");
+    std::fs::create_dir_all(&dir).unwrap();
+    let img = image::RgbaImage::from_raw(w, h, rgba).unwrap();
+    img.save(dir.join(name)).unwrap();
+}
+
 #[test]
 fn renders_the_three_review_states() {
     // 1. Many tabs, every badge and state, Chat active (count 3).
@@ -3097,6 +3111,18 @@ fn renders_the_access_page_for_review() {
                     Group::MakeChanges,
                     ItemWord::Allowed,
                 ),
+                (
+                    "device.hid:keyboard",
+                    "Talk to your keyboard (USB)",
+                    Group::Sensitive,
+                    ItemWord::Allowed,
+                ),
+                (
+                    "secrets",
+                    "Keep its own secrets",
+                    Group::MakeChanges,
+                    ItemWord::Allowed,
+                ),
             ],
         ),
     ];
@@ -3106,7 +3132,12 @@ fn renders_the_access_page_for_review() {
         .iter()
         .cloned()
         .map(|mut s| {
-            s.held = Held::Contained;
+            let devices = s.items.iter().any(|i| i.raw.starts_with("device.hid:"));
+            s.held = if devices {
+                Held::ContainedDevices
+            } else {
+                Held::Contained
+            };
             s
         })
         .collect();
@@ -3114,13 +3145,13 @@ fn renders_the_access_page_for_review() {
     let none: Vec<ThingGroup> = Vec::new();
     let off = Some(false);
     for (dark, groups, contains, note, h, file) in [
-        (true, &groups, off, None, 1000u32, "built-access-page.png"),
+        (true, &groups, off, None, 1250u32, "built-access-page.png"),
         (
             false,
             &groups,
             off,
             None,
-            1000,
+            1250,
             "built-access-page-light.png",
         ),
         (
@@ -3128,7 +3159,7 @@ fn renders_the_access_page_for_review() {
             &groups,
             off,
             Some("Turned off, but the change couldn't be saved."),
-            1000,
+            1250,
             "built-access-page-note.png",
         ),
         (
@@ -3136,7 +3167,7 @@ fn renders_the_access_page_for_review() {
             &kept,
             Some(true),
             None,
-            1000,
+            1250,
             "built-access-page-on.png",
         ),
         (true, &none, off, None, 420, "built-access-empty.png"),
@@ -3165,8 +3196,10 @@ fn renders_the_access_page_for_review() {
 }
 
 /// Review images of the "Not limited" states (#1529), both themes
-/// (`built-not-limited-*.png`): the Allow dialog with the setting off, with it on, and with it
-/// on while the app asks for the network and files, and the Permissions section marked and not.
+/// (`built-not-limited-*.png`): the Allow dialog with the setting off, with it on, with it on
+/// while the app asks for a device, and with it on while it asks for the network and files; and
+/// the Permissions section in each of those states. They go to `HIDEOUT_REVIEW_DIR`, or the
+/// build's target folder without it.
 #[test]
 fn renders_the_not_limited_states_for_review() {
     use crate::permission_dialog::{
@@ -3176,7 +3209,7 @@ fn renders_the_not_limited_states_for_review() {
     use hideout_supervisor::contain::Held;
 
     // (permission, the registry's line for it, its group)
-    const EVERY: [(&str, &str, Group); 5] = [
+    const EVERY: [(&str, &str, Group); 7] = [
         (
             "device.hid:keyboard",
             "Talk to your keyboard (USB)",
@@ -3190,9 +3223,13 @@ fn renders_the_not_limited_states_for_review() {
             Group::MakeChanges,
         ),
         ("files", "Read and write your files", Group::MakeChanges),
+        ("secrets", "Keep its own secrets", Group::MakeChanges),
+        ("ui.window", "Open a window", Group::MakeChanges),
     ];
-    // The same without the network and the files.
-    const NOTHING_OUT: [(&str, &str, Group); 2] = [EVERY[1], EVERY[3]];
+    // The same without the network, the files and the device.
+    const NOTHING_OUT: [(&str, &str, Group); 4] = [EVERY[1], EVERY[3], EVERY[5], EVERY[6]];
+    // With the device and still without the network and the files.
+    const DEVICE: [(&str, &str, Group); 5] = [EVERY[0], EVERY[1], EVERY[3], EVERY[5], EVERY[6]];
 
     let dialog = |rows: &[(&str, &str, Group)], held: Held| {
         let mut d = keep_test_dialog(0, Some(Keep::offered(false)));
@@ -3226,8 +3263,8 @@ fn renders_the_not_limited_states_for_review() {
         };
         d
     };
-    let section = |name: &str, held: Held| {
-        let items = EVERY
+    let section = |name: &str, rows: &[(&str, &str, Group)], held: Held| {
+        let items = rows
             .iter()
             .map(|(raw, line, group)| SectionItem {
                 raw: (*raw).into(),
@@ -3263,6 +3300,7 @@ fn renders_the_not_limited_states_for_review() {
         for (state, rows, held) in [
             ("off", &EVERY[..], Held::Off),
             ("on", &NOTHING_OUT[..], Held::Contained),
+            ("on-devices", &DEVICE[..], Held::Contained),
             ("on-asks", &EVERY[..], Held::Contained),
         ] {
             let mut d = dialog(rows, held);
@@ -3275,28 +3313,30 @@ fn renders_the_not_limited_states_for_review() {
                 eprintln!("no system font; render test skipped");
                 return;
             };
-            save_png(
+            save_png_in_target(
                 &format!("built-not-limited-dialog-{state}-{tag}.png"),
                 w,
                 h,
                 rgba,
             );
         }
-        let (marked, unmarked) = (
-            section("Marked app", Held::Off),
-            section("Unmarked app", Held::Contained),
-        );
-        let (w, h) = (760u32, 900u32);
+        let shown = [
+            section("Ordinary app", &EVERY, Held::Off),
+            section("Kept app", &NOTHING_OUT, Held::Contained),
+            section("Device app", &DEVICE, Held::ContainedDevices),
+        ];
+        let (w, h) = (760u32, 1500u32);
         let rgba = rasterise_in(choice, w, h, Vec::new(), |ctx| {
             ctx.style_mut(|s| s.animation_time = 0.0);
             egui::CentralPanel::default().show(ctx, |ui| {
-                section_ui(ui, &t, &marked, true);
-                ui.add_space(24.0);
-                section_ui(ui, &t, &unmarked, true);
+                for s in &shown {
+                    section_ui(ui, &t, s, true);
+                    ui.add_space(24.0);
+                }
             });
         })
         .unwrap();
-        save_png(&format!("built-not-limited-section-{tag}.png"), w, h, rgba);
+        save_png_in_target(&format!("built-not-limited-section-{tag}.png"), w, h, rgba);
     }
 }
 
@@ -5038,6 +5078,36 @@ fn the_first_run_dialog_collapses_the_everyday_items_on_a_720_px_window() {
             17,
             "the sensitive items are not granted until understood"
         );
+        for w in [760.0, 480.0] {
+            let mut d = fr2_test_dialog();
+            d.view.everyday_open = open;
+            let ctx = egui::Context::default();
+            let mut ids = Vec::new();
+            for i in 0..6 {
+                let _ = ctx.run(input(w, 720.0, vec![]), |c| {
+                    ids = perm_dialog_ids(c, &t, &mut d, i == 0).1;
+                });
+            }
+            let ack = ctx.read_response(ids[0]).expect("drawn");
+            assert!(
+                ack.interact_rect.height() >= ack.rect.height() - 0.5,
+                "open={open} w={w}: I understand is cut off: {:?} of {:?}",
+                ack.interact_rect,
+                ack.rect
+            );
+            d.set_group_ack(true);
+            for _ in 0..2 {
+                let _ = ctx.run(input(w, 720.0, vec![]), |c| {
+                    ids = perm_dialog_ids(c, &t, &mut d, false).1;
+                });
+            }
+            // Tab order is the order on screen: the box, then the four items it covers.
+            let tops: Vec<f32> = ids[..5]
+                .iter()
+                .map(|id| ctx.read_response(*id).expect("drawn").rect.top())
+                .collect();
+            assert!(tops.windows(2).all(|p| p[0] < p[1]), "w={w}: {tops:?}");
+        }
         let tag = if open { "shown" } else { "collapsed" };
         // Dark 760 px as before, plus light, and a narrow 480 px window where lines wrap.
         for (suffix, dark, w, understood) in [
@@ -5157,7 +5227,7 @@ fn the_group_i_understand_confirms_every_sensitive_item_and_each_stays_untickabl
         .iter()
         .filter(|i| i.sensitive)
         .all(|i| i.checked && i.confirmed));
-    // The next frame draws the four boxes live: 4 items, the group box, everyday, Show, 2.
+    // The next frame draws the four boxes live: the group box, 4 items, everyday, Show, 2.
     let _ = ctx.run(input(900.0, 900.0, vec![]), |c| {
         ids = perm_dialog_ids(c, &t, &mut d, false).1;
     });
@@ -5170,7 +5240,7 @@ fn the_group_i_understand_confirms_every_sensitive_item_and_each_stays_untickabl
     let _ = ctx.run(input(900.0, 900.0, vec![]), |c| {
         ids = perm_dialog_ids(c, &t, &mut d, false).1;
     });
-    let net = ctx.read_response(ids[3]).expect("drawn").rect;
+    let net = ctx.read_response(ids[4]).expect("drawn").rect;
     let _ = ctx.run(input(900.0, 900.0, click(net.center())), |c| {
         ids = perm_dialog_ids(c, &t, &mut d, false).1;
     });

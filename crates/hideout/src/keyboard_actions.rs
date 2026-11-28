@@ -156,7 +156,12 @@ impl GrantUi {
         match dialog_path(&self.home, MODULE) {
             Ok(path) => {
                 let changed = matches!(self.situation, Situation::Changed { .. });
-                self.dialog = Some(Dialog::open(&path, changed));
+                let mut d = Dialog::open(&path, changed);
+                // #1529: "Nothing leaves this PC." on the same condition as the app's own
+                // permission dialog; unknown says nothing.
+                d.local = crate::permission_actions::build_dialog(&self.home, MODULE, None)
+                    .is_ok_and(|p| p.stays_local());
+                self.dialog = Some(d);
                 self.drawn = false;
             }
             Err(e) => {
@@ -462,6 +467,21 @@ mod tests {
             Some(Answer::NotNow)
         );
         assert_eq!(state(&home), KeyboardState::NotAsked);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// #1529: the dialog says nothing leaves this PC only while that is known to hold.
+    #[test]
+    fn the_dialog_promises_this_pc_only_when_the_app_is_kept_off_the_network() {
+        let (mut g, home) = ui_for("local");
+        g.open_dialog();
+        assert!(!g.dialog.as_ref().unwrap().local);
+        let config = home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        g.open_dialog();
+        assert!(g.dialog.as_ref().unwrap().local);
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 

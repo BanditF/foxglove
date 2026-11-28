@@ -29,6 +29,7 @@ use hideout_shell::permission_dialog_ui::{
 use hideout_shell::theme::Tokens;
 use hideout_shell::tool_dialog::{tool_dialog_ui, ToolAnswer, ToolDialog};
 use hideout_supervisor::contain::Held;
+use hideout_supervisor::instances::runs_ordinary;
 
 /// What the user pressed to open the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,8 +378,9 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
         }
     }
     items.sort_by_key(|i| (i.group, i.raw.clone()));
-    // #1529: what the dialog may promise, from the setting and what is allowed now.
-    let reach = reach_of(reg.hub.appcontainer(), &v);
+    // #1529: what the dialog may promise, from the setting, what is allowed now and how the
+    // app runs now.
+    let reach = reach_of(reg.hub.appcontainer(), runs_ordinary(home, id), &v);
     Ok(PermDialog {
         id: id.into(),
         name: v.listing.name.clone(),
@@ -402,12 +404,15 @@ fn granted_raws(v: &View) -> Vec<String> {
     v.granted.iter().map(|i| i.raw.clone()).collect()
 }
 
-/// How far the choices of a dialog reach. `contains`: the containment setting.
-fn reach_of(contains: bool, v: &View) -> Reach {
+/// How far the choices of a dialog reach. `contains`: the containment setting. `ordinary`: the
+/// app runs now as an ordinary program.
+fn reach_of(contains: bool, ordinary: bool, v: &View) -> Reach {
     let granted = granted_raws(v);
     Reach {
-        held: Held::of(contains, &granted),
-        online: granted.iter().any(|g| g == "net" || g.starts_with("net.")),
+        held: Held::of(contains, &granted).as_run(ordinary),
+        online: granted
+            .iter()
+            .any(|g| g == "net" || g.starts_with("net.") || g.starts_with("ai.ask:")),
     }
 }
 
@@ -466,7 +471,8 @@ pub fn kept_changed(v: &View) -> bool {
 }
 
 /// The Permissions section of one module, or `None` when it has nothing to say. `contains`: the
-/// containment setting, which decides the rows marked not limited (#1529).
+/// containment setting, which decides the rows marked not limited (#1529); a caller that knows
+/// how the app runs now adds that ([`Held::as_run`]).
 pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
     let name = v.listing.name.clone();
     let mut items: Vec<SectionItem> = v
@@ -688,6 +694,8 @@ struct Entry {
     note: Option<String>,
     /// The containment setting as read with the view (#1529).
     contains: bool,
+    /// Whether the app ran as an ordinary program when the view was read.
+    ordinary: bool,
 }
 
 /// The dialog, header lines and Permissions sections of the Modules page.
@@ -977,6 +985,7 @@ impl PermUi {
                     id: id.clone(),
                     enabled: reg.hub.enabled(id),
                     contains: reg.hub.appcontainer(),
+                    ordinary: runs_ordinary(&self.home, id),
                     note: notes
                         .iter()
                         .find(|(n, _)| n == id)
@@ -1553,6 +1562,7 @@ impl PermUi {
                 continue;
             };
             s.note = e.note.clone().or(s.note);
+            s.held = s.held.as_run(e.ordinary);
             match section_ui(ui, t, &s, false) {
                 Some((SectionAsk::TurnOff(raw), _)) => off = Some((e.id.clone(), Some(raw))),
                 Some((SectionAsk::TurnAllOff, _)) => off = Some((e.id.clone(), None)),
@@ -2797,6 +2807,73 @@ on = [\"open\", \"call\"]
         assert_eq!(d.reach, reach(Held::Contained, false));
         let s = section_for(ID, &view(&f), true).unwrap();
         assert_eq!(s.held, Held::Contained);
+        // The app still asks for the network: no promise about this PC.
+        assert!(!f.ui.dialog.as_ref().unwrap().stays_local());
+
+        // The setting on, but the app is seen running as an ordinary program: how it runs
+        // counts. This test process stands in for the app; nothing is started.
+        #[cfg(windows)]
+        {
+            runs_here(&f.home, ID);
+            f.ui.dialog = None;
+            f.ui.open(ID, Opener::Change);
+            let d = f.ui.dialog.as_ref().unwrap();
+            assert_eq!(d.reach, reach(Held::Outside, false));
+            assert!(!d.stays_local());
+        }
+    }
+
+    /// Records this test process as the running instance of `id`.
+    #[cfg(windows)]
+    fn runs_here(home: &Path, id: &str) {
+        use hideout_supervisor::instances::{Instances, Record};
+        let mut i = Instances::default();
+        i.modules.insert(
+            id.into(),
+            Record {
+                instance: 1,
+                pid: std::process::id(),
+                started: None,
+                token: "t".into(),
+                exe: "C:/m/a.exe".into(),
+                sha256: "00".into(),
+                job: String::new(),
+            },
+        );
+        i.save(home).unwrap();
+    }
+
+    /// #1529: asking an AI service counts as reaching out: no promise about this PC.
+    #[test]
+    fn an_ai_service_allowed_counts_as_online() {
+        let mut f = fx("reachai", &["ai.ask:chat", "ui.window"]);
+        // Kept off the network, so only the AI permission speaks against the promise.
+        let config = f.home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str(
+            "
+[supervisor]
+appcontainer = true
+",
+        );
+        std::fs::write(&config, text).unwrap();
+        f.ui.open(ID, Opener::TurnOn);
+        let d = f.ui.dialog.as_mut().unwrap();
+        assert!(!d.stays_local());
+        d.set_checked("ai.ask:chat", true);
+        d.items
+            .iter_mut()
+            .find(|i| i.raw == "ai.ask:chat")
+            .unwrap()
+            .confirmed = true;
+        let a = d.allowed();
+        f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        assert_eq!(view(&f).granted.len(), 2);
+        f.ui.dialog = None;
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.as_ref().unwrap();
+        assert!(d.reach.online);
+        assert!(!d.stays_local());
     }
 
     #[test]

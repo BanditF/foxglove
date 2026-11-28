@@ -17,6 +17,8 @@ use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_shell::access_view::{self, AccessAsk, ThingGroup};
 use hideout_shell::permission_dialog::Section;
+use hideout_supervisor::contain::Open;
+use hideout_supervisor::instances::runs_ordinary;
 
 /// Counts the Apps page's re-reads of the permissions (a grant, a turn-off, a module's start).
 static PERMS_READ: AtomicU64 = AtomicU64::new(0);
@@ -43,19 +45,15 @@ enum After {
     Restarts,
     /// Nothing could tell whether the app runs.
     Unreached,
-    /// The app can do what was turned off on its own (#1529).
-    StillCan,
+    /// Turning it off doesn't limit it (#1529): why.
+    Still(Open),
 }
 
-/// What the re-read rows and the turn-off's reply say it meant. A row still marked not limited
-/// comes first: nothing about a restart changes what the app can do on its own.
-fn after_of(groups: &[ThingGroup], app: &str, raw: &str, restarts: bool, unreached: bool) -> After {
-    let still = groups
-        .iter()
-        .flat_map(|g| &g.rows)
-        .any(|r| r.app == app && r.raw == raw && r.not_limited);
-    if still {
-        After::StillCan
+/// What the turn-off's reply says it meant. What stays not limited comes first: nothing about
+/// a restart changes that. `not_limited`: what was turned off and stays open, each with why.
+fn after_of(not_limited: &[(String, Open)], raw: &str, restarts: bool, unreached: bool) -> After {
+    if let Some((_, why)) = not_limited.iter().find(|(r, _)| r == raw) {
+        After::Still(*why)
     } else if restarts {
         After::Restarts
     } else if unreached {
@@ -73,7 +71,11 @@ fn turned_off_said(note: Option<&str>, name: Option<&str>, after: After) -> Stri
         (Some(n), ..) => n.to_string(),
         (None, Some(name), After::Restarts) => words::turned_off_restarts(name),
         (None, Some(name), After::Unreached) => words::turned_off_unreached(name),
-        (None, Some(name), After::StillCan) => words::turned_off_still_can(name),
+        (None, Some(name), After::Still(why)) => match why {
+            Open::Own => words::turned_off_still_can(name),
+            Open::Devices => words::turned_off_still_devices(name),
+            Open::Served => words::turned_off_still_served(name),
+        },
         _ => "Turned off".to_string(),
     }
 }
@@ -105,7 +107,10 @@ fn sections(home: &std::path::Path) -> (Vec<Section>, Option<bool>) {
         .keys()
         .filter_map(|id| {
             let view = reg.permission_view(id).ok()?;
-            crate::permission_actions::section_for(id, &view, contains)
+            let mut s = crate::permission_actions::section_for(id, &view, contains)?;
+            // How the app runs now counts over how it would start next (#1529).
+            s.held = s.held.as_run(runs_ordinary(home, id));
+            Some(s)
         })
         .collect();
     (sections, Some(contains))
@@ -166,6 +171,10 @@ impl AccessPage {
         // the turn-off. How the restart ended is the Apps page's row to say.
         let restarts = matches!(&r, Ok(off) if off.applies.restarts());
         let unreached = matches!(&r, Ok(off) if off.applies.unreached());
+        let after = match &r {
+            Ok(off) => after_of(&off.not_limited, raw, restarts, unreached),
+            Err(_) => After::Nothing,
+        };
         let name = self
             .groups
             .iter()
@@ -184,7 +193,6 @@ impl AccessPage {
         }
         self.refresh();
         TURNED_OFF.store(true, Ordering::Relaxed);
-        let after = after_of(&self.groups, app, raw, restarts, unreached);
         self.said.push(turned_off_said(
             self.note.as_deref(),
             name.as_deref(),
@@ -264,44 +272,35 @@ mod tests {
         );
     }
 
-    /// #1529: a turn-off of a row the app can do on its own says it still can, ahead of what a
+    /// #1529: a turn-off that doesn't limit what it names says so, by why, ahead of what a
     /// restart would say; a failed save still says it wasn't saved.
     #[test]
     fn a_turn_off_says_what_the_app_can_still_do() {
-        use hideout_shell::access_view::{AccessRow, Thing};
-        use hideout_shell::permission_dialog::ItemWord;
-        let row = |raw: &str, not_limited| AccessRow {
-            app: "m.art".into(),
-            name: "Art".into(),
-            raw: raw.into(),
-            line: raw.into(),
-            word: ItemWord::Off,
-            sensitive: true,
-            not_limited,
-        };
-        let groups = [ThingGroup {
-            thing: Thing::Network,
-            rows: vec![row("net", true), row("net.listen:5000", false)],
-        }];
-        let still = after_of(&groups, "m.art", "net", true, false);
+        let open = [
+            ("net".to_string(), Open::Own),
+            ("device.hid:keyboard".to_string(), Open::Devices),
+            ("secrets".to_string(), Open::Served),
+        ];
+        let said = |raw| turned_off_said(None, Some("Art"), after_of(&open, raw, true, false));
+        assert_eq!(said("net"), "Turned off. Art can still do this on its own.");
         assert_eq!(
-            turned_off_said(None, Some("Art"), still),
-            "Turned off. Art can still do this on its own."
+            said("device.hid:keyboard"),
+            "Turned off. Art can still do this while any device permission is allowed: Windows \
+             treats them as one."
         );
+        assert_eq!(
+            said("secrets"),
+            "Turned off. Hideout serves these to Art whatever is set here."
+        );
+        let still = after_of(&open, "net", true, false);
         assert_eq!(
             turned_off_said(Some(NOT_SAVED), Some("Art"), still),
             NOT_SAVED
         );
-        let through = after_of(&groups, "m.art", "net.listen:5000", false, false);
+        // Another item's reason says nothing about this one.
+        assert_eq!(said("files"), "Turned off. Art restarts to apply.");
+        let through = after_of(&open, "lighting.write", false, false);
         assert_eq!(turned_off_said(None, Some("Art"), through), "Turned off");
-        // Another app's mark, and a row that is gone, say nothing about this one.
-        for app_raw in [("m.other", "net"), ("m.art", "files")] {
-            let a = after_of(&groups, app_raw.0, app_raw.1, true, false);
-            assert_eq!(
-                turned_off_said(None, Some("Art"), a),
-                "Turned off. Art restarts to apply."
-            );
-        }
     }
 
     /// #1529: a registry that can't be read picks no card.
@@ -310,6 +309,18 @@ mod tests {
         let home = std::env::temp_dir().join(format!("hideout-access-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("inventory.json"), "not json").unwrap();
+        let (list, contains) = sections(&home);
+        assert!(list.is_empty());
+        assert_eq!(contains, None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// #1529: nor does a settings file that can't be read.
+    #[test]
+    fn an_unreadable_settings_file_claims_nothing() {
+        let home = std::env::temp_dir().join(format!("hideout-access-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("hideout.toml"), "not toml [").unwrap();
         let (list, contains) = sections(&home);
         assert!(list.is_empty());
         assert_eq!(contains, None);

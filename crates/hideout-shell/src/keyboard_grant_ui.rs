@@ -5,8 +5,8 @@
 
 use crate::egui;
 use crate::keyboard_grant::{
-    Answer, Ask, Dialog, Header, Row, RowState, ALLOW, DIALOG_BINDING, DIALOG_FOOTER, DIALOG_INTRO,
-    DIALOG_ITEMS, DIALOG_TITLE, NOT_NOW,
+    Answer, Ask, Dialog, Header, Row, RowState, ALLOW, DIALOG_BINDING, DIALOG_INTRO, DIALOG_ITEMS,
+    DIALOG_TITLE, NOT_NOW,
 };
 use crate::theme::{Rgb, Tokens};
 
@@ -53,7 +53,7 @@ pub(crate) fn dialog_ids(
                 ui.label(format!("\u{2022} {i}"));
             }
             ui.add_space(8.0);
-            for f in DIALOG_FOOTER {
+            for f in d.footer() {
                 ui.label(egui::RichText::new(f).color(c(t.text_muted)));
             }
             ui.add_space(8.0);
@@ -95,7 +95,8 @@ pub(crate) fn dialog_ids(
         ctx.memory_mut(|m| m.request_focus(ids[usize::from(shift)]));
     }
     // The dialog's name and description for a screen reader.
-    let said = format!("{DIALOG_INTRO} {} {}", DIALOG_FOOTER[0], DIALOG_FOOTER[1]);
+    let [first_line, second_line] = d.footer();
+    let said = format!("{DIALOG_INTRO} {first_line} {second_line}");
     ctx.accesskit_node_builder(modal.response.id, |n| {
         n.set_role(egui::accesskit::Role::Dialog);
         n.set_label(DIALOG_TITLE);

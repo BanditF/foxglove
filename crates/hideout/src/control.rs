@@ -14,12 +14,14 @@
 //! hub's own `hideout.exe`. Exit codes: 0 done, 1 refused (error id printed), 2 usage, 3 needs
 //! approval or the list code is missing or stale, 4 busy, 5 the hub isn't running.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use hideout_registry::permission::{ItemState, Listing};
 use hideout_registry::Registry;
-use hideout_supervisor::contain::Held;
+use hideout_supervisor::contain::{Held, Open};
+use hideout_supervisor::instances::runs_ordinary;
 use hideout_supervisor::words;
 
 pub const DONE: i32 = 0;
@@ -39,9 +41,9 @@ pub fn pipe_name(paths: &hideout_shell::paths::HubPaths) -> String {
 }
 
 /// What `permissions` prints: every item with its group, raw string, state and plain line, the
-/// program, and the list code. `contains`: the containment setting, which decides whether a line
-/// names the items the app can do on its own (#1529).
-pub fn render(l: &Listing, granted: &[String], declined: &[String], contains: bool) -> String {
+/// program, and the list code. `held`: how far the app's switches reach ([`held`]), which
+/// decides the lines that name the items they don't limit (#1529).
+pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) -> String {
     let mut s = format!(
         "{} {} asks for {}.\nProgram: {}  sha256 {}\n",
         l.name,
@@ -91,14 +93,17 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], contains: bo
             i.line
         ));
     }
-    let switched = l
+    let switched: Vec<&str> = l
         .items
         .iter()
         .filter(|i| i.state == ItemState::Asked || granted.contains(&i.raw))
-        .map(|i| &i.raw);
-    if let Some(own) = own_items(Held::of(contains, granted), switched) {
-        s.push_str(&format!("{}\n", words::pipe_not_limited_listed(&own)));
-    }
+        .map(|i| i.raw.as_str())
+        .collect();
+    let held = held.asking(switched.iter().copied());
+    s.push_str(&open_lines(
+        open_of(held, switched.iter().copied()),
+        words::pipe_not_limited_listed,
+    ));
     s.push_str(&format!(
         "List code {}. To allow: hideout modules grant {} --all-listed --listed {}\n",
         l.code(),
@@ -108,14 +113,32 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], contains: bo
     s
 }
 
-/// Those of `items` that an app held as `held` can do on its own (#1529), as the pipe lists
-/// them; `None` when there are none.
-fn own_items<'a>(held: Held, items: impl Iterator<Item = &'a String>) -> Option<String> {
-    let own: Vec<&str> = items
-        .map(String::as_str)
-        .filter(|raw| held.not_limited(raw))
-        .collect();
-    (!own.is_empty()).then(|| own.join(", "))
+/// How far the switches of app `id`, allowed `granted`, reach: from the containment setting
+/// and how the app runs now. Reads only.
+fn held(reg: &Registry, home: &Path, id: &str, granted: &[String]) -> Held {
+    Held::of(reg.hub.appcontainer(), granted).as_run(runs_ordinary(home, id))
+}
+
+/// Those of `items` whose switch doesn't limit an app held as `held` (#1529), each with why.
+fn open_of<'a>(
+    held: Held,
+    items: impl Iterator<Item = &'a str>,
+) -> impl Iterator<Item = (Open, &'a str)> {
+    items.filter_map(move |raw| held.open(raw).map(|why| (why, raw)))
+}
+
+/// One line per reason for such `items`, in the pipe's words `say`; empty when there are none.
+fn open_lines<'a>(
+    items: impl Iterator<Item = (Open, &'a str)>,
+    say: fn(Open, &str) -> String,
+) -> String {
+    let mut by: BTreeMap<Open, Vec<&str>> = BTreeMap::new();
+    for (why, raw) in items {
+        by.entry(why).or_default().push(raw);
+    }
+    by.into_iter()
+        .map(|(why, items)| format!("{}\n", say(why, &items.join(", "))))
+        .collect()
 }
 
 fn usage(why: &str) -> (i32, String) {
@@ -131,11 +154,8 @@ pub fn permissions(home: &Path, id: &str) -> (i32, String) {
     match reg.permission_list(id) {
         Ok(l) => {
             let m = &reg.inventory.modules[id];
-            let contains = reg.hub.appcontainer();
-            (
-                DONE,
-                render(&l, &m.granted, &m.declined_permissions, contains),
-            )
+            let held = held(&reg, home, id, &m.granted);
+            (DONE, render(&l, &m.granted, &m.declined_permissions, held))
         }
         Err(e) => (REFUSED, format!("hideout: {id}: {e:?}\n")),
     }
@@ -151,18 +171,19 @@ fn exit_for(e: &str) -> i32 {
     }
 }
 
-/// What a revoke prints: what is still allowed; a line naming what was turned off that the app
-/// can still do on its own, if any (#1529); and, when the turn-off changes how the app is
+/// What a revoke prints: what is still allowed; a line for each reason some of what was turned
+/// off is not limited by that, if any (#1529); and, when the turn-off changes how the app is
 /// contained (#1451), one more line saying how that reached the app that runs. It waits for a
 /// restart's outcome for at most `wait` (the pipe serves one request at a time: no request may
 /// hold it), so the line is what is known; the exit code is the same either way.
 fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -> String {
     let mut out = format!("turned off; still allowed: {}\n", off.left.len());
-    if !off.not_limited.is_empty() {
-        let own = off.not_limited.join(", ");
-        out.push_str(&words::pipe_not_limited_turned_off(&own));
-        out.push('\n');
-    }
+    out.push_str(&open_lines(
+        off.not_limited
+            .iter()
+            .map(|(raw, why)| (*why, raw.as_str())),
+        words::pipe_not_limited_turned_off,
+    ));
     if let Some(line) = off.applies.pipe_line_within(wait) {
         out.push_str(line);
         out.push('\n');
@@ -269,8 +290,8 @@ pub fn handle(
             };
             let Some(code) = code else {
                 let m = &reg.inventory.modules[*id];
-                let contains = reg.hub.appcontainer();
-                let mut text = render(&list, &m.granted, &m.declined_permissions, contains);
+                let held = held(&reg, home, id, &m.granted);
+                let mut text = render(&list, &m.granted, &m.declined_permissions, held);
                 text.push_str("Not allowed: --listed <code> is needed.\n");
                 return (NEEDS_OK, text);
             };
@@ -305,13 +326,14 @@ pub fn handle(
                     for g in &o.granted {
                         s.push_str(&format!("allowed   {g}\n"));
                     }
-                    // Of what was allowed, what the app could do either way (#1529).
+                    // Of what was allowed, what its switch doesn't limit (#1529).
                     let mut now = reg.inventory.modules[*id].granted.clone();
                     now.extend(o.granted.iter().cloned());
-                    let held = Held::of(reg.hub.appcontainer(), &now);
-                    if let Some(own) = own_items(held, o.granted.iter()) {
-                        s.push_str(&format!("{}\n", words::pipe_not_limited_allowed(&own)));
-                    }
+                    let held = held(&reg, home, id, &now);
+                    s.push_str(&open_lines(
+                        open_of(held, o.granted.iter().map(String::as_str)),
+                        words::pipe_not_limited_allowed,
+                    ));
                     for d in &o.declined {
                         s.push_str(&format!("declined  {d}\n"));
                     }
@@ -866,9 +888,10 @@ mod tests {
             .unwrap()
             .permission_list(&f.id)
             .unwrap();
-        let kept = render(&l, &[], &[], true);
+        let kept = render(&l, &[], &[], Held::of(true, &[]));
         assert!(!kept.contains("not limited"), "{kept}");
-        let out = render(&l, &["files".into()], &[], true);
+        let files = ["files".to_string()];
+        let out = render(&l, &files, &[], Held::of(true, &files));
         assert!(out.contains("not limited by Hideout ("), "{out}");
 
         let good = code(&f);
@@ -885,7 +908,8 @@ mod tests {
         assert_eq!(c, DONE, "{t}");
         assert!(
             t.contains(
-                "allowed   net\nnot limited by Hideout: net; the app can do these either way\n"
+                "allowed   net\nnot limited by Hideout: net; the app can do these even if you \
+                 don't allow them\n"
             ),
             "{t}"
         );
@@ -899,6 +923,30 @@ mod tests {
              still do these on its own\n"
         );
         assert!(state(&f).0.is_empty());
+    }
+
+    /// #1529: one line per reason, the app's own first, then devices, then what is served.
+    #[test]
+    fn the_pipe_says_each_reason_on_its_own_line() {
+        let items = ["secrets", "device.hid:keyboard", "net", "ui.window"];
+        let held = Held::of(true, &["device.hid:keyboard".to_string()]);
+        let lines = open_lines(
+            open_of(held, items.into_iter()),
+            words::pipe_not_limited_listed,
+        );
+        assert_eq!(
+            lines.lines().collect::<Vec<_>>(),
+            [
+                words::pipe_not_limited_listed(Open::Own, "ui.window"),
+                words::pipe_not_limited_listed(Open::Devices, "device.hid:keyboard"),
+                words::pipe_not_limited_listed(Open::Served, "secrets"),
+            ]
+        );
+        assert!(open_lines(
+            open_of(held, ["hub.notify"].into_iter()),
+            words::pipe_not_limited_listed
+        )
+        .is_empty());
     }
 
     /// #1451, checklist 5: every revoke that changes containment prints one of the three

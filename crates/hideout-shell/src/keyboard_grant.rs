@@ -246,6 +246,9 @@ pub struct Dialog {
     pub path: String,
     /// Which button has focus: starts on Not now.
     pub focus: Answer,
+    /// Whether the dialog may say that nothing leaves this PC: the caller sets it, and only
+    /// while that is known to hold (#1529).
+    pub local: bool,
 }
 
 impl Dialog {
@@ -255,7 +258,14 @@ impl Dialog {
             reason: after_change.then_some(DIALOG_REASON),
             path: path.to_string(),
             focus: Answer::NotNow,
+            local: false,
         }
+    }
+
+    /// [`DIALOG_FOOTER`], without the promise about this PC unless [`Self::local`].
+    pub fn footer(&self) -> [&'static str; 2] {
+        let [all, off] = DIALOG_FOOTER;
+        [if self.local { all } else { OWN_PERMISSION }, off]
     }
 
     /// Reading order for a screen reader: title, intro, the four items, footer, binding line with
@@ -268,8 +278,7 @@ impl Dialog {
         v.push(DIALOG_TITLE.into());
         v.push(DIALOG_INTRO.into());
         v.extend(DIALOG_ITEMS.iter().map(|s| s.to_string()));
-        v.push(DIALOG_FOOTER[0].into());
-        v.push(DIALOG_FOOTER[1].into());
+        v.extend(self.footer().map(String::from));
         v.push(DIALOG_BINDING[0].into());
         v.push(self.path.clone());
         v.push(DIALOG_BINDING[1].into());
@@ -479,6 +488,23 @@ mod tests {
                 assert!(!t.to_lowercase().contains(w), "{w:?} in {t:?}");
             }
         }
+    }
+
+    /// #1529: "Nothing leaves this PC." only where the caller knows it holds.
+    #[test]
+    fn nothing_leaves_this_pc_is_said_only_when_told() {
+        let mut d = Dialog::open("C:\\x", false);
+        assert_eq!(d.footer()[0], OWN_PERMISSION);
+        assert!(!d
+            .reading_order()
+            .iter()
+            .any(|l| l.contains("leaves this PC")));
+        d.local = true;
+        assert_eq!(
+            d.footer()[0],
+            "Each app still needs its own permission. Nothing leaves this PC."
+        );
+        assert_eq!(d.footer()[1], DIALOG_FOOTER[1]);
     }
 
     #[test]
