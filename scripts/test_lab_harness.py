@@ -11,8 +11,10 @@
 
     python -m unittest scripts/test_lab_harness.py
 """
+import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -347,6 +349,40 @@ class Lab678(unittest.TestCase):
         self.assertIn('gone = away(args.lab)', text)
         self.assertIn("Windows sent a display change of its own", text)
         self.assertEqual(text.count('hit_check('), 4)  # the def and its three WindowFromPoint checks
+
+class LabDisplayChange(unittest.TestCase):
+    """The display watcher's lab hook (#1189: an unchanged posted WM_DISPLAYCHANGE does nothing)."""
+
+    def test_labkit_and_the_app_agree_on_the_message_and_the_line(self):
+        k = labkit()
+        rs = (REPO / 'app' / 'src' / 'foxglove' / 'overlay_restore.rs').read_text(encoding='utf-8')
+        base, n = re.search(r'const LAB_DISPLAY_CHANGE: u32 = (0x[0-9A-Fa-f]+) \+ (0x[0-9A-Fa-f]+);', rs).groups()
+        self.assertEqual(k.Windows.WM_LAB_DISPLAY_CHANGE, int(base, 16) + int(n, 16))
+        line = re.search(r'const LAB_DISPLAY_CHANGE_LINE: &str =\s*"([^"]*)";', rs).group(1)
+        self.assertEqual(k.LAB_DISPLAY_CHANGE_LINE, line)
+        # The scripts count these in the log: the hook's line must not read as one of them.
+        for piece in ('(display change)', 'restored to', 'error', 'failed', "can't", 'cannot', 'panick'):
+            self.assertNotIn(piece, line.lower())
+
+    def test_display_change_posts_the_hook_unless_told_not_to(self):
+        k = labkit()
+        win = object.__new__(k.Windows)  # no real window is looked for or posted to
+        win.u = unittest.mock.Mock()
+        win.find = lambda cls: [7]
+        injected = []
+
+        @contextlib.contextmanager
+        def injecting(what):
+            injected.append(what)
+            yield
+
+        with unittest.mock.patch.object(k, 'injecting', injecting):
+            self.assertTrue(win.display_change())
+            self.assertTrue(win.display_change(hook=False))
+        self.assertEqual([c.args for c in win.u.PostMessageW.call_args_list],
+                         [(7, k.Windows.WM_LAB_DISPLAY_CHANGE, 0, 0), (7, k.Windows.WM_DISPLAYCHANGE, 32, 0)])
+        self.assertEqual(injected, ['display change (lab hook)', 'WM_DISPLAYCHANGE (lab hook)'])
+
 
 if __name__ == '__main__':
     unittest.main()

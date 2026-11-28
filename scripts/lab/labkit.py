@@ -395,6 +395,7 @@ class Windows:
     """The test app's own windows, found by class among the top-level windows of its PID (the
     lab hooks of #612/#618: no mouse, no focus taken from the user's windows by these posts)."""
     WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_USER_TRAYICON, SW_MINIMIZE = 0x007E, 0x0202, 6002, 6
+    WM_LAB_DISPLAY_CHANGE = 0x8000 + 0x612  # overlay_restore::LAB_DISPLAY_CHANGE (WM_APP + n)
     GWL_EXSTYLE, GA_ROOT = -20, 2
 
     def __init__(self, pid):
@@ -527,12 +528,17 @@ class Windows:
         with injecting('overlay minimize (lab hook)'):
             return self.u.ShowWindow(hwnd, self.SW_MINIMIZE)
 
-    def display_change(self):
-        """WM_DISPLAYCHANGE to the app's display watcher, as Windows sends it on a layout change."""
+    def display_change(self, hook=True):
+        """A display change posted to the app's display watcher. With `hook`, the lab's own
+        message: a lab run's app logs LAB_DISPLAY_CHANGE_LINE, settles 2.5 s and acts as for
+        changed monitors. Without it, WM_DISPLAYCHANGE as Windows sends it, with the monitors as
+        they are, which the app ignores (#1189)."""
         hwnds = self.find('FoxgloveOverlayDisplays')
-        with injecting('WM_DISPLAYCHANGE (lab hook)'):
+        what, message, wparam = (('display change (lab hook)', self.WM_LAB_DISPLAY_CHANGE, 0) if hook
+                                 else ('WM_DISPLAYCHANGE (lab hook)', self.WM_DISPLAYCHANGE, 32))
+        with injecting(what):
             for h in hwnds:
-                self.u.PostMessageW(h, self.WM_DISPLAYCHANGE, 32, 0)
+                self.u.PostMessageW(h, message, wparam, 0)
         return bool(hwnds)
 
     def tray_click(self):
@@ -568,6 +574,9 @@ def same_box(a, b, tolerance=2):
     its rect rounded outward, tray_panel::region)."""
     return a is not None and b is not None and all(abs(x - y) <= tolerance for x, y in zip(a, b))
 
+
+# What the app logs for each lab display change it takes (overlay_restore.rs).
+LAB_DISPLAY_CHANGE_LINE = 'Foxglove: lab hook: a posted display change counts as changed monitors'
 
 # The art re-apply line (reassert::line, art_service.rs): "Foxglove: re-applied the art on <the
 # art screen's name> (<trigger>)". The screen's name comes from the board profile (#695 changed

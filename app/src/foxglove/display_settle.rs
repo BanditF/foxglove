@@ -47,6 +47,12 @@ impl<T: PartialEq + Clone> Settle<T> {
         self.pending = Some((topology, now + SETTLE));
     }
 
+    /// Forgets what was last acted on, so the next settled change acts whatever the displays
+    /// are. Only the lab hook asks (`overlay_restore`); a real change never does.
+    pub fn forget(&mut self) {
+        self.acted = None;
+    }
+
     /// When the pending change settles, if one waits.
     pub fn deadline(&self) -> Option<Instant> {
         self.pending.as_ref().map(|(_, d)| *d)
@@ -116,6 +122,15 @@ impl<T: PartialEq + Clone + Send + 'static> Debounce<T> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .seed(topology);
+    }
+
+    /// [`Settle::forget`].
+    pub fn forget(&self) {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .forget();
     }
 
     /// A display change, with the displays as they are now.
@@ -208,6 +223,25 @@ mod tests {
         // The last event (59 s) leaves the seeded topology, so nothing acts at all.
         let acted = replay(&mut s, &ev, Duration::from_secs(70));
         assert!(acted.is_empty(), "{acted:?}");
+    }
+
+    /// Unchanged displays do nothing until the lab hook forgets them; then the next settled
+    /// change acts once, and unchanged ones do nothing again.
+    #[test]
+    fn unchanged_displays_act_only_after_forget_and_once() {
+        let same = vec!["main", "samsung"];
+        let t0 = Instant::now();
+        let mut s = Settle::default();
+        s.seed(same.clone());
+        s.event(t0, same.clone());
+        assert_eq!(s.due(t0 + SETTLE), None);
+        s.forget();
+        assert_eq!(s.due(t0 + SETTLE), None, "forgetting alone is no change");
+        s.event(t0 + SETTLE, same.clone());
+        assert_eq!(s.due(t0 + SETTLE), None, "it settles first");
+        assert_eq!(s.due(t0 + SETTLE * 2), Some(same.clone()));
+        s.event(t0 + SETTLE * 2, same);
+        assert_eq!(s.due(t0 + SETTLE * 3), None);
     }
 
     /// A real change after the flapping acts once, on the final topology, SETTLE after the last

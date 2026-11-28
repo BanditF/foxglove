@@ -10,7 +10,10 @@ and the re-apply hooks, read back through the local API (API 1.6) and the test a
   "(display change)" line (overlay_restore::minimized_by_display_change), so a tray click after
   one finds the overlay already shown and rightly logs nothing (#618 follow-up).
 - display change (#612/#620): the overlay minimized again, then WM_DISPLAYCHANGE posted to the
-  app's display watcher: overlay.window must say not minimized and on a live display, and the log
+  app's display watcher with the monitors as they are: the app ignores it (#1189), so after 5 s
+  the overlay is still minimized with no restore line. Then the lab hook's display change
+  (labkit display_change; a lab run counts it as changed monitors and logs one "lab hook" line,
+  then settles 2.5 s): overlay.window must say not minimized and on a live display, and the log
   has the "(display change)" restore line. BLOCKED, not FAIL (#678), when Windows' own display
   change restored the overlay first (the app does that within SETTLE, as designed), or when the PC
   is away (locked or display off, `foxglove-lab away`): the app then holds display changes until
@@ -22,8 +25,9 @@ and the re-apply hooks, read back through the local API (API 1.6) and the test a
   none kept the app says there is nothing else to show and the built-in stays.
 - re-apply after a display change (#601/#622): the built-in pinned through the API, another
   piece sent behind the app's back (foxglove-lab art_push of a bundled blob: the D6 push even
-  while the app runs), then WM_DISPLAYCHANGE: the pinned set comes back with one "re-applied the
-  right screen's art (display change)" line; a second display change while it shows adds no line.
+  while the app runs), then the lab hook's display change: the pinned set comes back with one
+  "re-applied the art on <the art screen> (display change)" line; a second one while it shows adds
+  no line. BLOCKED when the PC is away (#683).
 - re-apply after relay-ready (#622): the split link dropped once by the dev build's guard hook
   (D7 0B, foxglove-lab split_guard_test); once the relay is back the pinned set still shows.
 
@@ -63,10 +67,10 @@ test app ends mid-run the run stops with one FAIL saying how (exit code, its log
     FOXGLOVE_APP_OK=1 python scripts/lab/overlay_tray.py --app <foxglove.exe> [--focus] [--real-clicks]  (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, ctypes, json, subprocess, time
-from labkit import (App, AppGone, tool_arg, Checks, REPO, TARGET, Windows, art_reapply_lines, away, centre,
-                    click_through, connect, covering, injecting, log_lines, outside, require_app_ok, require_real_keyboard,
-                    require_real_tray, require_real_windows, require_user_idle, same_box, temp_config,
-                    users_keyboard, wait)
+from labkit import (App, AppGone, tool_arg, Checks, LAB_DISPLAY_CHANGE_LINE, REPO, TARGET, Windows, art_reapply_lines,
+                    away, centre, click_through, connect, covering, injecting, log_lines, outside, require_app_ok,
+                    require_real_keyboard, require_real_tray, require_real_windows, require_user_idle, same_box,
+                    temp_config, users_keyboard, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove build under test')
@@ -138,11 +142,13 @@ def overlay_cases(api, win, cfg):
         check('tray click: the restore line', any('restored to' in l for l in lines), lines[-1:])
     call(api, 'tray.set_panel', {'open': False})
 
-    # Display change (#620). Two things outside the app undo this case (#678), so each is named
-    # BLOCKED, not FAIL: a display change Windows sends itself (a monitor waking or sleeping) lets
-    # the app restore the lab's minimize within SETTLE, as designed; and away (locked or display
-    # off: Windows sent one about every 9.5 s at night on 10/30), the app holds display changes
-    # until the PC is back (#683), so the posted one restores nothing yet.
+    # Display change (#620). The lab can't change the monitors. A posted WM_DISPLAYCHANGE that
+    # leaves them as they were does nothing (#1189), checked first; the lab hook's message then
+    # counts as changed monitors in this lab run. Two things outside the app undo this case
+    # (#678), so each is named BLOCKED, not FAIL: a display change Windows sends itself (a monitor
+    # waking or sleeping) lets the app restore the lab's minimize within SETTLE, as designed; and
+    # away (locked or display off: Windows sent one about every 9.5 s at night on 10/30), the app
+    # holds display changes until the PC is back (#683), so the posted one restores nothing yet.
     own = len(log_lines(cfg, '(display change)'))
     win.minimize(hwnd)
     minimized, o = wait(lambda: call(api, 'overlay.window'), lambda o: o and o['iconic'], 5)
@@ -154,8 +160,24 @@ def overlay_cases(api, win, cfg):
     else:
         check('lab hook: the overlay is minimized', minimized, o)
     gone = away(args.lab)
+    ignored = 'display change: a posted change with the same monitors is ignored (#1189)'
+    if gone or not minimized:  # nothing would restore it either way, so nothing to prove
+        check(ignored, False, gone or 'the overlay was not minimized', blocked=True)
+    else:
+        before = len(log_lines(cfg, '(display change)'))
+        posted = win.display_change(hook=False)
+        time.sleep(IGNORED_S)  # bounded: the app's 2.5 s settle has run
+        o = call(api, 'overlay.window')
+        lines = [l for l in log_lines(cfg, '(display change)')[before:] if 'restored to' in l]
+        minimized = bool(o and o['iconic'])
+        check(ignored, posted and minimized and not lines,
+              {'posted': posted, 'overlay': o, 'lines': lines[-1:],
+               'note': 'a restore line here is also what a change of monitors by Windows itself would log'})
     before = len(log_lines(cfg, '(display change)'))
-    check('WM_DISPLAYCHANGE posted to the display watcher', win.display_change(), 'FoxgloveOverlayDisplays')
+    taken = len(log_lines(cfg, LAB_DISPLAY_CHANGE_LINE))
+    check('lab display change posted to the display watcher', win.display_change(), 'FoxgloveOverlayDisplays')
+    ok, n = wait(lambda: len(log_lines(cfg, LAB_DISPLAY_CHANGE_LINE)), lambda n: n > taken, 5)
+    check('display change: the app took the lab hook', ok and n == taken + 1, f'{n - taken} "lab hook" line(s)')
     if gone:
         why = f'{gone}: the app holds display changes until the PC is back (#683); rerun with it unlocked, display on'
         check('display change: the overlay is back, on a live display', False, why, blocked=True)
@@ -479,17 +501,25 @@ def keyboard_cases(api, cfg, env):
     # push went behind the app's back. Since #673 the display change reads the right afresh and
     # puts the pin back over the push, with one line; wait for that line (bounded), then read.
     reapplied = lambda: len(art_reapply_lines(cfg, 'display change'))  # labkit.ART_REAPPLY (#695's wording)
-    before = reapplied()
-    Windows(app.proc.pid).display_change()
-    ok, after = wait(reapplied, lambda n: n > before, 20)
-    check('display change: one re-applied line', ok and after == before + 1, after - before)
-    ok, s = wait(lambda: call(api, 'art.status', {'device': device}), lambda s: s and s['built_in'] == names[0], 20)
-    check('display change: the pinned set is re-applied', ok, s)
-    Windows(app.proc.pid).display_change()
-    time.sleep(5)  # bounded: a re-apply would have logged within the art worker's status read
-    check('display change while it shows: nothing re-applied',
-          reapplied() == after,
-          'no SELECT, no line')
+    gone = away(args.lab)
+    if gone:  # the app holds display changes while away (#683), so nothing is re-applied yet
+        why = f'{gone}: the app holds display changes until the PC is back (#683); rerun with it unlocked, display on'
+        for name in ('display change: one re-applied line', 'display change: the pinned set is re-applied',
+                     'display change while it shows: nothing re-applied'):
+            check(name, False, why, blocked=True)
+    else:
+        before = reapplied()
+        Windows(app.proc.pid).display_change()
+        ok, after = wait(reapplied, lambda n: n > before, 20)
+        check('display change: one re-applied line', ok and after == before + 1, after - before)
+        ok, s = wait(lambda: call(api, 'art.status', {'device': device}), lambda s: s and s['built_in'] == names[0], 20)
+        check('display change: the pinned set is re-applied', ok, s)
+        taken = len(log_lines(cfg, LAB_DISPLAY_CHANGE_LINE))
+        Windows(app.proc.pid).display_change()
+        time.sleep(8)  # bounded: the 2.5 s settle, then the art worker's status read would have logged
+        n = len(log_lines(cfg, LAB_DISPLAY_CHANGE_LINE)) - taken
+        check('display change while it shows: nothing re-applied', n == 1 and reapplied() == after,
+              f'{n} "lab hook" line(s), {reapplied() - after} re-applied line(s)')
 
     # Re-apply after relay-ready (#622): drop the split link once (dev build's guard hook).
     if args.skip_guard:
@@ -508,6 +538,7 @@ def keyboard_cases(api, cfg, env):
 KEYBOARD = users_keyboard()
 CONNECTED = "the overlay connected to the keyboard's keymap"
 KEYS_S = 30  # the overlay's connect plus a fresh keymap read over USB
+IGNORED_S = 5  # twice the app's display settle (display_settle::SETTLE, 2.5 s)
 print('remembered keyboard for the test app:', KEYBOARD.strip().replace('\n', '; ') or 'none', flush=True)
 cfg = temp_config('foxglove-overlay-tray-', KEYBOARD)
 with App(args.app, cfg, real_keyboard=True, real_windows=True, real_tray=True) as app:
