@@ -5078,9 +5078,15 @@ fn the_first_run_dialog_collapses_the_everyday_items_on_a_720_px_window() {
             17,
             "the sensitive items are not granted until understood"
         );
-        for w in [760.0, 480.0] {
+        // A kept app asking to go online has the longest line under the list.
+        use hideout_supervisor::contain::Held;
+        for (w, held) in [760.0, 480.0]
+            .into_iter()
+            .flat_map(|w| [(w, Held::Off), (w, Held::Contained)])
+        {
             let mut d = fr2_test_dialog();
             d.view.everyday_open = open;
+            d.reach.held = held;
             let ctx = egui::Context::default();
             let mut ids = Vec::new();
             for i in 0..6 {
@@ -5091,10 +5097,17 @@ fn the_first_run_dialog_collapses_the_everyday_items_on_a_720_px_window() {
             let ack = ctx.read_response(ids[0]).expect("drawn");
             assert!(
                 ack.interact_rect.height() >= ack.rect.height() - 0.5,
-                "open={open} w={w}: I understand is cut off: {:?} of {:?}",
+                "open={open} w={w} {held:?}: I understand is cut off: {:?} of {:?}",
                 ack.interact_rect,
                 ack.rect
             );
+            for id in &ids[ids.len() - 2..] {
+                let r = ctx.read_response(*id).expect("drawn").rect;
+                assert!(
+                    r.bottom() <= 720.0 && r.top() >= 0.0,
+                    "open={open} w={w} {held:?}: {r:?}"
+                );
+            }
             d.set_group_ack(true);
             for _ in 0..2 {
                 let _ = ctx.run(input(w, 720.0, vec![]), |c| {
@@ -5106,7 +5119,10 @@ fn the_first_run_dialog_collapses_the_everyday_items_on_a_720_px_window() {
                 .iter()
                 .map(|id| ctx.read_response(*id).expect("drawn").rect.top())
                 .collect();
-            assert!(tops.windows(2).all(|p| p[0] < p[1]), "w={w}: {tops:?}");
+            assert!(
+                tops.windows(2).all(|p| p[0] < p[1]),
+                "w={w} {held:?}: {tops:?}"
+            );
         }
         let tag = if open { "shown" } else { "collapsed" };
         // Dark 760 px as before, plus light, and a narrow 480 px window where lines wrap.

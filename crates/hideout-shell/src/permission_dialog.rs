@@ -665,7 +665,7 @@ pub struct KeyboardChoice {
 pub struct Reach {
     /// How the app runs, from the setting and what it is allowed now.
     pub held: Held,
-    /// A network permission, or asking an AI service, is already allowed.
+    /// A network permission, asking an AI service or making pictures is already allowed.
     pub online: bool,
 }
 
@@ -791,16 +791,18 @@ impl PermDialog {
     }
 
     /// Whether the dialog may say that nothing leaves this PC (#1529): only while the app is
-    /// contained after Allow, with no network or AI service permission held, and neither the
-    /// network, the files nor an AI service asked. Whether an AI service is on this PC is not
-    /// known here.
+    /// contained after Allow, with no network, AI service or picture-making permission held,
+    /// and none of those or the files asked. Whether the service that answers a question or
+    /// makes a picture is on this PC is not known here.
     pub fn stays_local(&self) -> bool {
         self.held().contained()
             && !self.reach.online
-            && !self
-                .items
-                .iter()
-                .any(|i| is_network(&i.raw) || i.raw == "files" || i.raw.starts_with("ai.ask:"))
+            && !self.items.iter().any(|i| {
+                is_network(&i.raw)
+                    || i.raw == "files"
+                    || i.raw.starts_with("ai.ask:")
+                    || i.raw == "image.generate"
+            })
     }
 
     /// What the choices of this dialog do not limit (#1529): one line over the binding lines.
@@ -835,7 +837,8 @@ impl PermDialog {
             Held::Contained | Held::ContainedDevices if asks_out() => format!(
                 "Windows keeps {name} off the network and away from your files. If you allow \
                  “Go online” or “Read and write your files”, it runs as an ordinary program \
-                 instead and those are not limited."
+                 instead: then nothing it does on its own (such as network, files, devices, \
+                 keys and sound) is limited."
             ),
             Held::Contained | Held::ContainedDevices => format!(
                 "Windows also keeps {name} off the network and away from your files, apart \
@@ -1220,7 +1223,9 @@ impl PermDialog {
             (true, true) => "your devices and the internet directly",
             (true, false) => "your devices directly",
             (false, true) => "the internet directly",
-            (false, false) => "things beyond what Hideout can limit",
+            (false, false) => {
+                return format!("Hideout can't limit what {} does with these.", self.name)
+            }
         };
         format!(
             "These let {} reach {what}. Hideout can't limit what it does with them.",
@@ -1726,7 +1731,13 @@ mod tests {
         }
         // A device asked or allowed leaves it contained.
         assert!(held_dialog(Held::ContainedDevices, &[]).stays_local());
-        for raw in ["net", "net.connect:host:1", "files", "ai.ask:chat"] {
+        for raw in [
+            "net",
+            "net.connect:host:1",
+            "files",
+            "ai.ask:chat",
+            "image.generate",
+        ] {
             let d = held_dialog(Held::Contained, &[raw]);
             assert!(!d.stays_local() && !d.said().contains(LOCAL), "{raw}");
         }
@@ -1766,7 +1777,8 @@ mod tests {
                 Some(
                     "Windows keeps Foxglove off the network and away from your files. If you \
                      allow \u{201c}Go online\u{201d} or \u{201c}Read and write your files\u{201d}, \
-                     it runs as an ordinary program instead and those are not limited."
+                     it runs as an ordinary program instead: then nothing it does on its own \
+                     (such as network, files, devices, keys and sound) is limited."
                 ),
                 "{raw}"
             );
@@ -2533,6 +2545,28 @@ mod tests {
         let mut more = d.clone();
         more.reason = Some(Reason::More);
         assert_eq!(more.capability_line(), None);
+    }
+
+    /// #1529: with no device or network among the asks, the note under the sensitive group says
+    /// its one thing once.
+    #[test]
+    fn the_sensitive_note_without_devices_or_network_says_it_once() {
+        let lists: [&[(&str, bool)]; 4] = [
+            &[("key.events", true)],
+            &[("ai.ask:chat", true)],
+            &[("secrets.ref:token", true)],
+            &[("provide:gpu.*", true), ("ui.window", false)],
+        ];
+        for list in lists {
+            assert_eq!(
+                fr2_dialog(list).sensitive_note(),
+                format!(
+                    "Hideout can't limit what {} does with these.",
+                    fr2_dialog(list).name
+                ),
+                "{list:?}"
+            );
+        }
     }
 
     /// Every sensitive ask is in the line, whatever it is (no product list behind it).

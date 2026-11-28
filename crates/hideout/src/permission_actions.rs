@@ -410,9 +410,9 @@ fn reach_of(contains: bool, ordinary: bool, v: &View) -> Reach {
     let granted = granted_raws(v);
     Reach {
         held: Held::of(contains, &granted).as_run(ordinary),
-        online: granted
-            .iter()
-            .any(|g| g == "net" || g.starts_with("net.") || g.starts_with("ai.ask:")),
+        online: granted.iter().any(|g| {
+            g == "net" || g.starts_with("net.") || g.starts_with("ai.ask:") || g == "image.generate"
+        }),
     }
 }
 
@@ -2846,8 +2846,20 @@ on = [\"open\", \"call\"]
     /// #1529: asking an AI service counts as reaching out: no promise about this PC.
     #[test]
     fn an_ai_service_allowed_counts_as_online() {
-        let mut f = fx("reachai", &["ai.ask:chat", "ui.window"]);
-        // Kept off the network, so only the AI permission speaks against the promise.
+        allowed_counts_as_online("reachai", "ai.ask:chat");
+    }
+
+    /// #1529: so does making pictures.
+    #[test]
+    fn making_pictures_allowed_counts_as_online() {
+        allowed_counts_as_online("reachimage", "image.generate");
+    }
+
+    /// With only `raw` speaking against it, the dialog drops the promise while the app asks for
+    /// `raw`, and still does once it is allowed.
+    fn allowed_counts_as_online(tag: &str, raw: &str) {
+        let mut f = fx(tag, &[raw, "ui.window"]);
+        // Kept off the network, so only `raw` speaks against the promise.
         let config = f.home.join("hideout.toml");
         let mut text = std::fs::read_to_string(&config).unwrap_or_default();
         text.push_str(
@@ -2860,12 +2872,8 @@ appcontainer = true
         f.ui.open(ID, Opener::TurnOn);
         let d = f.ui.dialog.as_mut().unwrap();
         assert!(!d.stays_local());
-        d.set_checked("ai.ask:chat", true);
-        d.items
-            .iter_mut()
-            .find(|i| i.raw == "ai.ask:chat")
-            .unwrap()
-            .confirmed = true;
+        d.set_checked(raw, true);
+        d.items.iter_mut().find(|i| i.raw == raw).unwrap().confirmed = true;
         let a = d.allowed();
         f.ui.answer(PermAnswer::Allow(a)).unwrap();
         assert_eq!(view(&f).granted.len(), 2);
@@ -2874,6 +2882,28 @@ appcontainer = true
         let d = f.ui.dialog.as_ref().unwrap();
         assert!(d.reach.online);
         assert!(!d.stays_local());
+    }
+
+    /// #1529: the two permissions the line under a kept app's list quotes are quoted as their
+    /// rows read.
+    #[test]
+    fn the_limits_line_quotes_the_rows_as_they_read() {
+        let mut f = fx("reachlabels", &["files", "net"]);
+        let config = f.home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        f.ui.open(ID, Opener::TurnOn);
+        let d = f.ui.dialog.as_ref().unwrap();
+        let line = d.limits_line().unwrap();
+        assert_eq!(d.items.len(), 2);
+        for i in &d.items {
+            assert!(
+                line.contains(&format!("\u{201c}{}\u{201d}", i.line)),
+                "{:?} in {line:?}",
+                i.line
+            );
+        }
     }
 
     #[test]
