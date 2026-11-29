@@ -367,8 +367,8 @@ pub fn commit(staged: Staged, enabled: bool) -> Result<(), String> {
 
 /// Test hook for the Test lab: `FOXGLOVE_PLUGINS_AUTOINSTALL=<zip or folder>` installs and
 /// enables that plugin at start with every permission its manifest declares, without asking.
-/// Honoured only with developer mode for unsigned plugins and a `FOXGLOVE_CONFIG_DIR` that
-/// isn't the real settings folder, so it can never reach a user's install. What happened goes
+/// Honoured only with developer mode for unsigned plugins and a `FOXGLOVE_CONFIG_DIR` outside
+/// the user's Foxglove settings folder, so it can never reach a user's install. What happened goes
 /// to stderr and `autoinstall.log` in the config dir.
 pub fn autoinstall() {
     let Some(source) = std::env::var_os("FOXGLOVE_PLUGINS_AUTOINSTALL").filter(|v| !v.is_empty())
@@ -407,8 +407,8 @@ pub fn autoinstall() {
     }
 }
 
-/// The hook's guard: developer mode, and a config dir that's set and not the real one.
-/// Also how a lab or test run is told (`lab_run`, #1519, #1526).
+/// The hook's guard: developer mode, and a config dir that's set and outside the user's
+/// settings tree (`pipe_run::in_settings_tree`).
 pub(super) fn autoinstall_allowed(
     dev_unsigned: bool,
     config_dir: Option<&Path>,
@@ -418,8 +418,8 @@ pub(super) fn autoinstall_allowed(
         return Err("needs FOXGLOVE_DEV_UNSIGNED_PLUGINS=1".into());
     }
     let dir = config_dir.ok_or("needs FOXGLOVE_CONFIG_DIR")?;
-    if real.is_some_and(|real| super::pipe_run::real_settings_folder(dir, real)) {
-        return Err("FOXGLOVE_CONFIG_DIR is the real settings folder".into());
+    if real.is_some_and(|real| super::pipe_run::in_settings_tree(dir, real)) {
+        return Err("FOXGLOVE_CONFIG_DIR is in your Foxglove settings folder".into());
     }
     Ok(())
 }
@@ -586,6 +586,12 @@ mod tests {
             autoinstall_allowed(true, Some(&roaming.join("Foxglove")), Some(real)).is_err(),
             "nor the folder above it"
         );
+        for inside in [real.join("lab"), roaming.join("Foxglove").join("lab")] {
+            assert!(
+                autoinstall_allowed(true, Some(&inside), Some(real)).is_err(),
+                "nor a folder inside it: {inside:?}"
+            );
+        }
         // Windows paths ignore case.
         #[cfg(windows)]
         assert!(autoinstall_allowed(
