@@ -510,16 +510,24 @@ fn register_with(f: &mut Fx, perms: &[&str]) {
         .unwrap();
 }
 
-/// A manifest's declaration alone offers a channel or writes a status (§6.4, v1.26), so a "no"
-/// to either is kept when an update stops asking: turned down at the question, or turned off
-/// later. Another turned-down item is dropped with the ask (#1178).
+/// An app that never asks may offer a declared channel, write and start on facts and take the
+/// lighting lease (§6.4, v1.26), so a "no" to any of these is kept when an update stops asking:
+/// turned down at the question, or turned off later. Another turned-down item is dropped with
+/// the ask (#1178).
 #[test]
-fn a_no_to_offering_or_writing_outlasts_an_update_that_stops_asking() {
-    const OFFER: &str = "channel.offer:previews";
-    const WRITE: &str = "facts.write:weather.*";
+fn a_no_that_not_asking_would_undo_outlasts_an_update_that_stops_asking() {
+    // In the record's order.
+    const KEPT: [&str; 5] = [
+        "apps.watch:example.exe",
+        "channel.offer:previews",
+        "facts.read:keyboard.layer",
+        "facts.write:weather.*",
+        "lighting.lease",
+    ];
+    let asks: Vec<&str> = KEPT.iter().copied().chain(["hub.notify"]).collect();
     for turned_off_later in [false, true] {
         let name = format!("kept-no-{turned_off_later}");
-        let mut f = fx(&name, &[OFFER, WRITE, "hub.notify"]);
+        let mut f = fx(&name, &asks);
         if turned_off_later {
             allow_all(&mut f);
             f.reg.revoke_items(ID, None).unwrap();
@@ -532,15 +540,15 @@ fn a_no_to_offering_or_writing_outlasts_an_update_that_stops_asking() {
         }
         register_with(&mut f, &[]);
         let m = &f.reg.inventory.modules[ID];
-        assert_eq!(m.declined_permissions, [OFFER, WRITE], "{name}");
+        assert_eq!(m.declined_permissions, KEPT, "{name}");
         assert!(m.granted.is_empty(), "{name}");
         assert!(m.pending_permissions.is_empty(), "{name}");
         // It survives a reopen, and asking again is not a new question.
         let again = Registry::open(&f.home, true).unwrap();
         assert_eq!(again.inventory.modules[ID], f.reg.inventory.modules[ID]);
-        register_with(&mut f, &[OFFER, WRITE]);
+        register_with(&mut f, &KEPT);
         let m = &f.reg.inventory.modules[ID];
-        assert_eq!(m.declined_permissions, [OFFER, WRITE], "{name}");
+        assert_eq!(m.declined_permissions, KEPT, "{name}");
         assert!(m.pending_permissions.is_empty(), "{name}");
     }
 }

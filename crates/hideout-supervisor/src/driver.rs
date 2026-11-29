@@ -2187,7 +2187,9 @@ impl Supervisor {
         }
     }
 
-    /// Narrows the router's in-memory grants to what the file holds, for every module.
+    /// Narrows the router's in-memory grants to what the file holds, for every module, and in
+    /// the same step tells it what each app asks for (#1534): a start is never judged by an
+    /// older list than the file's.
     fn narrow_router_to(&self, reg: &Registry) {
         let files: HashMap<String, Vec<String>> = reg
             .inventory
@@ -2195,7 +2197,11 @@ impl Supervisor {
             .iter()
             .map(|(k, m)| (k.clone(), m.granted.clone()))
             .collect();
-        self.0.hub.act(|r| r.narrow_module_grants(&files));
+        let asked = hideout_router::Asked::read(reg);
+        self.0.hub.act(|r| {
+            r.set_asked(asked);
+            r.narrow_module_grants(&files)
+        });
     }
 
     fn launch_hook(&self, stage: &str) {
@@ -3095,7 +3101,12 @@ fn grant_listed_inner(
         .iter()
         .map(|(k, m)| (k.clone(), m.granted.clone()))
         .collect();
-    hub.act(|r| r.narrow_module_grants(&file_grants));
+    // What each app asks for comes from the same read (#1534).
+    let asked = hideout_router::Asked::read(&reg);
+    hub.act(|r| {
+        r.set_asked(asked);
+        r.narrow_module_grants(&file_grants)
+    });
     hub.act(|r| {
         // A running instance takes the wider grant only if it is this very program.
         r.bind_module_grants(id, &out.bound_path, &out.bound_sha256);

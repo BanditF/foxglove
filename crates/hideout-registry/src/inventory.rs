@@ -463,11 +463,17 @@ impl Inventory {
         let asked: Vec<String> = asked.iter().map(|c| c.to_string()).collect();
         // What the manifest no longer asks for is dropped (narrowing, #1178).
         m.granted.retain(|g| asked.contains(g));
-        // A "no" to offering a channel or writing a status stays also when an update stops
-        // asking: a declaration alone does those, so forgetting it would let the update do
-        // what was turned down (#1534).
+        // A "no" to something an app that never asks may do anyway (offer a channel, write or
+        // start on a fact, take the lighting lease) stays also when an update stops asking:
+        // forgetting it would let the update do what was turned down (#1534).
+        const KEPT: [&str; 4] = [
+            "channel.offer:",
+            "facts.write:",
+            "facts.read:",
+            "apps.watch:",
+        ];
         m.declined_permissions.retain(|d| {
-            asked.contains(d) || d.starts_with("channel.offer:") || d.starts_with("facts.write:")
+            asked.contains(d) || d == "lighting.lease" || KEPT.iter().any(|k| d.starts_with(k))
         });
         let new = asked
             .iter()

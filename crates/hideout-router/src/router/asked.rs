@@ -57,13 +57,21 @@ impl Router {
     }
 
     /// Notes `items` as asked for by `module`: what was just turned off stays off, also when
-    /// the manifest no longer names it.
+    /// the manifest no longer names it and when a record read earlier is applied later.
     pub(super) fn note_turned_off(&mut self, module: &str, items: &[String]) {
-        let record = self.asked_record.entry(module.into()).or_default();
+        let off = self.turned_off.entry(module.into()).or_default();
         for c in Caps::parse(items).0 {
-            if !record.contains(&c) {
-                record.push(c);
+            if !off.contains(&c) {
+                off.push(c);
             }
+        }
+    }
+
+    /// Drops the turned-off note of each of `items`: the user allowed it again.
+    pub(super) fn note_allowed(&mut self, module: &str, items: &[String]) {
+        if let Some(off) = self.turned_off.get_mut(module) {
+            let allowed = Caps::parse(items);
+            off.retain(|c| !allowed.0.contains(c));
         }
     }
 
@@ -83,7 +91,7 @@ impl Router {
         covers: impl Fn(&Capability) -> bool,
     ) -> bool {
         !held.0.iter().any(&covers)
-            && [&self.asked_manifest, &self.asked_record]
+            && [&self.asked_manifest, &self.asked_record, &self.turned_off]
                 .iter()
                 .any(|a| a.get(module).is_some_and(|a| a.iter().any(&covers)))
     }

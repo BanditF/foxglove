@@ -595,9 +595,12 @@ pub struct Router {
     /// What each app's installed manifest asks for ([`Router::apply_manifest`],
     /// [`Router::set_asked`]).
     asked_manifest: HashMap<String, Vec<Capability>>,
-    /// What each app's record holds as waiting or turned down, and what was turned off here:
-    /// asked for too, also once the manifest no longer names it.
+    /// What each app's record holds as waiting or turned down: asked for too, also once the
+    /// manifest no longer names it.
     asked_record: HashMap<String, Vec<Capability>>,
+    /// What was turned off here and not allowed since: asked for too, whatever a record read
+    /// says.
+    turned_off: HashMap<String, Vec<Capability>>,
     /// The app that wrote each fact an app wrote, so a write permission that goes off takes its
     /// values with it (§8.8).
     fact_writers: HashMap<String, String>,
@@ -751,6 +754,7 @@ impl Router {
             facts_decl: HashMap::new(),
             asked_manifest: HashMap::new(),
             asked_record: HashMap::new(),
+            turned_off: HashMap::new(),
             fact_writers: HashMap::new(),
             root_areas: Vec::new(),
             // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
@@ -1656,6 +1660,7 @@ impl Router {
     pub fn set_module_grants_for(&mut self, id: &str, granted: Vec<String>, tag: &str) -> Vec<Out> {
         self.allow_seq += 1;
         self.grant_seq.insert(id.to_string(), self.allow_seq);
+        self.note_allowed(id, &granted);
         let mut added = Vec::new();
         match self.modules.get_mut(id) {
             Some(e) => {
@@ -2668,6 +2673,7 @@ impl Router {
         self.facts_decl.remove(id);
         self.asked_manifest.remove(id);
         self.asked_record.remove(id);
+        self.turned_off.remove(id);
         self.fact_writers.retain(|_, m| m != id);
         self.triggers.remove(id);
         self.routes.retain(|r| r.module != id);

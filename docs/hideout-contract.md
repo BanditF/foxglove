@@ -29,8 +29,9 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   declaration (§6.4): the declared channel is not offered (§8.4), the `facts:` provide writes
   nothing and the values the app wrote are removed (§8.3), and a fact it may not read does not
   start it (§4.6). Its `lighting.lease` calls answer 5 while it asks for `lighting.lease` and
-  isn't allowed it. An app that never asked keeps what it did. A "no" to `channel.offer:` or
-  `facts.write:` outlasts an update that stops asking. No message, field or manifest key.
+  isn't allowed it. An app that never asked keeps what it did. A "no" to `channel.offer:`,
+  `facts.write:`, `facts.read:`, `apps.watch:` or `lighting.lease` outlasts an update that
+  stops asking. No message, field or manifest key.
 - **1.25, clarification** (#1534, a restart claims nothing it couldn't check): only a process
   its record positively identifies is taken back or ended (§7.9); any other stays on record and
   nothing starts beside it. How an app runs is never said to be limited unless it was checked.
@@ -1783,8 +1784,9 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   `facts.write` covers (§6.6) is never switched off. The rule is read at every use, so an Allow
   needs no restart and no second registration. An update that newly asks for one of these
   permissions takes the declaration back until the user allows it. A declined
-  `channel.offer:` or `facts.write:` stays declined in the record when an update stops asking
-  for it; one still waiting is dropped with the update, as any other.
+  `channel.offer:`, `facts.write:`, `facts.read:`, `apps.watch:` or `lighting.lease` stays
+  declined in the record when an update stops asking for it; one still waiting is dropped with
+  the update, as any other.
 - (#1178) **Who may grant.** Only an input event in the hub's own dialog, or a request on the
   hub's control pipe from the user's own `hideout.exe` that is not inside any module's Job
   Object. No router method, panel event, action, setting or module call reaches
