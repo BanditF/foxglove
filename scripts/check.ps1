@@ -75,6 +75,20 @@ try {
     # is in a list of scripts/lab/lab_env.py (#1528).
     Step 'lint: device opens only behind the guard' { python scripts/check_lab_reach.py --self-test; if (!$LASTEXITCODE) { python scripts/check_lab_reach.py } }
     Step 'scripts: python tests' { python -m unittest discover -s scripts -p "test_*.py" }
+    # scripts/lab is not a package, so the step above never reaches its tests. They get APPDATA and
+    # LOCALAPPDATA in a temp folder of this run: no lab test reads or writes the user's settings there.
+    Step 'scripts: lab python tests' {
+        $saved = $env:APPDATA, $env:LOCALAPPDATA
+        $scratch = Join-Path ([IO.Path]::GetTempPath()) "foxglove-gate-appdata-$PID"
+        try {
+            $env:APPDATA = "$scratch\Roaming"
+            $env:LOCALAPPDATA = "$scratch\Local"
+            python -m unittest discover -s scripts/lab -p "test_*.py"
+        } finally {
+            $env:APPDATA, $env:LOCALAPPDATA = $saved
+            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     # The recurring ops scripts (#949) on fake inputs; window-free, no network.
     Step 'scripts: ops tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-ops.ps1 }
     # The UIA tree dump's pure parts (#1376): JSON shape, expectation matching; never reads a window.

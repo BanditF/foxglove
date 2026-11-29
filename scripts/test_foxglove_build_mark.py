@@ -307,6 +307,11 @@ class RestorePaths(Fixtures):
         self.assertFalse(restore_guard.is_lab(self.missing))
 
 
+def quoted(path):
+    """`path` as a PowerShell literal string."""
+    return "'" + str(path).replace("'", "''") + "'"
+
+
 class PowerShellPaths(Fixtures):
     RESTARTS = {LAB / 'sitting.ps1': '${p}', SCRIPTS / 'release-test.ps1': '${p}',
                 SCRIPTS / 'ops' / 'demo-up.ps1': '${FoxgloveExe}'}
@@ -365,6 +370,70 @@ class PowerShellPaths(Fixtures):
             self.assertEqual([x for x in said if x.startswith('start ')], [f'start {p}' for p in started], said)
             self.assertEqual([x for x in said if x.startswith('blocked ')], [f'blocked {b}' for b in blocked], said)
 
+    def test_a_wrong_lab_app_ends_a_runner_before_it_touches_the_users_app(self):
+        """Where the question stands in each runner: before the first thing that stops, starts or
+        drives the user's app."""
+        for script, asked, touches in (
+                (LAB / 'sitting.ps1', 'if (-not (Test-LabBuild $LabApp)) {',
+                 ('build-slot.ps1', "Step 'HA0'", 'Start-Process python', '        Quit-Foxglove')),
+                (SCRIPTS / 'release-test.ps1', 'if ($named -and -not $LabApp) {',
+                 ('Push-Location $root', 'Get-Process -Name foxglove', 'Stop-Process', 'build-slot.ps1'))):
+            text = script.read_text(encoding='utf-8')
+            for touch in touches:
+                self.assertLess(text.index(asked), text.index(touch, text.index('param(')), f'{script.name}: {touch}')
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('powershell'), 'needs Windows PowerShell')
+    def test_a_wrong_lab_app_is_blocked_with_the_next_step(self):
+        """Only the asking function and the check of -LabApp are taken out of each script and run,
+        on the made-up files."""
+        blocks = {
+            LAB / 'sitting.ps1': r'^    if \(-not \$LabApp\) \{ \$LabApp = .*?(?=^    if \(-not \$Lab\) \{)',
+            SCRIPTS / 'release-test.ps1': r'^\$named = \[bool\]\$LabApp$.*?^if \(\$named -and -not \$LabApp\) \{.*?^\}',
+        }
+        env = dict(os.environ, PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get('PATH', ''))
+        for script, pattern in blocks.items():
+            text = script.read_text(encoding='utf-8')
+            function = re.search(r'^function Test-LabBuild\(.*?^\}', text, re.S | re.M)
+            block = re.search(pattern, text, re.S | re.M)
+            self.assertIsNotNone(function, script.name)
+            self.assertIsNotNone(block, script.name)
+            for path, passes in ((self.exe['on'], True), (self.exe['off'], False),
+                                 (self.exe['unmarked'], False), (self.missing, False)):
+                code = '\n'.join([
+                    "$ErrorActionPreference = 'Stop'", f'$root = {quoted(REPO)}',
+                    'function Resolve-RepoPath($Path, $What) { if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) '
+                    '{ throw "$What not found" }; $Path }',
+                    f'$LabApp = {quoted(path)}', function.group(0), block.group(0), 'Write-Output "went on"'])
+                r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', code], env=env,
+                                   capture_output=True, text=True, timeout=60,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                said = ' '.join(r.stdout.split())
+                what = f'{script.name} {Path(path).name}: {r.stdout}{r.stderr}'
+                self.assertEqual(r.returncode, 0 if passes else 2, what)
+                self.assertEqual('went on' in said, passes, what)
+                self.assertEqual('BLOCKED' in said, not passes, what)
+                if not passes:  # the console may wrap a long line: spaces are left out of the comparison
+                    self.assertIn(''.join(labkit.LAB_BUILD_COMMAND.split()), ''.join(r.stdout.split()), what)
+                    self.assertIn('again', said, what)
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('powershell'), 'needs Windows PowerShell')
+    def test_an_unusable_default_lab_app_only_leaves_the_gate_without_one(self):
+        """No -LabApp named: the gate goes on, and its lab stages see no lab app."""
+        text = (SCRIPTS / 'release-test.ps1').read_text(encoding='utf-8')
+        function = re.search(r'^function Test-LabBuild\(.*?^\}', text, re.S | re.M).group(0)
+        block = re.search(r'^\$named = \[bool\]\$LabApp$.*?^if \(\$named -and -not \$LabApp\) \{.*?^\}', text,
+                          re.S | re.M).group(0)
+        env = dict(os.environ, PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get('PATH', ''))
+        for found, left in ((self.exe['on'], self.exe['on']), (self.exe['off'], ''), (None, '')):
+            answer = f'{quoted(found)}' if found else "throw 'not found'"
+            code = '\n'.join(["$ErrorActionPreference = 'Stop'", f'$root = {quoted(REPO)}',
+                              f'function Resolve-RepoPath($Path, $What) {{ {answer} }}', "$LabApp = ''",
+                              function, block, 'Write-Output "lab app: $LabApp"'])
+            r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', code], env=env,
+                               capture_output=True, text=True, timeout=60,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, f'lab app: {left}'.strip()), r.stderr)
+
     def test_the_copy_in_asks_before_it_changes_anything(self):
         text = (SCRIPTS / 'ops' / 'dev-copy-in.ps1').read_text(encoding='utf-8')
         self.assertIn("'..\\foxglove_build_mark.py') is-lab $new", text)
@@ -376,9 +445,6 @@ class PowerShellPaths(Fixtures):
         asks = {LAB / 'sitting.ps1': ('Test-LabBuild', ['True', 'False', 'False']),
                 SCRIPTS / 'release-test.ps1': ('Test-LabBuild', ['True', 'False', 'False']),
                 SCRIPTS / 'ops' / 'demo-up.ps1': ('Get-LabAnswer', ['0', '3', '2'])}
-
-        def quoted(path):
-            return "'" + str(path).replace("'", "''") + "'"
 
         env = dict(os.environ, PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get('PATH', ''))
         for script, (function, answers) in asks.items():

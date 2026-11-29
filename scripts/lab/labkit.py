@@ -436,6 +436,12 @@ def give_back(paths):
     return started
 
 
+def running_apps(paths):
+    """Those of `paths` that a process named exactly foxglove runs from now."""
+    found = ps("(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Path").lower()
+    return [p for p in paths if p.lower() in found]
+
+
 def api_pipe():
     """Where a lab client asks: the lab app's own name while one runs (`App` sets FOXGLOVE_PIPE
     for this process and the tools it starts), else the user's own Foxglove (the cases that
@@ -836,7 +842,7 @@ class App:
         if not previous:
             return []
         time.sleep(5)
-        alive = [p for p in previous if p.lower() in ps("(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Path").lower()]
+        alive = running_apps(previous)
         print('restored:', alive if alive == previous else f'{alive} of {previous} (check!)', flush=True)
         return alive
 
@@ -1185,9 +1191,11 @@ def set_lights(api, params):
 
 def restore_lights(exe, lab, original):
     """Puts the underglow back to `original` (an rgb() reading) through a short run of the app with no
-    plugins: a hard-stopped app can't give back a plugin's lease, so the lights would stay leased."""
+    plugins: a hard-stopped app can't give back a plugin's lease, so the lights would stay leased.
+    True when the keyboard then reads as `original`."""
     if len(original) != 2:
-        return print('restore_lights: no reading to restore', flush=True)
+        print('restore_lights: no reading to restore', flush=True)
+        return False
     cfg = temp_config('foxglove-restore-')
     with App(exe, cfg, real_keyboard=True) as app:  # it sets the real keyboard's lights back (#1528)
         api = connect('test-lab-restore', ['devices.read', 'lighting.write'])
@@ -1199,6 +1207,7 @@ def restore_lights(exe, lab, original):
         ok, s = wait(lambda: rgb(lab, app.env), lambda s: same(s, original), 10)
         api.close()
     print('lights restored' if ok else f'lights NOT restored: {s} (wanted {original})', flush=True)
+    return bool(ok)
 
 
 if __name__ == '__main__':

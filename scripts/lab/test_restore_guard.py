@@ -3,6 +3,7 @@
 - foxglove_running(): returns True only when Get-Process reports a non-zero count.
 - main(lab_pid, app_pid, paths): waits for the lab's handle, then cleans up the test app, and starts Foxglove paths only when none is running (mocked kernel32).
 """
+import ctypes
 import subprocess
 import sys
 import unittest
@@ -40,6 +41,11 @@ class MockKernel:
         self.WaitForSingleObject = unittest.mock.MagicMock(side_effect=wait_single)
 
 
+def windll(kernel):
+    """ctypes.windll with `kernel` as its kernel32; made where there is none (the Linux CI runner)."""
+    return unittest.mock.patch.object(ctypes, 'windll', unittest.mock.MagicMock(kernel32=kernel), create=True)
+
+
 class FoxgloveRunning(unittest.TestCase):
     def test_zero_processes_returns_false(self):
         with unittest.mock.patch.object(subprocess, 'run', return_value=unittest.mock.Mock(
@@ -65,7 +71,7 @@ class MainCleanup(unittest.TestCase):
         kernel = MockKernel(lab_done=True, app_done=True)
 
         paths = ['C:/user/foxglove1.exe', 'C:/user/foxglove2.exe']
-        with unittest.mock.patch('ctypes.windll.kernel32', kernel), \
+        with windll(kernel), \
                 unittest.mock.patch.object(rg, 'foxglove_running', return_value=False), \
                 unittest.mock.patch('subprocess.Popen') as popen_mock, \
                 unittest.mock.patch('time.sleep'):
@@ -82,7 +88,7 @@ class MainCleanup(unittest.TestCase):
         """If Foxglove is already running, paths are ignored even when provided."""
         kernel = MockKernel(lab_done=True, app_done=True)
 
-        with unittest.mock.patch('ctypes.windll.kernel32', kernel), \
+        with windll(kernel), \
                 unittest.mock.patch.object(rg, 'foxglove_running', return_value=True), \
                 unittest.mock.patch('subprocess.Popen') as popen_mock:
             rg.main(12345, 67890, ['C:/user/foxglove.exe'])
@@ -93,7 +99,7 @@ class MainCleanup(unittest.TestCase):
         """When lab times out, both handles are closed, the app is not terminated, nothing starts."""
         kernel = MockKernel(lab_done=False, app_done=True)
 
-        with unittest.mock.patch('ctypes.windll.kernel32', kernel), \
+        with windll(kernel), \
                 unittest.mock.patch.object(rg, 'foxglove_running', return_value=False), \
                 unittest.mock.patch('subprocess.Popen') as popen_mock:
             rg.main(12345, 67890, ['C:/user/foxglove.exe'])

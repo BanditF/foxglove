@@ -12,8 +12,9 @@
 #   $env:FOXGLOVE_LAB_REAL_KEYBOARD = '1'; $env:FOXGLOVE_LAB_REAL_WINDOWS = '1'; $env:FOXGLOVE_LAB_REAL_TRAY = '1'
 #   powershell -ExecutionPolicy Bypass -File scripts\lab\sitting.ps1 [-LabApp <foxglove.exe>] [-Skip H,I,R,P]
 #
-# -LabApp is a lab build of this tree (#1449), by default app\target\lab\release\foxglove.exe;
-# without one the sitting is BLOCKED. Build it from the repo root:
+# -LabApp is a lab build of this tree (#1449), by default app\target\lab\release\foxglove.exe.
+# Without one (no file, or a file that can't be confirmed as a lab build) the sitting is BLOCKED
+# before its first step: the user's app is not touched. Build it from the repo root:
 #   cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab
 # -Monitor is a piece of the HUD monitor's Wallpaper Engine key (SAM). Takes about 25 minutes:
 # H 3, I 3, R 4, P 14. Exit 0 PASS, 1 FAIL, 2 BLOCKED (nothing failed, something couldn't run).
@@ -80,6 +81,12 @@ try {
         exit 2
     }
     $LabApp = (Resolve-Path -LiteralPath $LabApp).Path
+    # Asked before the first step: several steps use the user's app and desktop without starting
+    # this file, so a wrong one must not wait for the first case that starts it.
+    if (-not (Test-LabBuild $LabApp)) {
+        Write-Host "BLOCKED: $LabApp could not be confirmed as a lab build. Build one from the repo root (cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab), check that python runs in this window, then run the sitting again."
+        exit 2
+    }
     if (-not $Lab) {
         & "$root\scripts\build-slot.ps1" cargo build -q --release -p foxglove-lab
         if ($LASTEXITCODE) { throw 'foxglove-lab did not build' }

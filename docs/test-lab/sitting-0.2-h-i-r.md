@@ -33,7 +33,8 @@ the steps that use the keyboard need the first, and IA1–IA3 all three. A step 
 is BLOCKED.
 
 The test apps are a lab build of this tree (#1449): `-LabApp <foxglove.exe>`, by default
-`app\target\lab\release\foxglove.exe`; without one the sitting is BLOCKED. Build it from the repo
+`app\target\lab\release\foxglove.exe`; without one (no file, or a file that can't be confirmed as a
+lab build) the sitting is BLOCKED before its first step. Build it from the repo
 root: `cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab`. `-Skip
 H,I,R,P` to leave batches out, `-Monitor SAM` for the HUD's monitor. After the release gate:
 `scripts\release-test.ps1 -Firmware <dir> -AllowApp -NonInteractive -Sitting`. Exit 0 PASS, 1

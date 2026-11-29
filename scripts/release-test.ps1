@@ -15,7 +15,9 @@
 #    so the app speaks this tree's API, #669) and FOXGLOVE_APP_OK=1: the app-level lab cases of the
 #    stability pass (scripts/lab/overlay_tray.py: #612/#620, #601/#622, #618 agent controls;
 #    api_tools.py: #617/#623; lights_page.py). They launch that build on a temp FOXGLOVE_CONFIG_DIR.
-#    Without them the stage is BLOCKED. Build the lab app from the repo root:
+#    Without them the stage is BLOCKED. A -LabApp that is no file, or can't be confirmed as a lab
+#    build, ends the whole gate BLOCKED before its first stage: the user's app is not touched.
+#    Build the lab app from the repo root:
 #      cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab
 #    -App is the release build (default: app\target\release\foxglove.exe): no stage starts it, and
 #    summary.txt names both. The release suite (5) runs against the app the user has running.
@@ -76,15 +78,23 @@ else {
 # version this tree's lab and scripts speak. A lab/app pair from different trees is BLOCKED by name
 # (foxglove-lab asks for the oldest API with its calls; labkit's connect ends BLOCKED on "version
 # not served"), never a FAIL mid-run.
-$wanted = if ($LabApp) { $LabApp } else { 'app\target\lab\release\foxglove.exe' }
-try { $LabApp = Resolve-RepoPath $wanted '-LabApp' } catch { $LabApp = $null }
-$noLabApp = "no lab build at $wanted; build it from the repo root (cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab), then run again"
-
 # A lab build (#1449) is never started again as the user's app. Exit 0 says it is one; when it
 # can't be asked, the app is given back.
 function Test-LabBuild([string]$Path) {
     try { $null = & python -I (Join-Path $root 'scripts\foxglove_build_mark.py') is-lab $Path; $LASTEXITCODE -eq 0 }
     catch { $false }
+}
+
+$named = [bool]$LabApp
+$wanted = if ($named) { $LabApp } else { 'app\target\lab\release\foxglove.exe' }
+try { $LabApp = Resolve-RepoPath $wanted '-LabApp' } catch { $LabApp = $null }
+if ($LabApp -and -not (Test-LabBuild $LabApp)) { $LabApp = $null }
+$noLabApp = "no lab build confirmed at $wanted; build it from the repo root (cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab), check that python runs in this window, then run again"
+# A -LabApp that was named and can't be used ends the gate here, before any stage touches the
+# user's app. Without one named, only the stages that start a lab build are BLOCKED.
+if ($named -and -not $LabApp) {
+    Write-Host "RELEASE GATE: BLOCKED ($noLabApp)" -ForegroundColor Yellow
+    exit 2
 }
 
 Push-Location $root

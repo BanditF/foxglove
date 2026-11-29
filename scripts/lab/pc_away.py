@@ -26,6 +26,10 @@ both halves' lit, wanted, idle) and pc-state (D7 11 read: held, reason).
 - old P5 (PA4): both halves report dark, the hold has ended.
 - old P6 (PA4): the user's Foxglove starts again by its path, and runs.
 
+However the run ends, the test app is stopped, the user's Foxglove is started again and an
+underglow the run turned on is put back, each tried even when another failed; a failed one is a
+FAIL that says the way back.
+
 --history also reads the user's own foxglove.log for the real display edges of normal nights
 ("PC state to the keyboard: away (display off)" then "awake, wake (display on)"): the Windows
 notification the hook stands in for, measured, never caused.
@@ -42,14 +46,16 @@ import json
 import subprocess
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from labkit import (App, Checks, REAL_CONFIG, REPO, TARGET, connect, log_lines, require_app_ok, require_real_keyboard, require_user_idle,
-                    restore_lights, rgb, set_lights, temp_config, tool_arg, user_idle, users_keyboard, wait)
+                    restore_lights, rgb, running_apps, set_lights, temp_config, tool_arg, user_idle, users_keyboard, wait)
 
 AWAY_LINE = 'PC state to the keyboard: away (display off)'
 WAKE_LINE = 'PC state to the keyboard: awake, wake (display on)'
 CONNECT_LINE = 'PC state to the keyboard: awake (keyboard connected)'
+START_YOURS = 'Start your own Foxglove from the Start menu.'
 
 
 # ----------------------------------------------------------------------------- pure parts
@@ -227,19 +233,51 @@ def main():
     app = App(args.app, cfg, env={'FOXGLOVE_AWAY_OVERRIDE': str(hook), 'FOXGLOVE_APP_OK': '1'}, real_keyboard=True)  # the hook arms only with the lab marker
     app.__enter__()
     had = list(app.previous)
-    lights = {'original': None}
+    lights = {}  # 'original': the underglow before the run changed it
     start = time.time()
     try:
         run(args, check, app, cfg, hook, lights)
+    except SystemExit as e:  # one of labkit's own gates ended it, and has said why
+        check('the run reaches its end', False, f'ended early (exit {e.code})', blocked=e.code == 2)
+    except Exception as e:
+        traceback.print_exc()
+        check('the run reaches its end', False, repr(e))
     finally:
-        app.stop()
-        if lights['original']:  # first, while no Foxglove runs: its own short test app run
-            restore_lights(args.app, args.lab, lights['original'])
-        alive = app.restore()
-        check("P6: the user's Foxglove runs again (started by its path)", alive == had or not had,
-              alive or 'none was running before the run')
+        put_back(args, check, app, lights, had)
         print(f'  ran {time.time() - start:.0f} s', flush=True)
     check.finish()
+
+
+def attempt(check, name, action, way_back):
+    """`action()`'s answer. When it raises, or a gate in it ends it, that is a FAIL of `name`
+    saying `way_back`, and None: what comes after is still tried."""
+    try:
+        return action()
+    except (Exception, SystemExit) as e:
+        check(name, False, f'{e!r}. {way_back}')
+        return None
+
+
+def put_back(args, check, app, lights, had):
+    """The end of a run, however it ended: the test app stopped, the user's Foxglove running again,
+    the underglow as before. The user's app is given back first: that also gives up this run's API
+    name, which the short test app run that sets the lights needs (it stops the user's app and
+    gives it back itself)."""
+    attempt(check, 'the test app is stopped', app.stop,
+            f'End the foxglove.exe from {app.exe} in Task Manager.')
+    attempt(check, "the user's Foxglove is started again", app.restore, START_YOURS)
+    if 'original' in lights:
+        name, before = 'the underglow is as before the run', lights['original']
+        way_back = f"Set the underglow back on Foxglove's Lights page; before the run: {before}"
+        restored = attempt(check, name, lambda: bool(restore_lights(args.app, args.lab, before)), way_back)
+        if restored is not None:
+            check(name, restored, before if restored else way_back)
+    # Asked last: what runs now, after everything above.
+    name = "P6: the user's Foxglove runs again (started by its path)"
+    alive = attempt(check, name, lambda: running_apps(had), START_YOURS)
+    if alive is not None:
+        said = alive or 'none was running before the run'
+        check(name, alive == had, said if alive == had else f'running: {alive} of {had}. {START_YOURS}')
 
 
 def run(args, check, app, cfg, hook, lights):
@@ -257,12 +295,15 @@ def run(args, check, app, cfg, hook, lights):
     wanted = [((shown.get(h) or {}).get('wanted')) for h in ('left', 'right')]
     if wanted != [True, True]:
         original = rgb(args.lab, env)
+        if len(original) != 2:  # without a reading it couldn't be put back, so nothing is changed
+            check('PA1: the underglow is read before the run turns it on', False, original, blocked=True)
+            return
+        lights['original'] = original  # before the first change, so any later end puts it back
         api = connect('test-lab-pc-away', ['devices.read', 'lighting.write'])
         for d in api.call('devices.list', {})['devices']:
             if 'lighting' in d['caps']:
                 set_lights(api, {'device': d['id'], 'on': True})
         api.close()
-        lights['original'] = original
         print(f'  the underglow was off by choice ({wanted}); on for the run, put back at the end', flush=True)
         time.sleep(2)
     # PA2: display off, then on.

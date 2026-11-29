@@ -186,6 +186,22 @@ class ToolPaths(unittest.TestCase):
                         self.assertIn(f"tool_arg('{flag}'", line, f'{f.name}: {flag}')
 
 
+class GateRunsTheLabTests(unittest.TestCase):
+    """scripts/lab is not a package: discovery from `scripts` reaches none of its tests, so the
+    gate and CI each run them by their own step, away from the user's settings."""
+
+    def test_the_gate_and_ci_discover_scripts_lab(self):
+        run = 'python -m unittest discover -s scripts/lab -p "test_*.py"'
+        gate = (REPO / 'scripts' / 'check.ps1').read_text(encoding='utf-8')
+        ci = (REPO / '.github' / 'workflows' / 'checks.yml').read_text(encoding='utf-8')
+        for text in (gate, ci):
+            self.assertIn(run, text)
+        step = gate[gate.index("Step 'scripts: lab python tests'"):gate.index(run)]
+        for name in ('APPDATA', 'LOCALAPPDATA'):
+            self.assertIn(f'$env:{name} = "$scratch', step)
+        self.assertIn('APPDATA: ${{ runner.temp }}', ci[ci.index('- name: Lab script tests'):ci.index(run)])
+
+
 class ReleaseGateScript(unittest.TestCase):
     """scripts/release-test.ps1 and its suites, read as text (the gate needs the keyboard)."""
 
