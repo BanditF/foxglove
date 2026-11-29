@@ -259,7 +259,7 @@ impl Processes for ThisPc<'_> {
     }
 
     fn end(&mut self, id: &str, rec: &Record, p: Option<&Arc<Process>>) -> TakeBack {
-        let job = p.and_then(|p| own_job(rec, p));
+        let job = p.and_then(|p| self.0.own_job(id, rec, p));
         match &job {
             Some(job) => job.kill(1),
             None => log::warn!(
@@ -280,25 +280,15 @@ impl Processes for ThisPc<'_> {
         if self.0.lists(&rec.job) {
             return;
         }
-        let left = Job::open(&rec.job).and_then(|j| j.active_processes());
-        if let Some(n) = left.ok().filter(|n| *n > 0) {
+        let left = self.0.open_job_of(id, &rec.job);
+        let left = left.and_then(|j| j.active_processes().ok());
+        if let Some(n) = left.filter(|n| *n > 0) {
             log::warn!(
                 "supervisor: {id}: {n} process(es) run in the job of an instance that ended \
                  while Hideout was away; they can't be identified, so none is ended"
             );
         }
     }
-}
-
-/// The job `rec` names, opened again, if the positively identified process `p` runs in it: it is
-/// the job `p` was started in, or one nested in that, so it holds only the app's processes
-/// (§7.9, #1516). Never a job this hub runs in itself.
-fn own_job(rec: &Record, p: &Process) -> Option<Job> {
-    if rec.job.is_empty() {
-        return None;
-    }
-    let job = Job::open(&rec.job).ok()?;
-    (job.holds(p).unwrap_or(false) && !job.holds_this_process()).then_some(job)
 }
 
 /// Whether `job` holds a process; one that can't be asked counts as holding some.
@@ -1389,6 +1379,24 @@ impl Supervisor {
         format!("{}{}", user(), self.0.hub.folder_suffix())
     }
 
+    /// Opens the job of this name, written down for `id`. `None` for a name this hub gives none
+    /// of `id`'s jobs (what is written alone doesn't make a job the app's), for one that doesn't
+    /// open, and for a job this hub runs in itself, which is never used (§7.9, #1516).
+    fn open_job_of(&self, id: &str, name: &str) -> Option<Job> {
+        if !Job::is_name_for(&self.job_user(), id, name) {
+            return None;
+        }
+        Job::open(name).ok().filter(|j| !j.holds_this_process())
+    }
+
+    /// The job `rec` names for `id`, opened again ([`Supervisor::open_job_of`]), if the
+    /// positively identified process `p` runs in it: it is the job `p` was started in, or one
+    /// nested in that, so it holds only the app's processes (§7.9, #1516).
+    fn own_job(&self, id: &str, rec: &Record, p: &Process) -> Option<Job> {
+        self.open_job_of(id, &rec.job)
+            .filter(|j| j.holds(p).unwrap_or(false))
+    }
+
     /// "Start again" (§7.8).
     pub fn start_again(&self, id: &str) {
         self.feed(Ev::StartAgain { id: id.into() });
@@ -1729,7 +1737,7 @@ impl Supervisor {
     /// job that can't be told to be the app's is left alone, and the log says so.
     fn list_again(&self, jobs: Vec<Listed>, off: impl Fn(&str) -> bool) {
         for l in jobs {
-            let job = Job::open(&l.job).ok().filter(|j| !j.holds_this_process());
+            let job = self.open_job_of(&l.id, &l.job);
             let ours = |j: &Job| l.members.iter().any(|m| j.runs(m.pid, m.started));
             match job {
                 Some(job) if ours(&job) => {
@@ -2704,9 +2712,9 @@ impl Supervisor {
 
     /// Takes back a module the last hub started (§7.9), positively identified by the caller
     /// ([`instances::identify`]): its program is still the recorded one, byte for byte; then its
-    /// own Job Object ([`own_job`]), which holds everything it started (#1516), or else a fresh
-    /// one nested in it, or none if Windows refuses; and its original token for the reconnect.
-    /// An error leaves nothing of it taken back.
+    /// own Job Object ([`Supervisor::own_job`]), which holds everything it started (#1516), or
+    /// else a fresh one nested in it, or none if Windows refuses; and its original token for the
+    /// reconnect. An error leaves nothing of it taken back.
     fn adopt(&self, id: &str, rec: &Record, p: Arc<Process>) -> Result<(), String> {
         let image = p
             .image()
@@ -2721,7 +2729,7 @@ impl Supervisor {
         }
         let reg = Registry::open_from_env(&self.0.home).ok();
         let caps = self.caps_of(reg.as_ref(), id);
-        let job = match own_job(rec, &p) {
+        let job = match self.own_job(id, rec, &p) {
             Some(j) => {
                 if let Err(e) = j.set_caps(caps) {
                     log::warn!("supervisor: {id}: caps not set again on its job: {e}");

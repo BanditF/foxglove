@@ -2445,6 +2445,9 @@ Rules:
     `run\instances.json`, each with those processes' pids and start times, and stay listed across
     restarts. A starting hub ends the listed jobs of a module that may not run; the others a later
     stop, turn-off or Remove ends.
+  - A written job name is opened for a module only if it has the form the hub gives that
+    module's jobs: its user (with the hub folder's suffix), the module's id and an instance
+    number.
   - A job is the module's only while the positively identified process of its record, or for a
     listed job one of the processes written down for it, runs in it. A job the hub itself runs in
     is never used. A new instance never takes a job name still in use.

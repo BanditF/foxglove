@@ -152,6 +152,13 @@ impl Job {
         format!(r"Local\hideout-job-{user}-{module}-{instance}")
     }
 
+    /// Whether `name` is one [`Job::name_for`] gives a job of `user`'s `module`, of any
+    /// instance.
+    pub fn is_name_for(user: &str, module: &str, name: &str) -> bool {
+        name.strip_prefix(&format!(r"Local\hideout-job-{user}-{module}-"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
     pub fn create(name: &str, caps: Caps) -> io::Result<Job> {
         Self::create_with(name, caps, true)
     }
@@ -820,6 +827,28 @@ mod tests {
         assert_eq!(child.wait().unwrap().code(), Some(6));
         drop(again);
         assert!(Job::open(&name).is_err(), "an empty job kept its name");
+    }
+
+    /// #1516: a name is a module's only with that user and id, and an instance number: an id
+    /// that continues another's with `-` is not taken for it.
+    #[test]
+    fn a_job_name_is_bound_to_its_user_and_module() {
+        let name = Job::name_for("u", "a.b", 7);
+        assert!(Job::is_name_for("u", "a.b", &name));
+        assert!(!Job::is_name_for("v", "a.b", &name));
+        assert!(!Job::is_name_for("u", "a", &name));
+        assert!(!Job::is_name_for(
+            "u",
+            "a.b",
+            &Job::name_for("u", "a.b-1", 7)
+        ));
+        for other in [
+            "",
+            r"Local\hideout-job-u-a.b-",
+            r"Local\hideout-job-u-a.b-x",
+        ] {
+            assert!(!Job::is_name_for("u", "a.b", other), "{other}");
+        }
     }
 
     #[test]

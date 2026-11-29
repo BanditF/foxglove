@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 use hideout_registry::Registry;
-use hideout_router::server::Hub;
+use hideout_router::server::{user, Hub};
 use hideout_router::{Router, Settings};
 use hideout_supervisor::instances::{Instances, Listed, Member, Record};
 use hideout_supervisor::policy::Ev;
@@ -628,7 +628,8 @@ fn an_app_switched_off_while_hideout_was_away_ends_with_what_it_started() {
 // The caller ends it by handle ([`Ended`]); Windows keeps no zombie.
 #[allow(clippy::zombie_processes)]
 fn in_a_left_job(exe: &Path, id: &str) -> (String, Process) {
-    let name = Job::name_for("test-left", id, std::process::id() as u64);
+    // Named as [`hub`]'s supervisor names the app's jobs.
+    let name = Job::name_for(&user(), id, std::process::id() as u64);
     let job = Job::create(&name, Caps::default()).unwrap();
     let child = job.spawn(long_ping(exe)).unwrap();
     (name, Process::open(child.id()).unwrap())
@@ -758,6 +759,57 @@ fn a_recorded_job_without_the_recorded_process_is_not_ended() {
     );
     drop(sup);
     drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// #1516: a job is opened for an app only under a name the hub gives that app's jobs. Another
+/// app's name, recorded or listed for it, is not used: only the recorded process is ended.
+#[test]
+// Both processes are ended by handle ([`Ended`]).
+#[allow(clippy::zombie_processes)]
+fn a_job_of_another_apps_name_is_not_used() {
+    let (home, exe, id) = adopted_home("othername");
+    let name = Job::name_for(&user(), &format!("{id}-other"), 1);
+    let job = Job::create(&name, Caps::default()).unwrap();
+    let first = job.spawn(long_ping(&exe)).unwrap();
+    let second = job.spawn(long_ping(&exe)).unwrap();
+    let app = Process::open(first.id()).unwrap();
+    let other = Process::open(second.id()).unwrap();
+    let record = Record {
+        instance: 1,
+        pid: app.pid(),
+        started: Some(app.started().unwrap()),
+        token: "t".into(),
+        exe: exe.clone(),
+        sha256: hideout_supervisor::sha256_file(&exe).unwrap(),
+        job: name.clone(),
+        image: None,
+        earlier: None,
+    };
+    let listed = Listed {
+        id: id.clone(),
+        job: name,
+        members: vec![Member {
+            pid: other.pid(),
+            started: other.started().unwrap(),
+        }],
+    };
+    let mut records = Instances {
+        jobs: vec![listed],
+        ..Instances::default()
+    };
+    records.modules.insert(id.clone(), record);
+    records.save(&home).unwrap();
+    let held = Ended(vec![other, app]);
+    // The app is off, so the recorded process is ended.
+    let sup = common::start(&home, hub());
+    assert!(ends_within(held.0[1].pid(), 20), "the app runs on");
+    assert_eq!(sup.retired_jobs(), 0, "another app's job was listed");
+    assert!(Instances::load(&home).jobs.is_empty());
+    assert!(held.0[0].running(), "ended through another app's job");
+    drop(sup);
+    drop(held);
+    drop(job);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
