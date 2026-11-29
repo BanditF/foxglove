@@ -489,6 +489,7 @@ label = "Password"
     let (said, described) = draw(&mut host);
     assert!(said.iter().any(|s| s == SECRET_USED_BEFORE), "{said:?}");
     assert_eq!(described, [SECRET_USED_BEFORE]);
+    assert!(!SECRET_USED_BEFORE.contains("  "), "{SECRET_USED_BEFORE}");
     host.secrets_unread("m.six", "Hideout couldn't read it.".into());
     host.setting_refused("m.six", "Hideout couldn't read it.".into());
     let (said, described) = draw(&mut host);

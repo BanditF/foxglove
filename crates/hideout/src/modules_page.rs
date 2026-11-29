@@ -746,12 +746,19 @@ impl ModulesPage {
 
     /// The row, the Done card and any failure line for a start that has been tried.
     fn after_turn_on(&mut self, id: &str, result: Result<(), String>) {
+        if result.is_ok() {
+            // The user's Allow started it: the Done card says so, live.
+            self.done.show_for(id);
+        }
+        self.after_start(id, result);
+    }
+
+    /// The row and any failure line for a start that has been tried, without the Done card.
+    fn after_start(&mut self, id: &str, result: Result<(), String>) {
         match result {
             Ok(()) => {
                 self.ask.clear_turn_on_failed(id);
                 self.set_enabled(id, true);
-                // The user's Allow started it: the Done card says so, live.
-                self.done.show_for(id);
                 if id == crate::keyboard_actions::MODULE {
                     if let Some(g) = self.grant.as_mut() {
                         g.after_turn_on();
@@ -815,7 +822,9 @@ impl ModulesPage {
     /// it no longer has) and the changed file is registered again. When something waits for a
     /// choice the Allow dialog opens and the app starts again only from the user's Allow. When
     /// nothing does, no dialog opens and an app that ran starts again at once. If the update
-    /// fails the app that ran is turned back on: a failed update must not leave it off.
+    /// fails the app that ran is turned back on: a failed update must not leave it off. No Done
+    /// card shows beside the refusal, and the Found card shows the app again, even after Not
+    /// now, so Update in Hideout stays in reach when the row offers something else.
     fn update_in_hideout(&mut self, id: &str) {
         let was_running = self.installed.iter().any(|m| m.id == id && m.enabled);
         if was_running {
@@ -841,8 +850,16 @@ impl ModulesPage {
             .is_some_and(|m| !m.secrets.is_empty());
         let updated = self.discover.as_mut().and_then(|d| d.set_up(id, &ids));
         let Some(updated) = updated else {
+            if self.done.module() == Some(id) {
+                self.done.hide();
+            }
+            if let Some(d) = self.discover.as_mut() {
+                d.state.dismissed.retain(|x| x != id);
+            }
             if was_running {
-                self.turn_on_now(id);
+                if let Some(result) = self.actions.as_deref().map(|a| a.turn_on(id)) {
+                    self.after_start(id, result);
+                }
             }
             return;
         };
@@ -2581,14 +2598,24 @@ mod tests {
         assert!(page.perm.as_ref().unwrap().dialog.is_some());
     }
 
-    /// A failed update does not leave the app that ran off: it is turned on again.
+    /// A failed update does not leave the app that ran off: it is turned on again, with no
+    /// Done card beside the refusal, and the card offers the update again after Not now.
     #[test]
     fn a_failed_update_turns_a_running_app_back_on() {
         use crate::discover::tests::GADGET;
         let (mut page, log) = changed_page("row-changed-failed", true, false);
+        // A Done card from earlier is up, and the user chose Not now on the Found card.
+        page.done.show_for(GADGET);
+        let d = page.discover.as_mut().unwrap();
+        d.state.dismiss();
+        assert!(d.state.shown().is_empty());
         // The file changes again between the look and the add: refused.
-        page.discover.as_mut().unwrap().state.found[0].text = Some("not the file".into());
+        d.state.found[0].text = Some("not the file".into());
         page.update_in_hideout(GADGET);
+        assert_eq!(page.done.module(), None);
+        let d = page.discover.as_ref().unwrap();
+        assert!(d.state.shown().iter().any(|c| c.id == GADGET));
+        assert!(note_of(&page).is_some());
         assert_eq!(
             *log.borrow(),
             [

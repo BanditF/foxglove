@@ -20,12 +20,20 @@ use hideout_registry::{secrets_addition, Failure, Registry, SetAside};
 
 /// [`run`]'s whole answer when secrets saved earlier under the app's id couldn't be set aside.
 pub const NOT_SET_ASIDE: &str = "Hideout couldn't set aside secrets saved earlier under this \
-    app's name, so nothing was added or updated. Run this again. If this keeps happening, \
-    restart the PC, then run it again.";
+    app's name, so nothing was added or updated. Run this again, then enter the app's secrets \
+    again. If you keep the earlier one, enter any it says aren't saved. If this keeps \
+    happening, restart the PC, then run it again.";
+
+/// [`run`]'s whole answer when those secrets were set aside but the list of apps couldn't be
+/// saved then.
+pub const ASIDE_NOT_SAVED: &str = "Hideout couldn't save its list of apps, so nothing was added \
+    or updated, but secrets saved earlier under this app's name may have been set aside. Run \
+    this again, then enter the app's secrets again. If you keep the earlier one, enter any it \
+    says aren't saved. If this keeps happening, restart the PC, then run it again.";
 
 /// [`command`]'s second line, for an app that was listed and won't be handed what was saved.
-pub const SECRETS_NOT_USED: &str = "Hideout won't use secrets saved before for this app. Enter \
-    them again, also if you go back to the earlier one.";
+pub const SECRETS_NOT_USED: &str = "If you saved secrets for this app, Hideout won't use them \
+    now. Enter them again, also if you go back to the earlier one.";
 
 /// What `--adopt` prints when it registers: [`run`]'s line, then [`SECRETS_NOT_USED`] when the
 /// app was listed already and now has another addition (`hideout_registry::secrets_addition`).
@@ -58,7 +66,7 @@ fn named_in(folder: &Path) -> Option<String> {
 /// Registers the adopted module in `folder` into the hub folder `home`. The answer is the line
 /// to print: the module's id and version, or why it was refused. `set_aside` is how the secrets
 /// saved earlier under the id are set aside ([`SetAside`]); when it fails the answer is
-/// [`NOT_SET_ASIDE`].
+/// [`NOT_SET_ASIDE`], and [`ASIDE_NOT_SAVED`] when the list can't be saved right after.
 pub fn run(home: &Path, folder: &Path, now: &str, set_aside: SetAside) -> Result<String, String> {
     let text = std::fs::read_to_string(folder.join("module.toml"))
         .map_err(|e| format!("{}: {e}", folder.join("module.toml").display()))?;
@@ -84,6 +92,7 @@ pub fn run(home: &Path, folder: &Path, now: &str, set_aside: SetAside) -> Result
         .register_adopted(folder, now, set_aside)
         .map_err(|e| match e {
             Failure::SecretsNotSetAside(_) => NOT_SET_ASIDE.to_string(),
+            Failure::SecretsAsideNotSaved(_) => ASIDE_NOT_SAVED.to_string(),
             e => format!("not registered: {e}"),
         })?;
     Ok(format!(
@@ -177,8 +186,41 @@ mod tests {
         assert_eq!(
             NOT_SET_ASIDE,
             "Hideout couldn't set aside secrets saved earlier under this app's name, so \
-             nothing was added or updated. Run this again. If this keeps happening, restart \
-             the PC, then run it again."
+             nothing was added or updated. Run this again, then enter the app's secrets again. \
+             If you keep the earlier one, enter any it says aren't saved. If this keeps \
+             happening, restart the PC, then run it again."
+        );
+    }
+
+    /// When the list can't be saved once the earlier secrets are set aside, the answer says
+    /// they may have been, to enter them again and to run it again; the record stays.
+    #[test]
+    fn a_list_not_saved_after_setting_aside_is_refused_in_its_own_words() {
+        let home = temp("unsaved-home");
+        let install = temp("unsaved-install");
+        let (one, two) = (install.join("one.exe"), install.join("two.exe"));
+        std::fs::write(&one, b"1").unwrap();
+        std::fs::write(&two, b"2").unwrap();
+        let aside: SetAside = &|_, _| Ok(());
+        run(&home, &folder("unsaved-one", "adopted", &one), NOW, aside).unwrap();
+        let list = std::fs::read(home.join("inventory.json")).unwrap();
+        // A folder where the save writes its new file, so that the save fails.
+        let in_the_way = home.join("inventory.json.tmp");
+        let moves = |_: &str, _: &str| -> Result<(), String> {
+            std::fs::create_dir_all(&in_the_way).map_err(|e| e.to_string())
+        };
+        let other = folder("unsaved-two", "adopted", &two);
+        assert_eq!(
+            command(&home, &other, NOW, &moves),
+            Err(ASIDE_NOT_SAVED.to_string())
+        );
+        assert_eq!(std::fs::read(home.join("inventory.json")).unwrap(), list);
+        assert_eq!(
+            ASIDE_NOT_SAVED,
+            "Hideout couldn't save its list of apps, so nothing was added or updated, but \
+             secrets saved earlier under this app's name may have been set aside. Run this \
+             again, then enter the app's secrets again. If you keep the earlier one, enter any \
+             it says aren't saved. If this keeps happening, restart the PC, then run it again."
         );
     }
 
@@ -203,8 +245,8 @@ mod tests {
         );
         assert_eq!(
             SECRETS_NOT_USED,
-            "Hideout won't use secrets saved before for this app. Enter them again, also if \
-             you go back to the earlier one."
+            "If you saved secrets for this app, Hideout won't use them now. Enter them again, \
+             also if you go back to the earlier one."
         );
     }
 }

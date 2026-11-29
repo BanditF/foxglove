@@ -193,6 +193,9 @@ pub enum Failure {
     /// Secrets saved earlier under this id couldn't be set aside ([`SetAside`]), so the app
     /// was not registered.
     SecretsNotSetAside(String),
+    /// Secrets saved earlier under this id were set aside, but the list of apps couldn't be
+    /// saved then, so the app was not registered.
+    SecretsAsideNotSaved(String),
 }
 
 impl Failure {
@@ -217,6 +220,11 @@ impl fmt::Display for Failure {
             Failure::SecretsNotSetAside(id) => write!(
                 f,
                 "{id}: secrets saved earlier were not set aside, so it was not registered"
+            ),
+            Failure::SecretsAsideNotSaved(id) => write!(
+                f,
+                "{id}: secrets saved earlier were set aside, but the list of apps was not \
+                 saved, so it was not registered"
             ),
         }
     }
@@ -1258,7 +1266,8 @@ impl Registry {
     /// Before the list or an app's file names a different app under `id`: the values saved
     /// earlier are set aside, the record that is there (if any) is saved with the new
     /// addition `keep`, and they are set aside once more, for a value saved in between. A
-    /// failure of the first pass leaves the list as it was.
+    /// failure of the first pass leaves the list as it was; a failure of that save has its own
+    /// answer ([`Failure::SecretsAsideNotSaved`]), as values may have moved by then.
     fn set_earlier_secrets_aside(
         &mut self,
         id: &str,
@@ -1275,7 +1284,13 @@ impl Registry {
         let record = self.inventory.modules.get_mut(id);
         if let Some(o) = record.filter(|o| o.source != LAB) {
             o.addition = Some(keep.into());
-            self.save_inventory()?;
+            self.save_inventory().map_err(|e| {
+                log::warn!(
+                    "registry: {id}: secrets saved earlier were set aside, but the list of apps \
+                     was not saved: {e}"
+                );
+                Failure::SecretsAsideNotSaved(id.into())
+            })?;
         }
         pass()
     }

@@ -503,6 +503,45 @@ fn a_failed_second_call_adds_nothing_and_the_next_try_calls_again() {
     }
 }
 
+/// What must hold: when the list can't be saved between the two calls, the app is not added,
+/// the saved list and the earlier app's copy stay, the failure says the values were set aside,
+/// and the next try calls again.
+#[test]
+fn a_list_not_saved_between_the_calls_adds_nothing_and_says_so() {
+    for kind in ["service", "adopted"] {
+        let home = temp(&format!("{kind}-between-home"));
+        let one = source(&format!("{kind}-between-one"), kind, "0.1.0");
+        let other = source(&format!("{kind}-between-other"), kind, "0.1.0");
+        let mut reg = Registry::open(&home, true).unwrap();
+        add(&mut reg, &one, kind);
+        let list = std::fs::read(home.join("inventory.json")).unwrap();
+        let before = copies(&home);
+        // A folder where the save writes its new file, so that the save fails.
+        let in_the_way = home.join("inventory.json.tmp");
+        let calls = std::cell::Cell::new(0);
+        let aside = |_: &str, _: &str| {
+            calls.set(calls.get() + 1);
+            std::fs::create_dir_all(&in_the_way).map_err(|e| e.to_string())
+        };
+        let added = if kind == "adopted" {
+            reg.register_adopted(&other, NOW, &aside)
+        } else {
+            reg.install(&other, NOW, &aside)
+        };
+        assert!(
+            matches!(added, Err(Failure::SecretsAsideNotSaved(ref id)) if id == ID),
+            "{kind}: {added:?}"
+        );
+        assert_eq!(calls.get(), 1, "{kind}");
+        assert_eq!(std::fs::read(home.join("inventory.json")).unwrap(), list);
+        assert_eq!(copies(&home), before, "{kind}");
+        assert!(no_partial(&home), "{kind}");
+        std::fs::remove_dir(&in_the_way).unwrap();
+        let mut reg = Registry::open(&home, true).unwrap();
+        sets_aside(&home, &mut reg, &other, kind, "after the failed save");
+    }
+}
+
 #[test]
 fn a_list_that_cannot_be_read_answers_for_no_app() {
     let home = temp("broken-home");

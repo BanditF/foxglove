@@ -274,7 +274,8 @@ fn setting_row(
 
 /// Under a secret with no saved value, when one saved earlier exists and isn't used.
 pub const SECRET_USED_BEFORE: &str = "Hideout can't be sure this is the same app (for example, \
-     an update put it in a new folder), so it doesn't use the value saved before. Enter it again.      If you go back to the earlier one, you'll need to enter it there again too.";
+     an update put it in a new folder), so it doesn't use the value saved before. Enter it again. \
+     If you go back to the earlier one, you'll need to enter it there again too.";
 
 /// One `[[secrets]]` row: a masked field, never filled with the stored value. Once saved it
 /// reads "Saved" with **Change**; then **Cancel** goes back to "Saved". The typed text is sent

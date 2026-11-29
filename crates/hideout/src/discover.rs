@@ -110,17 +110,37 @@ pub mod words {
     /// An add refused because secrets saved earlier under the id couldn't be set aside.
     pub fn not_set_aside_add(name: &str) -> String {
         format!(
-            "Hideout couldn't set aside secrets saved earlier for {name}, so it didn't add it. \
-             Try again. If this keeps happening, restart the PC, then try again."
+            "Hideout couldn't set aside any secrets saved earlier for {name}, so it didn't add \
+             it. Try again. If this keeps happening, restart the PC, then try again."
         )
     }
     /// The same for an update.
     pub fn not_set_aside_update(name: &str) -> String {
         format!(
             "Hideout couldn't set aside secrets saved earlier for {name}, so it didn't update \
-             it. If it says a secret isn't saved, enter it again. Choose Update in Hideout to \
-             try again. If that keeps failing, you can choose Remove from Hideout in its row's \
-             menu, which deletes its saved secrets, then add it again."
+             it. Choose Update in Hideout to try again, then enter its secrets again. If you \
+             keep the earlier one, enter any it says aren't saved. If updating keeps failing, \
+             restart the PC, then try again. You can also choose Remove from Hideout in its \
+             row's menu. It tries to delete the saved secrets, but some may stay on this PC. \
+             Then add the app again."
+        )
+    }
+    /// An add refused because the list of apps couldn't be saved once the secrets saved
+    /// earlier under the id were set aside.
+    pub fn aside_not_saved_add(name: &str) -> String {
+        format!(
+            "Hideout couldn't save its list of apps, so it didn't add {name}. Secrets saved \
+             earlier for it may have been set aside. Try again, then enter its secrets again. \
+             If this keeps happening, restart the PC, then try again."
+        )
+    }
+    /// The same for an update.
+    pub fn aside_not_saved_update(name: &str) -> String {
+        format!(
+            "Hideout couldn't save its list of apps, so it didn't update {name}. Secrets saved \
+             earlier for it may have been set aside. Choose Update in Hideout to try again, \
+             then enter its secrets again. If you keep the earlier one, enter any it says \
+             aren't saved. If updating keeps failing, restart the PC, then try again."
         )
     }
     /// The accessible name of a Found card's Update button.
@@ -662,6 +682,17 @@ pub fn add(
                 words::not_set_aside_update(&c.name)
             } else {
                 words::not_set_aside_add(&c.name)
+            })
+        }
+        Err(why) if why == crate::adopt::ASIDE_NOT_SAVED => {
+            log::warn!(
+                "discover: {} not added: the list not saved after setting secrets aside",
+                c.id
+            );
+            Err(if c.update_of.is_some() {
+                words::aside_not_saved_update(&c.name)
+            } else {
+                words::aside_not_saved_add(&c.name)
             })
         }
         Err(why) => {
@@ -1485,20 +1516,57 @@ pub(crate) mod tests {
         assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
     }
 
+    /// The list can't be saved once the secrets were set aside: the update says so in its own
+    /// words, and the record stays (#1541).
+    #[test]
+    fn a_list_not_saved_after_setting_aside_is_told_apart_too() {
+        let mut s = sib("aside-unsaved");
+        sib_added_and_allowed(&s);
+        sib_write(&mut s, "0.2.0", "svc2.exe", b"program v2");
+        let c = discover(&s.f, &s.home, &[GADGET.to_string()]).remove(0);
+        // A folder where the save writes its new file, so that the save fails.
+        let in_the_way = s.home.join("inventory.json.tmp");
+        let moves = |_: &str, _: &str| -> Result<(), String> {
+            std::fs::create_dir_all(&in_the_way).map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            add(&s.f, &s.home, &temp("aside-unsaved-stg"), &c, NOW, &moves),
+            Err(words::aside_not_saved_update(&c.name))
+        );
+        std::fs::remove_dir(&in_the_way).unwrap();
+        let reg = hideout_registry::Registry::open_from_env(&s.home).unwrap();
+        assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
+    }
+
     /// The exact lines for a failed set-aside, as shown.
     #[test]
     fn the_set_aside_refusals_say_what_to_do_next() {
         assert_eq!(
             words::not_set_aside_add("Gizmo"),
-            "Hideout couldn't set aside secrets saved earlier for Gizmo, so it didn't add it. \
-             Try again. If this keeps happening, restart the PC, then try again."
+            "Hideout couldn't set aside any secrets saved earlier for Gizmo, so it didn't add \
+             it. Try again. If this keeps happening, restart the PC, then try again."
         );
         assert_eq!(
             words::not_set_aside_update("Gizmo"),
             "Hideout couldn't set aside secrets saved earlier for Gizmo, so it didn't update \
-             it. If it says a secret isn't saved, enter it again. Choose Update in Hideout to \
-             try again. If that keeps failing, you can choose Remove from Hideout in its row's \
-             menu, which deletes its saved secrets, then add it again."
+             it. Choose Update in Hideout to try again, then enter its secrets again. If you \
+             keep the earlier one, enter any it says aren't saved. If updating keeps failing, \
+             restart the PC, then try again. You can also choose Remove from Hideout in its \
+             row's menu. It tries to delete the saved secrets, but some may stay on this PC. \
+             Then add the app again."
+        );
+        assert_eq!(
+            words::aside_not_saved_add("Gizmo"),
+            "Hideout couldn't save its list of apps, so it didn't add Gizmo. Secrets saved \
+             earlier for it may have been set aside. Try again, then enter its secrets again. \
+             If this keeps happening, restart the PC, then try again."
+        );
+        assert_eq!(
+            words::aside_not_saved_update("Gizmo"),
+            "Hideout couldn't save its list of apps, so it didn't update Gizmo. Secrets saved \
+             earlier for it may have been set aside. Choose Update in Hideout to try again, \
+             then enter its secrets again. If you keep the earlier one, enter any it says \
+             aren't saved. If updating keeps failing, restart the PC, then try again."
         );
     }
 
@@ -2630,6 +2698,7 @@ pub(crate) mod tests {
             words::LIST_NOT_READ,
             words::SECRETS_BEFORE_NONE,
             crate::adopt::NOT_SET_ASIDE,
+            crate::adopt::ASIDE_NOT_SAVED,
             crate::adopt::SECRETS_NOT_USED,
         ];
         let sentences = [
@@ -2640,6 +2709,8 @@ pub(crate) mod tests {
             words::add_label("Gizmo"),
             words::not_set_aside_add("Gizmo"),
             words::not_set_aside_update("Gizmo"),
+            words::aside_not_saved_add("Gizmo"),
+            words::aside_not_saved_update("Gizmo"),
         ];
         for w in sentences.iter().map(String::as_str).chain(all) {
             let l = w.to_lowercase();
