@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use hideout_contract::capability::has_switch;
 use hideout_registry::permission::{ItemState, Listing};
 use hideout_registry::Registry;
 use hideout_supervisor::contain::{Held, Open};
@@ -42,7 +43,8 @@ pub fn pipe_name(paths: &hideout_shell::paths::HubPaths) -> String {
 
 /// What `permissions` prints: every item with its group, raw string, state and plain line, the
 /// program, and the list code. `held`: how far the app's switches reach ([`held`]), which
-/// decides the lines that name the items they don't limit (#1529).
+/// decides the lines that name the items they don't limit (#1529). Items with no switch say so
+/// instead of allowed or off, and a line names them (#1534).
 pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) -> String {
     let mut s = format!(
         "{} {} asks for {}.\nProgram: {}  sha256 {}\n",
@@ -76,7 +78,13 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) 
         }
     }
     for i in &l.items {
-        let state = if granted.contains(&i.raw) {
+        let saved_here = granted.contains(&i.raw) || declined.contains(&i.raw);
+        let state = if saved_here
+            && !has_switch(&i.raw)
+            && (granted.contains(&i.raw) || i.state == ItemState::Asked)
+        {
+            words::PIPE_NO_SWITCH
+        } else if granted.contains(&i.raw) {
             "allowed"
         } else if i.state != ItemState::Asked {
             "can't be allowed"
@@ -104,6 +112,7 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) 
         open_of(held, switched.iter().copied()),
         words::pipe_not_limited_listed,
     ));
+    s.push_str(&no_switch_line(switched.iter().copied()));
     s.push_str(&format!(
         "List code {}. To allow: hideout modules grant {} --all-listed --listed {}\n",
         l.code(),
@@ -140,6 +149,48 @@ fn open_lines<'a>(
     by.into_iter()
         .map(|(why, items)| format!("{}\n", say(why, &items.join(", "))))
         .collect()
+}
+
+/// The line that names those of `items` with no switch (#1534); empty when there are none.
+fn no_switch_line<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let none: Vec<&str> = items.filter(|raw| !has_switch(raw)).collect();
+    if none.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", words::pipe_no_switch_listed(&none.join(", ")))
+    }
+}
+
+/// What is saved for an app that a turn-off has to know about (#1534): its items with no
+/// switch that have an answer, allowed or off, and, when only such items are allowed, how many.
+#[derive(Default)]
+struct Saved {
+    no_switch: Vec<String>,
+    only_no_switch: Option<usize>,
+}
+
+/// [`Saved`] of app `id`; empty when its record can't be read (the turn-off then says why).
+fn saved(home: &Path, id: &str) -> Saved {
+    let Ok(reg) = Registry::open_from_env(home) else {
+        return Saved::default();
+    };
+    let Some(m) = reg.inventory.modules.get(id) else {
+        return Saved::default();
+    };
+    let mut no_switch: Vec<String> = m
+        .granted
+        .iter()
+        .chain(&m.declined_permissions)
+        .filter(|g| !has_switch(g))
+        .cloned()
+        .collect();
+    no_switch.sort();
+    no_switch.dedup();
+    let only = !m.granted.is_empty() && m.granted.iter().all(|g| !has_switch(g));
+    Saved {
+        no_switch,
+        only_no_switch: only.then_some(m.granted.len()),
+    }
 }
 
 fn usage(why: &str) -> (i32, String) {
@@ -180,7 +231,20 @@ fn exit_for(e: &str) -> i32 {
 /// hold it), so the line is what is known; the exit code is the same either way. Where how the
 /// app runs couldn't be checked, a restart is not said to have applied it (#1534).
 fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -> String {
-    let mut out = format!("turned off; still allowed: {}\n", off.left.len());
+    turned_off_after(
+        format!("turned off; still allowed: {}", off.left.len()),
+        off,
+        wait,
+    )
+}
+
+/// [`turned_off_text`] under the first line `first`.
+fn turned_off_after(
+    first: String,
+    off: hideout_supervisor::driver::TurnedOff,
+    wait: Duration,
+) -> String {
+    let mut out = format!("{first}\n");
     let unchecked = off
         .not_limited
         .iter()
@@ -257,6 +321,24 @@ pub fn handle(
             if !all_items && items.is_empty() && !keyboard {
                 return usage("revoke needs items, --all or --keyboard");
             }
+            // An item with no switch is not turned off (#1534): a request that names a saved
+            // one is refused before anything changes, and --all leaves them as saved.
+            let saved = saved(home, id);
+            if !all_items {
+                let mut stuck: Vec<&str> = items
+                    .iter()
+                    .filter(|i| saved.no_switch.contains(i))
+                    .map(String::as_str)
+                    .collect();
+                stuck.sort_unstable();
+                stuck.dedup();
+                if !stuck.is_empty() {
+                    return (
+                        REFUSED,
+                        format!("{}\n", words::pipe_no_switch_revoke(&stuck)),
+                    );
+                }
+            }
             // Every turn-off of the request is applied before anything waits for a restart.
             let mut off = None;
             let mut live = false;
@@ -294,12 +376,19 @@ pub fn handle(
             }
             let mut out = String::new();
             if let Some(off) = off {
-                out.push_str(&turned_off_text(
-                    off,
-                    hideout_supervisor::driver::APPLY_WAIT,
-                ));
+                let wait = hideout_supervisor::driver::APPLY_WAIT;
+                out.push_str(
+                    &match saved.only_no_switch.filter(|_| all_items && !keyboard) {
+                        Some(n) => turned_off_after(words::pipe_nothing_turned_off(n), off, wait),
+                        None => turned_off_text(off, wait),
+                    },
+                );
                 if live {
                     out.push_str(words::PIPE_LIVE_STREAM);
+                    out.push('\n');
+                }
+                if all_items && !saved.no_switch.is_empty() {
+                    out.push_str(&words::pipe_no_switch_left(&saved.no_switch.join(", ")));
                     out.push('\n');
                 }
             }
@@ -335,7 +424,7 @@ pub fn handle(
                 items
             };
             if *step == "grant" && !auto_confirm {
-                return queue_grant(home, queue, &list, &code, named, keyboard);
+                return queue_grant(home, queue, &list, &code, named, all, keyboard);
             }
             let (chosen, declined) = if *step == "grant" {
                 (named, Vec::new())
@@ -365,6 +454,9 @@ pub fn handle(
                     ));
                     for d in &o.declined {
                         s.push_str(&format!("declined  {d}\n"));
+                    }
+                    if *step == "deny" {
+                        s.push_str(&no_switch_line(o.declined.iter().map(String::as_str)));
                     }
                     for (r, e) in &o.refused {
                         s.push_str(&format!("refused   {r} ({})\n", e.id()));
@@ -404,13 +496,16 @@ pub fn handle(
 }
 
 /// A grant from the command line: checked against the list as it is now, then queued for the
-/// user's confirmation. Nothing is written and the router is not touched.
+/// user's confirmation. Nothing is written and the router is not touched. `all`: the request
+/// is for the whole list (`--all-listed`). An item with no switch is never queued by name
+/// (#1534).
 fn queue_grant(
     home: &Path,
     queue: &crate::grant_queue::GrantQueue,
     list: &Listing,
     code: &str,
     named: Vec<String>,
+    all: bool,
     keyboard: bool,
 ) -> (i32, String) {
     if keyboard {
@@ -442,6 +537,11 @@ fn queue_grant(
     let mut named = named;
     named.sort();
     named.dedup();
+    let (named, none): (Vec<String>, Vec<String>) = named.into_iter().partition(|n| has_switch(n));
+    if named.is_empty() && !none.is_empty() && !all {
+        let none: Vec<&str> = none.iter().map(String::as_str).collect();
+        return (REFUSED, format!("{}\n", words::pipe_no_switch_grant(&none)));
+    }
     let n = named.len();
     queue.submit(crate::grant_queue::Queued {
         home: home.to_path_buf(),
@@ -449,13 +549,18 @@ fn queue_grant(
         code: code.to_string(),
         items: named,
     });
-    (
-        NEEDS_OK,
-        format!(
-            "Queued: {n} item(s) for {}. Nothing is allowed yet. In Hideout, open the Apps page and press Review. You choose there what to allow.",
-            list.name
-        ),
-    )
+    if n == 0 && !none.is_empty() {
+        return (NEEDS_OK, words::pipe_queued_list(&list.name));
+    }
+    let mut said = format!(
+        "Queued: {n} item(s) for {}. Nothing is allowed yet. In Hideout, open the Apps page and press Review. You choose there what to allow.",
+        list.name
+    );
+    if !all && !none.is_empty() {
+        said.push('\n');
+        said.push_str(&words::pipe_no_switch_not_queued(&none.join(", ")));
+    }
+    (NEEDS_OK, said)
 }
 
 /// Whether a connecting process may grant: not inside any module's job (live, or retired with
@@ -684,7 +789,7 @@ mod tests {
         }
     }
 
-    /// An adopted module `example.lab.ctl<name>` asking for `hub.notify` and `ui.window`, run by
+    /// An adopted module `example.lab.ctl<name>` asking for `devices.read` and `hub.notify`, run by
     /// `run` (`{base}` is the fixture's folder); its hub folder served on a control pipe of its
     /// own.
     fn fx(name: &str, run: &[String]) -> Fx {
@@ -698,7 +803,7 @@ mod tests {
     }
 
     fn fx_with(name: &str, run: &[String], auto_confirm: bool) -> Fx {
-        fx_asking(name, run, auto_confirm, &["hub.notify", "ui.window"])
+        fx_asking(name, run, auto_confirm, &["devices.read", "hub.notify"])
     }
 
     /// [`fx_with`] for an app that asks for `permissions`.
@@ -828,7 +933,7 @@ mod tests {
         let (c, text) = permissions(&f.paths.root, &f.id);
         assert_eq!(c, DONE, "{text}");
         assert!(
-            text.contains("hub.notify") && text.contains("ui.window"),
+            text.contains("hub.notify") && text.contains("devices.read"),
             "{text}"
         );
         assert!(text.contains(&format!("List code {}", code(&f))), "{text}");
@@ -885,7 +990,7 @@ mod tests {
         );
         let (granted, pending) = state(&f);
         assert_eq!(granted, ["hub.notify"]);
-        assert_eq!(pending, ["ui.window"]);
+        assert_eq!(pending, ["devices.read"]);
         // The router follows the file at once.
         assert_eq!(f.hub.read(|r| r.module_grants(&f.id)), ["hub.notify"]);
         // Revoke narrows and needs no code.
@@ -1253,7 +1358,7 @@ mod tests {
         assert_eq!(
             cli(
                 &f.paths,
-                os(&["--modules", "revoke", &f.id, "ui.window"]).into_iter()
+                os(&["--modules", "revoke", &f.id, "devices.read"]).into_iter()
             ),
             Some(DONE)
         );
@@ -1435,18 +1540,229 @@ mod tests {
     fn deny_and_revoke_still_apply_directly_and_only_narrow() {
         let f = fx("narrow", &ping());
         grant_all(&f);
-        let (c, t) = ask(&f.pipe, &format!("revoke {} ui.window", f.id));
+        let (c, t) = ask(&f.pipe, &format!("revoke {} devices.read", f.id));
         assert_eq!(c, DONE, "{t}");
         assert_eq!(state(&f).0, ["hub.notify"]);
         let user = fx_user("narrow2", &ping());
         let good = code(&user);
         let (c, t) = ask(
             &user.pipe,
-            &format!("deny {} ui.window --listed {good}", user.id),
+            &format!("deny {} devices.read --listed {good}", user.id),
         );
         assert_eq!(c, DONE, "{t}");
         assert!(state(&user).0.is_empty());
         assert!(user.queue.for_home(&user.paths.root).is_empty());
+    }
+
+    const NO_SWITCH: [&str; 2] = ["secrets.ref:vault", "ui.window"];
+
+    /// The saved list of `f`'s hub folder, byte for byte.
+    fn saved_bytes(f: &Fx) -> Vec<u8> {
+        std::fs::read(f.paths.root.join("inventory.json")).unwrap()
+    }
+
+    /// The state column `permissions` prints for `raw`.
+    fn column(listed: &str, raw: &str) -> String {
+        let line = listed
+            .lines()
+            .find(|l| l.starts_with("  ") && l.split_whitespace().any(|w| w == raw))
+            .unwrap_or_else(|| panic!("{raw}: {listed}"));
+        let rest = line.split_once(raw).unwrap().1.trim_start();
+        ["can't be allowed", "no switch", "allowed", "off", "waiting"]
+            .into_iter()
+            .find(|s| rest.starts_with(s))
+            .unwrap_or_else(|| panic!("{line}"))
+            .to_string()
+    }
+
+    /// The items the no-switch line of a reply names, sorted.
+    fn named_without_switch(text: &str) -> Vec<String> {
+        let start = words::pipe_no_switch_listed("");
+        let mut named: Vec<String> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(start.as_str()))
+            .flat_map(|l| l.split(", ").map(str::to_string))
+            .collect();
+        named.sort();
+        named
+    }
+
+    /// #1534: items with no switch are listed as such, a turn-off that names a saved one
+    /// changes nothing at all, and a turn-off of everything leaves them as saved.
+    #[test]
+    fn the_pipe_turns_nothing_off_where_there_is_no_switch() {
+        let f = fx_asking(
+            "noswitch",
+            &own(),
+            true,
+            &["hub.notify", NO_SWITCH[0], NO_SWITCH[1]],
+        );
+        let (_, listed) = permissions(&f.paths.root, &f.id);
+        for raw in ["hub.notify", NO_SWITCH[0], NO_SWITCH[1]] {
+            assert_eq!(column(&listed, raw), "waiting", "{raw}: {listed}");
+        }
+        assert_eq!(named_without_switch(&listed), NO_SWITCH, "{listed}");
+        // A waiting item: nothing to say but that it is not allowed.
+        let (c, t) = ask(&f.pipe, &format!("revoke {} ui.window", f.id));
+        assert_ne!(c, DONE, "{t}");
+        assert!(t.contains("ui.window is not allowed"), "{t}");
+
+        let (c, t) = ask(
+            &f.pipe,
+            &format!("grant {} --all-listed --listed {}", f.id, code(&f)),
+        );
+        assert_eq!(c, DONE, "{t}");
+        assert_eq!(state(&f).0.len(), 3);
+        let (_, listed) = permissions(&f.paths.root, &f.id);
+        assert_eq!(column(&listed, "hub.notify"), "allowed", "{listed}");
+        for raw in NO_SWITCH {
+            assert_eq!(column(&listed, raw), "no switch", "{raw}: {listed}");
+        }
+        assert_eq!(named_without_switch(&listed), NO_SWITCH, "{listed}");
+
+        let before = (saved_bytes(&f), f.hub.read(|r| r.module_grants(&f.id)));
+        let one = words::pipe_no_switch_revoke(&["ui.window"]);
+        let two = words::pipe_no_switch_revoke(&NO_SWITCH);
+        for (line, said) in [
+            (format!("revoke {} ui.window", f.id), &one),
+            (format!("revoke {} ui.window --keyboard", f.id), &one),
+            (format!("revoke {} hub.notify ui.window", f.id), &one),
+            (
+                format!(
+                    "revoke {} ui.window hub.notify secrets.ref:vault ui.window",
+                    f.id
+                ),
+                &two,
+            ),
+        ] {
+            let (c, t) = ask(&f.pipe, &line);
+            assert_eq!((c, t), (REFUSED, format!("{said}\n")), "{line}");
+            assert_eq!(
+                (saved_bytes(&f), f.hub.read(|r| r.module_grants(&f.id))),
+                before,
+                "{line}"
+            );
+        }
+
+        let left = format!("{}\n", words::pipe_no_switch_left(&NO_SWITCH.join(", ")));
+        let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
+        assert_eq!(
+            (c, t),
+            (DONE, format!("turned off; still allowed: 2\n{left}"))
+        );
+        assert_eq!(state(&f).0, NO_SWITCH);
+        let mut routed = f.hub.read(|r| r.module_grants(&f.id));
+        routed.sort();
+        assert_eq!(routed, NO_SWITCH);
+
+        // Only such items are allowed now.
+        let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
+        assert_eq!(
+            (c, t),
+            (
+                DONE,
+                format!("nothing turned off; still allowed: 2\n{left}")
+            )
+        );
+        assert_eq!(state(&f).0, NO_SWITCH);
+        let mut routed = f.hub.read(|r| r.module_grants(&f.id));
+        routed.sort();
+        assert_eq!(routed, NO_SWITCH);
+    }
+
+    /// #1534: a deny records an item with no switch as before and says it has none; a saved
+    /// "off" reads "no switch" too, and a turn-off naming it is refused.
+    #[test]
+    fn a_deny_through_the_pipe_names_the_items_with_no_switch() {
+        let f = fx_asking("noswitchdeny", &own(), false, &["hub.notify", "ui.window"]);
+        let (c, t) = ask(
+            &f.pipe,
+            &format!("deny {} hub.notify ui.window --listed {}", f.id, code(&f)),
+        );
+        assert_eq!(c, DONE, "{t}");
+        assert!(
+            t.contains("declined  hub.notify\n") && t.contains("declined  ui.window\n"),
+            "{t}"
+        );
+        assert_eq!(named_without_switch(&t), ["ui.window"], "{t}");
+        let (_, listed) = permissions(&f.paths.root, &f.id);
+        assert_eq!(column(&listed, "hub.notify"), "off", "{listed}");
+        assert_eq!(column(&listed, "ui.window"), "no switch", "{listed}");
+        let before = saved_bytes(&f);
+        let (c, t) = ask(&f.pipe, &format!("revoke {} ui.window", f.id));
+        assert_eq!(c, REFUSED, "{t}");
+        assert_eq!(
+            t,
+            format!("{}\n", words::pipe_no_switch_revoke(&["ui.window"]))
+        );
+        assert_eq!(saved_bytes(&f), before);
+    }
+
+    /// #1534: an item with no switch is never queued by name; the whole list still is.
+    #[test]
+    fn the_pipe_queues_no_item_with_no_switch_by_name() {
+        let f = fx_asking(
+            "noswitchqueue",
+            &own(),
+            false,
+            &["hub.notify", NO_SWITCH[0], NO_SWITCH[1]],
+        );
+        let good = code(&f);
+        for (items, said) in [
+            ("ui.window", words::pipe_no_switch_grant(&["ui.window"])),
+            (
+                "ui.window secrets.ref:vault",
+                words::pipe_no_switch_grant(&NO_SWITCH),
+            ),
+        ] {
+            let (c, t) = ask(&f.pipe, &format!("grant {} {items} --listed {good}", f.id));
+            assert_eq!((c, t), (REFUSED, format!("{said}\n")), "{items}");
+            assert!(f.queue.for_home(&f.paths.root).is_empty(), "{items}");
+        }
+        // An item outside the list is refused first, as before.
+        let (c, t) = ask(
+            &f.pipe,
+            &format!("grant {} ui.window net --listed {good}", f.id),
+        );
+        assert_eq!(c, REFUSED, "{t}");
+        assert!(t.contains("net can't be allowed"), "{t}");
+
+        let (c, t) = ask(
+            &f.pipe,
+            &format!("grant {} hub.notify ui.window --listed {good}", f.id),
+        );
+        assert_eq!(c, NEEDS_OK, "{t}");
+        assert!(t.starts_with("Queued: 1 item(s) for Ctl. "), "{t}");
+        assert!(
+            t.trim_end()
+                .ends_with(&words::pipe_no_switch_not_queued("ui.window")),
+            "{t}"
+        );
+        let queued = |f: &Fx| f.queue.get(&f.paths.root, &f.id).expect("queued").items;
+        assert_eq!(queued(&f), ["hub.notify"]);
+
+        let (c, t) = ask(
+            &f.pipe,
+            &format!("grant {} --all-listed --listed {good}", f.id),
+        );
+        assert_eq!(c, NEEDS_OK, "{t}");
+        assert!(
+            t.starts_with("Queued: 1 item(s) for Ctl. ") && !t.contains("no switch"),
+            "{t}"
+        );
+        assert_eq!(queued(&f), ["hub.notify"]);
+        assert!(state(&f).0.is_empty());
+
+        // Nothing to turn on or off at all: the list is queued and the reply says so.
+        let only = fx_asking("noswitchonly", &own(), false, &NO_SWITCH);
+        let (c, t) = ask(
+            &only.pipe,
+            &format!("grant {} --all-listed --listed {}", only.id, code(&only)),
+        );
+        assert_eq!(c, NEEDS_OK, "{t}");
+        assert_eq!(t.trim_end(), words::pipe_queued_list("Ctl"));
+        assert!(queued(&only).is_empty());
+        assert!(state(&only).0.is_empty());
     }
 
     /// A PowerShell script that sends `revoke <id> --all` over the control pipe and writes the

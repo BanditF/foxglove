@@ -1428,9 +1428,9 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 | `gpu.request:<class>` | be a GPU tenant of `chat`, `image` or `any` |
 | `ai.ask:<agent>` | ask a Vulpes agent (`*` for any) |
 | `image.generate` | start an image job |
-| `secrets.ref:<scheme>` | pass secret references for Vulpes's vault; never values |
+| `secrets.ref:<scheme>` | pass secret references for Vulpes's vault; never values. Listed with no switch: the hub serves nothing for it. Allow still records an answer. A hub that starts serving it asks again. |
 | `hub.notify` | send a notification through the hub |
-| `ui.window` | open its own top-level window |
+| `ui.window` | open its own top-level window. Listed with no switch: the hub serves nothing for it. Allow still records an answer. A hub that starts serving it asks again. |
 | `modules.manage` | install, enable, disable, reload modules (§6.6) |
 
 - Unknown body: `permission.unknown`. Bad argument: `permission.argument`.

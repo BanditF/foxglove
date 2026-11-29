@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use hideout_contract::capability::has_switch;
 use hideout_registry::permission::{
     Group as RGroup, ItemState, View, REASON_NEVER, REASON_OVERLAP,
 };
@@ -17,10 +18,10 @@ use hideout_router::server::Hub;
 use hideout_shell::egui;
 use hideout_shell::permission_dialog::{
     file_of, first_run_header, header, keep_allow_first, keep_changed_open, keep_history,
-    keep_off_note, keep_void_line, Allowed, FirstRun, Group, HeaderKind, ItemWord, Keep,
-    KeepAnswer, KeepConfirm, KeepRow, KeepState, KeyboardChoice, ListItem, PermAnswer, PermDialog,
-    PermHeader, Reach, Reason, Section, SectionItem, BUSY, KEEP_NOT_SAVED, KEEP_REFUSED,
-    KEEP_SYNCED, KEEP_SYNC_UNKNOWN, NOT_SAVED,
+    keep_off_note, keep_void_line, update_no_switch_body, Allowed, FirstRun, Group, HeaderKind,
+    ItemWord, Keep, KeepAnswer, KeepConfirm, KeepRow, KeepState, KeyboardChoice, ListItem,
+    PermAnswer, PermDialog, PermHeader, Reach, Reason, Section, SectionItem, BUSY, KEEP_NOT_SAVED,
+    KEEP_REFUSED, KEEP_SYNCED, KEEP_SYNC_UNKNOWN, NOT_SAVED, QUEUED_NO_SWITCH_BODY,
 };
 use hideout_shell::permission_dialog_ui::{
     first_run_dialog_ui, keep_confirm_ui, perm_dialog_ui, perm_header_ui, section_ui,
@@ -301,6 +302,7 @@ fn present_first_run(d: &mut PermDialog, how: Opener, standalone: bool, starts: 
 /// ones and items the user turned off start unchecked. After a void (a re-ask) only the
 /// non-sensitive items the user allowed before, for the same file path on a local drive, start
 /// checked and marked "Allowed before"; all else starts unchecked. Display only: Allow decides.
+/// An item with no switch has no box and no mark: `checked` is its untouched answer (#1534).
 pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<PermDialog, String> {
     let reg = Registry::open_from_env(home).map_err(|e| format!("{e:?}"))?;
     let v = reg.permission_view(id).map_err(|e| format!("{e:?}"))?;
@@ -348,7 +350,7 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
                 checked,
                 confirmed: false,
                 new: false,
-                before,
+                before: before && has_switch(&i.raw),
                 asked: false,
             }
         })
@@ -485,14 +487,20 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
             raw: i.raw.clone(),
             line: i.line.clone(),
             group: group(i.group),
-            word: ItemWord::Allowed,
+            word: if has_switch(&i.raw) {
+                ItemWord::Allowed
+            } else {
+                ItemWord::NoSwitch
+            },
         })
         .collect();
     let mut can_change = v.void.is_some();
 
     for i in &v.listing.items {
         let allowable = i.state == ItemState::Asked;
-        can_change |= allowable;
+        let waits = v.pending.contains(&i.raw);
+        // Nothing for the dialog to do with a saved answer where nothing is switched (#1534).
+        can_change |= allowable && (waits || has_switch(&i.raw));
         items.push(SectionItem {
             raw: i.raw.clone(),
             line: i.line.clone(),
@@ -501,12 +509,14 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
             } else {
                 Group::CantBeAllowed
             },
-            word: if allowable && v.pending.contains(&i.raw) {
+            word: if !allowable {
+                ItemWord::CantBeAllowed
+            } else if waits {
                 ItemWord::Waits
-            } else if allowable {
+            } else if has_switch(&i.raw) {
                 ItemWord::Off
             } else {
-                ItemWord::CantBeAllowed
+                ItemWord::NoSwitch
             },
         });
     }
@@ -645,6 +655,17 @@ fn asked_pending(v: &View) -> Vec<&hideout_registry::permission::Item> {
         .collect();
     items.sort_by_key(|i| (group(i.group), i.raw.clone()));
     items
+}
+
+/// The app's list can be allowed and has no box at all (#1534).
+fn nothing_to_switch(v: &View) -> bool {
+    let mut asked = v
+        .listing
+        .items
+        .iter()
+        .filter(|i| i.state == ItemState::Asked)
+        .peekable();
+    asked.peek().is_some() && asked.all(|i| !has_switch(&i.raw))
 }
 
 /// Whether the newest program change the grant kept was a dev-folder rebuild (rebuild R6): the
@@ -970,7 +991,7 @@ impl PermUi {
             return;
         }
         for i in d.items.iter_mut() {
-            i.asked = i.allowable && !i.checked && q.items.contains(&i.raw);
+            i.asked = i.switchable() && !i.checked && q.items.contains(&i.raw);
         }
     }
 
@@ -1528,12 +1549,15 @@ impl PermUi {
             let Some(e) = self.entries.iter().find(|e| e.id == q.id) else {
                 continue;
             };
-            let h = header(
+            let mut h = header(
                 HeaderKind::Queued,
                 &q.id,
                 &e.view.listing.name,
                 Some((q.items.len(), "")),
             );
+            if nothing_to_switch(&e.view) {
+                h.body = QUEUED_NO_SWITCH_BODY.into();
+            }
             match perm_header_ui(ui, t, &h) {
                 Some((true, id)) => open_queued = Some((q.id.clone(), id)),
                 // Not now: the command's request is dropped; nothing was allowed.
@@ -1598,8 +1622,21 @@ impl PermUi {
             });
             if let Some(k) = kind {
                 let name = &e.view.listing.name;
+                // An update's line counts what the user can turn on; when everything new
+                // has no switch, it says so instead (#1534).
+                let mut no_switch = None;
                 let cli = if matches!(k, HeaderKind::More | HeaderKind::MoreBuild) {
-                    let p = asked_pending(&e.view);
+                    let all = asked_pending(&e.view);
+                    let mut p = all.clone();
+                    if k == HeaderKind::More {
+                        p.retain(|i| has_switch(&i.raw));
+                        if p.is_empty() {
+                            no_switch = all
+                                .first()
+                                .map(|f| update_no_switch_body(all.len(), &f.line));
+                            p = all;
+                        }
+                    }
                     p.first().map(|f| (p.len(), f.line.clone()))
                 } else {
                     e.view
@@ -1607,8 +1644,11 @@ impl PermUi {
                         .as_ref()
                         .map(|b| (e.view.granted.len(), date_words(&b.at)))
                 };
-                let h: PermHeader =
+                let mut h: PermHeader =
                     header(k, &e.id, name, cli.as_ref().map(|(n, w)| (*n, w.as_str())));
+                if let Some(body) = no_switch {
+                    h.body = body;
+                }
                 match perm_header_ui(ui, t, &h) {
                     Some((true, id)) => {
                         let how = if matches!(
@@ -2112,7 +2152,7 @@ mod tests {
 
     #[test]
     fn allow_records_the_shown_list_and_turn_on_follows_it() {
-        let mut f = fx("allow", &["hub.notify", "ui.window", "provide:a.read"]);
+        let mut f = fx("allow", &["hub.notify", "screens.write", "provide:a.read"]);
         assert!(f.ui.needs_ok(ID));
         f.ui.open(ID, Opener::TurnOn);
         let d = f.ui.dialog.clone().unwrap();
@@ -2140,7 +2180,7 @@ mod tests {
     /// app that is already allowed never asks again (no header, nothing pending).
     #[test]
     fn allow_on_an_adopted_off_app_means_turn_on_and_not_now_does_not() {
-        let mut f = fx("allowon", &["hub.notify", "ui.window"]);
+        let mut f = fx("allowon", &["hub.notify", "screens.write"]);
         let v = view(&f);
         assert!(!Registry::open_from_env(&f.home).unwrap().hub.enabled(ID));
         assert_eq!(header_kind(&v, false, true), Some(HeaderKind::Ask));
@@ -2163,7 +2203,7 @@ mod tests {
     /// A list that changed while the dialog was open grants nothing and says nothing to turn on.
     #[test]
     fn a_refused_allow_does_not_turn_anything_on() {
-        let mut f = fx("allowrefused", &["hub.notify", "ui.window"]);
+        let mut f = fx("allowrefused", &["hub.notify", "screens.write"]);
         f.ui.open(ID, Opener::Header);
         let mut a = f.ui.dialog.as_ref().unwrap().allowed();
         a.code = "0".repeat(16);
@@ -2188,8 +2228,8 @@ mod tests {
 
     #[test]
     fn a_queued_cli_grant_opens_with_the_normal_ticks_and_confirming_applies_what_is_ticked() {
-        let mut f = fx("queued", &["hub.notify", "ui.window", "provide:a.read"]);
-        let q = queue_for(&mut f, &["hub.notify", "ui.window"]);
+        let mut f = fx("queued", &["hub.notify", "screens.write", "provide:a.read"]);
+        let q = queue_for(&mut f, &["hub.notify", "screens.write"]);
         assert_eq!(f.ui.queued(), [ID]);
         // Queued is not allowed.
         assert!(view(&f).granted.is_empty());
@@ -2218,7 +2258,7 @@ mod tests {
             .map(|g| g.raw.clone())
             .collect::<Vec<_>>();
         granted.sort();
-        assert_eq!(granted, ["hub.notify", "ui.window"]);
+        assert_eq!(granted, ["hub.notify", "screens.write"]);
         assert!(
             q.for_home(&f.home).is_empty(),
             "the answered request stays queued"
@@ -2229,24 +2269,24 @@ mod tests {
     /// marked, and Allow without touching it leaves it off.
     #[test]
     fn a_queued_item_the_user_declined_before_opens_unticked_and_marked_asked() {
-        let mut f = fx("queueddeclined", &["hub.notify", "ui.window"]);
+        let mut f = fx("queueddeclined", &["hub.notify", "screens.write"]);
         f.ui.open(ID, Opener::Header);
         f.ui.dialog
             .as_mut()
             .unwrap()
-            .set_checked("ui.window", false);
+            .set_checked("screens.write", false);
         let a = f.ui.dialog.as_ref().unwrap().allowed();
         f.ui.answer(PermAnswer::Allow(a)).expect("allowed");
-        assert!(view(&f).declined.contains(&"ui.window".to_string()));
-        queue_for(&mut f, &["ui.window"]);
+        assert!(view(&f).declined.contains(&"screens.write".to_string()));
+        queue_for(&mut f, &["screens.write"]);
         f.ui.open_queued(ID);
         let d = f.ui.dialog.clone().unwrap();
-        let w = item(&d, "ui.window");
+        let w = item(&d, "screens.write");
         assert!(!w.checked && w.asked);
         f.ui.answer(PermAnswer::Allow(d.allowed()))
             .expect("allowed");
         let v = view(&f);
-        assert!(v.granted.iter().all(|g| g.raw != "ui.window"));
+        assert!(v.granted.iter().all(|g| g.raw != "screens.write"));
     }
 
     /// A sensitive item a command named opens as in the normal dialog: unchecked, unconfirmed,
@@ -2267,22 +2307,22 @@ mod tests {
     /// The mark is only for what the command named: an unchecked item it did not name has none.
     #[test]
     fn an_item_the_command_did_not_name_is_never_marked_asked() {
-        let mut f = fx("queuedunnamed", &["hub.notify", "ui.window", "net"]);
+        let mut f = fx("queuedunnamed", &["hub.notify", "screens.write", "net"]);
         queue_for(&mut f, &["hub.notify"]);
         f.ui.open_queued(ID);
         let d = f.ui.dialog.clone().unwrap();
         assert!(item(&d, "hub.notify").checked && !item(&d, "hub.notify").asked);
-        assert!(item(&d, "ui.window").checked && !item(&d, "ui.window").asked);
+        assert!(item(&d, "screens.write").checked && !item(&d, "screens.write").asked);
         assert!(!item(&d, "net").checked && !item(&d, "net").asked);
     }
 
     #[test]
     fn a_queued_request_for_an_old_list_is_dropped_and_grants_nothing() {
-        let mut f = fx("queuedstale", &["hub.notify", "ui.window"]);
+        let mut f = fx("queuedstale", &["hub.notify", "screens.write"]);
         let q = queue_for(&mut f, &["hub.notify"]);
         std::fs::write(
             f.folder.join("module.toml"),
-            manifest(&f.exe, &["hub.notify", "ui.window", "lighting.lease"]),
+            manifest(&f.exe, &["hub.notify", "screens.write", "lighting.lease"]),
         )
         .unwrap();
         Registry::open(&f.home, false)
@@ -2409,13 +2449,13 @@ mod tests {
 
     #[test]
     fn a_list_that_changed_while_the_dialog_was_open_is_refused_and_reopens() {
-        let mut f = fx("changed", &["hub.notify", "ui.window"]);
+        let mut f = fx("changed", &["hub.notify", "screens.write"]);
         f.ui.open(ID, Opener::TurnOn);
         let shown = f.ui.dialog.clone().unwrap();
         // The manifest asks for more while the dialog is open (a re-adopt).
         std::fs::write(
             f.folder.join("module.toml"),
-            manifest(&f.exe, &["hub.notify", "ui.window", "lighting.lease"]),
+            manifest(&f.exe, &["hub.notify", "screens.write", "lighting.lease"]),
         )
         .unwrap();
         Registry::open(&f.home, false)
@@ -2439,13 +2479,13 @@ mod tests {
 
     #[test]
     fn a_voided_grant_goes_back_through_review_then_allow() {
-        let mut f = fx("void", &["hub.notify", "ui.window"]);
+        let mut f = fx("void", &["hub.notify", "screens.write"]);
         // Allow only one of the two.
         f.ui.open(ID, Opener::TurnOn);
         f.ui.dialog
             .as_mut()
             .unwrap()
-            .set_checked("ui.window", false);
+            .set_checked("screens.write", false);
         let a = f.ui.dialog.as_ref().unwrap().allowed();
         f.ui.answer(PermAnswer::Allow(a)).unwrap();
         assert_eq!(view(&f).granted.len(), 1);
@@ -2475,7 +2515,7 @@ mod tests {
         assert!(
             !d.items
                 .iter()
-                .find(|i| i.raw == "ui.window")
+                .find(|i| i.raw == "screens.write")
                 .unwrap()
                 .checked
         );
@@ -2546,7 +2586,7 @@ mod tests {
             f.folder.join("module.toml"),
             manifest(
                 &f.exe,
-                &["hub.notify", "lighting.lease", "net", "ui.window"],
+                &["hub.notify", "lighting.lease", "net", "screens.write"],
             ),
         )
         .unwrap();
@@ -2557,7 +2597,7 @@ mod tests {
         f.ui.refresh();
         f.ui.open(ID, Opener::Header);
         let d = f.ui.dialog.clone().unwrap();
-        let w = item(&d, "ui.window");
+        let w = item(&d, "screens.write");
         assert!(!w.checked && !w.before);
         assert!(item(&d, "hub.notify").checked && item(&d, "hub.notify").before);
     }
@@ -2864,9 +2904,9 @@ mod tests {
 
     #[test]
     fn turning_off_only_narrows_and_change_offers_it_again_through_the_full_dialog() {
-        let mut f = fx("narrow", &["hub.notify", "ui.window"]);
+        let mut f = fx("narrow", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
-        f.ui.turn_off(ID, "ui.window");
+        f.ui.turn_off(ID, "screens.write");
         let v = view(&f);
         assert_eq!(
             v.granted.iter().map(|i| &i.raw[..]).collect::<Vec<_>>(),
@@ -2875,7 +2915,7 @@ mod tests {
         let s = section_for(ID, &v, false).unwrap();
         let word = |raw: &str| s.items.iter().find(|i| i.raw == raw).unwrap().word;
         assert_eq!(word("hub.notify"), ItemWord::Allowed);
-        assert_eq!(word("ui.window"), ItemWord::Off);
+        assert_eq!(word("screens.write"), ItemWord::Off);
         assert!(s.can_change);
         assert!(s
             .allowed_on
@@ -2889,7 +2929,7 @@ mod tests {
         assert!(f.ui.answer(PermAnswer::NotNow).is_none());
         assert_eq!(view(&f).granted.len(), 1);
         // An item that is not allowed can't be turned off; Turn all off empties the grant.
-        f.ui.turn_off(ID, "ui.window");
+        f.ui.turn_off(ID, "screens.write");
         assert_eq!(view(&f).granted.len(), 1);
         f.ui.turn_all_off(ID);
         assert!(view(&f).granted.is_empty());
@@ -3038,7 +3078,7 @@ mod tests {
                 "{}[activation]
 on = [\"open\", \"call\"]
 ",
-                manifest(exe, &["ui.window"])
+                manifest(exe, &["screens.write"])
             )
         });
         f.ui.open(ID, Opener::TurnOn);
@@ -3061,7 +3101,7 @@ on = [\"open\", \"call\"]
             }
         }
         for held in [true, false] {
-            let mut f = fx(&format!("held-{held}"), &["ui.window"]);
+            let mut f = fx(&format!("held-{held}"), &["screens.write"]);
             f.ui =
                 f.ui.with_standalone(std::sync::Arc::new(Open))
                     .with_held(std::sync::Arc::new(move |id: &str| held && id == ID));
@@ -3088,7 +3128,7 @@ on = [\"open\", \"call\"]
     fn a_held_app_shows_no_hand_over_note_until_the_hold_lifts() {
         use hideout_shell::egui;
         let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let mut f = fx("held-note", &["ui.window"]);
+        let mut f = fx("held-note", &["screens.write"]);
         let read = held.clone();
         f.ui = f.ui.with_held(std::sync::Arc::new(move |id: &str| {
             id == ID && read.load(std::sync::atomic::Ordering::SeqCst)
@@ -3121,7 +3161,7 @@ on = [\"open\", \"call\"]
     /// is allowed now.
     #[test]
     fn the_dialog_and_section_follow_the_setting_and_what_is_allowed() {
-        let mut f = fx("reach", &["net", "ui.window"]);
+        let mut f = fx("reach", &["net", "screens.write"]);
         let reach = |held, online| Reach { held, online };
         f.ui.open(ID, Opener::TurnOn);
         let d = f.ui.dialog.as_mut().unwrap();
@@ -3215,7 +3255,7 @@ on = [\"open\", \"call\"]
     /// With only `raw` speaking against it, the dialog drops the promise while the app asks for
     /// `raw`, and still does once it is allowed.
     fn allowed_counts_as_online(tag: &str, raw: &str) {
-        let mut f = fx(tag, &[raw, "ui.window"]);
+        let mut f = fx(tag, &[raw, "screens.write"]);
         // Kept off the network, so only `raw` speaks against the promise.
         let config = f.home.join("hideout.toml");
         let mut text = std::fs::read_to_string(&config).unwrap_or_default();
@@ -3267,7 +3307,7 @@ appcontainer = true
     fn counts_agree_and_the_status_line_follows_the_item() {
         let mut f = fx(
             "counts",
-            &["facts.write:keyboard.*", "ui.window", "modules.manage"],
+            &["facts.write:keyboard.*", "screens.write", "modules.manage"],
         );
         f.ui.open(ID, Opener::TurnOn);
         let d = f.ui.dialog.clone().unwrap();
@@ -3324,7 +3364,7 @@ appcontainer = true
 
     #[test]
     fn a_changed_list_marks_the_new_item_and_names_the_dropped_one() {
-        let mut f = fx("marks", &["hub.notify", "ui.window"]);
+        let mut f = fx("marks", &["hub.notify", "screens.write"]);
         f.ui.open(ID, Opener::TurnOn);
         let shown = f.ui.dialog.clone().unwrap();
         std::fs::write(
@@ -3346,7 +3386,7 @@ appcontainer = true
             .map(|i| &i.raw[..])
             .collect();
         assert_eq!(new, ["lighting.lease"]);
-        let gone = shown.items.iter().find(|i| i.raw == "ui.window").unwrap();
+        let gone = shown.items.iter().find(|i| i.raw == "screens.write").unwrap();
         assert_eq!(d.removed.len(), 1);
         assert_eq!(d.removed[0], gone.line);
         assert!(d
@@ -3356,10 +3396,10 @@ appcontainer = true
 
     /// Allows two items, then a signed update (same folder, attested) brings a bigger manifest.
     fn updated_with_more(tag: &str, more: &[&str]) -> Fx {
-        let mut f = fx(tag, &["hub.notify", "ui.window"]);
+        let mut f = fx(tag, &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         std::fs::write(&f.exe, b"program v2").unwrap();
-        let mut perms = vec!["hub.notify", "ui.window"];
+        let mut perms = vec!["hub.notify", "screens.write"];
         perms.extend_from_slice(more);
         std::fs::write(f.folder.join("module.toml"), manifest(&f.exe, &perms)).unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
@@ -3414,8 +3454,8 @@ appcontainer = true
     /// An item left unanswered earlier plus a plain rebuild (no growth) must not read as growth.
     #[test]
     fn a_dev_rebuild_with_only_leftover_pending_items_does_not_claim_growth() {
-        // Allow only `hub.notify`; `ui.window` stays pending (neither chosen nor declined).
-        let mut f = fx("leftover-dev", &["hub.notify", "ui.window"]);
+        // Allow only `hub.notify`; `screens.write` stays pending (neither chosen nor declined).
+        let mut f = fx("leftover-dev", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
         let _ = &mut reg;
@@ -3508,7 +3548,7 @@ appcontainer = true
         granted.sort();
         assert_eq!(
             granted,
-            ["hub.notify", "provide:a.read", "ui.window"],
+            ["hub.notify", "provide:a.read", "screens.write"],
             "grew by exactly the chosen item"
         );
         assert_eq!(more_header(&f), None);
@@ -3560,7 +3600,7 @@ appcontainer = true
 
     #[test]
     fn a_smaller_update_drops_only_the_item_no_longer_asked_and_shows_no_header() {
-        let mut f = fx("less", &["hub.notify", "ui.window"]);
+        let mut f = fx("less", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         std::fs::write(&f.exe, b"program v2").unwrap();
         std::fs::write(
@@ -3609,7 +3649,7 @@ appcontainer = true
         };
         assert_eq!(shown(&f), None);
         // The next update asks for one more: a new list code, the header is back.
-        let perms = ["hub.notify", "ui.window", "provide:a.read", "provide:a.set"];
+        let perms = ["hub.notify", "screens.write", "provide:a.read", "provide:a.set"];
         std::fs::write(f.folder.join("module.toml"), manifest(&f.exe, &perms)).unwrap();
         Registry::open(&f.home, false)
             .unwrap()
@@ -3712,7 +3752,7 @@ appcontainer = true
 
     #[test]
     fn the_choice_is_set_only_by_a_checked_and_understood_allow_in_the_dialog() {
-        let mut f = fx("keep-dialog", &["hub.notify", "ui.window"]);
+        let mut f = fx("keep-dialog", &["hub.notify", "screens.write"]);
         // Offered, off by default; a plain Allow leaves no follow.
         f.ui.open(ID, Opener::TurnOn);
         let d = f.ui.dialog.clone().unwrap();
@@ -3746,7 +3786,7 @@ appcontainer = true
 
     #[test]
     fn the_section_row_follows_the_state_and_turn_on_asks_first() {
-        let mut f = fx("keep-row", &["hub.notify", "ui.window"]);
+        let mut f = fx("keep-row", &["hub.notify", "screens.write"]);
         let row = |f: &Fx| section_for(ID, &view(f), false).unwrap().keep.unwrap();
         // Nothing allowed yet: no button, the muted words.
         assert_eq!(
@@ -3788,13 +3828,13 @@ appcontainer = true
 
     #[test]
     fn a_list_that_changed_while_the_confirm_was_open_changes_nothing() {
-        let mut f = fx("keep-stale", &["hub.notify", "ui.window"]);
+        let mut f = fx("keep-stale", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         f.ui.open_keep_confirm(ID);
         // The app asks for more while the confirm is open.
         std::fs::write(
             f.folder.join("module.toml"),
-            manifest(&f.exe, &["hub.notify", "ui.window", "lighting.lease"]),
+            manifest(&f.exe, &["hub.notify", "screens.write", "lighting.lease"]),
         )
         .unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
@@ -3867,7 +3907,7 @@ appcontainer = true
                 self.0
             }
         }
-        let mut f = fx("keep-synced", &["hub.notify", "ui.window"]);
+        let mut f = fx("keep-synced", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         allow_keeping(&mut f, Opener::Change, true);
         for (answer, line) in [
@@ -3895,7 +3935,7 @@ appcontainer = true
 
     #[test]
     fn a_kept_new_build_reads_in_the_history_and_a_moved_app_turns_the_choice_off() {
-        let mut f = fx("keep-history", &["hub.notify", "ui.window"]);
+        let mut f = fx("keep-history", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         allow_keeping(&mut f, Opener::Change, true);
         std::fs::write(&f.exe, b"program v2").unwrap();
@@ -3918,7 +3958,7 @@ appcontainer = true
         std::fs::copy(&f.exe, &moved).unwrap();
         std::fs::write(
             f.folder.join("module.toml"),
-            manifest(&moved, &["hub.notify", "ui.window"]),
+            manifest(&moved, &["hub.notify", "screens.write"]),
         )
         .unwrap();
         reg.register_adopted(&f.folder, NOW, &|_, _| Ok(()))
@@ -3993,7 +4033,7 @@ appcontainer = true
 
     #[test]
     fn a_rebuilt_app_never_gets_the_old_ok_bound_by_the_switch() {
-        let mut f = fx("keep-rebuilt", &["hub.notify", "ui.window"]);
+        let mut f = fx("keep-rebuilt", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         let before = view(&f).bound.unwrap();
         // A new build lands while the choice is off: Turn on refuses and says Allow first.
@@ -4012,7 +4052,7 @@ appcontainer = true
         assert!(follow_of(&f).is_none());
         assert_eq!(view(&f).bound.unwrap().exe_sha256, before.exe_sha256);
         // And one that lands while the confirm is open: Keep my OK changes nothing.
-        let mut g = fx("keep-rebuilt-open", &["hub.notify", "ui.window"]);
+        let mut g = fx("keep-rebuilt-open", &["hub.notify", "screens.write"]);
         allow_all(&mut g, Opener::TurnOn).unwrap();
         let before = view(&g).bound.unwrap();
         g.ui.open_keep_confirm(ID);
@@ -4027,7 +4067,7 @@ appcontainer = true
 
     #[test]
     fn the_void_line_needs_a_saved_void_and_tells_moved_from_changed() {
-        let mut f = fx("keep-void-line", &["hub.notify", "ui.window"]);
+        let mut f = fx("keep-void-line", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         allow_keeping(&mut f, Opener::Change, true);
         let v = view(&f);
@@ -4069,7 +4109,7 @@ appcontainer = true
 
     fn two(tag: &str) -> Fx {
         let mut f = fx(tag, &["hub.notify", "net"]);
-        add_second(&mut f, &["ui.window", "device.hid:lighting"]);
+        add_second(&mut f, &["screens.write", "device.hid:lighting"]);
         f
     }
 
@@ -4678,7 +4718,7 @@ appcontainer = true
         assert!(v.granted.iter().any(|g| g.raw == "net"));
         assert!(v.granted.iter().any(|g| g.raw == "hub.notify"));
         let n = view_of(&f, FOX);
-        assert!(n.granted.iter().any(|g| g.raw == "ui.window"));
+        assert!(n.granted.iter().any(|g| g.raw == "screens.write"));
         // Not understood means not counted, so not granted.
         assert!(!n.granted.iter().any(|g| g.raw == "device.hid:lighting"));
         assert!(f.ui.first_run.is_none());
@@ -4704,7 +4744,7 @@ appcontainer = true
         let exe = f.exe.parent().unwrap().join("fennec.exe");
         let text = manifest(
             &exe,
-            &["ui.window", "device.hid:lighting", "lighting.lease"],
+            &["screens.write", "device.hid:lighting", "lighting.lease"],
         )
         .replace("id = \"vulpes\"", "id = \"fennec\"")
         .replace("name = \"Vulpes\"", "name = \"Fennec\"");
@@ -4923,5 +4963,426 @@ appcontainer = true
             "started beside an unsure holder"
         );
         assert_eq!(f.ui.handover_notes.len(), 1);
+    }
+
+    // ---- No switch where nothing is switched (#1534) ----
+
+    const SCHEME: &str = "secrets.ref:vault";
+    const SCHEME_LINE: &str = "Pass references to saved secrets (vault)";
+
+    /// Every line the top of the Apps page draws, by accessible text.
+    fn drawn_top(f: &mut Fx) -> Vec<String> {
+        use hideout_shell::egui;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let t = hideout_shell::theme::tokens(true);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 2000.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| f.ui.top(ui, &t));
+        });
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        nodes
+            .iter()
+            .flat_map(|(_, n)| [n.label(), n.value()])
+            .flatten()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn sorted(items: &[&str]) -> Vec<String> {
+        let mut all: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+        all.sort();
+        all
+    }
+
+    fn granted_of(f: &Fx, id: &str) -> Vec<String> {
+        let mut all = granted_raws(&view_of(f, id));
+        all.sort();
+        all
+    }
+
+    /// An answer as a Hideout from before #1534 could save it: `yes` allowed, the rest of the
+    /// list off.
+    fn saved_answer(f: &mut Fx, yes: &[&str]) {
+        f.ui.open(ID, Opener::Header);
+        let mut a = f.ui.dialog.as_ref().unwrap().allowed();
+        let all: Vec<String> = a.chosen.drain(..).chain(a.declined.drain(..)).collect();
+        (a.chosen, a.declined) = all.into_iter().partition(|r| yes.contains(&r.as_str()));
+        f.ui.answer(PermAnswer::Allow(a)).expect("saved");
+        assert_eq!(granted_of(f, ID), sorted(yes));
+    }
+
+    fn row<'a>(s: &'a Section, raw: &str) -> &'a SectionItem {
+        s.items.iter().find(|i| i.raw == raw).unwrap()
+    }
+
+    #[test]
+    fn a_saved_answer_reads_no_switch_whether_it_was_allowed_or_off() {
+        use hideout_shell::permission_dialog::{
+            row_unchecked_earlier, NO_SWITCH_ROW, ROW_UNCHECKED,
+        };
+        const OWN: &str = "Not limited: Vulpes can do this on its own.";
+        for (tag, yes) in [("ns-on", &[SCHEME, "ui.window"][..]), ("ns-off", &[][..])] {
+            let mut f = fx(tag, &[SCHEME, "ui.window"]);
+            saved_answer(&mut f, yes);
+            for contains in [false, true] {
+                let s = section_for(ID, &view(&f), contains).unwrap();
+                assert_eq!(s.items.len(), 2);
+                assert!(s.items.iter().all(|i| i.word == ItemWord::NoSwitch));
+                assert!(!s.can_change, "{tag}: nothing for Change to do");
+                assert_eq!(s.counts_text(), "2 with no switch");
+            }
+            let mut s = section_for(ID, &view(&f), false).unwrap();
+            let earlier = row_unchecked_earlier("Vulpes");
+            for (held, secret) in [
+                (Held::Off, OWN),
+                (Held::Outside, OWN),
+                (Held::Contained, NO_SWITCH_ROW),
+                (Held::ContainedDevices, NO_SWITCH_ROW),
+                (Held::Unsaid, NO_SWITCH_ROW),
+                (Held::Unchecked, ROW_UNCHECKED),
+                (Held::UncheckedEarlier, earlier.as_str()),
+            ] {
+                s.held = held;
+                let line = |raw: &str| s.row_line(row(&s, raw));
+                assert_eq!(line("ui.window").as_deref(), Some(OWN), "{held:?}");
+                assert_eq!(line(SCHEME).as_deref(), Some(secret), "{held:?}");
+                assert_eq!(
+                    s.row_said(row(&s, SCHEME)),
+                    format!("Sensitive: {SCHEME_LINE}, No switch. {secret}")
+                );
+            }
+            let drawn = drawn_top(&mut f);
+            assert!(drawn
+                .iter()
+                .any(|l| l == "Vulpes \u{b7} Permissions, 2 with no switch"));
+            assert!(
+                !drawn.iter().any(|l| l.starts_with("Turn off")
+                    || l == "Turn all off"
+                    || l == "Change\u{2026}"),
+                "{tag}: {drawn:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_item_with_no_switch_still_offers_change() {
+        let mut f = updated_with_more("ns-wait", &[SCHEME, "ui.window"]);
+        let s = section_for(ID, &view(&f), true).unwrap();
+        for raw in [SCHEME, "ui.window"] {
+            assert_eq!(row(&s, raw).word, ItemWord::Waits, "{raw}");
+        }
+        assert!(s.can_change);
+        // A waiting row has the mark if there is one, and no line otherwise.
+        let mut s = section_for(ID, &view(&f), false).unwrap();
+        s.held = Held::Off;
+        assert_eq!(
+            s.row_line(row(&s, "ui.window")).as_deref(),
+            Some("Not limited: Vulpes can do this on its own.")
+        );
+        s.held = Held::Contained;
+        assert_eq!(s.row_line(row(&s, SCHEME)), None);
+        assert!(drawn_top(&mut f).iter().any(|l| l == "Change\u{2026}"));
+    }
+
+    #[test]
+    fn a_marked_item_with_a_switch_keeps_its_mark_and_turn_off() {
+        let mut f = fx("ns-marked", &["files", "hid.raw", "ui.window"]);
+        saved_answer(&mut f, &["files", "hid.raw", "ui.window"]);
+        let s = section_for(ID, &view(&f), false).unwrap();
+        for raw in ["files", "hid.raw"] {
+            assert_eq!(row(&s, raw).word, ItemWord::Allowed, "{raw}");
+            assert_eq!(
+                s.row_line(row(&s, raw)).as_deref(),
+                Some("Not limited: Vulpes can do this on its own."),
+                "{raw}"
+            );
+        }
+        assert_eq!(row(&s, "ui.window").word, ItemWord::NoSwitch);
+        f.ui.turn_off(ID, "files");
+        let s = section_for(ID, &view(&f), false).unwrap();
+        assert_eq!(row(&s, "files").word, ItemWord::Off);
+        assert!(s.can_change);
+    }
+
+    #[test]
+    fn the_section_counts_say_what_has_no_switch() {
+        let perms = ["hub.notify", "screens.write", SCHEME, "ui.window"];
+        for (tag, perms, yes, counts, all_off) in [
+            (
+                "ns-count-only",
+                &perms[2..],
+                &perms[2..],
+                "2 with no switch",
+                false,
+            ),
+            (
+                "ns-count-mixed",
+                &perms[1..],
+                &perms[1..],
+                "1 allowed, 2 with no switch",
+                true,
+            ),
+            (
+                "ns-count-off",
+                &perms[1..],
+                &perms[2..],
+                "0 allowed, 2 with no switch",
+                false,
+            ),
+            ("ns-count-none", &perms[..2], &perms[..2], "2 allowed", true),
+        ] {
+            let mut f = fx(tag, perms);
+            saved_answer(&mut f, yes);
+            let s = section_for(ID, &view(&f), false).unwrap();
+            assert_eq!(s.counts_text(), counts, "{tag}");
+            let drawn = drawn_top(&mut f);
+            let said = format!("Vulpes \u{b7} Permissions, {counts}");
+            assert!(drawn.contains(&said), "{tag}: {drawn:?}");
+            assert_eq!(
+                drawn.iter().any(|l| l == "Turn all off"),
+                all_off,
+                "{tag}: {drawn:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allow_records_the_untouched_answer_where_there_is_no_switch() {
+        let perms = ["hub.notify", SCHEME, "ui.window"];
+        // A box is ticked and counted.
+        let mut f = fx("ns-allow", &perms);
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.clone().unwrap();
+        assert_eq!(d.allow_label(), "Allow 1");
+        f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+        assert_eq!(granted_of(&f, ID), ["hub.notify", "ui.window"]);
+        assert_eq!(view(&f).declined, [SCHEME]);
+        assert!(view(&f).pending.is_empty());
+
+        // No box counted: nothing at all is allowed.
+        let mut f = fx("ns-allow-none", &perms);
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.as_mut().unwrap();
+        d.set_checked("hub.notify", false);
+        assert_eq!(d.allow_label(), "Allow none");
+        let a = d.allowed();
+        f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        assert!(granted_of(&f, ID).is_empty());
+        assert_eq!(view(&f).declined.len(), 3);
+
+        // No box at all.
+        for (tag, how, label) in [
+            ("ns-allow-bare", Opener::Change, "Allow"),
+            ("ns-allow-start", Opener::TurnOn, "Allow and start"),
+        ] {
+            let mut f = fx(tag, &[SCHEME, "ui.window"]);
+            f.ui.open(ID, how);
+            let d = f.ui.dialog.clone().unwrap();
+            assert_eq!(d.allow_label(), label);
+            f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+            assert_eq!(granted_of(&f, ID), ["ui.window"], "{tag}");
+            assert_eq!(view(&f).declined, [SCHEME], "{tag}");
+            assert!(!f.ui.needs_ok(ID), "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_saved_off_stays_off_when_the_dialog_opens_for_other_items() {
+        let mut f = fx("ns-stays-off", &["hub.notify", SCHEME, "ui.window"]);
+        saved_answer(&mut f, &[]);
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.as_mut().unwrap();
+        assert!(!item(d, "ui.window").checked);
+        d.set_checked("hub.notify", true);
+        let a = d.allowed();
+        f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        assert_eq!(granted_of(&f, ID), ["hub.notify"]);
+    }
+
+    /// A changed app: only what was allowed before opens ticked, so a window item that is new
+    /// is not allowed by this Allow, and one allowed before is.
+    #[test]
+    fn a_changed_app_keeps_the_untick_rule_where_there_is_no_switch() {
+        for (tag, first, window) in [
+            ("ns-void-new", &["hub.notify"][..], false),
+            ("ns-void-had", &["hub.notify", "ui.window"][..], true),
+        ] {
+            let mut f = fx(tag, first);
+            allow_all(&mut f, Opener::TurnOn).unwrap();
+            std::fs::write(&f.exe, b"program v2").unwrap();
+            Registry::open_from_env(&f.home)
+                .unwrap()
+                .void_if_changed(ID, NOW)
+                .unwrap();
+            let all = manifest(&f.exe, &["hub.notify", SCHEME, "ui.window"]);
+            std::fs::write(f.folder.join("module.toml"), all).unwrap();
+            Registry::open(&f.home, false)
+                .unwrap()
+                .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+                .unwrap();
+            f.ui.refresh();
+            f.ui.open(ID, Opener::Header);
+            let d = f.ui.dialog.clone().unwrap();
+            let w = item(&d, "ui.window");
+            assert_eq!(
+                (w.checked, w.before, w.asked),
+                (window, false, false),
+                "{tag}"
+            );
+            assert!(!item(&d, SCHEME).checked, "{tag}");
+            f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+            let want: &[&str] = if window {
+                &["hub.notify", "ui.window"]
+            } else {
+                &["hub.notify"]
+            };
+            assert_eq!(granted_of(&f, ID), want, "{tag}");
+        }
+    }
+
+    #[test]
+    fn first_run_records_the_untouched_answer_per_app() {
+        let first = |tag: &str, perms: &[&str]| {
+            let mut f = fx(tag, perms);
+            add_second(&mut f, &[SCHEME, "ui.window"]);
+            f.ui.open_first_run();
+            f
+        };
+        let allow = |f: &mut Fx| {
+            let a = f.ui.first_run.as_ref().unwrap().allowed();
+            assert_eq!(f.ui.answer_first_run(FirstRunAnswer::Allow(a)).len(), 2);
+        };
+        let label = |f: &Fx| f.ui.first_run.as_ref().unwrap().allow_label();
+
+        let mut f = first("ns-fr-count", &["hub.notify", "ui.window"]);
+        assert_eq!(label(&f), "Allow 1 item");
+        let sections = &f.ui.first_run.as_ref().unwrap().sections;
+        assert!(sections.iter().all(|s| s.view.group_ack.is_none()));
+        allow(&mut f);
+        assert_eq!(granted_of(&f, ID), ["hub.notify", "ui.window"]);
+        assert_eq!(granted_of(&f, FOX), ["ui.window"]);
+
+        let mut f = first("ns-fr-none", &["hub.notify", "ui.window"]);
+        let d = f.ui.first_run.as_mut().unwrap();
+        let v = d.sections.iter_mut().find(|s| s.id == ID).unwrap();
+        v.set_checked("hub.notify", false);
+        assert_eq!(label(&f), "Allow none");
+        allow(&mut f);
+        assert!(granted_of(&f, ID).is_empty() && granted_of(&f, FOX).is_empty());
+
+        let mut f = first("ns-fr-bare", &["ui.window"]);
+        assert_eq!(label(&f), "Allow");
+        allow(&mut f);
+        assert_eq!(granted_of(&f, ID), ["ui.window"]);
+        assert_eq!(granted_of(&f, FOX), ["ui.window"]);
+    }
+
+    #[test]
+    fn an_update_header_counts_only_what_has_a_switch() {
+        let drawn = |tag: &str, more: &[&str]| {
+            let mut f = updated_with_more(tag, more);
+            f.ui.entries[0].enabled = true;
+            assert_eq!(more_header(&f), Some(HeaderKind::More));
+            drawn_top(&mut f)
+        };
+        let body = |lines: &[String]| {
+            lines
+                .iter()
+                .find(|l| l.starts_with("Its update asks for"))
+                .cloned()
+                .unwrap_or_else(|| panic!("no update line in {lines:?}"))
+        };
+        let mixed = body(&drawn(
+            "ns-up-mixed",
+            &["provide:a.set", SCHEME, "ui.window"],
+        ));
+        assert!(
+            mixed.starts_with("Its update asks for one new thing: \u{201c}")
+                && mixed.ends_with("so apps that ask for it are told no.")
+                && !mixed.contains("secrets")
+                && !mixed.contains("Open a window"),
+            "{mixed}"
+        );
+        for (tag, more, want) in [
+            (
+                "ns-up-one",
+                &["ui.window"][..],
+                update_no_switch_body(1, "Open a window"),
+            ),
+            (
+                "ns-up-two",
+                &["ui.window", SCHEME][..],
+                update_no_switch_body(2, SCHEME_LINE),
+            ),
+        ] {
+            let said = body(&drawn(tag, more));
+            assert_eq!(said, want, "{tag}");
+            assert!(
+                !said.contains("until you allow") && !said.contains("told no"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_waiting_for_a_list_with_no_switch_promises_no_choice() {
+        use hideout_shell::permission_dialog::QUEUED_BODY;
+        let mut f = fx("ns-queued", &[SCHEME, "ui.window"]);
+        queue_for(&mut f, &[]);
+        let drawn = drawn_top(&mut f);
+        assert!(
+            drawn.iter().any(|l| l == QUEUED_NO_SWITCH_BODY),
+            "{drawn:?}"
+        );
+        assert!(!drawn.iter().any(|l| l == QUEUED_BODY));
+        f.ui.open_queued(ID);
+        let d = f.ui.dialog.clone().unwrap();
+        assert_eq!(d.allow_label(), "Allow");
+        assert!(d.items.iter().all(|i| !i.asked));
+
+        let mut f = fx("ns-queued-mixed", &["hub.notify", "ui.window"]);
+        queue_for(&mut f, &["hub.notify"]);
+        let drawn = drawn_top(&mut f);
+        assert!(drawn.iter().any(|l| l == QUEUED_BODY), "{drawn:?}");
+    }
+
+    #[test]
+    fn turn_all_off_leaves_saved_answers_where_there_is_no_switch() {
+        let all = ["hub.notify", SCHEME, "ui.window"];
+        let mut f = fx("ns-all-off", &all);
+        saved_answer(&mut f, &all);
+        let entry = {
+            let reg = Registry::open_from_env(&f.home).unwrap();
+            hideout_router::ModuleEntry::from_registry(&reg, ID).unwrap()
+        };
+        f.ui.hub.act(|r| {
+            r.add_module(entry);
+            Vec::new()
+        });
+        let live = |f: &Fx| {
+            let mut all = f.ui.hub.read(|r| r.module_grants(ID));
+            all.sort();
+            all
+        };
+        assert_eq!(live(&f), sorted(&all));
+
+        f.ui.turn_all_off(ID);
+        assert_eq!(granted_of(&f, ID), [SCHEME, "ui.window"]);
+        assert_eq!(view(&f).declined, ["hub.notify"]);
+        assert_eq!(live(&f), [SCHEME, "ui.window"]);
+        let note = |f: &Fx| f.ui.entries.iter().find(|e| e.id == ID).unwrap().note.clone();
+        assert_eq!(note(&f), None);
+        // Again, with nothing left to turn off: nothing changes.
+        f.ui.turn_all_off(ID);
+        assert_eq!(granted_of(&f, ID), [SCHEME, "ui.window"]);
+        assert_eq!(live(&f), [SCHEME, "ui.window"]);
+        assert_eq!(note(&f), None);
     }
 }

@@ -8,6 +8,7 @@
 //! Sentence case. The window never says "permission string", "provide", "method", "router",
 //! "hash" or an id, except the selectable path and the list code.
 
+use hideout_contract::capability::has_switch;
 use hideout_contract::permission::OneRun;
 use hideout_supervisor::contain::{Held, Open};
 
@@ -34,6 +35,13 @@ pub const LIST_CHANGED: [&str; 2] = [
 pub const BUSY: &str = "Hideout is busy. Try again in a moment.";
 pub const NOT_SAVED: &str = "Hideout couldn't save your choice. Nothing changed. Try again.";
 pub const SECTION_LABEL: &str = "Permissions";
+/// The word of an item Hideout serves nothing for, and the heading of the dialog's group of
+/// them (#1534): there is no box and no Turn off where nothing is switched.
+pub const NO_SWITCH: &str = "No switch";
+/// Under the heading of the dialog's group.
+pub const NO_SWITCH_LINE: &str = "Hideout has nothing to turn on or off here.";
+/// Under a row with no switch that has no not limited or not checked line.
+pub const NO_SWITCH_ROW: &str = "Hideout doesn't do anything with this.";
 
 /// "Keep my OK after updates in this folder" (slice 4 of the rebuild-trust note,
 /// `review/ux-keep-ok-switch.md`). Plain words: "app", never "program", "hash", "grant",
@@ -493,6 +501,25 @@ impl KeepRow {
 /// Under the Apps page line for a command's request.
 pub const QUEUED_BODY: &str =
     "Nothing is allowed yet. Review shows its whole list, checked as usual. You choose what to allow.";
+/// [`QUEUED_BODY`] for a list with nothing to choose (#1534).
+pub const QUEUED_NO_SWITCH_BODY: &str =
+    "Nothing is allowed yet. Review shows its whole list. There is nothing to turn on or off.";
+
+/// The body of the update header when every new item has no switch (#1534): `n` new items,
+/// `first` the line of the first.
+pub fn update_no_switch_body(n: usize, first: &str) -> String {
+    if n == 1 {
+        format!(
+            "Its update asks for one new thing: “{first}”. Hideout has nothing to turn on or \
+             off for it."
+        )
+    } else {
+        format!(
+            "Its update asks for {n} new things, like “{first}”. Hideout has nothing to turn on \
+             or off for them."
+        )
+    }
+}
 /// The mark on an item checked from the user's earlier answer.
 pub const BEFORE_MARK: &str = "Allowed before";
 /// The mark on an unchecked item a command asked to allow.
@@ -564,9 +591,19 @@ pub struct ListItem {
 }
 
 impl ListItem {
-    /// Counts toward Allow: checked, and for a sensitive item also confirmed.
+    /// Has a box: it can be allowed and there is something to turn on or off.
+    pub fn switchable(&self) -> bool {
+        self.allowable && has_switch(&self.raw)
+    }
+
+    /// Listed with no box (#1534): it could be allowed, and Hideout serves nothing for it.
+    pub fn no_switch(&self) -> bool {
+        self.allowable && !has_switch(&self.raw)
+    }
+
+    /// Counts toward Allow: it has a box, is checked, and for a sensitive item also confirmed.
     pub fn counts(&self) -> bool {
-        self.allowable && self.checked && (!self.sensitive || self.confirmed)
+        self.switchable() && self.checked && (!self.sensitive || self.confirmed)
     }
 
     /// The sub-line under an item, where one helps.
@@ -832,8 +869,25 @@ impl PermDialog {
         let own = "what it does on its own (such as network, files, devices and sound) is not \
                    limited.";
         let asks_out = || self.allowable().any(|i| i.raw == "net" || i.raw == "files");
+        // With no box in the list there are no choices to speak of (#1534).
+        let no_box = self.holds_no_switch() && self.switches().next().is_none();
         Some(match held {
             Held::Unsaid => return None,
+            Held::Off | Held::Outside if no_box => {
+                format!("{name} runs as an ordinary program on your PC: {own}")
+            }
+            Held::Contained | Held::ContainedDevices if no_box => format!(
+                "Windows keeps {name} off the network and away from your files, apart from its \
+                 own folder."
+            ),
+            Held::Unchecked if no_box => format!(
+                "Hideout couldn't check whether what {name} does on its own (such as network, \
+                 files, devices and sound) is limited. Restart your PC so Hideout can check again."
+            ),
+            Held::UncheckedEarlier if no_box => format!(
+                "Hideout couldn't check an earlier copy of {name}, so that copy may not be \
+                 limited. Restart your PC to end it."
+            ),
             Held::Off | Held::Outside if self.items.is_empty() => {
                 format!("{name} runs as an ordinary program on your PC: {own}")
             }
@@ -875,8 +929,8 @@ impl PermDialog {
     /// The lines that explain the marks: what is pre-checked from before, and what a command
     /// asked for that is not checked. None when no item has either mark.
     pub fn before_lines(&self) -> Vec<String> {
-        let before = self.items.iter().any(|i| i.before);
-        let asked = self.items.iter().any(|i| i.asked);
+        let before = self.switches().any(|i| i.before);
+        let asked = self.switches().any(|i| i.asked);
         let lines: &[&str] = match (before, asked) {
             (true, true) => &[BEFORE_LINES[0], ASKED_LINES[0], ASKED_LINES[1]],
             (true, false) => &BEFORE_LINES,
@@ -952,11 +1006,12 @@ impl PermDialog {
                          asks again each time {name} starts."
                     ),
                 },
-                match self.items.len() {
-                    0 => format!("You can turn {name} off any time in Apps."),
-                    1 => format!("You can turn it off any time in Apps, {name}."),
-                    _ => format!("You can turn each one off any time in Apps, {name}."),
-                },
+                self.turn_off_line()
+                    .unwrap_or_else(|| match self.items.len() {
+                        0 => format!("You can turn {name} off any time in Apps."),
+                        1 => format!("You can turn it off any time in Apps, {name}."),
+                        _ => format!("You can turn each one off any time in Apps, {name}."),
+                    }),
             ];
         }
         match self.items.len() {
@@ -976,13 +1031,29 @@ impl PermDialog {
                 } else {
                     "If this file or this list changes, Hideout asks again.".into()
                 },
-                if n == 1 {
-                    format!("You can turn it off any time in Apps, {}.", self.name)
-                } else {
-                    format!("You can turn each one off any time in Apps, {}.", self.name)
-                },
+                self.turn_off_line().unwrap_or_else(|| {
+                    if n == 1 {
+                        format!("You can turn it off any time in Apps, {}.", self.name)
+                    } else {
+                        format!("You can turn each one off any time in Apps, {}.", self.name)
+                    }
+                }),
             ],
         }
+    }
+
+    /// The third line under a list that holds an item with no switch (#1534): "each one" would
+    /// promise a Turn off it doesn't have. `None` for every other list.
+    fn turn_off_line(&self) -> Option<String> {
+        if !self.holds_no_switch() {
+            return None;
+        }
+        let name = &self.name;
+        Some(match self.switches().count() {
+            0 => format!("You can turn {name} off any time in Apps."),
+            1 => format!("You can turn the other item off any time in Apps, {name}."),
+            _ => format!("You can turn the other items off any time in Apps, {name}."),
+        })
     }
 
     /// Every line under the list, in order: [`PermDialog::binding_lines`], and for an app whose
@@ -1086,9 +1157,29 @@ impl PermDialog {
             .collect();
     }
 
-    /// The items that have a checkbox.
+    /// The items that can be allowed, with a box or with no switch.
     pub fn allowable(&self) -> impl Iterator<Item = &ListItem> {
         self.items.iter().filter(|i| i.allowable)
+    }
+
+    /// The items that have a checkbox.
+    pub fn switches(&self) -> impl Iterator<Item = &ListItem> {
+        self.items.iter().filter(|i| i.switchable())
+    }
+
+    /// The items of the "No switch" group, in order.
+    pub fn no_switches(&self) -> impl Iterator<Item = &ListItem> {
+        self.items.iter().filter(|i| i.no_switch())
+    }
+
+    fn holds_no_switch(&self) -> bool {
+        self.no_switches().next().is_some()
+    }
+
+    /// There are boxes and nothing in them counts: the button says "Allow none", and nothing
+    /// at all is then recorded as allowed.
+    pub fn allow_none(&self) -> bool {
+        self.switches().next().is_some() && self.count() == 0
     }
 
     /// How many Allow would grant.
@@ -1097,10 +1188,11 @@ impl PermDialog {
     }
 
     /// "Allow 9", "Allow and start" when Allow also starts the app, or "Allow none" with
-    /// nothing counted. An app that asks for nothing has nothing to count: "Allow" (or
-    /// "Allow and start").
+    /// nothing counted. An app that asks for nothing, or whose list has no box and an item with
+    /// no switch, has nothing to count: "Allow" (or "Allow and start").
     pub fn allow_label(&self) -> String {
-        if self.items.is_empty() {
+        let no_box = self.holds_no_switch() && self.switches().next().is_none();
+        if self.items.is_empty() || no_box {
             return if self.view.starts {
                 ALLOW_AND_START
             } else {
@@ -1122,7 +1214,11 @@ impl PermDialog {
             return;
         }
         self.view.group_ack = Some(on);
-        for i in self.items.iter_mut().filter(|i| i.allowable && i.sensitive) {
+        for i in self
+            .items
+            .iter_mut()
+            .filter(|i| i.switchable() && i.sensitive)
+        {
             i.checked = on;
             i.confirmed = on;
         }
@@ -1130,12 +1226,7 @@ impl PermDialog {
 
     /// The group box follows the items: with none of them still ticked it clears itself.
     pub fn sync_group_ack(&mut self) {
-        if self.view.group_ack == Some(true)
-            && !self
-                .items
-                .iter()
-                .any(|i| i.allowable && i.sensitive && i.checked)
-        {
+        if self.view.group_ack == Some(true) && !self.switches().any(|i| i.sensitive && i.checked) {
             self.view.group_ack = Some(false);
         }
     }
@@ -1145,16 +1236,14 @@ impl PermDialog {
         self.view.group_ack == Some(true)
     }
 
-    /// Whether every sensitive item the user can allow counts (ticked and understood). Until then Allow says how
-    /// many it grants: a button that says "and start" would imply the app starts limited.
+    /// Whether every sensitive item with a box counts (ticked and understood). Until then
+    /// Allow says how many it grants: a button that says "and start" would imply the app starts
+    /// limited.
     pub fn sensitive_decided(&self) -> bool {
-        self.items
-            .iter()
-            .filter(|i| i.allowable && i.sensitive)
-            .all(|i| i.counts())
+        self.switches().filter(|i| i.sensitive).all(|i| i.counts())
     }
 
-    /// How many everyday items there are: can be allowed and not sensitive (what the All box
+    /// How many everyday items there are: with a box and not sensitive (what the All box
     /// covered).
     pub fn everyday(&self) -> usize {
         self.others().count()
@@ -1163,7 +1252,12 @@ impl PermDialog {
     /// Whether the everyday items are listed: the user opened them, or something in them needs
     /// to be seen (a new item, one checked from an earlier answer, or one a command asked for).
     pub fn everyday_shown(&self) -> bool {
-        self.view.everyday_open || self.items.iter().any(|i| i.new || i.before || i.asked)
+        self.view.everyday_open || self.everyday_forced()
+    }
+
+    /// Something with a box needs to be seen, so the everyday items can't be hidden.
+    pub fn everyday_forced(&self) -> bool {
+        self.switches().any(|i| i.new || i.before || i.asked)
     }
 
     /// "17 everyday items".
@@ -1171,12 +1265,9 @@ impl PermDialog {
         everyday_label(self.everyday())
     }
 
-    /// The sensitive items the user can allow.
+    /// The sensitive items with a box.
     pub fn sensitive_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|i| i.allowable && i.sensitive)
-            .count()
+        self.switches().filter(|i| i.sensitive).count()
     }
 
     /// "Foxglove can: use your keyboard and PC lights, go online, and read and write your
@@ -1187,14 +1278,14 @@ impl PermDialog {
             return None;
         }
         let mut phrases: Vec<String> = Vec::new();
-        let asks = |raw: &str| self.items.iter().any(|i| i.allowable && i.raw == raw);
+        let asks = |raw: &str| self.switches().any(|i| i.raw == raw);
         match (asks("device.hid:keyboard"), asks("device.hid:lighting")) {
             (true, true) => phrases.push("use your keyboard and PC lights".into()),
             (true, false) => phrases.push("use your keyboard".into()),
             (false, true) => phrases.push("use your PC lights".into()),
             _ => {}
         }
-        for i in self.items.iter().filter(|i| i.allowable && i.sensitive) {
+        for i in self.switches().filter(|i| i.sensitive) {
             if i.raw == "device.hid:keyboard" || i.raw == "device.hid:lighting" {
                 continue;
             }
@@ -1236,7 +1327,7 @@ impl PermDialog {
 
     /// The line under the sensitive group.
     pub fn sensitive_note(&self) -> String {
-        let asks = |p: &dyn Fn(&str) -> bool| self.items.iter().any(|i| i.allowable && p(&i.raw));
+        let asks = |p: &dyn Fn(&str) -> bool| self.switches().any(|i| p(&i.raw));
         let hw = asks(&|r| r.starts_with("device.hid:") || r == "hid.raw");
         let net = asks(&|r| r == "net" || r.starts_with("net."));
         let what = match (hw, net) {
@@ -1253,10 +1344,10 @@ impl PermDialog {
         )
     }
 
-    /// The items the All box covers: can be allowed and not sensitive. A sensitive item is
-    /// only ever set by hand, and it keeps its own "I understand".
+    /// The items the All box covers: with a box and not sensitive. A sensitive item is only
+    /// ever set by hand, and it keeps its own "I understand".
     fn others(&self) -> impl Iterator<Item = &ListItem> {
-        self.items.iter().filter(|i| i.allowable && !i.sensitive)
+        self.switches().filter(|i| !i.sensitive)
     }
 
     /// Whether the All box has anything to cover (it is hidden when not).
@@ -1267,7 +1358,7 @@ impl PermDialog {
     /// "All 9", or "All 8 other items" when sensitive items sit outside it.
     pub fn all_label(&self) -> String {
         let n = self.others().count();
-        if self.allowable().any(|i| i.sensitive) {
+        if self.switches().any(|i| i.sensitive) {
             let w = if n == 1 { "item" } else { "items" };
             format!("{ALL_PREFIX} {n} other {w}")
         } else {
@@ -1292,7 +1383,7 @@ impl PermDialog {
         for i in self
             .items
             .iter_mut()
-            .filter(|i| i.allowable && !i.sensitive)
+            .filter(|i| i.switchable() && !i.sensitive)
         {
             i.checked = to;
         }
@@ -1300,7 +1391,11 @@ impl PermDialog {
 
     /// Unchecking a sensitive item also clears its "I understand".
     pub fn set_checked(&mut self, raw: &str, on: bool) {
-        if let Some(i) = self.items.iter_mut().find(|i| i.raw == raw && i.allowable) {
+        if let Some(i) = self
+            .items
+            .iter_mut()
+            .find(|i| i.raw == raw && i.switchable())
+        {
             i.checked = on;
             if !on {
                 i.confirmed = false;
@@ -1308,25 +1403,37 @@ impl PermDialog {
         }
     }
 
-    /// The items of a group, in order.
+    /// The items of a group, in order; those with no switch are in their own group
+    /// ([`Self::no_switches`]).
     pub fn group(&self, g: Group) -> impl Iterator<Item = &ListItem> {
-        self.items.iter().filter(move |i| i.group == g)
+        self.items
+            .iter()
+            .filter(move |i| i.group == g && !i.no_switch())
     }
 
     /// What Allow sends: the counted items, and every other item of the list that can be
     /// allowed as declined (so the module can run with nothing, §4). Never-listed items are the
-    /// registry's to record.
+    /// registry's to record. An item with no switch is recorded as its untouched answer: allowed
+    /// when it is not sensitive and the dialog opened with it so (never a saved secret's
+    /// reference), and not allowed with "Allow none" (#1534).
     pub fn allowed(&self) -> Allowed {
+        self.allowed_when(self.allow_none())
+    }
+
+    /// [`Self::allowed`]; `none`: the button said "Allow none".
+    fn allowed_when(&self, none: bool) -> Allowed {
+        let yes =
+            |i: &ListItem| !none && (i.counts() || (i.no_switch() && !i.sensitive && i.checked));
         let chosen: Vec<String> = self
             .items
             .iter()
-            .filter(|i| i.counts())
+            .filter(|i| yes(i))
             .map(|i| i.raw.clone())
             .collect();
         let declined = self
             .items
             .iter()
-            .filter(|i| i.allowable && !i.counts())
+            .filter(|i| i.allowable && !yes(i))
             .map(|i| i.raw.clone())
             .collect();
         Allowed {
@@ -1407,6 +1514,8 @@ pub enum ItemWord {
     CantBeAllowed,
     /// Asked (by an update, say) and never answered: not the same as turned off (#1238).
     Waits,
+    /// Answered, either way, and nothing to turn on or off (#1534).
+    NoSwitch,
 }
 
 impl ItemWord {
@@ -1416,6 +1525,7 @@ impl ItemWord {
             ItemWord::Off => "Off",
             ItemWord::CantBeAllowed => "Can't be allowed",
             ItemWord::Waits => WAITS,
+            ItemWord::NoSwitch => NO_SWITCH,
         }
     }
 }
@@ -1442,7 +1552,7 @@ pub struct Section {
     pub kept_void: Option<String>,
     /// The "Keep my OK after updates in this folder" row; `None` for a module with no app path.
     pub keep: Option<KeepRow>,
-    /// Something Off or waiting can be turned on in the dialog.
+    /// The dialog can still change or answer something: an item Off or waiting.
     pub can_change: bool,
     /// A line under the section (a turn-off's consequence, or a failure).
     pub note: Option<String>,
@@ -1462,15 +1572,50 @@ impl Section {
         format!("{} \u{b7} {SECTION_LABEL}", self.name)
     }
 
-    /// The line under a row whose switch isn't said to limit it (#1529, #1534).
-    pub fn not_limited_line(&self, i: &SectionItem) -> Option<String> {
-        self.held.open(&i.raw).map(|why| row_mark(why, &self.name))
+    /// How many rows say "No switch".
+    pub fn no_switch(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.word == ItemWord::NoSwitch)
+            .count()
     }
 
-    /// A row's accessible name: its group, line and state, then its not limited line.
+    /// The counts over the list (#1534): "2 allowed" (drawn in the colour of Allowed) and
+    /// "1 with no switch". The first is left out when no row has a switch and some have none.
+    pub fn counts(&self) -> (Option<String>, Option<String>) {
+        let k = self.no_switch();
+        let switches = self
+            .items
+            .iter()
+            .any(|i| i.word != ItemWord::CantBeAllowed && has_switch(&i.raw));
+        let allowed = (k == 0 || switches).then(|| format!("{} allowed", self.allowed()));
+        let none = (k > 0).then(|| format!("{k} with no switch"));
+        (allowed, none)
+    }
+
+    /// [`Self::counts`] as one text.
+    pub fn counts_text(&self) -> String {
+        let (allowed, none) = self.counts();
+        allowed
+            .into_iter()
+            .chain(none)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The line under a row: why its switch isn't said to limit it (#1529, #1534), and for a
+    /// row with no switch and no such reason, that Hideout does nothing with it.
+    pub fn row_line(&self, i: &SectionItem) -> Option<String> {
+        self.held
+            .open(&i.raw)
+            .map(|why| row_mark(why, &self.name))
+            .or_else(|| (i.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()))
+    }
+
+    /// A row's accessible name: its group, line and state, then the line under it.
     pub fn row_said(&self, i: &SectionItem) -> String {
         let mut s = format!("{}: {}, {}", i.group.heading(), i.line, i.word.word());
-        if let Some(line) = self.not_limited_line(i) {
+        if let Some(line) = self.row_line(i) {
             s.push_str(&format!(". {line}"));
         }
         s
@@ -1527,11 +1672,20 @@ impl FirstRun {
         self.sections.iter().map(PermDialog::count).sum()
     }
 
+    /// Some app has a box and nothing counts in any: "Allow none".
+    fn allow_none(&self) -> bool {
+        self.count() == 0 && self.sections.iter().any(|s| s.switches().next().is_some())
+    }
+
     /// "Allow 9 items", or "Allow none" with nothing counted (the same rule as one dialog);
-    /// "Allow" when no app asks for anything.
+    /// "Allow" when no app asks for anything, or none has a box and some has an item with no
+    /// switch.
     pub fn allow_label(&self) -> String {
+        let no_box = !self.allow_none()
+            && (self.sections.iter().all(|s| s.items.is_empty())
+                || self.sections.iter().any(PermDialog::holds_no_switch));
         match self.count() {
-            0 if self.sections.iter().all(|s| s.items.is_empty()) => ALLOW.into(),
+            0 if no_box => ALLOW.into(),
             0 => ALLOW_NONE.into(),
             1 => "Allow 1 item".into(),
             n => format!("Allow {n} items"),
@@ -1539,10 +1693,13 @@ impl FirstRun {
     }
 
     /// What Allow sends, per section: each section's own list code and its own counted items.
+    /// Each app's items with no switch follow its own boxes; with "Allow none" nothing at all
+    /// is allowed.
     pub fn allowed(&self) -> Vec<(String, Allowed)> {
+        let none = self.allow_none();
         self.sections
             .iter()
-            .map(|d| (d.id.clone(), d.allowed()))
+            .map(|d| (d.id.clone(), d.allowed_when(none || d.allow_none())))
             .collect()
     }
 
@@ -1998,11 +2155,11 @@ mod tests {
                 note: None,
                 held,
             };
-            assert_eq!(s.not_limited_line(&s.items[0]).as_deref(), Some(row));
+            assert_eq!(s.row_line(&s.items[0]).as_deref(), Some(row));
             assert!(s
                 .row_said(&s.items[0])
                 .ends_with(&format!(", Allowed. {row}")));
-            assert_eq!(s.not_limited_line(&s.items[1]), None);
+            assert_eq!(s.row_line(&s.items[1]), None);
         }
     }
 
@@ -2274,7 +2431,7 @@ mod tests {
         let mut d = dialog();
         d.items = vec![
             item("hub.notify", Group::ShareStatus, false, true),
-            item("ui.window", Group::ShareStatus, false, false),
+            item("screens.write", Group::ShareStatus, false, false),
         ];
         assert!(!d.everyday_shown() && d.before_lines().is_empty());
         d.items[1].asked = true;
@@ -2712,7 +2869,6 @@ mod tests {
             "net",
             "net.example",
             "ai.ask:chat",
-            "secrets.ref:token",
             "provide:gpu.*",
             "device.hid:something-new",
         ] {
@@ -2732,6 +2888,11 @@ mod tests {
         let line = d.capability_line().unwrap();
         assert!(
             line.contains("keyboard") && line.contains("PC lights") && line.contains("same maker")
+        );
+        // #1534: an item with no switch is nothing the app can do through Hideout.
+        assert_eq!(
+            fr2_dialog(&[("secrets.ref:token", true)]).capability_line(),
+            None
         );
     }
 
@@ -2828,7 +2989,7 @@ mod tests {
 
     #[test]
     fn the_everyday_items_start_collapsed_unless_something_in_them_must_be_seen() {
-        let mut d = fr2_dialog(&[("ui.window", false), ("hub.notify", false)]);
+        let mut d = fr2_dialog(&[("screens.write", false), ("hub.notify", false)]);
         assert_eq!((d.everyday(), d.everyday_shown()), (2, false));
         d.view.everyday_open = true;
         assert!(d.everyday_shown());
@@ -3210,6 +3371,186 @@ mod tests {
             let low = line.to_lowercase();
             for word in ["module", "hash", "grant", "microsoft", "python ", "sha"] {
                 assert!(!low.contains(word), "{line:?} says {word:?}");
+            }
+        }
+    }
+
+    fn raws<'a>(items: impl Iterator<Item = &'a ListItem>) -> Vec<&'a str> {
+        items.map(|i| i.raw.as_str()).collect()
+    }
+
+    /// #1534: the items with no switch are a group of their own, still counted by the intro and
+    /// left out of everything that speaks of a box.
+    #[test]
+    fn an_item_with_no_switch_is_in_no_box_count_or_confirm() {
+        let mut d = dialog();
+        d.items = vec![
+            item("net", Group::Sensitive, true, false),
+            item("provide:a.set", Group::MakeChanges, false, true),
+            item("secrets.ref:vault", Group::Sensitive, true, false),
+            item("ui.window", Group::MakeChanges, false, true),
+            ListItem {
+                allowable: false,
+                reason: Some("Hideout never allows this for this app.".into()),
+                ..item("modules.manage", Group::CantBeAllowed, false, false)
+            },
+        ];
+        assert_eq!(raws(d.no_switches()), ["secrets.ref:vault", "ui.window"]);
+        assert_eq!(raws(d.switches()), ["net", "provide:a.set"]);
+        assert_eq!(raws(d.group(Group::Sensitive)), ["net"]);
+        assert_eq!(raws(d.group(Group::MakeChanges)), ["provide:a.set"]);
+        assert_eq!(raws(d.group(Group::CantBeAllowed)), ["modules.manage"]);
+        assert!(
+            d.intro()
+                .starts_with("Foxglove asks for these 5 things. 1 can't be allowed."),
+            "{}",
+            d.intro()
+        );
+        assert_eq!(d.sensitive_count(), 1);
+        assert_eq!(d.everyday_label(), "1 everyday item");
+        assert_eq!(d.all_label(), "All 1 other item");
+        assert_eq!(
+            d.capability_line().as_deref(),
+            Some("Foxglove can: go online.")
+        );
+
+        let ticked = |d: &PermDialog, raw: &str| {
+            let i = d.items.iter().find(|i| i.raw == raw).unwrap();
+            (i.checked, i.confirmed)
+        };
+        let untouched = |d: &PermDialog| {
+            assert_eq!(ticked(d, "ui.window"), (true, false));
+            assert_eq!(ticked(d, "secrets.ref:vault"), (false, false));
+        };
+        // All.
+        assert_eq!(d.all_state(), All::All);
+        d.toggle_all();
+        assert_eq!(d.all_state(), All::None);
+        untouched(&d);
+        d.toggle_all();
+        untouched(&d);
+        // One item by name.
+        d.set_checked("ui.window", false);
+        d.set_checked("secrets.ref:vault", true);
+        untouched(&d);
+        // The group "I understand": the one sensitive box decides it.
+        d.view.group_ack = Some(false);
+        d.set_group_ack(true);
+        untouched(&d);
+        assert!(d.sensitive_decided());
+        assert_eq!(d.count(), 2);
+        d.set_checked("net", false);
+        d.sync_group_ack();
+        assert!(!d.group_understood());
+
+        // No mark of theirs opens the everyday fold or explains itself over the list.
+        for i in &mut d.items {
+            if i.no_switch() {
+                (i.new, i.before, i.asked) = (true, true, true);
+            }
+        }
+        assert!(!d.everyday_forced() && !d.everyday_shown());
+        assert!(d.before_lines().is_empty());
+
+        // Alone, the saved-secret item makes no sensitive heading and no "can:" line.
+        d.items.retain(|i| i.no_switch());
+        assert_eq!(d.sensitive_count(), 0);
+        assert!(!d.has_all());
+        assert_eq!(d.capability_line(), None);
+
+        // A changed list still marks one as new.
+        let mut old = d.clone();
+        old.items.retain(|i| i.raw != "ui.window");
+        for i in &mut d.items {
+            i.new = false;
+        }
+        d.mark_changes(&old);
+        assert_eq!(raws(d.items.iter().filter(|i| i.new)), ["ui.window"]);
+    }
+
+    /// #1534: under a list with an item that has no switch, the lines promise a Turn off only
+    /// for the items that have a box, and with no box they speak of no choices.
+    #[test]
+    fn the_lines_under_the_list_follow_how_many_items_have_a_box() {
+        let with = |boxes: usize| {
+            let mut d = dialog();
+            d.items = ["provide:a.set", "provide:b.read"][..boxes]
+                .iter()
+                .map(|r| item(r, Group::MakeChanges, false, true))
+                .collect();
+            d.items
+                .push(item("ui.window", Group::MakeChanges, false, true));
+            d.items
+                .push(item("secrets.ref:vault", Group::Sensitive, true, false));
+            d
+        };
+        for (boxes, line) in [
+            (
+                2,
+                "You can turn the other items off any time in Apps, Foxglove.",
+            ),
+            (
+                1,
+                "You can turn the other item off any time in Apps, Foxglove.",
+            ),
+            (0, "You can turn Foxglove off any time in Apps."),
+        ] {
+            let d = with(boxes);
+            assert_eq!(d.binding_lines()[2], line);
+            assert!(d.said().contains(line) && !d.said().contains("each one"));
+            let run = PermDialog {
+                one_run: Some(OneRun::Scripts),
+                keep: None,
+                ..with(boxes)
+            };
+            assert_eq!(run.binding_text().last().map(String::as_str), Some(line));
+            assert!(run.said().contains(line) && !run.said().contains("each one"));
+        }
+        // A list of one such item, too.
+        let mut one = with(0);
+        one.items.truncate(1);
+        assert_eq!(
+            one.binding_lines()[2],
+            "You can turn Foxglove off any time in Apps."
+        );
+
+        const ORDINARY: &str = "Foxglove runs as an ordinary program on your PC: what it does on \
+             its own (such as network, files, devices and sound) is not limited.";
+        const CONTAINED: &str = "Windows keeps Foxglove off the network and away from your \
+             files, apart from its own folder.";
+        for (held, line) in [
+            (Held::Off, Some(ORDINARY)),
+            (Held::Outside, Some(ORDINARY)),
+            (Held::Contained, Some(CONTAINED)),
+            (Held::ContainedDevices, Some(CONTAINED)),
+            (
+                Held::Unchecked,
+                Some(
+                    "Hideout couldn't check whether what Foxglove does on its own (such as \
+                     network, files, devices and sound) is limited. Restart your PC so Hideout \
+                     can check again.",
+                ),
+            ),
+            (
+                Held::UncheckedEarlier,
+                Some(
+                    "Hideout couldn't check an earlier copy of Foxglove, so that copy may not be \
+                     limited. Restart your PC to end it.",
+                ),
+            ),
+            (Held::Unsaid, None),
+        ] {
+            let mut d = with(0);
+            d.reach.held = held;
+            assert_eq!(d.limits_line().as_deref(), line, "{held:?}");
+            assert!(!d.said().contains("Your choices"), "{held:?}");
+            // With a box there are choices to speak of, as before.
+            for boxes in [1, 2] {
+                let mut d = with(boxes);
+                d.reach.held = held;
+                let mut plain = d.clone();
+                plain.items.retain(|i| i.switchable());
+                assert_eq!(d.limits_line(), plain.limits_line(), "{held:?} {boxes}");
             }
         }
     }

@@ -13,8 +13,8 @@ use crate::permission_dialog::{
     earlier_label, item_mark, keep_understand_said, keep_warning, keyboard_line, needs_ok_heading,
     All, FirstRun, Group, ItemWord, Keep, KeepAnswer, KeepConfirm, PermAnswer, PermDialog,
     PermHeader, Section, ARGS_NOTE, ARGS_OPEN_LINES, CANCEL, CHANGE, FIRST_RUN_INTRO, HIDE,
-    HISTORY_SHOWN, KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_NOW, SHOW, TURN_ALL_OFF,
-    TURN_OFF, UNDERSTAND,
+    HISTORY_SHOWN, KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_NOW, NO_SWITCH,
+    NO_SWITCH_LINE, SHOW, TURN_ALL_OFF, TURN_OFF, UNDERSTAND,
 };
 use crate::theme::Tokens;
 
@@ -373,7 +373,7 @@ fn everyday_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<
     ui.add_space(6.0);
     let state = d.all_state();
     let mut all_on = state == All::All;
-    let forced = d.items.iter().any(|i| i.new || i.before || i.asked);
+    let forced = d.everyday_forced();
     let label = d.everyday_label();
     let shown = d.everyday_shown();
     ui.horizontal(|ui| {
@@ -414,6 +414,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
     // and the binding lines where to turn things off.
     let said_below = held.ordinary() && !d.items.is_empty();
     for g in Group::ALL {
+        if g == Group::CantBeAllowed {
+            no_switch_ui(ui, t, d);
+        }
         let n = d.group(g).count();
         if n == 0 {
             continue;
@@ -464,7 +467,11 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
             }
             let name = d.name.clone();
             let grouped = d.view.group_ack;
-            for item in d.items.iter_mut().filter(|i| i.group == g) {
+            for item in d
+                .items
+                .iter_mut()
+                .filter(|i| i.group == g && !i.no_switch())
+            {
                 if !item.allowable {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(&item.line).color(c(t.text)));
@@ -611,6 +618,37 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
             });
         }
     }
+}
+
+/// The items with no switch (#1534): plain text, no box, nothing in the Tab order.
+fn no_switch_ui(ui: &mut egui::Ui, t: &Tokens, d: &PermDialog) {
+    let n = d.no_switches().count();
+    if n == 0 {
+        return;
+    }
+    let held = d.held();
+    let said = format!("{NO_SWITCH}, {n} item{}", if n == 1 { "" } else { "s" });
+    let grp = ui.vertical(|ui| {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(NO_SWITCH).strong().color(c(t.text)));
+        ui.label(fine(ui, NO_SWITCH_LINE).color(c(t.text_muted)));
+        for item in d.no_switches() {
+            ui.horizontal(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.label(egui::RichText::new(&item.line).color(c(t.text)));
+                if item.new {
+                    ui.label(fine(ui, "New").strong().color(c(t.attention)));
+                }
+            });
+            if let Some(why) = held.open(&item.raw) {
+                ui.label(fine(ui, item_mark(why)).color(c(t.text_muted)));
+            }
+        }
+    });
+    ui.ctx().accesskit_node_builder(grp.response.id, |n| {
+        n.set_role(egui::accesskit::Role::Group);
+        n.set_label(said);
+    });
 }
 
 /// The limits line, the binding lines, the app path, the keep box and the list code of one
@@ -922,8 +960,29 @@ fn word_colour(t: &Tokens, w: ItemWord) -> egui::Color32 {
         ItemWord::Allowed => t.ok,
         ItemWord::Off => t.text_muted,
         ItemWord::Waits => t.attention,
-        ItemWord::CantBeAllowed => t.text,
+        ItemWord::CantBeAllowed | ItemWord::NoSwitch => t.text,
     })
+}
+
+/// "2 allowed, 1 with no switch" as one text: the allowed count in the colour of Allowed, the
+/// rest plain.
+fn counts_job(
+    ui: &egui::Ui,
+    t: &Tokens,
+    allowed: Option<&str>,
+    none: &str,
+) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |text: &str, colour: egui::Color32| {
+        job.append(text, 0.0, egui::TextFormat::simple(font.clone(), colour));
+    };
+    if let Some(a) = allowed {
+        add(a, c(t.ok));
+        add(", ", c(t.text));
+    }
+    add(none, c(t.text));
+    job
 }
 
 /// The Permissions section of one module: the list of items in groups, each with its state in
@@ -941,11 +1000,14 @@ pub fn section_ui(
         ui.vertical(|ui| {
             ui.label(fine(ui, s.heading()).color(c(t.text_muted)));
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{} allowed", s.allowed()))
-                        .strong()
-                        .color(c(t.ok)),
-                );
+                match s.counts() {
+                    (allowed, Some(none)) => {
+                        ui.label(counts_job(ui, t, allowed.as_deref(), &none));
+                    }
+                    (_, None) => {
+                        ui.label(egui::RichText::new(s.counts_text()).strong().color(c(t.ok)));
+                    }
+                }
                 if let Some(a) = &s.allowed_on {
                     ui.label(egui::RichText::new(a).color(c(t.text_muted)));
                 }
@@ -988,7 +1050,7 @@ pub fn section_ui(
                         // Fixed columns: the line, the state word, the Turn off button.
                         let line_w = (ui.available_width() - STATE_W - BUTTON_W - 16.0).max(160.0);
                         for i in items {
-                            let mark = s.not_limited_line(i);
+                            let mark = s.row_line(i);
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 let l = line_cell(ui, t, line_w, &i.line, mark.as_deref());
@@ -1084,7 +1146,7 @@ pub fn section_ui(
         })
         .response
     });
-    let said = format!("{}, {} allowed", s.heading(), s.allowed());
+    let said = format!("{}, {}", s.heading(), s.counts_text());
     ui.ctx().accesskit_node_builder(group.inner.id, |n| {
         n.set_role(egui::accesskit::Role::Group);
         n.set_label(said);

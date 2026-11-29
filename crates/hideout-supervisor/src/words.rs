@@ -1064,6 +1064,63 @@ pub fn pipe_not_limited_turned_off(why: Open, items: &str) -> String {
     }
 }
 
+// ---- No switch (#1534) --------------------------------------------------------------------------
+// An item Hideout serves nothing for is listed, with nothing to turn on or off.
+
+/// The pipe's state of a saved item with no switch.
+pub const PIPE_NO_SWITCH: &str = "no switch";
+
+/// The control pipe's line of a list or a deny that holds such `items`, comma-separated.
+pub fn pipe_no_switch_listed(items: &str) -> String {
+    format!("no switch, because Hideout has nothing to turn on or off: {items}")
+}
+
+/// The refusal of a revoke that names such items: nothing of the request was applied.
+pub fn pipe_no_switch_revoke(items: &[&str]) -> String {
+    let (have, them) = match items {
+        [_] => ("has", "it"),
+        _ => ("have", "them"),
+    };
+    format!(
+        "hideout: {} {have} no switch, so nothing was turned off. To stop the app, turn it off \
+         in Apps. To turn off other items, run the command again without {them}.",
+        items.join(", ")
+    )
+}
+
+/// Under the reply of a revoke of everything: the saved `items` it did not touch.
+pub fn pipe_no_switch_left(items: &str) -> String {
+    format!("no switch, so left as saved: {items}")
+}
+
+/// The first line of such a reply when only items with no switch were allowed.
+pub fn pipe_nothing_turned_off(allowed: usize) -> String {
+    format!("nothing turned off; still allowed: {allowed}")
+}
+
+/// The refusal of a grant that names only such items.
+pub fn pipe_no_switch_grant(items: &[&str]) -> String {
+    let have = if items.len() == 1 { "has" } else { "have" };
+    format!(
+        "hideout: {} {have} no switch, so nothing was queued. To ask for the whole list, run it \
+         with --all-listed instead.",
+        items.join(", ")
+    )
+}
+
+/// Under the reply of a grant that named such `items` among others.
+pub fn pipe_no_switch_not_queued(items: &str) -> String {
+    format!("no switch: {items}; not queued by name. The window still lists them.")
+}
+
+/// The reply of `grant --all-listed` for a list with nothing to turn on or off.
+pub fn pipe_queued_list(name: &str) -> String {
+    format!(
+        "Queued the list for {name}. Nothing is allowed yet. In Hideout, open the Apps page and \
+         press Review, then Allow. There is nothing to turn on or off."
+    )
+}
+
 /// A rebuild is carried but waits for the end of a game.
 pub const NEW_BUILD_HELD_FOR_GAME: &str = "New build ready. Restarts after your game.";
 /// A rebuild is carried, and the "Restart apps after a rebuild" switch is off.
@@ -1501,6 +1558,74 @@ mod tests {
             all.push(pipe_not_limited_turned_off(why, "x"));
         }
         for s in all {
+            let s = s.to_lowercase();
+            for bad in [
+                "module",
+                "hash",
+                "grant",
+                "sandbox",
+                "contain",
+                "either way",
+            ] {
+                assert!(!s.contains(bad), "{bad:?} in {s:?}");
+            }
+        }
+    }
+
+    /// #1534: the command pipe's lines for items with no switch, as the plan words them.
+    #[test]
+    fn the_no_switch_lines_read_as_the_plan_words_them() {
+        assert_eq!(PIPE_NO_SWITCH, "no switch");
+        assert_eq!(
+            pipe_no_switch_listed("ui.window"),
+            "no switch, because Hideout has nothing to turn on or off: ui.window"
+        );
+        assert_eq!(
+            pipe_no_switch_revoke(&["ui.window"]),
+            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, turn it off in Apps. To turn off other items, run the command again without it."
+        );
+        assert_eq!(
+            pipe_no_switch_revoke(&["secrets.ref:vault", "ui.window"]),
+            "hideout: secrets.ref:vault, ui.window have no switch, so nothing was turned off. To stop the app, turn it off in Apps. To turn off other items, run the command again without them."
+        );
+        assert_eq!(
+            pipe_no_switch_left("ui.window"),
+            "no switch, so left as saved: ui.window"
+        );
+        assert_eq!(
+            pipe_nothing_turned_off(2),
+            "nothing turned off; still allowed: 2"
+        );
+        assert_eq!(
+            pipe_no_switch_grant(&["ui.window"]),
+            "hideout: ui.window has no switch, so nothing was queued. To ask for the whole list, run it with --all-listed instead."
+        );
+        assert_eq!(
+            pipe_no_switch_grant(&["secrets.ref:vault", "ui.window"]),
+            "hideout: secrets.ref:vault, ui.window have no switch, so nothing was queued. To ask for the whole list, run it with --all-listed instead."
+        );
+        assert_eq!(
+            pipe_no_switch_not_queued("ui.window"),
+            "no switch: ui.window; not queued by name. The window still lists them."
+        );
+        assert_eq!(
+            pipe_queued_list("Art"),
+            "Queued the list for Art. Nothing is allowed yet. In Hideout, open the Apps page and press Review, then Allow. There is nothing to turn on or off."
+        );
+        let one = ["x"];
+        let two = ["x", "y"];
+        for s in [
+            PIPE_NO_SWITCH.to_string(),
+            pipe_no_switch_listed("x"),
+            pipe_no_switch_revoke(&one),
+            pipe_no_switch_revoke(&two),
+            pipe_no_switch_left("x"),
+            pipe_nothing_turned_off(1),
+            pipe_no_switch_grant(&one),
+            pipe_no_switch_grant(&two),
+            pipe_no_switch_not_queued("x"),
+            pipe_queued_list("Art"),
+        ] {
             let s = s.to_lowercase();
             for bad in [
                 "module",

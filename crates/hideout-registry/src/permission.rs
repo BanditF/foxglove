@@ -10,7 +10,7 @@
 //! Only the hub's own dialog and the control pipe's handler call `approve_listed`; no router
 //! method does (a test in `hideout-router` keeps it so).
 
-use hideout_contract::capability::{check_grantable, Capability};
+use hideout_contract::capability::{check_grantable, has_switch, Capability};
 use hideout_contract::permission::{fact_words, Permission};
 use hideout_contract::{Error, ErrorId};
 use serde::Serialize;
@@ -218,6 +218,10 @@ pub fn describe(raw: &str) -> (Group, String, bool) {
         if let Ok(p) = Permission::try_from(raw.to_string()) {
             return (Group::Sensitive, capitalized(&p.describe()), true);
         }
+    }
+    if let Ok(Capability::SecretsRef(scheme)) = Capability::parse(raw) {
+        let line = format!("Pass references to saved secrets ({scheme})");
+        return (Group::Sensitive, line, true);
     }
     if is_sensitive(raw) || Capability::parse(raw).is_err() {
         return (Group::Sensitive, format!("Unknown: {raw}"), true);
@@ -909,7 +913,8 @@ impl Registry {
 
     /// Narrows: `items` (or every grant for `None`) stop being granted and are recorded as
     /// declined. Never widens, needs no list code. Returns what remains granted. The caller (the
-    /// hub) drops the router's grant first (§6.4).
+    /// hub) drops the router's grant first (§6.4). `None` is "turn all off": it leaves a saved
+    /// item with no switch as it is (#1534).
     pub fn revoke_items(
         &mut self,
         id: &str,
@@ -929,7 +934,7 @@ impl Registry {
         let gone: Vec<String> = m
             .granted
             .iter()
-            .filter(|g| items.is_none_or(|w| w.contains(g)))
+            .filter(|g| items.map_or_else(|| has_switch(g), |w| w.contains(g)))
             .cloned()
             .collect();
         m.granted.retain(|g| !gone.contains(g));

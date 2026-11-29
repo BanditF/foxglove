@@ -13,7 +13,9 @@
 //! whose switch doesn't limit it says so under its line. A row that couldn't be checked says that
 //! instead and never reads as limited (#1534).
 
-use crate::permission_dialog::{row_mark, Group, ItemWord, Section, CHANGE, TURN_OFF};
+use crate::permission_dialog::{
+    row_mark, Group, ItemWord, Section, CHANGE, NO_SWITCH_ROW, TURN_OFF,
+};
 use crate::theme::{Rgb, Tokens};
 use eframe::egui::{self, RichText};
 use hideout_supervisor::contain::Open;
@@ -185,9 +187,12 @@ pub struct AccessRow {
 }
 
 impl AccessRow {
-    /// The line under the permission line of a row whose switch isn't said to limit it.
-    pub fn not_limited_line(&self) -> Option<String> {
-        self.open.map(|why| row_mark(why, &self.name))
+    /// The line under the permission line: why the row's switch isn't said to limit it, and
+    /// for a row with no switch and no such reason, that Hideout does nothing with it (#1534).
+    pub fn row_line(&self) -> Option<String> {
+        self.open
+            .map(|why| row_mark(why, &self.name))
+            .or_else(|| (self.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()))
     }
 
     /// The row's accessible name under `thing`: what the row shows, in its order.
@@ -199,7 +204,7 @@ impl AccessRow {
             self.line,
             self.word.word()
         );
-        if let Some(line) = self.not_limited_line() {
+        if let Some(line) = self.row_line() {
             s.push_str(&format!(". {line}"));
         }
         s
@@ -226,6 +231,14 @@ impl ThingGroup {
             .count()
     }
 
+    /// The rows with no switch (#1534).
+    pub fn no_switch(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.word == ItemWord::NoSwitch)
+            .count()
+    }
+
     fn apps(&self) -> usize {
         let mut ids: Vec<&str> = self.rows.iter().map(|r| r.app.as_str()).collect();
         ids.sort_unstable();
@@ -249,17 +262,23 @@ impl ThingGroup {
             .count()
     }
 
-    /// "2 apps, 3 allowed", then ", 1 not limited" and ", 1 not checked" while a row is, so a
-    /// folded group says it too (also the fold's accessible name, after the thing's title).
+    /// "2 apps, 3 allowed", then ", 1 with no switch", ", 1 not limited" and ", 1 not checked"
+    /// while a row is, so a folded group says it too (also the fold's accessible name, after the
+    /// thing's title). "nothing allowed" only where every row has a switch (#1534).
     pub fn summary(&self) -> String {
         let apps = match self.apps() {
             1 => "1 app".to_string(),
             n => format!("{n} apps"),
         };
+        let none = self.no_switch();
         let mut s = match self.allowed() {
-            0 => format!("{apps}, nothing allowed"),
+            0 if none == 0 => format!("{apps}, nothing allowed"),
+            0 => apps,
             n => format!("{apps}, {n} allowed"),
         };
+        if none > 0 {
+            s.push_str(&format!(", {none} with no switch"));
+        }
         let open = self.not_limited();
         if open > 0 {
             s.push_str(&format!(", {open} not limited"));
@@ -273,7 +292,7 @@ impl ThingGroup {
 }
 
 /// The apps' sections as things: sensitive things first, then the page's order; inside a thing
-/// by app name. Items that can't be allowed are left out (they have no switch).
+/// by app name. Items that can't be allowed are left out.
 pub fn group(sections: &[Section]) -> Vec<ThingGroup> {
     let mut out: Vec<ThingGroup> = Vec::new();
     for s in sections {
@@ -322,7 +341,7 @@ fn word_colour(t: &Tokens, w: ItemWord) -> egui::Color32 {
         ItemWord::Allowed => t.ok,
         ItemWord::Off => t.text_muted,
         ItemWord::Waits => t.attention,
-        ItemWord::CantBeAllowed => t.text,
+        ItemWord::CantBeAllowed | ItemWord::NoSwitch => t.text,
     })
 }
 
@@ -357,7 +376,7 @@ fn row_ui(ui: &mut egui::Ui, t: &Tokens, g: &ThingGroup, r: &AccessRow) -> Optio
                     );
                     let line = RichText::new(&r.line).color(c(t.text));
                     let line = ui.add(egui::Label::new(line).wrap());
-                    if let Some(own) = r.not_limited_line() {
+                    if let Some(own) = r.row_line() {
                         let own = RichText::new(own)
                             .size(crate::kit::SMALL)
                             .color(c(t.text_muted));
@@ -380,7 +399,7 @@ fn row_ui(ui: &mut egui::Ui, t: &Tokens, g: &ThingGroup, r: &AccessRow) -> Optio
         });
         // A button reached by Tab carries the row's mark as its description.
         let named = |ui: &mut egui::Ui, id: egui::Id, said: String| {
-            let about = r.not_limited_line();
+            let about = r.row_line();
             ui.ctx().accesskit_node_builder(id, |n| {
                 n.set_label(said);
                 if let Some(about) = about {
@@ -389,6 +408,10 @@ fn row_ui(ui: &mut egui::Ui, t: &Tokens, g: &ThingGroup, r: &AccessRow) -> Optio
             });
         };
         cell(ui, BUTTON_W, |ui| {
+            // Nothing to press where nothing is switched (#1534).
+            if r.word == ItemWord::NoSwitch {
+                return;
+            }
             if r.word == ItemWord::Allowed {
                 let b = ui.button(TURN_OFF);
                 named(ui, b.id, format!("{TURN_OFF}: {}, {}", r.name, r.line));
@@ -645,7 +668,7 @@ mod tests {
             .flat_map(|g| &g.rows)
             .find(|r| r.raw == "lighting.write")
             .unwrap();
-        assert_eq!(light.not_limited_line(), None);
+        assert_eq!(light.row_line(), None);
         assert_eq!(
             light.said(Thing::Keyboard),
             "Keyboard, its lights and screen: Alpha, line lighting.write, Allowed"
@@ -685,7 +708,7 @@ mod tests {
                 "2 apps, 2 allowed, 1 not limited, 1 not checked"
             );
             let row = net.rows.iter().find(|r| r.app == "m.a").unwrap();
-            assert_eq!(row.not_limited_line().as_deref(), Some(line));
+            assert_eq!(row.row_line().as_deref(), Some(line));
             assert_eq!(
                 row.said(Thing::Network),
                 format!("Network: Alpha, line net, Allowed. {line}")
@@ -709,6 +732,106 @@ mod tests {
             "Hideout couldn't check for apps left running before it restarted. Restart your PC \
              to end any."
         );
+    }
+
+    /// #1534: a row with no switch reads its mark for how the app runs, and without one says
+    /// Hideout does nothing with it; both pages read the same.
+    #[test]
+    fn a_row_with_no_switch_says_its_mark_or_that_nothing_is_done() {
+        const OWN: &str = "Not limited: Alpha can do this on its own.";
+        const NONE: &str = "Hideout doesn't do anything with this.";
+        const UNCHECKED: &str = "Couldn't check if this is limited. Restart your PC so Hideout \
+             can check again.";
+        const EARLIER: &str = "Couldn't check if this is limited. Restart your PC to end an \
+             earlier copy of Alpha.";
+        for (held, secret) in [
+            (Held::Off, OWN),
+            (Held::Outside, OWN),
+            (Held::Contained, NONE),
+            (Held::ContainedDevices, NONE),
+            (Held::Unsaid, NONE),
+            (Held::Unchecked, UNCHECKED),
+            (Held::UncheckedEarlier, EARLIER),
+        ] {
+            let mut s = section(
+                "m.a",
+                "Alpha",
+                &[
+                    ("ui.window", Group::MakeChanges, ItemWord::NoSwitch),
+                    ("secrets.ref:vault", Group::Sensitive, ItemWord::NoSwitch),
+                ],
+            );
+            s.held = held;
+            for (i, under) in s.items.iter().zip([OWN, secret]) {
+                assert_eq!(s.row_line(i).as_deref(), Some(under), "{held:?}");
+                assert_eq!(
+                    s.row_said(i),
+                    format!("{}: {}, No switch. {under}", i.group.heading(), i.line)
+                );
+            }
+            let g = group(&[s]);
+            for r in g.iter().flat_map(|g| &g.rows) {
+                let under = if r.raw == "ui.window" { OWN } else { secret };
+                assert_eq!(r.row_line().as_deref(), Some(under), "{held:?}");
+                let thing = thing_of(&r.raw);
+                assert_eq!(
+                    r.said(thing),
+                    format!(
+                        "{}: Alpha, {}, No switch. {under}",
+                        thing.title(),
+                        r.line
+                    )
+                );
+            }
+        }
+    }
+
+    /// #1534: a thing's summary counts the rows with no switch apart, and says "nothing
+    /// allowed" only where none of its rows is without one.
+    #[test]
+    fn a_summary_counts_the_rows_with_no_switch() {
+        use ItemWord::{Allowed, NoSwitch, Off, Waits};
+        let of = |held: Held, items: &[(&str, Group, ItemWord)]| {
+            let mut s = section("m.a", "Alpha", items);
+            s.held = held;
+            let g = group(&[s]);
+            assert_eq!(g.len(), 1, "one thing");
+            g[0].summary()
+        };
+        let secret = |w| ("secrets.ref:vault", Group::Sensitive, w);
+        let files = |w| ("files", Group::MakeChanges, w);
+        assert_eq!(
+            of(Held::Off, &[("ui.window", Group::MakeChanges, NoSwitch)]),
+            "1 app, 1 with no switch, 1 not limited"
+        );
+        for (held, items, summary) in [
+            (Held::Contained, vec![secret(NoSwitch)], "1 app, 1 with no switch"),
+            (
+                Held::Contained,
+                vec![secret(NoSwitch), files(Off)],
+                "1 app, 1 with no switch",
+            ),
+            (
+                Held::Contained,
+                vec![secret(NoSwitch), files(Allowed)],
+                "1 app, 1 allowed, 1 with no switch",
+            ),
+            (
+                Held::Off,
+                vec![secret(NoSwitch), files(Allowed)],
+                "1 app, 1 allowed, 1 with no switch, 2 not limited",
+            ),
+            (
+                Held::Unchecked,
+                vec![secret(NoSwitch)],
+                "1 app, 1 with no switch, 1 not checked",
+            ),
+            (Held::Contained, vec![files(Off)], "1 app, nothing allowed"),
+            // Still waiting: it doesn't read "No switch" yet.
+            (Held::Contained, vec![secret(Waits)], "1 app, nothing allowed"),
+        ] {
+            assert_eq!(of(held, &items), summary, "{held:?} {items:?}");
+        }
     }
 
     /// #1534: the card's first line in its three forms. Wherever rows can be turned off, it
