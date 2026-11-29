@@ -59,23 +59,16 @@ push or merge, and you don't invent harness features that don't exist.
   `rgb-latency --writes 60 --hz 5` (app stopped; 250 ms is the fastest safe RGB_STATE read).
 - Suites: `foxglove-lab run --suite tests/hil/<resilience|art-keys|app-screens|positions|screens|ga>.toml
   [--only x] --non-interactive --out <dir>`. Each writes `report.html`, `report.json`, `junit.xml`
-  and screen PNGs. (`release-art.toml` runs through `scripts/lab/release_art.py`.)
+  and screen PNGs.
 - Firmware hooks (gate each on its HELLO bit): D7 05 position press (bits 5+7), D7 06/07 screen
   readback (bit 6), D7 0B guard-test delay, D7 0D art keys (bit 16),
   panel hold (bit 15). Use the readback as screen evidence; the host preview isn't proof.
 - App-level cases (temp `FOXGLOVE_CONFIG_DIR`, lights restored): `scripts/lab/{leases,pomodoro,
-  mic_mute,api_tools,broadcast,plugin_actions,resilience,release_art,release_refuses}.py`, built on
-  `labkit.py`. They start a lab build (`release_refuses.py` a release build) and need On-call's
-  `FOXGLOVE_LAB_REAL_*=1` switches for the real devices they name (`api_tools.py`'s lighting-sync
-  check: `FOXGLOVE_LAB_REAL_KEYBOARD=1`). A case that is killed restores no light: read
-  `%LOCALAPPDATA%\Foxglove\lab-restore.log` and report what it says.
-- `scripts/lab/uia_start.py` (#1376: the Scenes page's UI Automation tree has Start, on a hidden desktop via
+  mic_mute,api_tools,broadcast,plugin_actions,resilience}.py`, built on `labkit.py`.
+  `scripts/lab/uia_start.py` (#1376: the Scenes page's UI Automation tree has Start, on a hidden desktop via
   `quiet-launch.ps1`; docs/scripts/uia_start.md).
 - Release gate: `scripts/release-test.ps1 -Firmware <dir> -AllowApp -NonInteractive` (preflight →
-  usb → release suite → app cases on a lab build → refusals on the release build; never flashes).
-  The app stages need `FOXGLOVE_APP_OK=1` and the switches its header names
-  (`FOXGLOVE_LAB_REAL_KEYBOARD=1` for the art selects), a lab build (`-LabApp`) and a release
-  build (`-App`).
+  usb → release suite; never flashes).
 - ZMK sim: `tests/zmk-sim/`, CI `zmk-sim.yml`. It runs in real time, `run.sh` kills a case at
   60 s unless it has a `timeout` file, and `auto_accept` snapshots need a line-by-line review.
   Sim results don't prove USB, BLE or display behaviour.
