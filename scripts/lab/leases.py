@@ -11,7 +11,8 @@ The leases end by themselves. When the run does not see the lights as before, th
 """
 import argparse, sys, time
 from labkit import (App, tool_arg, Checks, TARGET, connect, hue_is, lights_changing, lights_put_back, put_lights_back,
-                    require_real_keyboard, require_underglow_reading, rgb, same, temp_config, underglow_way_back, wait)
+                    require_real_keyboard, require_underglow_reading, rgb, same, temp_config, underglow_boards,
+                    underglow_way_back, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'))
@@ -30,7 +31,7 @@ try:
         perms = ['devices.read', 'lighting.write']
         a = connect('test-lab-leases-a', perms)
         b = connect('test-lab-leases-b', perms)
-        device = next(d['id'] for d in a.call('devices.list', {})['devices'] if 'lighting' in d['caps'])
+        device = underglow_boards(a.call('devices.list', {})['devices'])[0]
         before = read()
         print('before:', before, flush=True)
         require_underglow_reading(check, before)

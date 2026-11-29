@@ -7,8 +7,10 @@ It starts the lab build on a temp FOXGLOVE_CONFIG_DIR with the keyboard, runs
 selects went through the app (the report's art_select_path), and puts the right half back on what
 it showed at the start (a built-in, a kept place, or a pushed set re-pushed from the user's
 [art_pushed] record). When that can't be done it is BLOCKED before it changes anything.
-foxglove-lab saves the underglow when the suite starts and puts it back when it ends. A run that is
-killed leaves the right half on the suite's last picture until Foxglove next applies its own.
+foxglove-lab saves the underglow when the suite starts and puts it back when it ends. The way back to
+the right half's picture is noted before the suite starts and dropped once the picture is back, so a run
+that is killed, which may leave the right half on the suite's last picture, has restore_guard.py add it
+to %LOCALAPPDATA%\\Foxglove\\lab-restore.log.
 
 Window-free; it uses the real keyboard. On-call runs it (scripts/release-test.ps1 does):
 
@@ -20,8 +22,8 @@ Exit 0 PASS, 1 FAIL, 2 BLOCKED (no app OK, no keyboard switch, no keyboard).
 import argparse, json, subprocess, sys
 from pathlib import Path
 
-from labkit import App, Checks, REAL_STORE, REPO, art_put_back, connect, require_app_ok, require_real_keyboard, \
-    temp_config, tool_arg, users_keyboard, wait_fact
+from labkit import App, Checks, REAL_STORE, REPO, art_put_back, connect, lights_changing, lights_put_back, \
+    require_app_ok, require_real_keyboard, temp_config, tool_arg, users_keyboard, wait_fact
 
 SUITE = REPO / 'tests' / 'hil' / 'release-art.toml'
 SUITE_SECONDS = 600  # the whole suite: a push, two selects and one screen readback
@@ -63,6 +65,13 @@ def run_suite(check, lab, out):
         check('foxglove-lab ended cleanly', False, f'exit {code} with every case passed: see its lines above')
 
 
+def right_way_back(words):
+    """What a person does when the right half may still show the suite's picture; `words` names what it
+    showed before the run."""
+    return ('Right half picture (the art suite changes it): pick it again in Foxglove (tray Next, or the art '
+            f'picker); before the run it showed {words}.')
+
+
 def art_cases(check, lab, out):
     api = connect('release-art', ['devices.read', 'art.write'])
     dev = keyboard(api)
@@ -81,15 +90,17 @@ def art_cases(check, lab, out):
               f'it shows {words}; put it on a built-in (tray Next, or the art picker) and run again', blocked=True)
         return
     print('afterwards the right goes back to', words, flush=True)
+    way_back = right_way_back(words)
+    lights_changing(way_back)  # on record before the suite: a killed run puts nothing back
     try:
         run_suite(check, lab, out)
     finally:
         try:
             print('back to', words, api.call('art.select', {'device': dev, 'target': back}), flush=True)
             check('the right half put back', True, words)
+            lights_put_back(way_back)
         except (OSError, RuntimeError, ValueError) as e:
-            check('the right half put back', False,
-                  f'{words}: {e}. Pick it again in Foxglove (tray Next, or the art picker).')
+            check('the right half put back', False, f'{e}. {way_back}')
 
 
 def main():

@@ -2,7 +2,9 @@
 
 - foxglove_running(): returns True only when Get-Process reports a non-zero count.
 - main(lab_pid, app_pid, paths): waits for the lab's handle, then cleans up the test app, and starts Foxglove paths only when none is running (mocked kernel32).
-- lights_left(lab_pid): says once what the ended run had changed on the lights and not put back.
+- lights_left(lab_pid): says each thing the ended run had changed and not put back, and keeps the note
+  until the log has it all.
+- the give-up after GUARD_S says so, and stops, starts and writes nothing.
 """
 import ctypes
 import os
@@ -17,6 +19,8 @@ os.environ.setdefault('APPDATA', str(Path.home()))  # labkit reads it at import 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import labkit  # noqa: E402
+import pc_away  # noqa: E402
+import release_art  # noqa: E402
 import restore_guard as rg  # noqa: E402
 
 GUARDS_NOTE = rg.lights_note  # the real one: the tests below put their own in its place
@@ -77,7 +81,12 @@ class OwnNote(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(prefix='restore-guard-test-')
         self.addCleanup(folder.cleanup)
         self.note, self.said = Path(folder.name) / 'note.txt', []
-        for name, new in (('lights_note', lambda pid: str(self.note)), ('say', self.said.append)):
+        self.logs = lambda line: True  # whether the log takes a line
+
+        def say(line):
+            self.said.append(line)
+            return self.logs(line)
+        for name, new in (('lights_note', lambda pid: str(self.note)), ('say', say)):
             p = unittest.mock.patch.object(rg, name, new)
             p.start()
             self.addCleanup(p.stop)
@@ -92,9 +101,25 @@ class LightsLeft(OwnNote):
         rg.lights_left(1)
         rg.lights_left(1)  # a second guard of the same run
         self.assertEqual(self.said[1:], ['Set zone 1 back.', 'Set the underglow back.'])
-        for part in ('without putting the lights back', 'underglow colour', 'held by the PC'):
+        for part in ('without putting back all it changed', 'writes nothing to the keyboard', 'its way back'):
             self.assertIn(part, self.said[0])
         self.assertFalse(self.note.exists())
+
+    def test_the_note_goes_only_after_every_line_is_said(self):
+        self.note.write_text('Set zone 1 back.\nSet the underglow back.\n', encoding='utf-8')
+        there = []
+        self.logs = lambda line: there.append(self.note.exists()) or True
+        rg.lights_left(1)
+        self.assertEqual((there, self.note.exists()), ([True, True, True], False))
+
+    def test_a_note_the_log_did_not_take_stays(self):
+        self.note.write_text('Set zone 1 back.\nSet the underglow back.\n', encoding='utf-8')
+        for logs in (lambda line: False, lambda line: 'zone 1' not in line):
+            self.said.clear()
+            self.logs = logs
+            rg.lights_left(1)
+            self.assertEqual(self.said[1:], ['Set zone 1 back.', 'Set the underglow back.'])
+            self.assertTrue(self.note.exists())
 
     def test_nothing_is_said_without_a_note_or_with_an_empty_one(self):
         rg.lights_left(1)
@@ -109,11 +134,57 @@ class LightsLeft(OwnNote):
             rg.main(12345, 67890, [])
         self.assertEqual(self.said[-1], 'Set the underglow back.')
 
-    def test_a_run_that_has_not_ended_keeps_its_note(self):
+    def test_giving_up_is_said_with_what_is_noted_and_keeps_the_note(self):
+        for note, ways in ((None, []), ('Set the underglow back.\n', ['Not put back so far: Set the underglow back.'])):
+            with self.subTest(note=note):
+                self.said.clear()
+                if note:
+                    self.note.write_text(note, encoding='utf-8')
+                with windll(MockKernel(lab_done=False)):
+                    rg.main(12345, 67890, [])
+                self.assertIn('Stopped waiting for a lab run after 3 hours.', self.said[0])
+                self.assertIn('start it from the Start menu', self.said[0])
+                self.assertEqual((self.said[1:], self.note.exists()), (ways, bool(note)))
+
+
+class Log(unittest.TestCase):
+    """The log itself, under a temp LOCALAPPDATA."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix='restore-guard-log-test-')
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.note = self.folder / 'note.txt'
+        for p in (unittest.mock.patch.object(rg, 'lights_note', lambda pid: str(self.note)),
+                  unittest.mock.patch.object(labkit, 'lights_note', lambda pid=None: self.note),
+                  unittest.mock.patch.dict(os.environ, {'LOCALAPPDATA': str(self.folder)}),
+                  unittest.mock.patch('sys.stdout')):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_every_item_a_killed_run_left_is_in_the_log_with_its_way_back(self):
+        underglow = labkit.underglow_way_back([dict(on=False, hue=19, sat=100, brt=20, effect=1)] * 2)
+        ways = [pc_away.HELD_WAY_BACK, underglow, release_art.right_way_back('the built-in 3')]
+        for way in ways:
+            labkit.lights_changing(way)
+        rg.lights_left(1)
+        log = (self.folder / 'Foxglove' / 'lab-restore.log').read_text(encoding='utf-8')
+        said = [line.split(' ', 2)[2] for line in log.splitlines()]  # after the date and the time
+        self.assertEqual(said, [rg.LEFT_CHANGED] + ways)
+        for item in ('half may be left lit and held by the PC', 'off, colour hue 19 saturation 100, effect Breathe, '
+                     'brightness 20', 'Right half picture', 'before the run it showed the built-in 3'):
+            self.assertIn(item, log)
+        self.assertFalse(self.note.exists())
+
+    def test_a_log_that_cannot_be_written_is_told_apart_and_keeps_the_note(self):
         self.note.write_text('Set the underglow back.\n', encoding='utf-8')
-        with windll(MockKernel(lab_done=False)):
-            rg.main(12345, 67890, [])
-        self.assertEqual((self.said, self.note.exists()), ([], True))
+        (self.folder / 'Foxglove').write_text('a file where the folder goes', encoding='utf-8')
+        self.assertFalse(rg.log_line('a line'))
+        rg.lights_left(1)
+        self.assertTrue(self.note.exists())
+        with unittest.mock.patch.dict(os.environ):
+            del os.environ['LOCALAPPDATA']
+            self.assertFalse(rg.log_line('a line'))
 
 
 class MainCleanup(OwnNote):

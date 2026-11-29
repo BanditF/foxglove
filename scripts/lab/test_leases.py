@@ -35,7 +35,8 @@ class FakeBoard:
     def call(self, owner, method, params):
         self.calls.append((owner, method, params))
         if method == 'devices.list':
-            return {'devices': [{'id': 'kb', 'caps': ['lighting']}, {'id': 'screen', 'caps': ['feed']}]}
+            return {'devices': [{'id': 'mouse', 'caps': ['lighting']},
+                                {'id': 'kb', 'caps': ['lighting', 'settings']}, {'id': 'screen', 'caps': ['feed']}]}
         if method == 'lighting.lease':
             note = labkit.lights_note()
             self.noted.append(note.read_text(encoding='utf-8').splitlines() if note.exists() else [])

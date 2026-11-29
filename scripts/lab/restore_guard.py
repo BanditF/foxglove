@@ -7,19 +7,21 @@ has stopped the user's app and started the test app:
 
     python -I restore_guard.py <lab pid> <test app pid> <path of the user's foxglove.exe>...
 
-It waits for the lab's process to end (at most GUARD_S, then it gives up and does nothing), then:
+It waits for the lab's process to end (at most GUARD_S, then it says it stopped waiting, with what
+is noted so far, and stops, starts and writes nothing), then:
 the test app still running is stopped by its own PID (never by name); with no process named
 exactly foxglove running, the user's paths are started again, to the tray (`--tray`, so no
 window opens; #1528), except a lab build (#1449). After a clean run App has already done both, so
 the guard finds Foxglove running and ends without touching anything.
 
-A case that changes a light keeps the way back in a note until the light is as it was
-(labkit.lights_changing). A run that ends with the note still there has not put it back, and
-neither does this guard: it only says what may be left changed and how to put it back.
+A case that changes a light, or the right half's picture, keeps the way back in a note until it is as
+it was (labkit.lights_changing). A run that ends with the note still there has not put it back, and
+neither does this guard, which writes nothing to the keyboard: it says each item left changed with its
+way back, and removes the note only once the log holds all of that.
 
-The guard runs with no console. What it says (that note, a lab build it did not start) is added,
-with the time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log: read it after a run that was cut short and
-left no Foxglove running.
+The guard runs with no console. What it says (that note, a lab build it did not start, that it stopped
+waiting) is added, with the time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log. After any lab run that
+was killed or failed, read that log and follow it.
 """
 import ctypes
 import os
@@ -45,28 +47,30 @@ def is_lab(path):
 
 
 def log_line(line):
-    """Adds `line`, with the time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log. Where that cannot
-    be written, nothing is: it never stops a restore."""
+    """Adds `line`, with the time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log and returns True. Where
+    that cannot be written, nothing is, and it returns False: it never stops a restore."""
     local = os.environ.get('LOCALAPPDATA')
     if not local:
-        return
+        return False
     try:
         folder = os.path.join(local, 'Foxglove')
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, 'lab-restore.log'), 'a', encoding='utf-8', errors='backslashreplace') as f:
             f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {line}\n')
     except OSError:
-        pass
+        return False
+    return True
 
 
 def say(line):
     """Logs `line`, and prints it where there is somewhere to print: neither failing stops a
-    restore."""
-    log_line(line)
+    restore. Returns whether the log has it."""
+    logged = log_line(line)
     try:
         print(line, flush=True)
     except (OSError, ValueError):
         pass
+    return logged
 
 
 def lights_note(lab_pid):
@@ -74,21 +78,43 @@ def lights_note(lab_pid):
     return os.path.join(tempfile.gettempdir(), f'foxglove-lab-lights-{lab_pid}.txt')
 
 
-def lights_left(lab_pid):
-    """Says what the ended run had changed on the lights and not put back, with each way back. The
-    note is removed first, so only one of a run's guards says it."""
-    note = lights_note(lab_pid)
+LEFT_CHANGED = ('A lab run ended without putting back all it changed. This guard writes nothing to the '
+                'keyboard: each item below may still be as the run left it, with its way back.')
+
+
+def noted(note):
+    """The note's ways back, one a line; None where there is no note to read."""
     try:
         with open(note, encoding='utf-8', errors='replace') as f:
-            ways = [x for x in f.read().splitlines() if x.strip()]
-        os.remove(note)
+            return [x for x in f.read().splitlines() if x.strip()]
     except OSError:
+        return None
+
+
+def lights_left(lab_pid):
+    """Says each thing the ended run had changed and not put back, with its way back. The note goes only
+    once the log holds all of that: until then it stays, for another of the run's guards or a person."""
+    note = lights_note(lab_pid)
+    ways = noted(note)
+    if ways is None:
         return
     if ways:
-        say('A lab run ended without putting the lights back. What it changed may still be as the run '
-            'left it (underglow colour, effect, brightness, on or off; a half may stay lit, held by the PC).')
-        for way in ways:
-            say(way)
+        logged = [say(LEFT_CHANGED)] + [say(way) for way in ways]
+        if not all(logged):
+            return
+    try:
+        os.remove(note)
+    except OSError:  # another of the run's guards removed it
+        pass
+
+
+def still_running(lab_pid):
+    """What the guard says when it stops waiting for a run that hasn't ended. It acts on nothing, and
+    the note stays."""
+    say(f'Stopped waiting for a lab run after {GUARD_S // 3600} hours. This guard stops, starts and writes '
+        'nothing now: if your own Foxglove is not running after the run, start it from the Start menu.')
+    for way in noted(lights_note(lab_pid)) or []:
+        say(f'Not put back so far: {way}')
 
 
 def foxglove_running():
@@ -120,6 +146,7 @@ def main(lab_pid, app_pid, paths):
         if gave_up:
             if app:
                 k.CloseHandle(app)
+            still_running(lab_pid)
             return
     lights_left(lab_pid)  # before anything below that could fail
     if app:  # the test app the dead run left behind (a clean run stopped it already)

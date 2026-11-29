@@ -74,7 +74,9 @@ class Proc:
 
 class Api:
     def call(self, method, params):
-        return {'devices': [{'id': 'kb', 'caps': ['lighting']}]} if method == 'devices.list' else {}
+        if method != 'devices.list':
+            return {}
+        return {'devices': [{'id': 'mouse', 'caps': ['lighting']}, {'id': 'kb', 'caps': ['lighting', 'settings']}]}
 
     def close(self):
         pass
@@ -134,7 +136,7 @@ class PutBack(unittest.TestCase):
         self.assertEqual(code, 0, said)
         self.assertIn(LIT, said)
         self.assertIn(BACK, said)
-        self.assertEqual([p['on'] for p in self.set], [False])
+        self.assertEqual([(p['device'], p['on']) for p in self.set], [('kb', False)])
         self.assertEqual(self.world.running, [self.world.user])
         self.assertNotIn('FOXGLOVE_PIPE', os.environ)
 
@@ -159,7 +161,7 @@ class PutBack(unittest.TestCase):
                 self.assertEqual(restore.call_count, 1)
                 self.assertNotIn(LIT, said)
                 self.assertIn('FAIL the underglow is as before the run', said)
-                self.assertIn("Set the underglow back on Foxglove's Lights page; before the run: ", said)
+                self.assertIn(labkit.underglow_way_back(READING), said)
                 self.assertIn(BACK, said)
 
     def test_a_keyboard_that_reads_otherwise_after_the_restore_fails(self):
@@ -226,6 +228,7 @@ class PutBack(unittest.TestCase):
         said_by_then = []
 
         def change(api, params):
+            self.assertEqual(params['device'], 'kb')
             said_by_then.append(sys.stdout.getvalue())
             raise RuntimeError('made-up: refused')
         self.real_steps(READING, change)
@@ -234,6 +237,7 @@ class PutBack(unittest.TestCase):
         self.assertIn('lights: if this run is cut short, nothing puts them back. ' + labkit.underglow_way_back(READING),
                       said_by_then[0])
         self.assertIn(pc_away.HELD_WAY_BACK, said_by_then[0])
+        self.assertIn('half may be left lit and held by the PC', pc_away.HELD_WAY_BACK)
 
     def left(self):
         """What the run's note still says is not put back."""

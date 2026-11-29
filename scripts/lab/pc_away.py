@@ -56,15 +56,15 @@ from pathlib import Path
 
 from labkit import (App, Checks, REAL_CONFIG, REPO, TARGET, connect, lights_changing, lights_put_back, log_lines, require_app_ok,
                     require_real_keyboard, require_user_idle, restore_lights, rgb, running_apps, set_lights, temp_config, tool_arg,
-                    underglow_way_back, user_idle, users_keyboard, wait)
+                    underglow_boards, underglow_way_back, user_idle, users_keyboard, wait)
 
 AWAY_LINE = 'PC state to the keyboard: away (display off)'
 WAKE_LINE = 'PC state to the keyboard: awake, wake (display on)'
 CONNECT_LINE = 'PC state to the keyboard: awake (keyboard connected)'
 START_YOURS = 'Start your own Foxglove from the Start menu.'
 # While the test app has the keyboard and the user's is stopped, a half can be left lit by the PC.
-HELD_WAY_BACK = ("Start your own Foxglove from the Start menu; if a half stays lit, unplug the keyboard's USB cable "
-                 'and plug it in again.')
+HELD_WAY_BACK = ('A keyboard half may be left lit and held by the PC: start your own Foxglove from the Start menu; '
+                 "if a half stays lit, unplug the keyboard's USB cable and plug it in again.")
 # The keyboard's lights owner byte (foxglove-link lights_owner.rs).
 OWNERS = {0: "the keyboard's own effect", 1: 'LampArray over USB (the PC)', 2: 'LampArray over Bluetooth (the PC)',
           3: "Foxglove's host link"}
@@ -356,9 +356,8 @@ def run(args, check, app, cfg, hook, lights):
         print(f'  the underglow before the run: {original}. The run turns it on and puts it back at the end.', flush=True)
         lights_changing(underglow_way_back(original))
         api = connect('test-lab-pc-away', ['devices.read', 'lighting.write'])
-        for d in api.call('devices.list', {})['devices']:
-            if 'lighting' in d['caps']:
-                set_lights(api, {'device': d['id'], 'on': True})
+        for device in underglow_boards(api.call('devices.list', {})['devices']):
+            set_lights(api, {'device': device, 'on': True})
         api.close()
         print(f'  the underglow was off by choice ({wanted}); on for the run, put back at the end', flush=True)
         time.sleep(2)

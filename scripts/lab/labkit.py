@@ -1085,8 +1085,16 @@ def rgb(lab, env):
             for h in re.findall(r'on: (\w+), hue: (\d+), sat: (\d+), brightness: (\d+), effect: (\d+)', line)]
 
 
+def underglow_boards(devices):
+    """The ids, in a devices.list answer, of the devices whose lights are the underglow rgb() reads: a
+    keyboard on Foxglove's own link, which alone has lighting and settings together."""
+    return [d['id'] for d in devices if {'lighting', 'settings'} <= set(d['caps'])]
+
+
 def same(a, b):
-    key = lambda s: [(h['on'], h['hue'], h['sat'], h['effect']) for h in s]
+    """Whether two rgb() readings agree on each half's on/off, colour, effect and brightness. The
+    brightness is the stored one: dimming on battery doesn't change it."""
+    key = lambda s: [(h['on'], h['hue'], h['sat'], h['brt'], h['effect']) for h in s]
     return len(a) == len(b) == 2 and key(a) == key(b)
 
 
@@ -1251,9 +1259,27 @@ def lights_put_back(way_back):
     _write_note(lambda lines: [x for x in lines if x != way_back])
 
 
+UNDERGLOW_EFFECTS = ['Solid', 'Breathe', 'Spectrum', 'Swirl']  # ZMK's underglow effects, by number
+
+
 def underglow_way_back(original):
-    """What a person does when a case could not put the underglow back to `original`."""
-    return f"Set the underglow back on Foxglove's Lights page; before the run: {original}"
+    """What a person does when a case could not put the underglow back to `original` (an rgb()
+    reading): one line, naming each thing to set and each half's earlier value."""
+    back = "Underglow (on or off, colour, effect, brightness): set it back on Foxglove's Lights page."
+    if len(original) != 2:
+        return f'{back} There is no earlier reading, so look at the keyboard and set it as you want it.'
+
+    def words(h):
+        number = h['effect']
+        effect = UNDERGLOW_EFFECTS[number] if 0 <= number < len(UNDERGLOW_EFFECTS) else f'number {number}'
+        return (f"{'on' if h['on'] else 'off'}, colour hue {h['hue']} saturation {h['sat']}, effect {effect}, "
+                f"brightness {h['brt']}")
+
+    left, right = map(words, original)
+    if left == right:
+        return f'{back} Before the run, both halves: {left}.'
+    return (f'{back} Before the run, left half: {left}; right half: {right}. The PC writes both halves at once, '
+            "so the right half's own earlier values cannot be set from here.")
 
 
 def restore_lights(exe, lab, original):
@@ -1313,10 +1339,9 @@ def _set_underglow(exe, lab, original):
     with App(exe, cfg, real_keyboard=True) as app:  # it sets the real keyboard's lights back (#1528)
         api = connect('test-lab-restore', ['devices.read', 'lighting.write'])
         h = original[0]
-        for d in api.call('devices.list', {})['devices']:
-            if 'lighting' in d['caps']:
-                set_lights(api, {'device': d['id'], 'on': h['on'], 'effect': str(h['effect']),
-                                 'color': {'hue': h['hue'], 'saturation': h['sat'], 'brightness': h['brt']}})
+        for device in underglow_boards(api.call('devices.list', {})['devices']):
+            set_lights(api, {'device': device, 'on': h['on'], 'effect': str(h['effect']),
+                             'color': {'hue': h['hue'], 'saturation': h['sat'], 'brightness': h['brt']}})
         ok, s = wait(lambda: rgb(lab, app.env), lambda s: same(s, original), 10)
         api.close()
     return ok, s

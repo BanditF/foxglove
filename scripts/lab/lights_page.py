@@ -22,8 +22,9 @@ needs the keyboard (BLOCKED without it).
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, subprocess, time
-from labkit import (App, AppGone, Checks, REPO, TARGET, connect, lights_changing, put_lights_back, require_app_ok,
-                    require_real_keyboard, rgb, temp_config, tool_arg, underglow_way_back, wait)
+from labkit import (App, AppGone, Checks, REPO, TARGET, UNDERGLOW_EFFECTS as EFFECTS, connect, lights_changing,
+                    put_lights_back, require_app_ok, require_real_keyboard, rgb, temp_config, tool_arg, underglow_boards,
+                    underglow_way_back, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove lab build under test')
@@ -35,8 +36,7 @@ require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 check = Checks()
 
 RGB_EFF = 11  # ZMK's &rgb_ug RGB_EFF: the next effect, as the key
-EFFECTS = ['Solid', 'Breathe', 'Spectrum', 'Swirl']  # ZMK's numbers (effect_controls.rs UNDERGLOW)
-SWIRL, SOLID = 3, 0
+SWIRL, SOLID = 3, 0  # ZMK's numbers (effect_controls.rs UNDERGLOW), as in EFFECTS
 RAINBOW_CONTROLS = dict(swatches=False, custom=False, hue=False, sat=False, brightness=True, speed=True, accent=False)
 SOLID_CONTROLS = dict(swatches=True, custom=True, hue=True, sat=True, brightness=True, speed=False, accent=True)
 STEP_S = 10  # an RGB_EFF reaches RGB_STATE well inside this; the right follows over the relay
@@ -104,7 +104,7 @@ original, changing = [], False
 try:
     with App(args.app, cfg, real_keyboard=True) as app:
         api = connect('test-lab-lights-page', ['devices.read'])
-        device = next((d['id'] for d in api.call('devices.list', {})['devices'] if 'lighting' in d['caps']), None)
+        device = next(iter(underglow_boards(api.call('devices.list', {})['devices'])), None)
         original = rgb(args.lab, app.env)
         print('before:', original, flush=True)
         if not device or len(original) != 2:

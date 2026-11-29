@@ -22,6 +22,7 @@ import labkit  # noqa: E402  (puts scripts/ on the path too)
 import foxglove_build_mark  # noqa: E402
 import release_art  # noqa: E402
 import release_refuses  # noqa: E402
+import restore_guard  # noqa: E402
 
 THROUGH_APP = 'app API art.select (the app is running)'
 NAMES = ('art-select-builtin', 'right-art-select-golden')
@@ -50,11 +51,18 @@ class Art(Folder):
         self.report = self.answers()
         self.code = 0
         self.back = ({'set': 0}, 'built-in 0')
+        self.refused = False  # the app's answer to art.select
+        self.noted = []  # the note's lines while the suite ran
+        self.note = self.folder / 'note.txt'
+        self.patch(labkit, 'lights_note', lambda pid=None: self.note)
         did = self.did
+        case = self
 
         class Api:
             def call(self, method, params):
                 did.append((method, params.get('target')))
+                if method == 'art.select' and case.refused:
+                    raise RuntimeError('art.select: refused')
                 return {}
 
         def connect(name, permissions):
@@ -63,6 +71,7 @@ class Art(Folder):
 
         def tool(command, cwd, timeout):
             did.append(('suite', command[1:4]))
+            case.noted = case.left()
             if isinstance(self.report, BaseException):
                 raise self.report
             if self.report is not None:
@@ -78,6 +87,10 @@ class Art(Folder):
     def answers(self, path=THROUGH_APP, statuses=('PASS', 'PASS')):
         return {'environment': {'art_select_path': path},
                 'cases': [{'name': n, 'status': s, 'message': ''} for n, s in zip(NAMES, statuses)]}
+
+    def left(self):
+        """What the run's note says is not put back."""
+        return self.note.read_text(encoding='utf-8').splitlines() if self.note.exists() else []
 
     def run_cases(self):
         check = labkit.Checks()
@@ -133,6 +146,33 @@ class Art(Folder):
         self.back = (None, 'an unknown picture')
         self.assertEqual(self.run_cases(), ['BLOCKED'])
         self.assertEqual([d[0] for d in self.did], ['connect', 'art.status'])
+        self.assertEqual(self.left(), [])
+
+    def test_the_way_back_is_noted_while_the_suite_runs_and_dropped_once_back(self):
+        way = release_art.right_way_back('built-in 0')
+        self.run_cases()
+        self.assertEqual((self.noted, self.left()), ([way], []))
+        self.assertIn('Right half picture', way)
+        self.assertIn('before the run it showed built-in 0.', way)
+
+    def test_a_picture_that_was_not_put_back_stays_noted_and_is_said(self):
+        way = release_art.right_way_back('built-in 0')
+        self.refused = True
+        self.assertIn('FAIL', self.run_cases())
+        self.assertEqual(self.left(), [way])
+        self.assertIn(f'art.select: refused. {way}', self.out.getvalue())
+
+    def test_a_killed_run_has_the_picture_in_the_log(self):
+        way = release_art.right_way_back('built-in 0')
+        self.refused, self.report = True, KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_cases()
+        self.patch(restore_guard, 'lights_note', lambda pid: str(self.note))
+        with mock.patch.dict(os.environ, {'LOCALAPPDATA': str(self.folder)}):
+            restore_guard.lights_left(1)
+        log = (self.folder / 'Foxglove' / 'lab-restore.log').read_text(encoding='utf-8')
+        self.assertIn(way, log)
+        self.assertFalse(self.note.exists())
 
 
 class Refused(RuntimeError):

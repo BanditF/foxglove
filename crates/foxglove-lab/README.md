@@ -192,6 +192,8 @@ These steps don't press anything. They use Windows' device list and process time
 
 `tests/hil/release-art.toml` holds the release gate's art selects through the app. The gate's `scripts/lab/release_art.py` runs it against a lab build in a lab run, where the lab may select art with nobody clicking Allow, and puts the right half back (`scripts/release-test.ps1`). It needs On-call's switches (`FOXGLOVE_APP_OK=1`, `FOXGLOVE_LAB_REAL_KEYBOARD=1`).
 
+**After any lab run that was killed or failed, read `%LOCALAPPDATA%\Foxglove\lab-restore.log` and follow it.** It lists each thing a lab script's case left changed, one a line with its way back: the underglow (on or off, colour, effect, brightness), a keyboard half left lit and held by the PC, the right half's picture, the case zone. The guard that writes it (`scripts/lab/restore_guard.py`) writes nothing to the keyboard. `foxglove-lab run` on its own adds nothing there: it puts the underglow back at the end of a suite or on Ctrl-C, not when it is killed outright; its "lights saved" line says what the underglow was.
+
 `tests/hil/sitting.toml` holds the agent steps of the resumed 0.2 sitting (docs/test-lab/sitting-0.2-h-i-r.md): the GAME layer on and off for the wallpaper batch, and a SELECT made while the right is dark (#621). Run each with `--only`, as On-call's run list says. It isn't part of the release gate.
 
 ## Safety and manual tests
