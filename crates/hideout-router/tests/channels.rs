@@ -499,3 +499,26 @@ fn a_revoked_or_removed_app_has_its_channels_ended() {
     let out = r.forget_module(OTHER);
     assert_eq!(closed(&out, p), [revoked(3000)], "{out:?}");
 }
+
+/// A revocation holds for a channel being made and for one asked for afterwards, whether the
+/// revoked app is the one opening or the one providing. Nothing of it is handed out or kept.
+#[test]
+fn no_channel_is_handed_out_to_or_from_a_revoked_app() {
+    for (who, code) in [(VIEWER, 5), (ART, -32601)] {
+        let (mut r, p) = mock();
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        let create = ask(&mut r, c, p);
+        let out = r.revoke(who, "0.1.0", "withdrawn");
+        assert!(closed(&out, p).is_empty(), "nothing made yet: {out:?}");
+        let out = answer(&mut r, p, &create);
+        assert_eq!(refused(&out, c), code, "{who}");
+        assert_eq!(closed(&out, p), [revoked(2000)], "{who}: {out:?}");
+
+        let out = ask_to_open(&mut r, c);
+        assert!(sends(&out, p).is_empty(), "{who}: {out:?}");
+        assert_eq!(refused(&out, c), code, "{who}");
+        // Nothing was kept to be ended later.
+        let out = r.set_module_grants(VIEWER, Vec::new());
+        assert!(closed(&out, p).is_empty(), "{who}: {out:?}");
+    }
+}

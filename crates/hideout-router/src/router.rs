@@ -378,6 +378,9 @@ struct Conn {
     /// (`initialize`); `None` when that couldn't be told. Its secret calls are served only
     /// while the list still holds that one.
     addition: Option<Option<String>>,
+    /// An app's connection that was open when its running version was revoked
+    /// ([`Router::revoke`]): no channel is handed out to it or from it any more.
+    revoked: bool,
 }
 
 /// Who waits for an answer.
@@ -1237,6 +1240,7 @@ impl Router {
                 tool_asked: Vec::new(),
                 forgotten: false,
                 addition: None,
+                revoked: false,
             },
         );
         id
@@ -2569,10 +2573,11 @@ impl Router {
     /// The hub ended `module`'s run because an accepted catalog revoked its `version` (§12.4;
     /// the registry's `revoked()` names them). Every lease the module holds ends now, and each
     /// provider gets `lease.closed {reason: "revoked"}` once (§8.5); the later disconnect sends
-    /// nothing more. The channels it was handed end too (`channel.closed`, §8.4). The hub fact
-    /// `module.<id>.revoked` becomes `{version, reason}` with the catalog's reason (§7.8, v1.6)
-    /// until another version of the module connects. Stopping the process stays with the
-    /// supervisor.
+    /// nothing more. The provider of each channel it was handed is told to end it
+    /// (`channel.closed`, §8.4), and no channel is handed out to or from the connections it has
+    /// now, one being made included. The hub fact `module.<id>.revoked` becomes
+    /// `{version, reason}` with the catalog's reason (§7.8, v1.6) until another version of the
+    /// module connects. Stopping the process stays with the supervisor.
     pub fn revoke(&mut self, module: &str, version: &str, reason: &str) -> Vec<Out> {
         let mut out = Vec::new();
         let conns: Vec<ConnId> = self
@@ -2581,6 +2586,11 @@ impl Router {
             .filter(|(_, c)| matches!(&c.who, Who::Module { id, .. } if id == module))
             .map(|(k, _)| *k)
             .collect();
+        for k in &conns {
+            if let Some(c) = self.conns.get_mut(k) {
+                c.revoked = true;
+            }
+        }
         let mut held: Vec<(String, String)> = self
             .leases
             .iter()
@@ -4479,7 +4489,7 @@ impl Router {
                 if self
                     .conns
                     .get(&caller)
-                    .is_some_and(|c| !c.caps.opens(&module, &channel))
+                    .is_some_and(|c| c.revoked || !c.caps.opens(&module, &channel))
                 {
                     if result.is_ok() {
                         channel_closed_to(conn, &channel, pid, out);
@@ -5206,7 +5216,8 @@ impl Router {
             let reason = "Hideout never lets a program outside Hideout open this. Only an app you allowed in Hideout can.";
             return out.push(Out::Send(conn, denied(&id, Some(reason))));
         }
-        if !caps.opens(&module, &channel) {
+        let revoked = self.conns.get(&conn).is_some_and(|c| c.revoked);
+        if revoked || !caps.opens(&module, &channel) {
             let reason = self.channel_refusal(conn, &module, &channel);
             return out.push(Out::Send(conn, denied(&id, Some(&reason))));
         }
@@ -5290,11 +5301,12 @@ impl Router {
         (caps.offers(channel) || declared) && catalog_ok
     }
 
-    /// [`Router::may_offer`] for what the provider connection `conn` holds now.
+    /// [`Router::may_offer`] for what the provider connection `conn` holds now. A revoked one
+    /// offers nothing.
     fn still_offers(&self, conn: ConnId, module: &str, channel: &str) -> bool {
         self.conns
             .get(&conn)
-            .is_some_and(|c| self.may_offer(module, &c.caps, channel))
+            .is_some_and(|c| !c.revoked && self.may_offer(module, &c.caps, channel))
     }
 
     /// Refuses a channel open the provider can't serve.

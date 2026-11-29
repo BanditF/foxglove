@@ -6,6 +6,7 @@
 
 use crate::ConnId;
 use hideout_contract::channel::parse_channel_pipe;
+use std::cmp::Reverse;
 
 /// The hub's Windows session: a contained provider's pipe is only ever in it. `None` (not
 /// read, or not Windows) refuses every container-namespace name.
@@ -114,20 +115,40 @@ pub(crate) struct Handed {
     pub pid: Option<u32>,
 }
 
-/// The most handed-out channels the hub keeps track of. One more ends the oldest.
+/// The most handed-out channels the hub keeps track of. One more ends the oldest channel of
+/// whoever holds the most ([`Handed::same_holder`]).
 const HANDED_MAX: usize = 256;
-/// The most of them for one app or program file. One more ends that consumer's oldest, so one
-/// that opens many only ever pushes out its own. The panel host has no such limit of its own:
-/// it is counted once for each channel of each provider connection.
+/// The most of them for one app or program file. One more ends that consumer's oldest. The
+/// panel host has no such limit: it is counted once for each channel of each provider
+/// connection.
 const HANDED_PER_CONSUMER: usize = 16;
+
+impl Handed {
+    /// Whether both count toward one holder's share of [`HANDED_MAX`]: an app or a program
+    /// file by itself, the panel host once for each app that provides to it.
+    fn same_holder(&self, other: &Handed) -> bool {
+        self.consumer.is(&other.consumer)
+            && (self.consumer != Consumer::Panels || self.module == other.module)
+    }
+}
 
 /// The handed-out channels the hub keeps track of, oldest first.
 #[derive(Default)]
 pub(crate) struct HandedOut(Vec<Handed>);
 
 impl HandedOut {
-    /// Notes `new`; opening the same one again counts once. Returns those that no longer fit:
-    /// the caller ends them at their providers, so none is ever left that it can't end.
+    /// Where the oldest channel of whoever holds the most is. Of several that hold as many,
+    /// the one with the oldest channel.
+    fn oldest_of_the_largest(&self) -> Option<usize> {
+        // `min_by_key` keeps the first of equals, and the list is oldest first.
+        (0..self.0.len()).min_by_key(|&at| {
+            let held = self.0.iter().filter(|h| h.same_holder(&self.0[at]));
+            Reverse(held.count())
+        })
+    }
+
+    /// Notes `new`; opening the same one again counts once. Returns those that no longer fit,
+    /// for the caller to tell their providers to end them.
     #[must_use]
     pub fn keep(&mut self, new: Handed) -> Vec<Handed> {
         let consumer = new.consumer.clone();
@@ -141,13 +162,13 @@ impl HandedOut {
         let mut over = Vec::new();
         loop {
             let own = |h: &Handed| h.consumer.is(&consumer);
-            // The consumer's own oldest first, and only then the oldest of all.
+            // The consumer's own limit first, then the limit of all.
             let at = if consumer != Consumer::Panels
                 && self.0.iter().filter(|h| own(h)).count() > HANDED_PER_CONSUMER
             {
                 self.0.iter().position(own)
             } else if self.0.len() > HANDED_MAX {
-                Some(0)
+                self.oldest_of_the_largest()
             } else {
                 None
             };
@@ -222,15 +243,49 @@ mod tests {
     }
 
     #[test]
-    fn past_the_limit_of_all_the_oldest_ends() {
+    fn many_panel_channels_of_one_app_end_only_their_own() {
         let mut list = HandedOut::default();
-        // The panel host has no limit of its own below that.
-        for n in 0..HANDED_MAX {
+        // Older than all of them: an app's, a program's, and the panel host's from another app.
+        let mut other = handed(Consumer::Panels, 0);
+        other.module = "z".into();
+        other.provider = 2;
+        let tool = Consumer::Tool(r"C:\x\t.exe".into());
+        let older = [handed(app("b"), 0), handed(tool, 0), other];
+        for h in &older {
+            assert!(list.keep(h.clone()).is_empty());
+        }
+        // The panel host has no limit of its own below that of all.
+        let room = HANDED_MAX - older.len();
+        for n in 0..room {
             assert!(list.keep(handed(Consumer::Panels, n)).is_empty());
         }
-        let over = list.keep(handed(app("b"), 0));
-        assert_eq!(over, vec![handed(Consumer::Panels, 0)]);
-        assert_eq!(list.take(|_| true).len(), HANDED_MAX);
+        for n in 0..40 {
+            let over = list.keep(handed(Consumer::Panels, room + n));
+            assert_eq!(over, vec![handed(Consumer::Panels, n)]);
+        }
+        // Another consumer's new one takes its room from the largest holder too.
+        let over = list.keep(handed(app("c"), 0));
+        assert_eq!(over, vec![handed(Consumer::Panels, 40)]);
+        let kept = list.take(|_| true);
+        assert_eq!(kept.len(), HANDED_MAX);
+        assert_eq!(kept[..older.len()], older);
+    }
+
+    #[test]
+    fn of_equal_holders_the_one_with_the_oldest_channel_gives_way() {
+        let mut list = HandedOut::default();
+        let apps = HANDED_MAX / HANDED_PER_CONSUMER;
+        for a in 0..apps {
+            for n in 0..HANDED_PER_CONSUMER {
+                let h = handed(app(&format!("a{a}")), n);
+                assert!(list.keep(h).is_empty());
+            }
+        }
+        let over = list.keep(handed(app("new"), 0));
+        assert_eq!(over, vec![handed(app("a0"), 0)]);
+        // The first now holds one fewer than the rest.
+        let over = list.keep(handed(app("new"), 1));
+        assert_eq!(over, vec![handed(app("a1"), 0)]);
     }
 
     #[test]

@@ -26,9 +26,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 **Changelog.**
 - **1.25** (#1534, app channels end): the hub also sends `channel.closed` (§8.4) when an app may
   no longer open a channel it was handed, and when a provider may no longer offer one, the
-  panel host's streams included. A channel being made at that moment is not handed out. No new
-  message or field, and `reason` stays `"revoked"`. A provider older than v1.24 ignores the
-  notification, so its stream stays open until either side closes it.
+  panel host's streams included. A channel being made at that moment is not handed out, a
+  revocation of either app's running version included. Past the bound on all handed-out
+  channels, whoever holds the most gives way first. No new message or field, and `reason` stays
+  `"revoked"`. A provider older than v1.24 ignores the notification, so its stream stays open
+  until either side closes it.
 - **1.24, clarification** (#1534, saved secrets need the permission): `secrets.get` and
   `secrets.set` are served only while the app holds `secrets`, as every other gated method is
   (§6.3). Otherwise they answer 5, "Not allowed in Hideout yet. The user can allow it there.",
@@ -1610,12 +1612,12 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   first, then the record is written, as an app's Turn off. Every answer kept for that path
   goes. Every connection of that program file that is open now keeps only the free set, at
   once; the fact subscriptions and app watches that needed more end, and so do the leases it
-  holds under what it lost (`lease.closed`, reason `revoked`) and the channels that file was
-  handed under it (`channel.closed` to the provider, §8.4, whether or not the program still
-  has a connection to the hub). A v2 connection is told with `module.grants {added: [],
-  ended}`; a v1 connection is not told. Calls already under way finish, but what they return
-  is checked against what the connection holds then: no lease and no channel reaches a
-  connection under what it lost. The program is asked about again the next time it connects,
+  holds under what it lost (`lease.closed`, reason `revoked`). For each channel that file was
+  handed under it, the provider is told to end it (`channel.closed`, §8.4), whether or not the
+  program still has a connection to the hub. A v2 connection is told with `module.grants
+  {added: [], ended}`; a v1 connection is not told. Calls already under way finish, but what
+  they return is checked against what the connection holds then: no lease and no channel
+  reaches a connection under what it lost. The program is asked about again the next time it connects,
   and an Allow then gives the open connections their items back. An ask that waits for the
   user stays. **The record never says more than the router.** `tools.json` is written from
   what the router holds, read while the record's lock is held, for an Allow, a voided file
@@ -2507,11 +2509,14 @@ Rules:
   The hub checks again when the provider answers `channel.create`: a consumer that may no
   longer open the channel is refused (error 5), a channel the provider may no longer offer is
   answered as one it doesn't have (−32601), and in both cases the provider is told
-  `channel.closed` for the pipe it just made. The hub keeps track of a bounded number of
-  handed-out channels: 16 for one app or one program file and 256 in all (the panel host
-  counts toward the total only). Past a bound the oldest is ended the same way, a consumer's
-  own before any other's. When a provider's connection ends, the hub forgets the channels
-  that provider made: its pipes are gone with it.
+  `channel.closed` for the pipe it just made. (v1.25) The connections an app has when its
+  running version is revoked (§12.4) count from then on as ones that may neither open nor
+  offer a channel. The hub keeps track of a bounded number of handed-out channels: 16 for one
+  app or one program file and 256 in all (the panel host counts toward the total only). Past
+  16, that consumer's oldest is ended the same way. Past 256, the oldest of whoever holds the
+  most is ended, the panel host counted separately for each app that provides to it. When a
+  provider's connection ends, the hub forgets the channels that provider made: its pipes are
+  gone with it.
 - **What the hub does not end.** A channel handed out before the hub restarted is not on its
   list. A program file that changed, or a 65th Allow that dropped the oldest answer, ends
   none of that program's channels: the answer is gone and the program is asked again, but a
