@@ -3288,13 +3288,13 @@ fn turn_off(
             }
         }
     };
-    // How the app runs now, where no restart is about to change it. A copy from before may
-    // run even when this hub runs none (#1534).
-    let now = if contains && !applies.restarts() {
-        instances::running_as(home, id)
-    } else {
-        RunMode::NotRunning
-    };
+    // A copy from before may run even when this hub runs none (#1534).
+    let now = mode_after_turn_off(
+        contains,
+        applies.restarts(),
+        || instances::left_unread(home),
+        || instances::running_as(home, id),
+    );
     let held = Held::of(contains, &left).as_run(now);
     // With an earlier copy that may run, or no check of that, "not running" is not said.
     let applies = match applies {
@@ -3322,6 +3322,26 @@ fn turn_off(
         applies,
         keeps_read,
     })
+}
+
+/// How an app counts for the reply to a turn-off; nothing is asked while the containment
+/// setting is off. While a restart is changing the app, its own process says nothing about how
+/// it will run, but a copy that no record accounts for may still run (#1534).
+fn mode_after_turn_off(
+    contains: bool,
+    restarts: bool,
+    unread: impl FnOnce() -> bool,
+    running: impl FnOnce() -> RunMode,
+) -> RunMode {
+    if !contains {
+        RunMode::NotRunning
+    } else if !restarts {
+        running()
+    } else if unread() {
+        RunMode::Unknown
+    } else {
+        RunMode::NotRunning
+    }
 }
 
 /// Whether the app's `module.<id>.state` fact says a copy of it runs. No fact, or a state this
@@ -3406,6 +3426,32 @@ mod path_tests {
 #[cfg(test)]
 mod left_tests {
     use super::*;
+
+    /// A turn-off that restarts the app claims no limit while apps left running couldn't be
+    /// looked for.
+    #[test]
+    fn a_restart_claims_no_limit_while_apps_are_unread() {
+        let not_asked = || -> RunMode { panic!("a restarting app's process isn't asked") };
+        let after = |unread: bool| mode_after_turn_off(true, true, || unread, not_asked);
+        assert_eq!(after(true), RunMode::Unknown);
+        assert_eq!(after(false), RunMode::NotRunning);
+        let held = |mode| Held::of(true, &[]).as_run(mode);
+        assert_eq!(
+            held(after(true)).open("net"),
+            Some(crate::contain::Open::Unchecked)
+        );
+        assert_eq!(held(after(false)).open("net"), None);
+        // Without a restart, how the app runs is the answer.
+        for mode in [RunMode::Ordinary, RunMode::Contained, RunMode::Earlier] {
+            let got = mode_after_turn_off(true, false, || panic!("not needed"), || mode);
+            assert_eq!(got, mode);
+        }
+        // The setting off: nothing is asked.
+        for restarts in [false, true] {
+            let got = mode_after_turn_off(false, restarts, || panic!("not needed"), not_asked);
+            assert_eq!(got, RunMode::NotRunning);
+        }
+    }
     use crate::instances::Running;
 
     const BOOT: u64 = 133_000_000_000_000_000;

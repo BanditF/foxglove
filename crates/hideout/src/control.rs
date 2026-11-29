@@ -177,9 +177,14 @@ fn exit_for(e: &str) -> i32 {
 /// its saved secrets (#1534); and, when the turn-off changes how the app is
 /// contained (#1451), one more line saying how that reached the app that runs. It waits for a
 /// restart's outcome for at most `wait` (the pipe serves one request at a time: no request may
-/// hold it), so the line is what is known; the exit code is the same either way.
+/// hold it), so the line is what is known; the exit code is the same either way. Where how the
+/// app runs couldn't be checked, a restart is not said to have applied it (#1534).
 fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -> String {
     let mut out = format!("turned off; still allowed: {}\n", off.left.len());
+    let unchecked = off
+        .not_limited
+        .iter()
+        .any(|(_, why)| *why == Open::Unchecked);
     out.push_str(&open_lines(
         off.not_limited
             .iter()
@@ -190,7 +195,8 @@ fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -
         out.push_str(words::PIPE_KEEPS_READ);
         out.push('\n');
     }
-    if let Some(line) = off.applies.pipe_line_within(wait) {
+    let line = off.applies.pipe_line_within(wait);
+    if let Some(line) = line.filter(|l| !(unchecked && *l == words::PIPE_RESTARTED)) {
         out.push_str(line);
         out.push('\n');
     }
@@ -1080,6 +1086,30 @@ mod tests {
             format!("{usual}still restarting to apply; check the Apps page\n")
         );
         assert!(began.elapsed() < Duration::from_secs(5));
+        // #1534: how the app runs couldn't be checked: the restart isn't said to have applied
+        // it, and one that failed is still said.
+        let unchecked = |answer: bool| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(answer).unwrap();
+            turned_off_text(
+                TurnedOff {
+                    left: vec!["hub.notify".into()],
+                    not_limited: vec![("net".into(), Open::Unchecked)],
+                    applies: Applies::Restarting(rx),
+                    keeps_read: false,
+                },
+                brief,
+            )
+        };
+        let said = words::pipe_not_limited_turned_off(Open::Unchecked, "net");
+        assert_eq!(unchecked(true), format!("{usual}{said}\n"));
+        assert_eq!(
+            unchecked(false),
+            format!(
+                "{usual}{said}\nstopped: couldn't restart to apply; start it again from the Apps \
+                 page\n"
+            )
+        );
         // Nothing could tell whether it runs: never "not running".
         let unreached = text(Applies::Unreached);
         assert!(unreached.starts_with(usual) && unreached.contains("if it is, turn it off"));

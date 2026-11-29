@@ -109,11 +109,10 @@ fn unkept(home: &Path) -> bool {
     UNKEPT.lock().unwrap().contains(home)
 }
 
-/// Keeps the file at `path` as `instances.json.bad`: moved there, or else copied. No file is
-/// nothing to keep.
+/// Keeps a copy of the file at `path` as `instances.json.bad`; the file itself stays where it
+/// is. No file is nothing to keep.
 fn keep_aside(path: &Path) -> io::Result<()> {
-    let aside = path.with_extension("json.bad");
-    match std::fs::rename(path, &aside).or_else(|_| std::fs::copy(path, &aside).map(drop)) {
+    match std::fs::copy(path, path.with_extension("json.bad")) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
             e.kind(),
             format!("the file that couldn't be read couldn't be kept aside: {e}"),
@@ -201,7 +200,8 @@ impl Instances {
     }
 
     /// Writes the file atomically (temp file, then rename). A file that couldn't be read at the
-    /// hub's start is kept aside first; while it can't be, nothing is written.
+    /// hub's start is copied aside first and stays until the new one replaces it; while it can't
+    /// be copied, nothing is written.
     pub fn save(&self, home: &Path) -> io::Result<()> {
         let path = Self::path(home);
         let aside = unkept(home);
@@ -856,6 +856,31 @@ mod tests {
         all.save(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), "not json");
         assert_eq!(Instances::read(&dir).unwrap(), all);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A write that fails leaves the file that couldn't be read, so the next hub finds it and
+    /// still says so.
+    #[test]
+    fn a_failed_write_leaves_the_unreadable_file_for_the_next_hub() {
+        let dir = folder("failed-write");
+        let path = Instances::path(&dir);
+        std::fs::write(&path, "not json").unwrap();
+        let all = Instances::read_at_start(&dir, Some(BOOT), START, || {});
+        // A folder where the new file is first written: that write fails.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::create_dir_all(tmp.join("in the way")).unwrap();
+        assert!(all.save(&dir).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+        let aside = path.with_extension("json.bad");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "not json");
+        let next = Instances::read_at_start(&dir, Some(BOOT), START + 5, || {});
+        assert_eq!(next.unread, Some(START + 5));
+        // Once the write works, the records replace the file and the copy stays.
+        std::fs::remove_dir_all(&tmp).unwrap();
+        next.save(&dir).unwrap();
+        assert_eq!(Instances::read(&dir).unwrap(), next);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "not json");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
