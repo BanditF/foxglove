@@ -412,6 +412,12 @@ struct Route {
     module: String,
 }
 
+/// Whether `r` is a legacy module's route, which gives way to another module `to` that may
+/// provide the method (P9, #1143: the feature hand-off).
+fn legacy_gives_way(r: &Route, to: &str) -> bool {
+    to != LEGACY_FOXGLOVE_ID && r.module == LEGACY_FOXGLOVE_ID
+}
+
 /// A module's call the hub's panel host answers (`ui.asset.put`, §5.3).
 struct HostCall {
     caller: ConnId,
@@ -2007,11 +2013,10 @@ impl Router {
         } else {
             Caps::parse(&entry.granted)
         };
-        // The legacy module's routes give way to a module that isn't adopted, as when it
-        // registers (P9).
-        let takes_over = m != LEGACY_FOXGLOVE_ID && entry.registered_version.is_none();
+        // Only a module that isn't adopted takes a route over here, as when it registers.
+        let takes_over = entry.registered_version.is_none();
         for p in asked {
-            let gives_way = |r: &Route| takes_over && r.module == LEGACY_FOXGLOVE_ID;
+            let gives_way = |r: &Route| takes_over && legacy_gives_way(r, m);
             let held = self
                 .routes
                 .iter()
@@ -4036,11 +4041,10 @@ impl Router {
             let allowed = self.may_provide(module, caps, &p);
             // The legacy module's routes give way to a module that may provide the method
             // (P9, #1143: the feature hand-off); every other route holds it against a rival.
-            let taken = self.routes.iter().any(|r| {
-                others(r)
-                    && overlap(&r.pattern, &p)
-                    && !(module != LEGACY_FOXGLOVE_ID && r.module == LEGACY_FOXGLOVE_ID)
-            });
+            let taken = self
+                .routes
+                .iter()
+                .any(|r| others(r) && overlap(&r.pattern, &p) && !legacy_gives_way(r, module));
             // Only what the grant alone kept out, or what was accepted, comes back when the
             // grant does; a pattern refused for any other reason stays refused (#1155 L5).
             // A pattern refused only because another module held it is kept too, so that it is
