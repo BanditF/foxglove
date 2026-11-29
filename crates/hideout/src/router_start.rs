@@ -617,7 +617,13 @@ fn watch_inventory(
                 .iter()
                 .map(|(k, m)| (k.clone(), m.granted.clone()))
                 .collect();
-            hub.act(|r| r.narrow_module_grants_read_at(&files, allow_seq));
+            // What each app asks for comes from the same read: an update that newly asks for a
+            // permission takes the matching declaration back until it is allowed (#1534).
+            let asked = hideout_router::Asked::read(&reg);
+            hub.act(|r| {
+                r.set_asked(asked);
+                r.narrow_module_grants_read_at(&files, allow_seq)
+            });
             // Joined after the start (#1076): the router and the supervisor learn it, so an
             // enabled module starts now; the panel host gets its manifest. Taken from this read,
             // not from the watch's ids: those came from a read a moment earlier, which a write

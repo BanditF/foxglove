@@ -641,6 +641,48 @@ fn losing_one_area_ends_that_areas_leases_only() {
     assert_eq!(closed, ["D1"], "{out:?}");
 }
 
+/// An app that asks for `lighting.lease` takes the lease only while allowed it (§6.4, v1.26),
+/// and loses the one it holds when that goes. The tests above are the app that never asked.
+#[test]
+fn an_app_that_asks_for_the_lighting_lease_takes_it_only_while_allowed() {
+    const LEASE: &str = "lighting.lease";
+    let now = Instant::now();
+    let id = identity(PATH, HASH);
+    let mut r = rig(&id);
+    r.set_keyboard_grants(grants(Some(grant(GrantState::On))));
+    let asks = format!(
+        "id = \"{CALLER}\"\nname = \"Tool\"\nversion = \"0.1.0\"\nkind = \"adopted\"\nfamily = \"arete\"\nhub = \"1.0\"\nrun = [\"C:\\\\x\\\\x.exe\"]\npermissions = [\"{LEASE}\"]\n"
+    );
+    r.apply_manifest(&Module::parse(&asks, &Context::default()).expect("manifest"));
+    let (f, c) = connect_both(&mut r, now);
+    assert!(register(&mut r, f, &strs(&areas()), now).is_empty());
+    // Waiting: the lease is refused, whatever else the app holds.
+    let (got, code) = try_call(&mut r, c, f, LEASE, now);
+    assert!(got.is_empty(), "{got:?}");
+    assert_eq!(code, Some(5));
+    assert_eq!(try_call(&mut r, c, f, "devices.list", now).0.len(), 1);
+    // Allowed: the lease is handed out.
+    let mut held = r.module_grants(CALLER);
+    held.push(LEASE.into());
+    r.bind_module_grants(CALLER, PATH, HASH);
+    r.set_module_grants(CALLER, held);
+    let out = call(&mut r, c, 9301, LEASE, now);
+    let asked = sends(&out, f);
+    assert_eq!(asked.len(), 1, "{out:?}");
+    let ans = json!({"jsonrpc":"2.0","id":asked[0]["id"],"result":{"lease":"K2"}});
+    r.receive(f, &ans.to_string(), now);
+    // Turned off: that lease ends, and no new one is given.
+    let out = r.drop_module_grants(CALLER, Some(&[LEASE.to_string()]));
+    assert!(
+        sends(&out, f).iter().any(|m| m["method"] == "lease.closed"
+            && m["params"] == json!({"lease": "K2", "reason": "revoked"})),
+        "{out:?}"
+    );
+    let (got, code) = try_call(&mut r, c, f, LEASE, now);
+    assert!(got.is_empty(), "{got:?}");
+    assert_eq!(code, Some(5));
+}
+
 // ---- #1267: following a registry-recorded move of the keyboard record ----
 
 const NEWER: &str = "ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56";

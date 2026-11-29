@@ -502,6 +502,49 @@ fn an_attested_update_that_asks_for_less_drops_only_what_is_no_longer_asked() {
     assert!(f.reg.void_if_changed(ID, NOW).unwrap().is_none());
 }
 
+/// The same program registered again with a manifest that asks for `perms`.
+fn register_with(f: &mut Fx, perms: &[&str]) {
+    std::fs::write(f.folder.join("module.toml"), manifest(&f.exe, perms)).unwrap();
+    f.reg
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+}
+
+/// A manifest's declaration alone offers a channel or writes a status (§6.4, v1.26), so a "no"
+/// to either is kept when an update stops asking: turned down at the question, or turned off
+/// later. Another turned-down item is dropped with the ask (#1178).
+#[test]
+fn a_no_to_offering_or_writing_outlasts_an_update_that_stops_asking() {
+    const OFFER: &str = "channel.offer:previews";
+    const WRITE: &str = "facts.write:weather.*";
+    for turned_off_later in [false, true] {
+        let name = format!("kept-no-{turned_off_later}");
+        let mut f = fx(&name, &[OFFER, WRITE, "hub.notify"]);
+        if turned_off_later {
+            allow_all(&mut f);
+            f.reg.revoke_items(ID, None).unwrap();
+        } else {
+            let list = f.reg.permission_list(ID).unwrap();
+            let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
+            f.reg
+                .deny_listed(ID, list.code(), &all, NOW, "dialog")
+                .unwrap();
+        }
+        register_with(&mut f, &[]);
+        let m = &f.reg.inventory.modules[ID];
+        assert_eq!(m.declined_permissions, [OFFER, WRITE], "{name}");
+        assert!(m.granted.is_empty(), "{name}");
+        assert!(m.pending_permissions.is_empty(), "{name}");
+        // It survives a reopen, and asking again is not a new question.
+        let again = Registry::open(&f.home, true).unwrap();
+        assert_eq!(again.inventory.modules[ID], f.reg.inventory.modules[ID]);
+        register_with(&mut f, &[OFFER, WRITE]);
+        let m = &f.reg.inventory.modules[ID];
+        assert_eq!(m.declined_permissions, [OFFER, WRITE], "{name}");
+        assert!(m.pending_permissions.is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn a_bigger_manifest_without_an_attestation_keeps_nothing() {
     let mut f = fx("grow-unattested", &["hub.notify"]);

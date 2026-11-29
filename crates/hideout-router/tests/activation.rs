@@ -32,6 +32,11 @@ fn entry() -> ModuleEntry {
 
 /// A router that knows the module, armed from a manifest with `on`.
 fn router(on: &str) -> Router {
+    asking_router(on, "")
+}
+
+/// [`router`] for a manifest that also asks for `permissions`, none of them allowed.
+fn asking_router(on: &str, permissions: &str) -> Router {
     let text = format!(
         r#"id = "{ID}"
 name = "Example Art"
@@ -40,6 +45,7 @@ kind = "service"
 family = "foxglove"
 hub = "1.0"
 run = ["example-art.exe"]
+permissions = [{permissions}]
 
 [activation]
 on = [{on}]
@@ -162,6 +168,42 @@ fn a_fact_set_before_arming_counts_once_armed() {
     assert_eq!(activations(&r.activation_due(None)), 1);
     assert_eq!(activations(&r.activation_due(Some(ID))), 1);
     assert_eq!(activations(&r.activation_due(Some("foxglove.other"))), 0);
+}
+
+/// A module that asks for a permission to read a fact and isn't allowed it is not started by
+/// that fact (v1.26). Its other events still start it, and once allowed the fact does too.
+#[test]
+fn a_fact_the_module_asks_to_read_and_may_not_starts_nothing() {
+    for (on, permission, key) in [
+        (
+            r#""open", "fact:keyboard.*""#,
+            "facts.read:keyboard.*",
+            "keyboard.connected",
+        ),
+        (
+            r#""open", "app:Example-App.exe""#,
+            "apps.watch:Example-App.exe",
+            "apps.running.example-app",
+        ),
+    ] {
+        let mut r = asking_router(on, &format!("\"{permission}\""));
+        assert_eq!(activations(&r.publish(key, json!(true))), 0, "{permission}");
+        assert!(r.activation_due(None).is_empty(), "{permission}");
+        assert_eq!(activations(&r.panel_opened(ID)), 1, "{permission}");
+        r.set_module_grants(ID, vec![permission.into()]);
+        assert_eq!(activations(&r.activation_due(None)), 1, "{permission}");
+        let _ = r.publish(key, json!(false));
+        assert_eq!(activations(&r.publish(key, json!(true))), 1, "{permission}");
+        r.drop_module_grants(ID, Some(&[permission.to_string()]));
+        let _ = r.publish(key, json!(false));
+        assert_eq!(activations(&r.publish(key, json!(true))), 0, "{permission}");
+    }
+    // A permission to read something else holds nothing back.
+    let mut r = asking_router(r#""fact:keyboard.*""#, r#""facts.read:sensor.*""#);
+    assert_eq!(
+        activations(&r.publish("keyboard.connected", json!(true))),
+        1
+    );
 }
 
 #[test]

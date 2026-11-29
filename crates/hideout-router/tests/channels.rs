@@ -23,6 +23,7 @@ use foxglove_plugin::hideout::{
 };
 use hideout_contract::capability::Holder;
 use hideout_contract::frame::{decode_payload, encode, Frame};
+use hideout_contract::module::{Context, Module};
 use hideout_router::server::Hub;
 use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
 use serde_json::{json, Value};
@@ -447,6 +448,80 @@ fn an_offer_lost_during_channel_create_hands_out_nothing() {
     let out = answer(&mut r, p, &create);
     assert_eq!(refused(&out, c), -32601);
     assert_eq!(closed(&out, p), [revoked(2000)], "{out:?}");
+}
+
+/// The provider as a manifest declares it: `provides` the channel and asks for `asks`; allowed
+/// `granted`. Returns its connection and what registration rejected.
+fn declaring(asks: &[&str], granted: &[&str]) -> (Router, ConnId, Value) {
+    let asks: Vec<String> = asks.iter().map(|a| format!("\"{a}\"")).collect();
+    let text = format!(
+        "id = \"{ART}\"\nname = \"Art\"\nversion = \"0.1.0\"\nkind = \"service\"\nfamily = \"foxglove\"\nhub = \"1.0\"\nrun = [\"art.exe\"]\nprovides = [\"channel:previews\"]\npermissions = [{}]\n",
+        asks.join(", ")
+    );
+    let mut r = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
+    r.add_module(entry(ART, ART, granted, &["previews"]));
+    r.apply_manifest(&Module::parse(&text, &Context::default()).expect("manifest"));
+    r.set_token(ART, "tok");
+    let p = r.connect(Origin::Pipe);
+    r.set_peer_pid(p, 1000);
+    let init = json!({"id": ART, "version": "0.1.0", "instance": "i", "token": "tok",
+        "hub": "1.3", "api": {}});
+    request(&mut r, p, 0, "initialize", init);
+    let reg = json!({"methods": [], "facts": [], "channels": ["previews"], "apis": {}});
+    let out = request(&mut r, p, 1, "module.register", reg);
+    let rejected = sends(&out, p)[0]["result"]["rejected"].clone();
+    let ready = r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#;
+    r.receive(p, ready, Instant::now());
+    (r, p, rejected)
+}
+
+/// A declared channel is offered by an app that never asked for the permission, and by one that
+/// asks and is allowed it (v1.26).
+#[test]
+fn a_declared_channel_is_offered_when_never_asked_or_allowed() {
+    for (asks, granted) in [(&[][..], &[][..]), (&[OFFER][..], &[OFFER][..])] {
+        let (mut r, p, rejected) = declaring(asks, granted);
+        assert_eq!(rejected, json!([]), "{asks:?}");
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        open(&mut r, c, p);
+        // Nothing it holds is gone: the channel stays.
+        let out = r.set_module_grants(ART, granted.iter().map(|g| g.to_string()).collect());
+        assert!(closed(&out, p).is_empty(), "{asks:?} {out:?}");
+    }
+}
+
+/// An app that asks to offer a channel and isn't allowed it offers nothing, whatever it
+/// declares; an Allow needs no second registration.
+#[test]
+fn a_declared_channel_asked_for_and_not_allowed_is_not_offered() {
+    let (mut r, p, rejected) = declaring(&[OFFER], &[]);
+    assert_eq!(
+        rejected,
+        json!([{"item": "previews", "error": "permission.provider"}])
+    );
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    let out = ask_to_open(&mut r, c);
+    assert!(sends(&out, p).is_empty(), "{out:?}");
+    assert_eq!(refused(&out, c), -32601);
+    r.set_module_grants(ART, vec![OFFER.into()]);
+    open(&mut r, c, p);
+}
+
+#[test]
+fn turning_off_the_offer_ends_a_declared_channel_until_it_is_allowed_again() {
+    // Also when the manifest the router holds does not name the permission.
+    for asks in [&[OFFER][..], &[][..]] {
+        let (mut r, p, _) = declaring(asks, &[OFFER]);
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        open(&mut r, c, p);
+        let out = r.drop_module_grants(ART, Some(&[OFFER.to_string()]));
+        assert_eq!(closed(&out, p), [revoked(2000)], "{asks:?} {out:?}");
+        let out = ask_to_open(&mut r, c);
+        assert!(sends(&out, p).is_empty(), "{asks:?} {out:?}");
+        assert_eq!(refused(&out, c), -32601);
+        r.set_module_grants(ART, vec![OFFER.into()]);
+        open(&mut r, c, p);
+    }
 }
 
 /// An app that opens very many channels pushes out only its own.

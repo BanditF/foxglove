@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.25** (v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
+Status: spec, contract version **1.26** (v1.25 plus asked and not allowed meaning off: a declaration in the manifest does nothing for an app that asks for the permission covering it and isn't allowed it, #1534; v1.25 was v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
 and the user's Resume that ends them, #1142; v1.16 was v1.15 plus the tray menu's quick actions: an `action`
 panel is a tray menu item, a press on a cold module starts it and is delivered, and `tray` is a
 user source, #1234; v1.15 was v1.14 plus a cap on the leases one caller holds at one
@@ -18,12 +18,19 @@ and the page caps in the schema; v1.7 was v1.6 plus the routed `ui.asset.put` an
 watch's `apps.running.<name>`, #991; additive, no breaking change; every v1.1 addition is marked
 "(v1.1)", every v1.2 one "(v1.2)", every v1.3 one "(v1.3)", every v1.4 one "(v1.4)", every v1.5
 one "(v1.5)", every v1.6 one "(v1.6)", every v1.7 one "(v1.7)", every v1.8 one "(v1.8)", every
-v1.9 one "(v1.9)", every v1.10 one "(v1.10)", every v1.11 one "(v1.11)", every v1.12 one "(v1.12)", every v1.13 one "(v1.13)", every v1.14 one "(v1.14)", every v1.15 one "(v1.15)", every v1.16 one "(v1.16)", every v1.17 one "(v1.17)", every v1.18 one "(v1.18)", every v1.19 one "(v1.19)", every v1.20 one "(v1.20)", every v1.21 one "(v1.21)", every v1.22 one "(v1.22)", every v1.23 one "(v1.23)", every v1.24 one "(v1.24)", every v1.25 one "(v1.25)"; v1.1 was v1.0 plus the decisions of #918), originally **1.0** (#905), hub-first design (re-scoped 11/09). Nothing in it
+v1.9 one "(v1.9)", every v1.10 one "(v1.10)", every v1.11 one "(v1.11)", every v1.12 one "(v1.12)", every v1.13 one "(v1.13)", every v1.14 one "(v1.14)", every v1.15 one "(v1.15)", every v1.16 one "(v1.16)", every v1.17 one "(v1.17)", every v1.18 one "(v1.18)", every v1.19 one "(v1.19)", every v1.20 one "(v1.20)", every v1.21 one "(v1.21)", every v1.22 one "(v1.22)", every v1.23 one "(v1.23)", every v1.24 one "(v1.24)", every v1.25 one "(v1.25)", every v1.26 one "(v1.26)"; v1.1 was v1.0 plus the decisions of #918), originally **1.0** (#905), hub-first design (re-scoped 11/09). Nothing in it
 is built yet beyond what Foxglove's plugin system already does. Rationale lives in the Hideout
 design, `review/hideout-modular-design.md` ("the design"); this spec links to it by section and
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.26** (#1534, asked and not allowed means off): an app that asks for a permission covering
+  something its manifest's declaration does, and isn't allowed it, gets nothing from the
+  declaration (§6.4): the declared channel is not offered (§8.4), the `facts:` provide writes
+  nothing and the values the app wrote are removed (§8.3), and a fact it may not read does not
+  start it (§4.6). Its `lighting.lease` calls answer 5 while it asks for `lighting.lease` and
+  isn't allowed it. An app that never asked keeps what it did. A "no" to `channel.offer:` or
+  `facts.write:` outlasts an update that stops asking. No message, field or manifest key.
 - **1.25, clarification** (#1534, a restart claims nothing it couldn't check): only a process
   its record positively identifies is taken back or ended (§7.9); any other stays on record and
   nothing starts beside it. How an app runs is never said to be limited unless it was checked.
@@ -863,6 +870,8 @@ Each entry is `<what>:<argument>`. Unknown `<what>` is refused (`manifest.provid
 | `content:<type>` | Holds content: `board-profile`, `art-pack`, `lighting-preset`, `lighting-catalog`, `wallpaper-manifest`, `agent-pack`, `style-pack`, `eval-pack`, `template-pack`, `edition`. | content |
 | `firmware:<board>` | Holds firmware images for a board. | firmware |
 
+- (v1.26) `facts:` and `channel:` do nothing for an app that asks for the permission covering
+  them and isn't allowed it (§6.4).
 - A `content` module MUST provide at least one `content:` entry; a `firmware` module at least one
   `firmware:` entry.
 - plugin.toml's `Provides` values (`facts`, `panel-layout`, `lighting-effect`, `action`,
@@ -914,6 +923,9 @@ Rules:
     or a shown pop-out), whether or not the module registered it yet. A tile in the tray panel
     is not `open`.
   - Once it has stopped by itself (exit code 0), the next event starts it again.
+  - (v1.26) `fact:`, `app:` and `device:`: a fact the module asks to read (`facts.read:`, or
+    `apps.watch:` for the app facts) and isn't allowed starts nothing (§6.4). Its other events
+    still start it, and once it is allowed the fact does too.
 
 `when` (on `[[ui.panels]]`, `[[ui.windows]]`, `[[actions]]`, `[[settings]]`) decides whether the
 item shows:
@@ -1752,6 +1764,27 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   confirmation: the router drops the grant (routes and the leases through them end) before the
   file is written. Turning an item back on is a new Allow through the dialog. A change of
   `inventory.json` by another process never widens a running hub's grants.
+- (v1.26, #1534) **Asked and not allowed means off.** A manifest's declaration is enough for an
+  app to offer a declared channel (§8.4), write the facts it provides (§8.3) and be started by
+  a fact (§4.6). When the app asks for a permission covering one of these and holds none that
+  covers it (waiting, Not now, turned off or void), the declaration does not count for what
+  that permission covers:
+
+  | The app asks for | While it isn't allowed it |
+  |---|---|
+  | `channel.offer:<channel>` | the declared `channel:<channel>` is not offered |
+  | `facts.write:<pattern>` | neither the `facts:` provide nor a registered pattern writes a key the pattern covers |
+  | `facts.read:<pattern>`, `apps.watch:<name>.exe` | no fact the permission covers starts the app |
+  | `lighting.lease` | a `lighting.lease` call answers 5, as any call the app lacks the permission for; nothing is forwarded or started |
+
+  An app **asks** for a permission when its installed manifest lists it, when its record holds
+  it as waiting or declined, or when the user turned it off in the running hub. An app that
+  never asked keeps what its declaration does, and there is nothing to switch. A key no
+  `facts.write` covers (§6.6) is never switched off. The rule is read at every use, so an Allow
+  needs no restart and no second registration. An update that newly asks for one of these
+  permissions takes the declaration back until the user allows it. A declined
+  `channel.offer:` or `facts.write:` stays declined in the record when an update stops asking
+  for it; one still waiting is dropped with the update, as any other.
 - (#1178) **Who may grant.** Only an input event in the hub's own dialog, or a request on the
   hub's control pipe from the user's own `hideout.exe` that is not inside any module's Job
   Object. No router method, panel event, action, setting or module call reaches
@@ -2514,7 +2547,11 @@ Rules:
   whatever it was allowed. `facts.set` needs `facts.write:<pattern>` covering the key, or a registered
   pattern the manifest's `facts:` provide covers (§8.8); registering alone writes nothing,
   except that a first-party module owns the patterns it registered (the link's `device.*`, which
-  `facts.write` never covers, §6.6).
+  `facts.write` never covers, §6.6). (v1.26) None of that writes a key covered by a
+  `facts.write` the app asks for and isn't allowed (§6.4), and a registration covering only
+  such keys holds nothing against another app's. When that comes about (Turn off, a voided
+  grant, an update that newly asks), the hub removes each value the app wrote there since the
+  hub started (`facts.changed` with `null`).
 - The hub carries control and status only. Fast data uses channels.
 - **Host services (v1.12)** are methods the hub answers itself: the network broker `net.*`
   (§8.10) and the microphone `audio.inputs.*` (§8.11); (v1.13) also the app watch's
@@ -2530,6 +2567,9 @@ Rules:
 ### 8.4 Direct channels (data plane)
 
 - A provider declares channels (`provides = ["channel:<name>"]`, `channel.offer:<name>`).
+  (v1.26) The declaration offers the channel unless the app asks for `channel.offer:<name>`
+  and isn't allowed it (§6.4). `module.register` then lists the channel under `rejected` with
+  `permission.provider`; an Allow serves it without a second registration.
 - A consumer calls `channel.open {module, channel}`. The hub checks `channel.open:<module>/<channel>`,
   then calls `channel.create {channel, consumer, nonce}` on the provider. The provider creates a
   one-time named pipe with a current-user ACL and answers `{pipe}`.
@@ -2550,14 +2590,14 @@ Rules:
     taken away, its running version was revoked, or the app was removed), whether or not the
     app still has a connection to the hub;
   - (v1.25) when the provider may no longer offer it (neither a `channel.offer:<channel>` it
-    holds nor its declared `channel:<name>` offers it, §4.5), for every consumer, the panel
-    host included.
+    holds nor its declared `channel:<name>` offers it, §4.5; (v1.26) the declaration counts
+    as §6.4 says), for every consumer, the panel host included.
   The hub checks again when the provider answers `channel.create`: a consumer that may no
   longer open the channel is refused (error 5), a channel the provider may no longer offer is
   answered as one it doesn't have (−32601), and in both cases the provider is told
   `channel.closed` for the pipe it just made. (v1.25) The connections an app has when its
-  running version is revoked (§12.4) count from then on as ones that may neither open nor
-  offer a channel. The hub keeps track of a bounded number of handed-out channels: 16 for one
+  running version is revoked (§12.4) get no new channel from then on, as consumer or as
+  provider. The hub keeps track of a bounded number of handed-out channels: 16 for one
   app or one program file and 256 in all (the panel host counts toward the total only). Past
   16, that consumer's oldest is ended the same way. Past 256, the oldest of whoever holds the
   most is ended, the panel host counted separately for each app that provides to it. When a
@@ -2767,7 +2807,9 @@ Rules:
   provider never sees it. A call under way finishes, but if the caller no longer holds what it
   needed, a lease in its result is not the caller's: the provider hears `lease.closed {reason:
   "revoked"}` for it and the caller gets error 5. A lease got by a call that needs no
-  permission is not affected.
+  permission is not affected. (v1.26) A `lighting.lease` method is such a call for an app that
+  never asked for `lighting.lease`; for one that asks, the permission counts as what the call
+  needed, so these rules hold for its lease (§6.4).
 - **Addressed events (v1.3).** A provider event whose params carry `to: <lease>` is delivered
   only to that lease's holder, whatever permissions other connections hold. An event to a lease
   the hub does not know (ended, never handed out, or another provider's) is dropped. Events
@@ -2833,7 +2875,7 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `initialize` | M → H | call | `{id, version, instance, token, hub, api}` | `{hub, api, granted, settings_dir, data_dir, safe_mode}` | a valid launch token |
 | `initialize` | T → H | call | `{client: {name, version}, hub?, api, permissions}` | `{hub, app, api, granted}` | approval once per tool |
 | `ping` | C → H | call | `{}` | `{}` | — |
-| `module.register` | M → H | call | `{methods: [pattern], facts: [pattern], channels: [name], apis: {family: "MAJOR.MINOR"}}` | `{rejected: [{item, error}]}` | `provide:` and `channel.offer:` for each; catalog (§6.3) |
+| `module.register` | M → H | call | `{methods: [pattern], facts: [pattern], channels: [name], apis: {family: "MAJOR.MINOR"}}` | `{rejected: [{item, error}]}` | `provide:` and `channel.offer:` for each; catalog (§6.3); (v1.26) a declared channel as §6.4 says |
 | `module.ready` | M → H | notification | `{instance}` | — | — |
 | `module.drain` | H → M | call | `{reason: "update" \| "rollback" \| "reload" \| "disable" \| "remove"}` | `{state: "done"}` or `{state: "busy", reason}` | — |
 | `module.idle` | M → H | notification | `{}` | — | — (after a `busy` drain) |
@@ -2867,7 +2909,7 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | Message | From → to | Kind | Params | Result | Needs |
 |---|---|---|---|---|---|
 | `facts.get`, `facts.list`, `facts.subscribe`, `facts.unsubscribe` | C → H | call | as Foxglove API v1 | as v1 | `facts.read:<pattern>`; (v1.7) `apps.watch:<name>.exe` for that app's `apps.*` facts (§4.6) |
-| `facts.set` | M → H | call | as v1 | as v1 | `facts.write:<pattern>`, or `facts:` in `provides` |
+| `facts.set` | M → H | call | as v1 | as v1 | `facts.write:<pattern>`, or `facts:` in `provides` (v1.26: §6.4) |
 | `facts.changed` | H → C | notification | as v1 | — | the subscription |
 | `module.grants` (v1.22) | H → M | notification | `{added, ended?}` (`added`: the grant items the user's Allow just gave this connection, sorted; `ended`: this connection's subscription ids that a narrowing ended) | — | sent only to the connections it is about (never v1 ones): on an Allow, those running the program the Allow is bound to; on a narrowing, those that lost a subscription (`added` empty); grants nothing by itself |
 | `facts.demand` (v1.20) | H → M | notification | `{pattern, subscribers}` (`pattern` one the module registered; `subscribers` = live subscriptions overlapping it, the module's own excluded) | — | sent only to the owner, on the 0 ↔ non-zero edges and once after its register result if already non-zero |
