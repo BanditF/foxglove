@@ -39,6 +39,20 @@ pub type Refresh = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 /// shell sets one to tell the Modules page without polling.
 pub type RemoveDone = Arc<dyn Fn(&str, Result<(), String>) + Send + Sync>;
 
+/// Why [`Supervisor::finish_removal`] did not finish. The reasons are for the log, not for the
+/// screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotFinished {
+    /// The saved list of apps can't be read, or is in a format this hub doesn't know: nothing
+    /// was deleted.
+    ListNotRead,
+    /// Not every secret saved for the app could be deleted. The rest of the cleanup was still
+    /// tried.
+    SecretsKept(String),
+    /// Anything else: the app runs or is listed, or a file or the settings file failed.
+    Other(String),
+}
+
 /// What Copy diagnostics says about a withdrawal (#1026).
 #[derive(Clone, Debug, Default)]
 struct Withdrawal {
@@ -1351,31 +1365,56 @@ impl Supervisor {
     }
 
     /// The question of every secret name saved for `id`: what removing it deletes. Run the
-    /// answer on another thread than the page's; no value is read.
+    /// answer on another thread than the page's; Hideout does not look at any value.
     pub fn secret_listing(&self, id: &str) -> hideout_router::secrets::Listing {
         self.0.hub.read(|r| r.secret_listing(id))
     }
 
     /// "Finish removing": what is left of a Remove that failed after the app's record went
     /// ([`Registry::finish_removal`]). Refused while an instance is live or the app is listed.
-    /// `adopted`: what the app was when the user confirmed the Remove.
-    pub fn finish_removal(&self, id: &str, adopted: bool) -> Result<(), String> {
+    /// `adopted`: what the app was when the user confirmed the Remove. `Ok` only when the
+    /// app's saved secrets were deleted too.
+    pub fn finish_removal(&self, id: &str, adopted: bool) -> Result<(), NotFinished> {
         if self.0.live.lock().unwrap().contains_key(id) {
-            return Err(format!("{id} is still running"));
+            return Err(NotFinished::Other(format!("{id} is still running")));
         }
         self.end_retired(id);
         // Remove skips the secrets when the registry can't be opened after it (an unreadable
         // settings file), so they go first, on the saved list's word that the app is gone.
+        // The check and the delete share the router's lock, which saving a secret needs.
         let home = &self.0.home;
-        if hideout_registry::listed_now(home, id) == Some(false)
-            && hideout_registry::secrets_addition(home, id) == Err(NoAddition::NotListed)
-        {
-            self.0.hub.act(|r| r.forget_secrets(id));
+        let mut secrets = Ok(());
+        self.0.hub.act(|r| {
+            secrets = match (
+                hideout_registry::listed_now(home, id),
+                hideout_registry::secrets_addition(home, id),
+            ) {
+                (None, _) | (_, Err(NoAddition::ListNotRead(_))) => Err(NotFinished::ListNotRead),
+                (Some(false), Err(NoAddition::NotListed)) => {
+                    r.try_forget_secrets(id).map_err(NotFinished::SecretsKept)
+                }
+                _ => Err(NotFinished::Other(format!("{id} is listed"))),
+            };
+            Vec::new()
+        });
+        // Only a delete that was tried and failed lets the rest of the cleanup go on.
+        if !matches!(secrets, Ok(()) | Err(NotFinished::SecretsKept(_))) {
+            return secrets;
         }
-        let mut reg = Registry::open_from_env(home).map_err(|e| format!("{e:?}"))?;
-        reg.finish_removal(id, adopted)
-            .map_err(|e| format!("{e:?}"))?;
-        self.forget(id);
+        let rest = Registry::open_from_env(home)
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|mut reg| {
+                reg.finish_removal(id, adopted)
+                    .map_err(|e| format!("{e:?}"))
+            });
+        if rest.is_ok() {
+            self.forget(id);
+        }
+        if let (Err(_), Err(why)) = (&secrets, &rest) {
+            log::warn!("supervisor: {id}: the rest of its removal failed too ({why})");
+        }
+        secrets?;
+        rest.map_err(NotFinished::Other)?;
         log::info!("supervisor: {id}: its removal is finished");
         Ok(())
     }

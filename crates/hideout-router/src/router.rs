@@ -860,7 +860,8 @@ impl Router {
     }
 
     /// The question of every name saved for `module`, also of earlier additions: what removing
-    /// it deletes. Run the answer without the router's lock; no value is read.
+    /// it deletes. Run the answer without the router's lock; Hideout does not look at any
+    /// value.
     pub fn secret_listing(&self, module: &str) -> crate::secrets::Listing {
         self.secret_store.names(&self.secret_root, module)
     }
@@ -2410,11 +2411,17 @@ impl Router {
     /// under the id again before the inventory watch forgets it. A failure is logged; the
     /// removal stands.
     pub fn forget_secrets(&mut self, id: &str) -> Vec<Out> {
-        self.secrets_decl.remove(id);
-        if let Err(e) = self.secret_store.remove_all(&self.secret_root, id) {
+        if let Err(e) = self.try_forget_secrets(id) {
             log::warn!("router: {id}: its saved secrets were not all deleted: {e}");
         }
         Vec::new()
+    }
+
+    /// [`Router::forget_secrets`] for a caller that must know whether they were deleted: an
+    /// error means some may remain.
+    pub fn try_forget_secrets(&mut self, id: &str) -> Result<(), String> {
+        self.secrets_decl.remove(id);
+        self.secret_store.remove_all(&self.secret_root, id)
     }
 
     /// Whether the router knows module `id` (from the registry or [`Router::add_module`]).

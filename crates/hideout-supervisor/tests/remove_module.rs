@@ -9,6 +9,7 @@
 #![cfg(feature = "lab-switches")]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,7 +18,7 @@ use hideout_registry::Registry;
 use hideout_router::secrets::{MemorySecrets, SecretStore};
 use hideout_router::server::Hub;
 use hideout_router::{Router, Settings};
-use hideout_supervisor::driver::Supervisor;
+use hideout_supervisor::driver::{NotFinished, Supervisor};
 use hideout_supervisor::win::Process;
 
 const NOW: &str = "2026-11-19T00:00:00Z";
@@ -56,9 +57,9 @@ fn target(id: &str, name: &str) -> String {
 }
 
 /// Secrets in memory the test can look at after the router took the store. Never the user's
-/// own credential store.
+/// own credential store. While the second field is set, deleting them fails.
 #[derive(Clone, Default)]
-struct Saved(Arc<Mutex<MemorySecrets>>);
+struct Saved(Arc<Mutex<MemorySecrets>>, Arc<AtomicBool>);
 
 impl SecretStore for Saved {
     fn get(&self, target: &str) -> Option<String> {
@@ -68,6 +69,9 @@ impl SecretStore for Saved {
         self.0.lock().unwrap().set(target, value)
     }
     fn remove_all(&mut self, root: &str, module: &str) -> Result<(), String> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err("the store refused".into());
+        }
         self.0.lock().unwrap().remove_all(root, module)
     }
 }
@@ -261,7 +265,10 @@ fn finishing_a_removal_forgets_the_secrets_and_the_leftover_copy() {
     let good = std::fs::read(&settings).unwrap();
     let sup = Supervisor::start(&home, hub_with(&saved));
     std::fs::write(&settings, "not = [settings").unwrap();
-    assert!(sup.finish_removal(&id, false).is_err());
+    assert!(matches!(
+        sup.finish_removal(&id, false),
+        Err(NotFinished::Other(_))
+    ));
     assert!(saved.names().is_empty());
     assert!(copy.is_file());
     std::fs::write(&settings, good).unwrap();
@@ -295,4 +302,72 @@ fn finishing_a_removal_is_refused_for_a_running_or_listed_app() {
         drop(sup);
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
+}
+
+/// A removed app whose Remove failed and deleted no secret: its hub folder, its saved secret and
+/// the copy that is left.
+fn half_removed(id: &str) -> (PathBuf, Saved, PathBuf) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let home = home_with(id, false);
+    let mut saved = Saved::default();
+    saved.set(&target(id, "token"), Some("v")).unwrap();
+    let copy = home.join("modules").join(id).join("0.1.0").join("ping.exe");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&copy)
+        .expect("the installed copy");
+    assert!(Registry::open(&home, true).unwrap().remove(id).is_err());
+    drop(held);
+    (home, saved, copy)
+}
+
+/// What must hold: finishing a removal doesn't report success while secrets may remain. A delete
+/// that fails is told as such and the rest is still cleaned up; a later try deletes them.
+#[test]
+fn finishing_a_removal_says_when_the_secrets_were_not_deleted() {
+    let id = format!("example.lab.rm-kept-{}", std::process::id());
+    let (home, saved, copy) = half_removed(&id);
+    let sup = Supervisor::start(&home, hub_with(&saved));
+    saved.1.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert_eq!(
+            sup.finish_removal(&id, false),
+            Err(NotFinished::SecretsKept("the store refused".into()))
+        );
+        assert_eq!(saved.names(), [target(&id, "token")]);
+        assert!(!copy.exists(), "the rest is cleaned up");
+    }
+    saved.1.store(false, Ordering::SeqCst);
+    assert_eq!(sup.finish_removal(&id, false), Ok(()));
+    assert!(saved.names().is_empty());
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: while the list of apps can't be read, finishing a removal deletes nothing and
+/// says why.
+#[test]
+fn finishing_a_removal_with_an_unread_list_deletes_nothing() {
+    let id = format!("example.lab.rm-unread-{}", std::process::id());
+    let (home, saved, copy) = half_removed(&id);
+    let sup = Supervisor::start(&home, hub_with(&saved));
+    let list = home.join("inventory.json");
+    let good = std::fs::read(&list).unwrap();
+    for broken in ["not json", r#"{"format": "later", "modules": {}}"#] {
+        std::fs::write(&list, broken).unwrap();
+        assert_eq!(
+            sup.finish_removal(&id, false),
+            Err(NotFinished::ListNotRead),
+            "{broken}"
+        );
+        assert_eq!(saved.names(), [target(&id, "token")], "{broken}");
+        assert!(copy.is_file(), "{broken}");
+    }
+    std::fs::write(&list, good).unwrap();
+    assert_eq!(sup.finish_removal(&id, false), Ok(()));
+    assert!(saved.names().is_empty());
+    assert!(!copy.exists());
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

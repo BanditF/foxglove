@@ -138,6 +138,13 @@ pub fn leftover_line(l: &Leftover) -> String {
     let name = &l.name;
     match l.state {
         LeftoverState::Done => format!("Finished removing {name}."),
+        LeftoverState::Again if l.secrets_kept => format!(
+            "Hideout still couldn't finish cleaning up after {name}, because it couldn't delete the secrets saved for it. Choose Finish removing to try again. You can also choose Close: {name} stays removed and its saved secrets may stay on this PC."
+        ),
+        LeftoverState::Again if l.list_unread => format!(
+            "Hideout still couldn't finish cleaning up after {name}, because it couldn't read its list of apps. Close any program that has inventory.json in {} open, and undo any change you made to it. Then choose Finish removing. You can also choose Close: some leftovers may stay on this PC.",
+            l.folder
+        ),
         LeftoverState::Again => format!(
             "Hideout still couldn't finish cleaning up after {name}. {} You can also choose Close: {name} stays removed and some leftovers stay on this PC.",
             leftover_steps(l)
@@ -212,6 +219,8 @@ pub enum RemoveFailure {
         folder: String,
         settings_unread: bool,
     },
+    /// Not every secret saved for the app could be deleted. Only Finish removing says it.
+    SecretsKept,
 }
 
 /// A removed app whose cleanup is not finished: a card of its own, since its row goes.
@@ -223,6 +232,10 @@ pub struct Leftover {
     /// The hub folder.
     pub folder: String,
     pub settings_unread: bool,
+    /// The last Finish removing could not read the list of apps.
+    pub list_unread: bool,
+    /// The last Finish removing could not delete the saved secrets.
+    pub secrets_kept: bool,
     pub state: LeftoverState,
 }
 
@@ -285,7 +298,7 @@ impl RemoveAsk {
     /// when none was captured; with neither, the app counts as adopted (no file is deleted).
     pub fn failed(&mut self, id: &str, row: Option<(String, bool)>, why: RemoveFailure) {
         let state = match why {
-            RemoveFailure::Kept => Removal::Failed,
+            RemoveFailure::Kept | RemoveFailure::SecretsKept => Removal::Failed,
             RemoveFailure::ListNotRead { folder } => Removal::ListNotRead(folder),
             RemoveFailure::SettingsNotRead { folder } => Removal::SettingsNotRead(folder),
             RemoveFailure::Gone {
@@ -305,6 +318,8 @@ impl RemoveAsk {
                         adopted,
                         folder,
                         settings_unread,
+                        list_unread: false,
+                        secrets_kept: false,
                         state: LeftoverState::Shown,
                     },
                 );
@@ -325,9 +340,17 @@ impl RemoveAsk {
                 settings_unread, ..
             }) => {
                 l.settings_unread = settings_unread;
+                (l.list_unread, l.secrets_kept) = (false, false);
                 l.state = LeftoverState::Again;
             }
-            Err(RemoveFailure::ListNotRead { .. }) => l.state = LeftoverState::Again,
+            Err(RemoveFailure::ListNotRead { .. }) => {
+                (l.list_unread, l.secrets_kept) = (true, false);
+                l.state = LeftoverState::Again;
+            }
+            Err(RemoveFailure::SecretsKept) => {
+                (l.list_unread, l.secrets_kept) = (false, true);
+                l.state = LeftoverState::Again;
+            }
             Err(why) => self.listed_again(id, &why),
         }
     }
@@ -991,15 +1014,26 @@ pub fn banner_ui(ui: &mut egui::Ui, t: &Tokens, b: &Banner) -> Option<Click> {
     click
 }
 
+/// Whether a dialog shows or a text field has the focus: a new card leaves it where it is.
+fn focus_is_taken(ctx: &egui::Context) -> bool {
+    if ctx.memory(|m| m.top_modal_layer()).is_some() {
+        return true;
+    }
+    ctx.memory(|m| m.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
+
 /// The cards of removed apps, and which of them an Escape closes (the first with buttons).
 fn leftovers_ui(
     ui: &mut egui::Ui,
     t: &Tokens,
     cards: &Leftovers,
+    hold_focus: bool,
     click: &mut Option<Click>,
 ) -> Option<String> {
     use egui::RichText;
-    // Finish removing takes the focus once, when its card appears.
+    // Finish removing takes the focus once, when its card appears. A card that appears while
+    // the focus is held elsewhere doesn't take it later either.
     let seen = egui::Id::new("hub.modules.leftover.focus");
     let had: BTreeSet<String> = ui.data_mut(|d| d.get_temp(seen)).unwrap_or_default();
     let mut open = BTreeSet::new();
@@ -1025,7 +1059,7 @@ fn leftovers_ui(
                         egui::Button::new(RichText::new(FINISH_REMOVING).color(c(t.on_accent)))
                             .fill(c(t.accent)),
                     );
-                    if !had.contains(id) {
+                    if !hold_focus && !had.contains(id) {
                         finish.request_focus();
                     }
                     if finish.clicked() {
@@ -1099,11 +1133,12 @@ pub fn page_ui_with_head(
     ui.add_space(20.0);
     // Asked before the rows draw: an open menu takes Escape for itself and closes.
     let menu_open = egui::Popup::is_any_open(ui.ctx());
+    let busy = menu_open || top.remove.is_some();
+    let hold_focus = busy || focus_is_taken(ui.ctx());
     let mut click = None;
     let esc = top
         .leftovers
-        .and_then(|cards| leftovers_ui(ui, t, cards, &mut click));
-    let busy = menu_open || top.remove.is_some();
+        .and_then(|cards| leftovers_ui(ui, t, cards, hold_focus, &mut click));
     head(ui);
     if let Some(b) = &top.banner {
         click = banner_ui(ui, t, b).or(click);
@@ -2547,6 +2582,8 @@ mod tests {
             leftover_line(&card("Art", true, false, LeftoverState::Again)),
             leftover_line(&card("Art", false, true, LeftoverState::Again)),
             leftover_line(&card("Art", false, false, LeftoverState::Done)),
+            leftover_line(&unread_card("Art")),
+            leftover_line(&secrets_card("Art")),
             FINISH_REMOVING.to_string(),
             turn_on_failed("Art", "x"),
             EMPTY_HEADING.to_string(),
@@ -2570,7 +2607,25 @@ mod tests {
             adopted,
             folder: "C:\\h".into(),
             settings_unread,
+            list_unread: false,
+            secrets_kept: false,
             state,
+        }
+    }
+
+    /// The card after a Finish removing that could not read the list.
+    fn unread_card(name: &str) -> Leftover {
+        Leftover {
+            list_unread: true,
+            ..card(name, false, false, LeftoverState::Again)
+        }
+    }
+
+    /// The card after a Finish removing that could not delete the secrets.
+    fn secrets_card(name: &str) -> Leftover {
+        Leftover {
+            secrets_kept: true,
+            ..card(name, false, false, LeftoverState::Again)
         }
     }
 
@@ -2694,13 +2749,27 @@ mod tests {
             a.leftovers()["art"],
             card("Art", false, true, LeftoverState::Again)
         );
-        a.finished(
-            "art",
-            Err(RemoveFailure::ListNotRead {
-                folder: "C:\\h".into(),
-            }),
-        );
-        assert_eq!(a.leftovers()["art"].state, LeftoverState::Again);
+        let unread = || RemoveFailure::ListNotRead {
+            folder: "C:\\h".into(),
+        };
+        let unread_line = "Hideout still couldn't finish cleaning up after Art, because it couldn't read its list of apps. Close any program that has inventory.json in C:\\h open, and undo any change you made to it. Then choose Finish removing. You can also choose Close: some leftovers may stay on this PC.";
+        let secrets_line = "Hideout still couldn't finish cleaning up after Art, because it couldn't delete the secrets saved for it. Choose Finish removing to try again. You can also choose Close: Art stays removed and its saved secrets may stay on this PC.";
+        let own_line = |settings_unread| {
+            leftover_line(&card("Art", false, settings_unread, LeftoverState::Again))
+        };
+        // Each outcome says its own line, and a later different one takes it back.
+        for (outcome, line) in [
+            (unread(), unread_line.to_string()),
+            (gone(true), own_line(true)),
+            (RemoveFailure::SecretsKept, secrets_line.to_string()),
+            (unread(), unread_line.to_string()),
+            (RemoveFailure::SecretsKept, secrets_line.to_string()),
+            (gone(false), own_line(false)),
+        ] {
+            a.finished("art", Err(outcome));
+            assert_eq!(leftover_line(&a.leftovers()["art"]), line);
+            assert_eq!(a.state("art"), Some(Removal::Removing), "the card stays");
+        }
         a.finished("art", Ok(()));
         assert_eq!(a.leftovers()["art"].state, LeftoverState::Done);
         a.ask("beat");
@@ -2775,6 +2844,98 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         raw
+    }
+
+    #[test]
+    fn a_new_card_leaves_the_focus_with_a_confirm_dialog_menu_or_text_field() {
+        #[derive(Clone, Copy, Debug)]
+        enum Holder {
+            Nothing,
+            Confirm,
+            Dialog,
+            Menu,
+            TextField,
+        }
+        let cards = Leftovers::from([(
+            "art".to_string(),
+            card("Art", false, false, LeftoverState::Shown),
+        )]);
+        for holder in [
+            Holder::Nothing,
+            Holder::Confirm,
+            Holder::Dialog,
+            Holder::Menu,
+            Holder::TextField,
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let t = crate::theme::tokens(false);
+            let rows = [row_of("m.two", "Two", false)];
+            let mut typed = String::new();
+            // The label of the focused node after a frame with `leftovers`; `held`: the
+            // holder is there.
+            let mut frame = |leftovers: Option<&Leftovers>, held: bool| {
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if held && matches!(holder, Holder::Menu) {
+                            let menu = egui::Id::new("a menu");
+                            egui::Popup::open_id(ctx, menu);
+                            egui::Popup::new(
+                                menu,
+                                ctx.clone(),
+                                egui::pos2(0.0, 0.0),
+                                ui.layer_id(),
+                            )
+                            .open_memory(None)
+                            .show(|ui| ui.label("item"));
+                        }
+                        let top = Top {
+                            remove: (held && matches!(holder, Holder::Confirm)).then_some("m.two"),
+                            leftovers,
+                            can_remove: true,
+                            ..Top::default()
+                        };
+                        page_ui_with_head(ui, &t, &rows, top, &mut |ui| {
+                            if matches!(holder, Holder::TextField) {
+                                let field = ui.text_edit_singleline(&mut typed);
+                                if leftovers.is_none() {
+                                    field.request_focus();
+                                }
+                            }
+                        });
+                    });
+                    if held && matches!(holder, Holder::Dialog) {
+                        egui::Modal::new(egui::Id::new("a dialog")).show(ctx, |ui| {
+                            ui.label("dialog");
+                        });
+                    }
+                });
+                let update = out.platform_output.accesskit_update.unwrap();
+                update
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == update.focus)
+                    .and_then(|(_, n)| n.label().map(String::from))
+            };
+            frame(None, true);
+            frame(None, true);
+            frame(Some(&cards), true);
+            let after = frame(Some(&cards), true);
+            let takes = matches!(holder, Holder::Nothing);
+            assert_eq!(
+                after.as_deref() == Some(FINISH_REMOVING),
+                takes,
+                "{holder:?}: {after:?}"
+            );
+            // Nor once the holder has gone.
+            frame(Some(&cards), false);
+            let later = frame(Some(&cards), false);
+            assert_eq!(
+                later.as_deref() == Some(FINISH_REMOVING),
+                takes,
+                "{holder:?} gone: {later:?}"
+            );
+        }
     }
 
     #[test]

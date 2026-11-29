@@ -64,8 +64,12 @@ pub trait Actions {
     }
     /// "Finish removing" for an app that was removed while the rest of its Remove failed.
     /// `adopted`: what the app was when the user confirmed the Remove.
-    fn finish_removal(&self, _id: &str, _adopted: bool) -> Result<(), String> {
-        Err("no supervisor in this hub".into())
+    fn finish_removal(
+        &self,
+        _id: &str,
+        _adopted: bool,
+    ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
+        Err(hideout_shell::modules_list::RemoveFailure::Kept)
     }
 }
 
@@ -97,6 +101,25 @@ fn remove_failure_at(
     }
 }
 
+/// What the card says after a Finish removing of `id` that did not finish: the supervisor's
+/// reason where the card has words for it, else what the files of the hub folder `home` show.
+#[cfg(windows)]
+fn finish_failure(
+    home: &std::path::Path,
+    id: &str,
+    why: &hideout_supervisor::driver::NotFinished,
+) -> hideout_shell::modules_list::RemoveFailure {
+    use hideout_shell::modules_list::RemoveFailure;
+    use hideout_supervisor::driver::NotFinished;
+    match why {
+        NotFinished::SecretsKept(_) => RemoveFailure::SecretsKept,
+        NotFinished::ListNotRead => RemoveFailure::ListNotRead {
+            folder: home.display().to_string(),
+        },
+        NotFinished::Other(_) => remove_failure_at(home, id),
+    }
+}
+
 /// What the update note adds when `id` of the hub folder `home` was registered as another
 /// addition than `before` and its new file declares secrets. Nothing when either can't be told.
 #[cfg(windows)]
@@ -117,10 +140,15 @@ fn secrets_note(
     if manifest.secrets.is_empty() {
         return None;
     }
-    Some(if manifest.panels.is_empty() {
-        words::secrets_before_no_page(name)
-    } else {
+    // Settings is reached through an app's page only: other panels lead nowhere.
+    let has_page = manifest
+        .panels
+        .iter()
+        .any(|p| p.slot == hideout_contract::module::Slot::Page);
+    Some(if has_page {
         words::SECRETS_BEFORE_PAGE.to_string()
+    } else {
+        words::secrets_before_no_page(name)
     })
 }
 
@@ -192,8 +220,15 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn remove_failure(&self, id: &str) -> hideout_shell::modules_list::RemoveFailure {
         remove_failure_at(self.home(), id)
     }
-    fn finish_removal(&self, id: &str, adopted: bool) -> Result<(), String> {
-        hideout_supervisor::driver::Supervisor::finish_removal(self, id, adopted)
+    fn finish_removal(
+        &self,
+        id: &str,
+        adopted: bool,
+    ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
+        hideout_supervisor::driver::Supervisor::finish_removal(self, id, adopted).map_err(|why| {
+            log::warn!("Modules page: {id}: its removal is not finished ({why:?})");
+            finish_failure(self.home(), id, &why)
+        })
     }
 }
 
@@ -573,10 +608,7 @@ impl ModulesPage {
             log::warn!("Modules page: Finish removing {id}: no supervisor in this hub");
             return;
         };
-        let outcome = a.finish_removal(id, adopted).map_err(|why| {
-            log::warn!("Modules page: {id}: its removal is not finished ({why})");
-            a.remove_failure(id)
-        });
+        let outcome = a.finish_removal(id, adopted);
         let finished = outcome.is_ok();
         self.ask.finished(id, outcome);
         if finished {
@@ -2782,6 +2814,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// What must hold: a Finish removing that kept secrets or could not read the list says
+    /// so, whatever the files show by now; any other failure is told by the files.
+    #[test]
+    fn a_failed_finish_removing_keeps_the_supervisors_reason() {
+        use hideout_shell::modules_list::RemoveFailure;
+        use hideout_supervisor::driver::NotFinished;
+        let home = empty_folder("finish-why");
+        save_list(&home, &[]);
+        let why = |why| finish_failure(&home, "m.a", &why);
+        assert_eq!(
+            why(NotFinished::SecretsKept("held".into())),
+            RemoveFailure::SecretsKept
+        );
+        assert_eq!(
+            why(NotFinished::ListNotRead),
+            RemoveFailure::ListNotRead {
+                folder: home.display().to_string()
+            }
+        );
+        assert_eq!(
+            why(NotFinished::Other("a file is held".into())),
+            remove_failure_at(&home, "m.a")
+        );
+        save_list(&home, &["m.a"]);
+        assert_eq!(
+            why(NotFinished::Other("m.a is listed".into())),
+            RemoveFailure::Kept
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     type Answer = Box<dyn FnOnce(Option<bool>) + Send>;
 
     /// A supervisor whose Remove takes the app out of the saved list and then fails.
@@ -2816,10 +2879,14 @@ mod tests {
         fn remove_failure(&self, id: &str) -> hideout_shell::modules_list::RemoveFailure {
             remove_failure_at(&self.home, id)
         }
-        fn finish_removal(&self, id: &str, adopted: bool) -> Result<(), String> {
+        fn finish_removal(
+            &self,
+            id: &str,
+            adopted: bool,
+        ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
             self.log.borrow_mut().push(format!("finish {id} {adopted}"));
             if self.held.get() {
-                return Err("a file is held".into());
+                return Err(self.remove_failure(id));
             }
             Ok(())
         }
@@ -2924,18 +2991,24 @@ mod tests {
         };
         use crate::discover::{words, DiscoverUi};
         use hideout_shell::modules_list::{Click, Does};
-        for (case, program, secrets, page_declared) in [
-            ("page", "svc2.exe", true, true),
-            ("nopage", "svc2.exe", true, false),
-            ("same", "svc.exe", true, true),
-            ("plain", "svc2.exe", false, true),
+        // `panel`: the slot of the new file's one panel, if it declares any.
+        for (case, program, secrets, panel) in [
+            ("page", "svc2.exe", true, Some("page")),
+            ("nopanel", "svc2.exe", true, None),
+            ("tile", "svc2.exe", true, Some("tile")),
+            ("same", "svc.exe", true, Some("page")),
+            ("plain", "svc2.exe", false, Some("page")),
         ] {
             let mut s = sib(&format!("note-{case}"));
             sib_added_and_allowed(&s);
             sib_write(&mut s, "0.2.0", program, b"program v2");
             sib_edit(&mut s, |mut text| {
-                if !page_declared {
-                    text.truncate(text.find("[[ui.panels]]").unwrap());
+                match panel {
+                    Some(slot) => {
+                        assert!(text.contains(r#"slot = "page""#));
+                        text = text.replace(r#"slot = "page""#, &format!("slot = \"{slot}\""));
+                    }
+                    None => text.truncate(text.find("[[ui.panels]]").unwrap()),
                 }
                 if secrets {
                     text = text.replace(r#"["hub.notify"]"#, r#"["hub.notify", "secrets"]"#);
@@ -2978,7 +3051,7 @@ mod tests {
             assert!(said.starts_with("Updated Gadget"), "{case}: {said}");
             let expected = match case {
                 "page" => Some(words::SECRETS_BEFORE_PAGE.to_string()),
-                "nopage" => Some(words::secrets_before_no_page("Gadget")),
+                "nopanel" | "tile" => Some(words::secrets_before_no_page("Gadget")),
                 _ => None,
             };
             match expected {

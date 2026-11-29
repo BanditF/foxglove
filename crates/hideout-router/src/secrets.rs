@@ -26,9 +26,9 @@ pub trait SecretStore: Send {
     /// roots' secrets are never touched.
     fn remove_all(&mut self, root: &str, module: &str) -> Result<(), String>;
     /// The names saved under `root` for `module`: the same names [`Self::remove_all`] deletes.
-    /// Names only, no value is read or kept. The question is the returned closure, so a caller
-    /// runs it without the lock it holds the store under. An error means unknown, never
-    /// "none"; a store that can't list answers one.
+    /// Names only: Hideout does not look at any value or keep one. The question is the
+    /// returned closure, so a caller runs it without the lock it holds the store under. An
+    /// error means unknown, never "none"; a store that can't list answers one.
     fn names(&self, _root: &str, _module: &str) -> Listing {
         unlisted("this store can't list its names")
     }
@@ -242,7 +242,8 @@ impl SecretStore for CredentialSecrets {
 
 /// Calls `each` for every generic credential of the current user whose name starts with `p`,
 /// with the name as the store holds it (NUL-terminated, valid during the call) and as text.
-/// No value is looked at. Nothing found is `Ok`.
+/// The store hands every value back with its name; Hideout does not look at them, and wipes
+/// them before the list is freed. Nothing found is `Ok`.
 #[cfg(windows)]
 fn each_name(p: &str, mut each: impl FnMut(*const u16, &str)) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
@@ -262,24 +263,42 @@ fn each_name(p: &str, mut each: impl FnMut(*const u16, &str)) -> Result<(), Stri
         };
     }
     // SAFETY: CredEnumerateW succeeded, so `list` holds `count` valid credential pointers
-    // until CredFree; each TargetName is a NUL-terminated string inside that block.
+    // until CredFree; each TargetName is a NUL-terminated string inside that block, and each
+    // blob is `CredentialBlobSize` writable bytes of it.
     unsafe {
         for c in std::slice::from_raw_parts(list, count as usize) {
             let c = &**c;
-            if c.Type != CRED_TYPE_GENERIC || c.TargetName.is_null() {
-                continue;
+            if c.Type == CRED_TYPE_GENERIC && !c.TargetName.is_null() {
+                let len = (0..).take_while(|&i| *c.TargetName.add(i) != 0).count();
+                let name = String::from_utf16_lossy(std::slice::from_raw_parts(c.TargetName, len));
+                // Only names under this prefix, checked again here rather than trusting the
+                // filter alone.
+                if name.starts_with(p) {
+                    each(c.TargetName, &name);
+                }
             }
-            let len = (0..).take_while(|&i| *c.TargetName.add(i) != 0).count();
-            let name = String::from_utf16_lossy(std::slice::from_raw_parts(c.TargetName, len));
-            // Only names under this prefix, checked again here rather than trusting the
-            // filter alone.
-            if name.starts_with(p) {
-                each(c.TargetName, &name);
-            }
+            wipe(c.CredentialBlob, c.CredentialBlobSize as usize);
         }
         CredFree(list as *const _);
     }
     Ok(())
+}
+
+/// Overwrites `len` bytes at `blob` with zeros, in writes the compiler may not drop. A null
+/// `blob` is left alone.
+///
+/// # Safety
+/// `blob` is null or valid for writes of `len` bytes.
+#[cfg(windows)]
+unsafe fn wipe(blob: *mut u8, len: usize) {
+    if blob.is_null() {
+        return;
+    }
+    for i in 0..len {
+        // SAFETY: `i` is below `len`, so inside what the caller vouched for.
+        unsafe { std::ptr::write_volatile(blob.add(i), 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The user's own store, which the running hub gives its router: Credential Manager on
@@ -427,6 +446,18 @@ mod tests {
             Some("1e")
         ));
         assert!(!has(&[], Some("1e")));
+    }
+
+    /// What must hold: a wiped copy is all zeros over the length given and no further.
+    #[cfg(windows)]
+    #[test]
+    fn a_wipe_zeroes_exactly_the_bytes_it_is_given() {
+        let mut blob = [7u8; 6];
+        // SAFETY: four of the six bytes of a live local buffer.
+        unsafe { wipe(blob.as_mut_ptr(), 4) };
+        assert_eq!(blob, [0, 0, 0, 0, 7, 7]);
+        // SAFETY: a null pointer is left alone.
+        unsafe { wipe(std::ptr::null_mut(), 4) };
     }
 
     #[test]

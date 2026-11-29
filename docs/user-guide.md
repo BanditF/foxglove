@@ -681,6 +681,8 @@ enter them again:
 2. Choose **Open** on its row.
 3. Under **Settings**, type each secret and choose **Save**.
 
+An app with no page in Hideout has no **Settings** there: set its secrets up again in the app itself.
+
 Removing the app from Hideout deletes its saved secrets.
 
 ## Where things are kept
