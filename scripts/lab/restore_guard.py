@@ -12,6 +12,10 @@ the test app still running is stopped by its own PID (never by name); with no pr
 exactly foxglove running, the user's paths are started again, to the tray (`--tray`, so no
 window opens; #1528), except a lab build (#1449). After a clean run App has already done both, so
 the guard finds Foxglove running and ends without touching anything.
+
+The guard runs with no console. What it says (a lab build it did not start) is added, with the
+time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log: read it after a run that was cut short and
+left no Foxglove running.
 """
 import ctypes
 import os
@@ -35,8 +39,25 @@ def is_lab(path):
         return False
 
 
+def log_line(line):
+    """Adds `line`, with the time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log. Where that cannot
+    be written, nothing is: it never stops a restore."""
+    local = os.environ.get('LOCALAPPDATA')
+    if not local:
+        return
+    try:
+        folder = os.path.join(local, 'Foxglove')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'lab-restore.log'), 'a', encoding='utf-8', errors='backslashreplace') as f:
+            f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {line}\n')
+    except OSError:
+        pass
+
+
 def say(line):
-    """Prints `line` where there is somewhere to print: a failed print never stops a restore."""
+    """Logs `line`, and prints it where there is somewhere to print: neither failing stops a
+    restore."""
+    log_line(line)
     try:
         print(line, flush=True)
     except (OSError, ValueError):

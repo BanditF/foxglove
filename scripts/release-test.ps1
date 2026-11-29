@@ -166,10 +166,16 @@ try {
                 if ($skip) { $blocked += "suite resilience ($($skip -join ', '))" }
             }
         } finally {
+            $startedAgain = 0
             foreach ($p in ($running | Select-Object -Unique)) {
                 if (Test-LabBuild $p) { Write-Host "Not starting ${p}: it is a lab build. Start your own Foxglove from the Start menu."; continue }
                 # To the tray: giving the user's app back opens no window (#1528).
                 Start-Process -FilePath $p -ArgumentList '--tray'
+                $startedAgain++
+            }
+            # Only lab builds ran: no app comes back, so the summary says so, not just the console.
+            if ($running -and -not $startedAgain) {
+                $blocked += 'release suite (the running Foxglove was a lab build and was not started again; start your own Foxglove from the Start menu, then run again)'
             }
         }
         if ($restarted) {

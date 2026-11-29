@@ -67,10 +67,13 @@ class Marker(Fixtures):
 
     def test_only_a_marked_build_that_is_no_lab_build_passes_for_a_release(self):
         self.assertIsNone(mark.release_problem(FIXTURES['off']))
-        self.assertIn('lab build', mark.release_problem(FIXTURES['on']))
-        self.assertIn('lab build', mark.release_problem(FIXTURES['both']))
-        self.assertIn('no build marker', mark.release_problem(FIXTURES['unmarked']))
-        self.assertIn('no build marker', mark.release_problem(b''))
+        lab = 'it is a lab build. Build it again without --features lab-hooks, then check that file.'
+        unsaid = ('it does not say which build it is. Build foxglove.exe from the current source, '
+                  'then check that file.')
+        self.assertEqual(mark.release_problem(FIXTURES['on']), lab)
+        self.assertEqual(mark.release_problem(FIXTURES['both']), lab)
+        self.assertEqual(mark.release_problem(FIXTURES['unmarked']), unsaid)
+        self.assertEqual(mark.release_problem(b''), unsaid)
 
     def test_is_lab_answers_by_exit_code_and_prints_nothing(self):
         for name, path in self.exe.items():
@@ -89,7 +92,8 @@ class Marker(Fixtures):
             self.assertIn(self.exe[name], said)
         code, said = run_main('release-ok', self.missing)
         self.assertEqual(code, 1)
-        self.assertIn('cannot be read', said)
+        self.assertTrue(said.startswith(f'{self.missing}: cannot be read ('), said)
+        self.assertTrue(said.strip().endswith('). Check the path, then run this check again.'), said)
 
     def test_a_wrong_command_line_is_no_answer(self):
         for args in ((), ('is-lab',), ('other', self.exe['off']), ('is-lab', 'a', 'b')):
@@ -145,6 +149,17 @@ class RestorePaths(Fixtures):
     def kept(self):
         return [self.exe['off'], self.exe['unmarked']]
 
+    def log(self):
+        """Where the restore guard logs inside `mocked`: in the test's own folder."""
+        return self.dir / 'local' / 'Foxglove' / 'lab-restore.log'
+
+    def logged(self):
+        """The log's lines, each without the time it starts with."""
+        lines = self.log().read_text(encoding='utf-8').splitlines()
+        for line in lines:
+            self.assertRegex(line, r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S')
+        return [line[20:] for line in lines]
+
     def started(self, popen):
         for call in popen.call_args_list:
             self.assertEqual(call.args[0][1:], ['--tray'])
@@ -157,6 +172,7 @@ class RestorePaths(Fixtures):
         with mock.patch.dict(os.environ), mock.patch.object(subprocess, 'Popen') as popen, \
                 mock.patch.object(labkit.time, 'sleep'), contextlib.redirect_stdout(out):
             os.environ.pop('FOXGLOVE_PIPE', None)
+            os.environ['LOCALAPPDATA'] = str(self.dir / 'local')  # never the user's folder
             yield popen, out
 
     def test_give_back_starts_all_but_the_lab_build(self):
@@ -179,6 +195,43 @@ class RestorePaths(Fixtures):
         launch.assert_called_once_with()
         popen.assert_not_called()
         self.assertIn(mark.refusal('lab.exe'), out.getvalue())
+
+    def failed_prints(self):
+        """What a print raises with a closed pipe, and with a path its encoding cannot write."""
+        return (OSError('closed pipe'), UnicodeEncodeError('cp1252', '\u2603', 0, 1, 'unwritable'))
+
+    def test_a_print_that_fails_does_not_stop_the_give_back(self):
+        for error in self.failed_prints():
+            with self.mocked() as (popen, _), mock.patch('builtins.print', side_effect=error) as said:
+                self.assertEqual(labkit.give_back(self.paths()), self.kept())
+            said.assert_called_once()
+            self.assertEqual(self.started(popen), self.kept())
+
+    def enter(self, stopped, lab, print_error=None):
+        """App.__enter__ where stopping Foxglove printed `stopped`; the App afterwards."""
+        app = labkit.App.__new__(labkit.App)
+        app.plugins = ()
+        with self.mocked() as (popen, _), \
+                mock.patch.object(labkit, 'require_app_ok'), \
+                mock.patch.object(labkit, 'ps', return_value=stopped), \
+                mock.patch.object(labkit.foxglove_build_mark, 'is_lab_file', lambda p: p == lab), \
+                mock.patch.object(labkit.App, '_launch') as launch, \
+                (mock.patch('builtins.print', side_effect=print_error) if print_error
+                 else contextlib.nullcontext()):
+            app.__enter__()
+        launch.assert_called_once_with()
+        popen.assert_not_called()
+        return app
+
+    def test_a_lab_run_keeps_a_path_with_spaces_whole(self):
+        own = r'C:\Made Up\Program Files\Foxglove\foxglove.exe'
+        app = self.enter(f'lab.exe\r\n{own}\r\n', 'lab.exe')
+        self.assertEqual(app.previous, [own])
+
+    def test_a_print_that_fails_does_not_lose_the_app_to_give_back(self):
+        for error in self.failed_prints():
+            app = self.enter('lab.exe\nown.exe', 'lab.exe', print_error=error)
+            self.assertEqual(app.previous, ['own.exe'])
 
     def test_the_lab_runs_restore_starts_and_checks_only_the_others(self):
         app = labkit.App.__new__(labkit.App)
@@ -212,7 +265,26 @@ class RestorePaths(Fixtures):
         self.assertEqual(self.guard(), (self.kept(), [mark.refusal(self.exe['on'])]))
 
     def test_the_restore_guard_restores_even_when_it_cannot_print(self):
-        self.assertEqual(self.guard(print_error=OSError('no console'))[0], self.kept())
+        for error in self.failed_prints():
+            self.assertEqual(self.guard(print_error=error)[0], self.kept())
+        # The log has each one all the same.
+        self.assertEqual(self.logged(), [mark.refusal(self.exe['on'])] * 2)
+
+    def test_the_restore_guard_logs_the_lab_build_it_did_not_start(self):
+        self.guard()
+        self.assertEqual(self.logged(), [mark.refusal(self.exe['on'])])
+        self.guard()  # a later run adds to it
+        self.assertEqual(self.logged(), [mark.refusal(self.exe['on'])] * 2)
+
+    def test_a_log_that_cannot_be_written_does_not_stop_the_restore(self):
+        (self.dir / 'local').write_bytes(b'a file where the folder would be')
+        self.assertEqual(self.guard(), (self.kept(), [mark.refusal(self.exe['on'])]))
+
+    def test_with_no_local_app_data_folder_nothing_is_logged(self):
+        with mock.patch.dict(os.environ), mock.patch('builtins.open') as opened:
+            os.environ.pop('LOCALAPPDATA', None)
+            restore_guard.log_line('a line')
+        opened.assert_not_called()
 
     def test_the_restore_guard_looks_for_the_same_line(self):
         self.assertEqual(restore_guard.LAB_MARK, mark.ON)
@@ -233,6 +305,51 @@ class PowerShellPaths(Fixtures):
             asked = text.index(f'"{mark.refusal(name)}"')
             self.assertLess(asked, text.index('Start-Process -FilePath ' + name.replace('{', '').replace('}', ''), asked),
                             script.name)
+
+    def test_an_install_that_cannot_ask_says_what_to_do(self):
+        for script, option, name in (('dev-copy-in.ps1', '-NewExe', '$new'),
+                                     ('demo-up.ps1', '-FoxgloveExe', '$FoxgloveExe')):
+            text = (SCRIPTS / 'ops' / script).read_text(encoding='utf-8')
+            self.assertIn(f'could not check whether {option} is a lab build: {name}. Check that the file '
+                          'can be read and that python runs in this window, then run again.', text, script)
+
+    def test_the_sittings_functions_exist_before_anything_can_end_it(self):
+        """Its `finally` calls them, so an early failure must find them defined."""
+        text = (LAB / 'sitting.ps1').read_text(encoding='utf-8')
+        bodies = [m.start() for m in re.finditer(r'^try \{', text, re.M)]
+        self.assertEqual(len(bodies), 1)
+        for name in ('Step', 'Case', 'Quit-Foxglove', 'Test-LabBuild', 'Start-Foxglove'):
+            found = re.search(r'^function ' + name + r'(?![\w-])', text, re.M)
+            self.assertIsNotNone(found, name)
+            self.assertLess(found.start(), bodies[0], name)
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('powershell'), 'needs Windows PowerShell')
+    def test_the_release_summary_says_when_no_app_comes_back(self):
+        """The give-back block of release-test.ps1, run with its two commands replaced."""
+        text = (SCRIPTS / 'release-test.ps1').read_text(encoding='utf-8')
+        found = re.search(r'^( *)\$startedAgain = 0$.*?^\1if \(\$running -and -not \$startedAgain\) \{.*?^\1\}',
+                          text, re.S | re.M)
+        self.assertIsNotNone(found)
+        entry = ('release suite (the running Foxglove was a lab build and was not started again; start your '
+                 'own Foxglove from the Start menu, then run again)')
+        lab, own = r'C:\made-up\lab.exe', r'C:\made-up\own.exe'
+        for running, started, blocked in (([lab], [], [entry]), ([lab, own], [own], []),
+                                          ([own], [own], []), ([], [], [])):
+            names = ', '.join(f"'{p}'" for p in running)
+            code = '\n'.join([
+                "$ErrorActionPreference = 'Stop'",
+                f"function Test-LabBuild($p) {{ $p -eq '{lab}' }}",
+                # A function comes before the command of the same name: nothing is started.
+                'function Start-Process { param($FilePath, $ArgumentList) Write-Output "start $FilePath" }',
+                f'$running = @({names})', '$blocked = @()', found.group(0),
+                '$blocked | ForEach-Object { Write-Output "blocked $_" }'])
+            r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', code],
+                               capture_output=True, text=True, timeout=60,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            said = r.stdout.splitlines()
+            self.assertEqual([x for x in said if x.startswith('start ')], [f'start {p}' for p in started], said)
+            self.assertEqual([x for x in said if x.startswith('blocked ')], [f'blocked {b}' for b in blocked], said)
 
     def test_the_copy_in_asks_before_it_changes_anything(self):
         text = (SCRIPTS / 'ops' / 'dev-copy-in.ps1').read_text(encoding='utf-8')

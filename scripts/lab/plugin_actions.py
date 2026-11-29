@@ -96,8 +96,9 @@ def kill_plugin():  # a hard-stopped app leaves its plugin running until its nex
                     'Get-Process focus-timer -ErrorAction SilentlyContinue | Stop-Process -Force'], capture_output=True)
 
 
-previous = subprocess.run(['powershell', '-NoProfile', '-Command', STOP_FOXGLOVE],
-                          capture_output=True, text=True).stdout.split()
+stopped = subprocess.run(['powershell', '-NoProfile', '-Command', STOP_FOXGLOVE],
+                         capture_output=True, text=True).stdout
+previous = [p for p in stopped.splitlines() if p.strip()]  # one path a line, spaces and all
 time.sleep(2)
 kill_plugin()
 app = subprocess.Popen([str(args.app)], env={**env, 'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1',

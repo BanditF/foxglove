@@ -30,6 +30,47 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Push-Location $root
 $results = [ordered]@{}
 $running = @()
+# One step: a command line, its output teed to <id>.txt, its exit code read as PASS/FAIL/BLOCKED.
+function Step([string]$Id, [string]$What, [scriptblock]$Run) {
+    Write-Host "== $Id $What" -ForegroundColor Cyan
+    # A tool's stderr line is output here, never a terminating error (PowerShell 5.1 turns a
+    # redirected native stderr line into one under 'Stop').
+    $ErrorActionPreference = 'Continue'
+    $t0 = Get-Date
+    $global:LASTEXITCODE = 0
+    try { & $Run 2>&1 | Tee-Object -FilePath (Join-Path $Out "$Id.txt") | Out-Host; $code = $LASTEXITCODE }
+    catch { Write-Host $_; $code = 1 }
+    $status = switch ($code) { 0 { 'PASS' } 2 { 'BLOCKED' } default { 'FAIL' } }
+    $results[$Id] = "$status  $What ({0:N0} s)" -f ((Get-Date) - $t0).TotalSeconds
+    Write-Host "$Id $status" -ForegroundColor $(if ($status -eq 'PASS') { 'Green' } elseif ($status -eq 'BLOCKED') { 'Yellow' } else { 'Red' })
+}
+# A foxglove-lab suite case on its own: 0 PASS, 2 BLOCKED (a gate such as the right's power), 1 FAIL.
+function Case([string]$Suite, [string]$Name, [switch]$AllowApp) {
+    $argv = @('run', '--suite', $Suite, '--only', $Name, '--non-interactive', '--out', (Join-Path $Out "case-$Name"))
+    if ($AllowApp) { $argv = @('--allow-app') + $argv }
+    & $Lab @argv
+}
+function Quit-Foxglove {
+    # Exactly the app's process name: other sessions' test binaries must never be stopped.
+    $procs = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue)
+    $script:running = @($procs | ForEach-Object { $_.Path } | Select-Object -Unique)
+    $procs | Stop-Process -Confirm:$false
+    $procs | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
+}
+# A lab build (#1449) is never started again as the user's app. Exit 0 says it is one; when it
+# can't be asked, the app is given back.
+function Test-LabBuild([string]$Path) {
+    try { $null = & python -I (Join-Path $root 'scripts\foxglove_build_mark.py') is-lab $Path; $LASTEXITCODE -eq 0 }
+    catch { $false }
+}
+function Start-Foxglove {
+    foreach ($p in $script:running) {
+        if (Test-LabBuild $p) { Write-Host "Not starting ${p}: it is a lab build. Start your own Foxglove from the Start menu."; continue }
+        # To the tray: giving the user's app back opens no window (#1528).
+        Start-Process -FilePath $p -ArgumentList '--tray'
+    }
+    $script:running = @()
+}
 try {
     if (-not $App) { $App = Join-Path $root 'app\target\release\foxglove.exe' }
     if (-not (Test-Path -LiteralPath $App -PathType Leaf)) { throw "-App ${App}: not found (build the app from this tree)" }
@@ -49,48 +90,6 @@ try {
     if ($env:FOXGLOVE_APP_OK -ne '1') {
         Write-Host 'BLOCKED: the sitting launches test apps and takes the focus; On-call runs it with FOXGLOVE_APP_OK=1' -ForegroundColor Yellow
         exit 2
-    }
-
-    # One step: a command line, its output teed to <id>.txt, its exit code read as PASS/FAIL/BLOCKED.
-    function Step([string]$Id, [string]$What, [scriptblock]$Run) {
-        Write-Host "== $Id $What" -ForegroundColor Cyan
-        # A tool's stderr line is output here, never a terminating error (PowerShell 5.1 turns a
-        # redirected native stderr line into one under 'Stop').
-        $ErrorActionPreference = 'Continue'
-        $t0 = Get-Date
-        $global:LASTEXITCODE = 0
-        try { & $Run 2>&1 | Tee-Object -FilePath (Join-Path $Out "$Id.txt") | Out-Host; $code = $LASTEXITCODE }
-        catch { Write-Host $_; $code = 1 }
-        $status = switch ($code) { 0 { 'PASS' } 2 { 'BLOCKED' } default { 'FAIL' } }
-        $results[$Id] = "$status  $What ({0:N0} s)" -f ((Get-Date) - $t0).TotalSeconds
-        Write-Host "$Id $status" -ForegroundColor $(if ($status -eq 'PASS') { 'Green' } elseif ($status -eq 'BLOCKED') { 'Yellow' } else { 'Red' })
-    }
-    # A foxglove-lab suite case on its own: 0 PASS, 2 BLOCKED (a gate such as the right's power), 1 FAIL.
-    function Case([string]$Suite, [string]$Name, [switch]$AllowApp) {
-        $argv = @('run', '--suite', $Suite, '--only', $Name, '--non-interactive', '--out', (Join-Path $Out "case-$Name"))
-        if ($AllowApp) { $argv = @('--allow-app') + $argv }
-        & $Lab @argv
-    }
-    function Quit-Foxglove {
-        # Exactly the app's process name: other sessions' test binaries must never be stopped.
-        $procs = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue)
-        $script:running = @($procs | ForEach-Object { $_.Path } | Select-Object -Unique)
-        $procs | Stop-Process -Confirm:$false
-        $procs | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
-    }
-    # A lab build (#1449) is never started again as the user's app. Exit 0 says it is one; when it
-    # can't be asked, the app is given back.
-    function Test-LabBuild([string]$Path) {
-        try { $null = & python -I (Join-Path $root 'scripts\foxglove_build_mark.py') is-lab $Path; $LASTEXITCODE -eq 0 }
-        catch { $false }
-    }
-    function Start-Foxglove {
-        foreach ($p in $script:running) {
-            if (Test-LabBuild $p) { Write-Host "Not starting ${p}: it is a lab build. Start your own Foxglove from the Start menu."; continue }
-            # To the tray: giving the user's app back opens no window (#1528).
-            Start-Process -FilePath $p -ArgumentList '--tray'
-        }
-        $script:running = @()
     }
 
     if ($Skip -notcontains 'H') {

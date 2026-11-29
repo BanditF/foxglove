@@ -36,9 +36,10 @@ def is_lab_file(path):
 def release_problem(data):
     """Why `data` (the exe's bytes) is not a new release build, or None."""
     if ON in data:
-        return 'it is a lab build (build without --features lab-hooks)'
+        return 'it is a lab build. Build it again without --features lab-hooks, then check that file.'
     if OFF not in data:
-        return 'it carries no build marker (not a foxglove.exe from this source, or too old)'
+        return ('it does not say which build it is. Build foxglove.exe from the current source, '
+                'then check that file.')
     return None
 
 
@@ -52,7 +53,7 @@ def main(argv):
     except OSError as e:
         if question == 'is-lab':
             return UNKNOWN
-        print(f'{path}: cannot be read: {e}')
+        print(f'{path}: cannot be read ({e}). Check the path, then run this check again.')
         return 1
     if question == 'is-lab':
         return LAB if ON in data else NOT_LAB

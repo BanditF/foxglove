@@ -211,7 +211,7 @@ function Invoke-DemoUp {
     else {
         $answer = Get-LabAnswer $FoxgloveExe
         if ($answer -eq 0) { $problems.Add("-FoxgloveExe is a lab build: $FoxgloveExe. A demo is not a lab run: pass a build made without --features lab-hooks.") }
-        elseif ($answer -ne 3) { $problems.Add("could not check whether -FoxgloveExe is a lab build: $FoxgloveExe. Put python on PATH, then run again.") }
+        elseif ($answer -ne 3) { $problems.Add("could not check whether -FoxgloveExe is a lab build: $FoxgloveExe. Check that the file can be read and that python runs in this window, then run again.") }
         else { Write-Host "foxglove : $fgVer  build = $FoxgloveExe  run[0] = $fixedExe  (--module; the build is copied there)" }
     }
     if ($SensorsExe) {

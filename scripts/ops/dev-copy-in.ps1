@@ -76,7 +76,7 @@ if (-not $problems.Count) {
     $answer = -1
     try { $null = & python -I (Join-Path $PSScriptRoot '..\foxglove_build_mark.py') is-lab $new; $answer = $LASTEXITCODE } catch {}
     if ($answer -eq 0) { Refuse "-NewExe is a lab build: $new. Build it without --features lab-hooks." }
-    elseif ($answer -ne 3) { Refuse "could not check whether -NewExe is a lab build: $new. Put python on PATH, then run again." }
+    elseif ($answer -ne 3) { Refuse "could not check whether -NewExe is a lab build: $new. Check that the file can be read and that python runs in this window, then run again." }
 }
 
 if ($Apply) { Write-Host 'APPLY' } else { Write-Host 'DRY RUN (no -Apply: nothing is changed)' }

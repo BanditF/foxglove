@@ -379,13 +379,22 @@ def users_env():
     return {k: v for k, v in os.environ.items() if k.upper() != 'FOXGLOVE_PIPE'}
 
 
+def say_if_possible(line):
+    """Prints `line`; a failed print (a closed pipe, a character the output cannot write) is
+    dropped. For what is said while the user's app is stopped: it must not end the restore."""
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def without_lab_builds(paths):
     """`paths` without the lab builds (#1449): a lab build is never started again as the user's
     app. Each one left out is said."""
     keep = []
     for p in paths:
         if foxglove_build_mark.is_lab_file(p):
-            print(foxglove_build_mark.refusal(p), flush=True)
+            say_if_possible(foxglove_build_mark.refusal(p))
         else:
             keep.append(p)
     return keep
@@ -720,10 +729,11 @@ class App:
         # Then a wait on those processes' own exit (an event, at most 20 s) in place of a fixed 2 s:
         # the test app must not start while the user's still holds the keyboard's HID handles.
         # A lab build left running (#1449) is stopped with the rest and not kept for later.
-        self.previous = without_lab_builds(
-            ps("$p = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue); "
-               "$p | % { $_.Path }; $p | Stop-Process -Confirm:$false; "
-               "$p | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue").split())
+        stopped = ps("$p = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue); "
+                     "$p | % { $_.Path }; $p | Stop-Process -Confirm:$false; "
+                     "$p | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue")
+        # One path a line: a path may have spaces in it.
+        self.previous = without_lab_builds([p for p in stopped.splitlines() if p.strip()])
         for p in self.plugins:
             kill(p)
         self._launch()
