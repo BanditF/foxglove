@@ -45,10 +45,17 @@ pub fn is_right(pos: u8) -> bool {
     RIGHT_POSITIONS.contains(&pos) || (45..=47).contains(&pos)
 }
 
+/// What a step the app refused for want of the user's yes needs (#1449).
+const NOT_ALLOWED: &str =
+    "Allow foxglove-lab in Foxglove, Settings, Other apps on this PC, then run the step again.";
+
 /// An app API error, BLOCKED when the running app doesn't speak the lab's API (a lab/app pair
-/// from different trees, #669's gate), else as it came.
+/// from different trees, #669's gate) or doesn't let the lab make the call, else as it came.
 fn app_error(path: &str, e: anyhow::Error) -> anyhow::Error {
-    if e.downcast_ref::<crate::app_api::VersionMismatch>()
+    if e.downcast_ref::<crate::app_api::Denied>().is_some() {
+        Blocked(NOT_ALLOWED.into()).into()
+    } else if e
+        .downcast_ref::<crate::app_api::VersionMismatch>()
         .is_some()
     {
         Blocked(format!("{path}: {e:#}")).into()

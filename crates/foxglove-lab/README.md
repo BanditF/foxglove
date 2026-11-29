@@ -16,7 +16,9 @@ cargo run -p foxglove-lab -- run --suite tests/hil/smoke.toml --only momentary
 
 `status` also prints `RGB_SHOWN` (each half's lit, wanted, idle, PC-drawn and unpowered
 flags from D7 83) and, with HELLO bit 26, `PC_STATE` (D7 91: held, USB, keys, active, lease
-left and the hold's reason, #609). `pc-state [--set read|away|awake|back] [--lease-s N]` reads or
+left and the hold's reason, #609); with HELLO bit 14, `LIGHTS_OWNER` (who draws the lights:
+`owner` 0 the keyboard, 1 or 2 Windows' lighting over USB or Bluetooth (`lamp_array`), 3 the host
+link; reading it changes nothing). `pc-state [--set read|away|awake|back] [--lease-s N]` reads or
 sends the PC state; while the app runs, read only (`--allow-app`), since a send competes with the
 app's own. `rgb-watch --seconds N` prints each D7 83 and D7 91 event the keyboard sends by
 itself, with milliseconds since the start (event-driven, ends at the deadline).
@@ -67,6 +69,9 @@ Never beside the app. Exit 0 pass, 1 fail, 2 blocked.
 
 The runner refuses hardware access while `Local\Foxglove.Panel` exists. Quit the
 desktop app with **tray → Quit**, or deliberately override with `--allow-app`.
+With the app running, what the lab asks the app to change (an art select) needs the user's
+Allow for this lab file in Foxglove's Settings (docs/local-api.md); without it the step is
+BLOCKED.
 The runner keeps this mutex open throughout the run, excluding another runner
 and preventing the desktop app from starting during the test.
 
@@ -183,7 +188,9 @@ These steps don't press anything. They use Windows' device list and process time
 - `art_select = { set = 1 }`: selects a built-in art set on the right through the relay, waits for the right to report it, and puts the previous set back. While the app runs (`--allow-app`, its `Local\Foxglove.Panel` mutex exists) the select goes through the app's local API `art.select` (by the set's manifest label) and is read back with one fresh D6 STATUS pair and `art.status`, since the app puts its own choice back after a direct SELECT (#622); with the app quit it is the direct D6 SELECT. The lab asks the app for API 1.6, the oldest with `art.select` and `art.status` (`app_api::NEEDS`), not the newest it knows, so a lab from a newer tree still works with the running app; an app that doesn't serve it makes the step BLOCKED, naming both versions (#669's gate), never a FAIL. `direct = true` always sends the D6 SELECT, even while the app runs: a select made behind the app's back, as another tool would, for cases that check the app puts its pinned set back (#622); its result starts with "direct (forced)". The step's result starts with the path it took, and the report's `art_select_path` says it too ("direct (forced)" when every select in the suite is `direct = true`). Pushed art lives in RAM and can't be restored, so the step reports BLOCKED when pushed art is showing, unless `replace_pushed = true`. When the left's relay is busy with another client's job first (state pushing or receiving, as after a re-link while the app re-applies the right's art, #618), the step waits for that job to end on the art reports that arrive (no timed reads), for at most `idle_within_ms` (30000).
 - `idle_cpu = { seconds = 20, max_cpu_ms = 60, settle_s = 120 }`: CPU used by `foxglove` (or `process = "..."`) over the window. Run with `--allow-app`; it's the regression test for #100. `settle_s` (0-600, default 0) measures only once the process has run that long: one timed wait for what's left, counted from its start (#618). The result names the left-screen layout from the app's settings store (`FOXGLOVE_CONFIG_DIR` or `%APPDATA%\Foxglove\foxglove.toml`, with the active profile's override).
 
-`tests/hil/app-idle.toml` holds the app checks; `release.toml` includes it first (its idle case must not measure the other cases' traffic), then `smoke.toml`.
+`tests/hil/app-idle.toml` holds the app's idle check; `release.toml` includes it first (its idle case must not measure the other cases' traffic), then `smoke.toml`.
+
+`tests/hil/release-art.toml` holds the release gate's art selects through the app. The gate's `scripts/lab/release_art.py` runs it against a lab build in a lab run, where the lab may select art with nobody clicking Allow, and puts the right half back (`scripts/release-test.ps1`). It needs On-call's switches (`FOXGLOVE_APP_OK=1`, `FOXGLOVE_LAB_REAL_KEYBOARD=1`).
 
 `tests/hil/sitting.toml` holds the agent steps of the resumed 0.2 sitting (docs/test-lab/sitting-0.2-h-i-r.md): the GAME layer on and off for the wallpaper batch, and a SELECT made while the right is dark (#621). Run each with `--only`, as On-call's run list says. It isn't part of the release gate.
 

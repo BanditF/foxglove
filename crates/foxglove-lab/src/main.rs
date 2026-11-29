@@ -978,6 +978,19 @@ fn main() -> Result<std::process::ExitCode> {
         } else {
             println!("PC_STATE: unknown (no HELLO bit 26)");
         }
+        // Who has the lights now (SET_FRAME's owner byte, read without changing anything):
+        // the keyboard's own effect, a LampArray, or the host link.
+        if hello.capabilities & capabilities::FRAMES != 0 {
+            match settings::frame_owner(&link) {
+                Ok(o) => println!(
+                    "LIGHTS_OWNER: {}",
+                    serde_json::json!({"owner": o.byte(), "lamp_array": o.lamp_array()})
+                ),
+                Err(e) => println!("LIGHTS_OWNER: error {e}"),
+            }
+        } else {
+            println!("LIGHTS_OWNER: unknown (no HELLO bit 14)");
+        }
         // The right's whole-screen rewrites since its power-on (#618), as the left last read
         // them; asked twice so the second answer is fresh.
         if hello.capabilities & foxglove_link::protocol::capabilities::RIGHT_REDRAWS != 0 {

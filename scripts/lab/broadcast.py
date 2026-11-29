@@ -20,12 +20,15 @@ needs On-call's window switch (FOXGLOVE_LAB_REAL_WINDOWS=1, #1528); without --re
 shows no window. The script only watches and tells the person at the PC what to click in OBS:
 recording, pause, resume, a scene switch, stop, quit, start again. Recording only: if streaming
 ever shows, the run fails.
+The lights are put back at the end, also when a step fails, and that is a check
+(labkit.underglow_kept; a run that is killed says how to put them back).
 Build first: cargo build --release -p plugin-broadcast-status -p foxglove-cli -p foxglove-lab.
 """
 import argparse, os, re, secrets, shutil, subprocess, time
 from pathlib import Path
 
-from labkit import App, tool_arg, Checks, REPO, TARGET, hue_is, require_real_keyboard, require_real_windows, restore_lights, rgb, same, temp_config, wait
+from labkit import (App, tool_arg, Checks, REPO, TARGET, hue_is, require_real_keyboard, require_real_windows, rgb, same,
+                    temp_config, underglow_kept, wait)
 from obs_mock import ObsMock
 
 HERE = Path(__file__).resolve().parent
@@ -49,8 +52,12 @@ def secret(command, value=None):
                     command, PLUGIN, 'obs-password'], env=env, check=True, capture_output=True)
 
 
+class Done(Exception):
+    """The case has said all it can: leave it, putting back what it changed."""
+
+
 check = Checks()
-original = rgb(lab, {})
+original = rgb(lab, dict(os.environ))
 print('lights before:', original, flush=True)
 cfg = temp_config('foxglove-broadcast-')
 stage = cfg.parent / 'plugin'
@@ -67,9 +74,12 @@ else:
     mock.start()
 RIGHT_LAG = 10
 try:
-    with App(args.app, cfg, {'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1', 'FOXGLOVE_PLUGINS_AUTOINSTALL': str(stage),
-                             'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['broadcast-status'], real_keyboard=True,
-             real_windows=args.real_obs) as app:
+    with underglow_kept(check, args.app, lab, original) as changing, App(args.app, cfg, {
+            'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1', 'FOXGLOVE_PLUGINS_AUTOINSTALL': str(stage),
+            'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['broadcast-status'], real_keyboard=True,
+            real_windows=args.real_obs) as app:
+        changing()
+
         def facts():
             out = subprocess.run([str(cli), 'facts', 'broadcast.*'], capture_output=True, text=True, env=app.env).stdout
             return dict(re.findall(r'^broadcast\.(\w+) = (.*)$', out, re.M))
@@ -113,7 +123,7 @@ try:
                 ok, f = wait(facts, lambda f: pred(f) or f.get('streaming') == 'true', seconds)
                 if f.get('streaming') == 'true':
                     check('never streaming', False, 'OBS is streaming: stop it now')
-                    raise SystemExit(check.finish())
+                    raise Done
                 return check(name, ok and pred(f), f)
 
             step('click Start Recording', 'recording: broadcast.recording', lambda f: f.get('recording') == 'true')
@@ -136,7 +146,7 @@ try:
             t = time.time()
             ok, f = wait(facts, lambda f: f.get('connected') == 'true', 240)
             check('OBS back: reconnects (within 30 s of OBS being up)', ok, f'{time.time() - t:.0f} s after asking, {f}')
-            raise SystemExit(check.finish())
+            raise Done
 
         mock.set(streaming=True)
         check('streaming: broadcast.streaming', *wait(facts, lambda f: f.get('streaming') == 'true', 5))
@@ -188,9 +198,10 @@ try:
         mock = ObsMock(password)
         mock.start()
         check('right password again: connected', *wait(facts, lambda f: f.get('connected') == 'true', 45))
+except Done:
+    pass
 finally:
     if mock:
         mock.stop()
         secret('delete')
-    restore_lights(args.app, lab, original)
 check.finish()

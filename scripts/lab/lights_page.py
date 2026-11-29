@@ -13,7 +13,8 @@ RGB_STATE (foxglove-lab status). No click and no glance at a window.
    split_guard_test) and comes back: lights.page still matches RGB_STATE (the effect name for the
    reported number, and its controls). --skip-guard leaves it out (a GA build has no hook).
 
-The lights are put back as they were at the end (labkit.restore_lights). It launches the build
+The lights are put back as they were at the end, also when a step fails, and that is a check
+(labkit.put_lights_back; a run that is killed says how to put them back). It launches the build
 under test on a temp FOXGLOVE_CONFIG_DIR, so it runs only with FOXGLOVE_APP_OK=1 (On-call), and
 needs the keyboard (BLOCKED without it).
 
@@ -21,8 +22,8 @@ needs the keyboard (BLOCKED without it).
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, subprocess, time
-from labkit import (App, AppGone, Checks, REPO, TARGET, connect, require_app_ok, require_real_keyboard, restore_lights, rgb, temp_config,
-                    tool_arg, wait)
+from labkit import (App, AppGone, Checks, REPO, TARGET, connect, lights_changing, put_lights_back, require_app_ok,
+                    require_real_keyboard, rgb, temp_config, tool_arg, underglow_way_back, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove lab build under test')
@@ -99,45 +100,50 @@ def matches(p, state):
 
 
 cfg = temp_config('foxglove-lights-page-')
-original = []
-with App(args.app, cfg, real_keyboard=True) as app:
-    api = connect('test-lab-lights-page', ['devices.read'])
-    device = next((d['id'] for d in api.call('devices.list', {})['devices'] if 'lighting' in d['caps']), None)
-    original = rgb(args.lab, app.env)
-    print('before:', original, flush=True)
-    if not device or len(original) != 2:
-        check('keyboard', False, f'no lit keyboard (device {device}, RGB_STATE {original})', blocked=True)
-    else:
-        # 1. Swirl from the keyboard's side: the rainbow, no swatches, no accent switch.
-        ok, s = step_to(SWIRL, app.env)
-        if check('keyboard side: RGB_EFF reaches Swirl', ok, s):
-            p = page(api, device)
-            check('Swirl: lights.page shows the rainbow under "Looks like"',
-                  bool(p) and p['effect'] == 'Swirl' and p['rainbow'] and p['colour_label'] == 'Looks like', p)
-            check('Swirl: no swatches, Custom, hue, sat or accent switch; brightness and speed',
-                  bool(p) and p['controls'] == RAINBOW_CONTROLS, p and p['controls'])
-            time.sleep(5)
-            s = rgb(args.lab, app.env)
-            check('Swirl stays: the app puts no old look back (#672 B)', left_effect(s) == SWIRL, s)
-        # 2. Solid: the swatches and the accent switch come back, speed is hidden.
-        ok, s = step_to(SOLID, app.env)
-        if check('keyboard side: RGB_EFF reaches Solid', ok, s):
-            p = page(api, device)
-            check('Solid: lights.page shows the colour row', bool(p) and p['effect'] == 'Solid'
-                  and not p['rainbow'] and p['colour_label'] == 'Colour', p)
-            check('Solid: swatches, Custom, hue, sat and the accent switch; no speed',
-                  bool(p) and p['controls'] == SOLID_CONTROLS, p and p['controls'])
-        # 3. A re-link: the page still matches what the keyboard reports.
-        if args.skip_guard:
-            check('re-link', False, 'left out (--skip-guard)', blocked=True)
+original, changing = [], False
+try:
+    with App(args.app, cfg, real_keyboard=True) as app:
+        api = connect('test-lab-lights-page', ['devices.read'])
+        device = next((d['id'] for d in api.call('devices.list', {})['devices'] if 'lighting' in d['caps']), None)
+        original = rgb(args.lab, app.env)
+        print('before:', original, flush=True)
+        if not device or len(original) != 2:
+            check('keyboard', False, f'no lit keyboard (device {device}, RGB_STATE {original})', blocked=True)
         else:
-            status, detail = lab_case('relink', ['{ split_guard_test = { within_ms = 60000 } }'], app.env)
-            if status == 'BLOCKED':
-                check('re-link', False, detail, blocked=True)
-            elif check('lab: the right re-linked (guard hook)', status == 'PASS', detail):
-                ok, s = wait(lambda: rgb(args.lab, app.env), lambda r: len(r) == 2 and r[0]['effect'] == r[1]['effect'], 15)
+            lights_changing(underglow_way_back(original))
+            changing = True
+            # 1. Swirl from the keyboard's side: the rainbow, no swatches, no accent switch.
+            ok, s = step_to(SWIRL, app.env)
+            if check('keyboard side: RGB_EFF reaches Swirl', ok, s):
                 p = page(api, device)
-                check('after the re-link: lights.page matches RGB_STATE', ok and matches(p, s), {'page': p, 'rgb': s})
-    api.close()
-restore_lights(args.app, args.lab, original)
+                check('Swirl: lights.page shows the rainbow under "Looks like"',
+                      bool(p) and p['effect'] == 'Swirl' and p['rainbow'] and p['colour_label'] == 'Looks like', p)
+                check('Swirl: no swatches, Custom, hue, sat or accent switch; brightness and speed',
+                      bool(p) and p['controls'] == RAINBOW_CONTROLS, p and p['controls'])
+                time.sleep(5)
+                s = rgb(args.lab, app.env)
+                check('Swirl stays: the app puts no old look back (#672 B)', left_effect(s) == SWIRL, s)
+            # 2. Solid: the swatches and the accent switch come back, speed is hidden.
+            ok, s = step_to(SOLID, app.env)
+            if check('keyboard side: RGB_EFF reaches Solid', ok, s):
+                p = page(api, device)
+                check('Solid: lights.page shows the colour row', bool(p) and p['effect'] == 'Solid'
+                      and not p['rainbow'] and p['colour_label'] == 'Colour', p)
+                check('Solid: swatches, Custom, hue, sat and the accent switch; no speed',
+                      bool(p) and p['controls'] == SOLID_CONTROLS, p and p['controls'])
+            # 3. A re-link: the page still matches what the keyboard reports.
+            if args.skip_guard:
+                check('re-link', False, 'left out (--skip-guard)', blocked=True)
+            else:
+                status, detail = lab_case('relink', ['{ split_guard_test = { within_ms = 60000 } }'], app.env)
+                if status == 'BLOCKED':
+                    check('re-link', False, detail, blocked=True)
+                elif check('lab: the right re-linked (guard hook)', status == 'PASS', detail):
+                    ok, s = wait(lambda: rgb(args.lab, app.env), lambda r: len(r) == 2 and r[0]['effect'] == r[1]['effect'], 15)
+                    p = page(api, device)
+                    check('after the re-link: lights.page matches RGB_STATE', ok and matches(p, s), {'page': p, 'rgb': s})
+        api.close()
+finally:
+    if changing:  # whatever stopped the run, and after the case's own app is gone
+        put_lights_back(check, args.app, args.lab, original)
 check.finish()

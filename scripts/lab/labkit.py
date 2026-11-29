@@ -295,6 +295,20 @@ def require_lab_build(exe):
         sys.exit(2)
 
 
+def require_release_build(exe):
+    """The release-build case (#1449) starts only a new release build: one that says it is not a
+    lab build, so it holds every device back from a lab run. Exit 2 (BLOCKED) otherwise, before the
+    user's Foxglove is stopped or anything starts. The file is only read, never run."""
+    try:
+        why = foxglove_build_mark.release_problem(Path(exe).read_bytes())
+    except OSError as e:
+        why = f'it cannot be read ({e}). Check the path.'
+    if why:
+        print(f'BLOCKED: {exe} cannot be used as the release build: {why} Then run this case again.', flush=True)
+        print('RESULT BLOCKED', flush=True)
+        sys.exit(2)
+
+
 REAL_MIC = 'FOXGLOVE_LAB_REAL_MIC'
 
 
@@ -732,13 +746,28 @@ class Checks:
         sys.exit({'PASS': 0, 'FAIL': 1, 'BLOCKED': 2}[r])
 
 
+def start_guard(app_pid, previous):
+    """Starts restore_guard.py, detached, for the test app `app_pid` and the user's `previous`
+    paths. A run killed before it gave the user's app back (a timeout, an abort) leaves that to the
+    guard: once this process is gone it stops the test app, starts the user's again, and says which
+    lights the run had changed and not put back (lights_changing)."""
+    guard = Path(__file__).with_name('restore_guard.py')
+    return subprocess.Popen([sys.executable, '-I', str(guard), str(os.getpid()), str(app_pid), *previous],
+                            creationflags=0x00000008 | 0x00000200,  # detached, its own group
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 class App:
-    """Runs the build under test, a lab build, with `env`; stops the user's Foxglove for the
-    duration."""
+    """Runs the build under test with `env`; stops the user's Foxglove for the duration. The build
+    is a lab build, unless the case says `release`: then it must be a new release build, which
+    gives an outside tool only what the user allowed (#1449)."""
+
+    release = False
 
     def __init__(self, exe, cfg, env=None, plugins=(), real_mic=False, real_keyboard=False, real_lights=False,
-                 real_windows=False, real_tray=False):
+                 real_windows=False, real_tray=False, release=False):
         self.exe, self.cfg, self.plugins = tool(exe, '--app'), cfg, plugins
+        self.release = release
         # The lab's launch marker (FOXGLOVE_APP_OK=1) rides with the temp settings folder: together they
         # are a lab run to the app, and a lab build's pipe then gives the harness the free permissions
         # and LAB_PERMISSIONS without a dialog (docs/local-api.md, #1449). __enter__ refuses to start
@@ -758,7 +787,8 @@ class App:
         # it were the user's, and share this run's API name with it.
         if os.environ.get('FOXGLOVE_PIPE') == PIPE:
             raise RuntimeError('a lab app of this run is still up: leave it before starting another')
-        require_lab_build(self.exe)  # before the user's app is stopped
+        # Which build it is, before the user's app is stopped.
+        (require_release_build if self.release else require_lab_build)(self.exe)
         # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
         # sessions' work and must never be stopped.
         # Then a wait on those processes' own exit (an event, at most 20 s) in place of a fixed 2 s:
@@ -785,12 +815,7 @@ class App:
             self.restore()  # no test app: the user's comes straight back
             raise
         self.stopped = False
-        # A run killed before __exit__ (a timeout, an abort) leaves this to the guard: it stops
-        # the test app and starts the user's again once this process is gone (restore_guard.py).
-        guard = Path(__file__).with_name('restore_guard.py')
-        self.guard = subprocess.Popen([sys.executable, '-I', str(guard), str(os.getpid()), str(self.proc.pid), *self.previous],
-                                      creationflags=0x00000008 | 0x00000200,  # detached, its own group
-                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.guard = start_guard(self.proc.pid, self.previous)
 
     def restart(self):
         """Stops the test app and starts a fresh one on the same config folder and env (restart
@@ -1141,11 +1166,12 @@ class Api:
         self.pipe.close()
 
 
-def connect(name, permissions, seconds=30, api='1.2'):
+def connect(name, permissions, seconds=30, api='1.2', may_refuse=()):
     """Waits for the app's pipe (it comes up a few seconds after start). An app that doesn't speak
     the client's API (`api`: the oldest version with the calls the script makes) ends the script
     BLOCKED (exit 2), naming both versions. So does one that doesn't give every permission asked
-    for (LAB_REFUSED aside), naming those: the case could not check what it is there to check."""
+    for (LAB_REFUSED and `may_refuse` aside, which the case judges itself), naming those: the case
+    could not check what it is there to check."""
     end = time.time() + seconds
     while True:
         try:
@@ -1159,7 +1185,7 @@ def connect(name, permissions, seconds=30, api='1.2'):
             if time.time() > end:
                 raise
             time.sleep(0.5)
-    missing = [p for p in permissions if p not in client.granted and p not in LAB_REFUSED]
+    missing = [p for p in permissions if p not in client.granted and p not in LAB_REFUSED and p not in may_refuse]
     if missing:
         client.close()
         print(f'BLOCKED {name}: Foxglove did not give {", ".join(missing)}. Run the case with a lab build '
@@ -1189,13 +1215,100 @@ def set_lights(api, params):
     return api.call('lighting.set', params)
 
 
+def lights_note(pid=None):
+    """Where a run (this one, or the one with process id `pid`) keeps the way back for each light it
+    has changed and not yet put back, one a line. restore_guard.py reads it when the run ends."""
+    return Path(tempfile.gettempdir()) / f'foxglove-lab-lights-{pid or os.getpid()}.txt'
+
+
+def _write_note(change):
+    """Rewrites this run's note with `change(its lines)`; no lines, no file. A note that can't be
+    written is said, and never stops a case or a restore."""
+    note = lights_note()
+    try:
+        try:
+            lines = note.read_text(encoding='utf-8').splitlines()
+        except FileNotFoundError:
+            lines = []
+        lines = change(lines)
+        if lines:
+            note.write_text(''.join(f'{x}\n' for x in lines), encoding='utf-8')
+        else:
+            note.unlink(missing_ok=True)
+    except OSError as e:
+        print(f'lights: {note} could not be updated ({e})', flush=True)
+
+
+def lights_changing(way_back):
+    """Call before a case changes a light: keeps `way_back` until lights_put_back, and says now,
+    while someone is reading, what to do if the run is cut short."""
+    _write_note(lambda lines: lines if way_back in lines else lines + [way_back])
+    print(f'lights: if this run is cut short, nothing puts them back. {way_back}', flush=True)
+
+
+def lights_put_back(way_back):
+    """The light `way_back` is about is as it was before the run."""
+    _write_note(lambda lines: [x for x in lines if x != way_back])
+
+
+def underglow_way_back(original):
+    """What a person does when a case could not put the underglow back to `original`."""
+    return f"Set the underglow back on Foxglove's Lights page; before the run: {original}"
+
+
 def restore_lights(exe, lab, original):
     """Puts the underglow back to `original` (an rgb() reading) through a short run of the app with no
     plugins: a hard-stopped app can't give back a plugin's lease, so the lights would stay leased.
-    True when the keyboard then reads as `original`."""
+    The case's own App must be left first. True when the keyboard then reads as `original`; otherwise
+    one line says it isn't, and the way back (a refused write or an app that did not start included)."""
+    way_back = underglow_way_back(original)
     if len(original) != 2:
-        print('restore_lights: no reading to restore', flush=True)
+        print(f'lights NOT restored: no reading from before the run. {way_back}', flush=True)
         return False
+    try:
+        ok, s = _set_underglow(exe, lab, original)
+    except (Exception, SystemExit) as e:  # an interrupt passes: the note stays for the guard
+        print(f'lights NOT restored: {e!r}. {way_back}', flush=True)
+        return False
+    if ok:
+        lights_put_back(way_back)
+    print('lights restored' if ok else f'lights NOT restored: {s} (wanted {original}). {way_back}', flush=True)
+    return bool(ok)
+
+
+def put_lights_back(check, exe, lab, original):
+    """A case's last step on the underglow (its `finally`): restore_lights, reported as a check."""
+    ok = restore_lights(exe, lab, original)
+    return check('the underglow is as before the run', ok, original if ok else underglow_way_back(original))
+
+
+def require_underglow_reading(check, original):
+    """Without a reading to put back, a case is BLOCKED before it changes anything."""
+    if len(original) != 2:
+        check('the underglow is read before the run changes it', False, f'RGB_STATE {original}', blocked=True)
+        check.finish()
+
+
+@contextmanager
+def underglow_kept(check, exe, lab, original):
+    """Around a case's App: `with underglow_kept(...) as changing, App(...) as app:`. The case calls
+    changing() before its first change. Once the App is left, however it is left, the underglow is
+    put back and that is a check. A case that stopped before changing() writes nothing."""
+    require_underglow_reading(check, original)
+    changed = []
+
+    def changing():
+        changed.append(True)
+        lights_changing(underglow_way_back(original))
+
+    try:
+        yield changing
+    finally:
+        if changed:
+            put_lights_back(check, exe, lab, original)
+
+
+def _set_underglow(exe, lab, original):
     cfg = temp_config('foxglove-restore-')
     with App(exe, cfg, real_keyboard=True) as app:  # it sets the real keyboard's lights back (#1528)
         api = connect('test-lab-restore', ['devices.read', 'lighting.write'])
@@ -1206,8 +1319,7 @@ def restore_lights(exe, lab, original):
                                  'color': {'hue': h['hue'], 'saturation': h['sat'], 'brightness': h['brt']}})
         ok, s = wait(lambda: rgb(lab, app.env), lambda s: same(s, original), 10)
         api.close()
-    print('lights restored' if ok else f'lights NOT restored: {s} (wanted {original})', flush=True)
-    return bool(ok)
+    return ok, s
 
 
 if __name__ == '__main__':

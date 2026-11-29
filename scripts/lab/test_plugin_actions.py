@@ -14,11 +14,17 @@ import unittest
 import unittest.mock as mock
 from pathlib import Path
 
+os.environ.setdefault('APPDATA', str(Path.home()))  # labkit reads it at import (CI is Linux)
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB))
 
+import labkit  # noqa: E402
 
-def load(plugin):
+
+READING = [dict(on=False, hue=19, sat=100, brt=20, effect=0)] * 2
+
+
+def load(plugin, reading=READING):
     """Imports plugin_actions with the board check faked (timer counting, F13 passing); (module, [exits])."""
     argv = ['plugin_actions.py', '--app', sys.executable, '--cli', sys.executable,
             '--lab', sys.executable, '--plugin', str(plugin)]
@@ -36,19 +42,28 @@ def load(plugin):
             out = f'focus.paused = false\nfocus.remaining = {max(10, 100 - 10 * state["reads"])}\n'
         return subprocess.CompletedProcess(args, 0, stdout=out, stderr='')
 
-    import labkit  # On-call's OK and switch, and the lab build, are faked; so is the board
+    # On-call's OK and switch, and the lab build, are faked; so is the board
     asked = state['asked']
+    state['lights'] = []  # what was asked of the lights, in order
+
+    def put_back(check, exe, lab, original):
+        state['lights'].append(('put back', original))
+        return check('the underglow is as before the run', True, original)
     with mock.patch.object(sys, 'argv', argv), mock.patch.object(sys, 'stdout', io.StringIO()), \
             mock.patch.object(labkit, 'require_app_ok', lambda: asked.append('app ok')), \
             mock.patch.object(labkit, 'require_lab_build', lambda exe: asked.append(('lab build', str(exe)))), \
             mock.patch.object(labkit, 'require_real_keyboard', lambda: None), \
+            mock.patch.object(labkit, 'rgb', lambda lab, env: [dict(h) for h in reading]), \
+            mock.patch.object(labkit, 'start_guard', lambda pid, previous: state['lights'].append('guard')), \
+            mock.patch.object(labkit, 'lights_changing', lambda way: state['lights'].append(('changing', way))), \
+            mock.patch.object(labkit, 'put_lights_back', put_back), \
             mock.patch.object(sys, 'exit', side_effect=lambda code=None: state['exits'].append(code)), \
             mock.patch.object(subprocess, 'run', side_effect=run), \
             mock.patch.object(subprocess, 'Popen', return_value=mock.MagicMock()), \
             mock.patch.object(time, 'sleep'), \
             mock.patch.object(ctypes, 'windll', mock.MagicMock(**{'user32.OpenInputDesktop.return_value': 1}), create=True):  # no windll on Linux CI
         import plugin_actions
-    plugin_actions.asked = asked
+    plugin_actions.asked, plugin_actions.lights = asked, state['lights']
     return plugin_actions, state['exits']
 
 
@@ -132,8 +147,11 @@ class PluginActions(unittest.TestCase):
         self.assertEqual(self.pa.env['FOXGLOVE_APP_OK'], '1')
         self.assertNotIn("del env['FOXGLOVE_APP_OK']", (LAB / 'plugin_actions.py').read_text(encoding='utf-8'))
 
+    def test_the_lights_are_on_record_first_and_put_back_at_the_end(self):
+        self.assertEqual(self.pa.lights, ['guard', ('changing', labkit.underglow_way_back(READING)), ('put back', READING)])
+
     def test_the_board_check_passes_end_to_end_under_the_fakes(self):
-        self.assertEqual(self.checks_at_load, [True] * 7)
+        self.assertEqual(self.checks_at_load, [True] * 8)
         self.assertEqual(self.exits, [0])
 
 

@@ -152,7 +152,15 @@ fn parses_seed_suites_and_all_step_kinds() {
         .any(spec::non_typing_key));
     assert_eq!(
         spec::load(&root.join("release.toml")).unwrap().cases.len(),
-        24
+        22
+    );
+    // #1449: the art selects through the app, run against a lab build.
+    assert_eq!(
+        spec::load(&root.join("release-art.toml"))
+            .unwrap()
+            .cases
+            .len(),
+        2
     );
     for text in [
         "[{press_position={pos=12,state='down'}}]",
@@ -1912,7 +1920,7 @@ fn replug_hello_case_finds_the_redrawn_left_panel_after_a_replug() {
 #[test]
 fn right_art_goldens_match_the_firmware_art() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let suite = spec::load(&root.join("tests/hil/screens.toml")).unwrap();
+    let suite = spec::load(&root.join("tests/hil/release-art.toml")).unwrap();
     let case = suite
         .cases
         .iter()
@@ -2030,6 +2038,20 @@ impl foxglove_lab::app_api::AppArt for FakeApp {
             flash_slots: 4,
             name: self.shows.clone(),
         })
+    }
+}
+/// An app that refuses `art.select` for want of the user's yes (#1449).
+struct RefusingApp;
+impl foxglove_lab::app_api::AppArt for RefusingApp {
+    fn select_built_in(
+        &self,
+        _: &str,
+        _: Duration,
+    ) -> Result<foxglove_plugin_api::methods::ArtStatus> {
+        Err(foxglove_lab::app_api::Denied("art.select: not permitted (code 5)".into()).into())
+    }
+    fn status(&self, _: Duration) -> Result<foxglove_plugin_api::methods::ArtStatus> {
+        anyhow::bail!("not reached")
     }
 }
 fn run_app(fake: &Fake, app: Option<&FakeApp>, case: &Case) -> foxglove_lab::report::CaseResult {
@@ -2200,6 +2222,39 @@ fn art_select_goes_through_the_app_while_it_runs() {
     assert_eq!(result.status, Status::Fail);
     assert!(
         result.message.contains("another art job"),
+        "{}",
+        result.message
+    );
+    assert_eq!(selects(&fake), 0);
+
+    // The app doesn't let the lab change its art (#1449): BLOCKED, saying what to allow.
+    let fake = Fake::default();
+    fake.replies
+        .borrow_mut()
+        .extend([hello(2, 4), art(5, 0, 17), art(5, 0, 17)]);
+    let refused = RefusingApp;
+    let cat = catalog();
+    let dir = Temp::new();
+    let mut r = Runner::new(
+        &fake,
+        &cat,
+        Hello {
+            version: 1,
+            capabilities: 20,
+            ..Default::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        true,
+        &dir.0,
+    );
+    r.app = Some(&refused);
+    let result = r.case(&case("[{art_select={set=1,restore=false}}]"), true);
+    assert_eq!(result.status, Status::Blocked, "{}", result.message);
+    assert!(
+        result.message.contains(
+            "Allow foxglove-lab in Foxglove, Settings, Other apps on this PC, then run the step \
+             again."
+        ),
         "{}",
         result.message
     );

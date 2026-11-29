@@ -13,14 +13,19 @@ exactly foxglove running, the user's paths are started again, to the tray (`--tr
 window opens; #1528), except a lab build (#1449). After a clean run App has already done both, so
 the guard finds Foxglove running and ends without touching anything.
 
-The guard runs with no console. What it says (a lab build it did not start) is added, with the
-time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log: read it after a run that was cut short and
+A case that changes a light keeps the way back in a note until the light is as it was
+(labkit.lights_changing). A run that ends with the note still there has not put it back, and
+neither does this guard: it only says what may be left changed and how to put it back.
+
+The guard runs with no console. What it says (that note, a lab build it did not start) is added,
+with the time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log: read it after a run that was cut short and
 left no Foxglove running.
 """
 import ctypes
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 GUARD_S = 3 * 3600  # longer than any lab run; then the guard ends on its own
@@ -64,6 +69,28 @@ def say(line):
         pass
 
 
+def lights_note(lab_pid):
+    """labkit.lights_note (this file imports stdlib only, and a test keeps the two the same)."""
+    return os.path.join(tempfile.gettempdir(), f'foxglove-lab-lights-{lab_pid}.txt')
+
+
+def lights_left(lab_pid):
+    """Says what the ended run had changed on the lights and not put back, with each way back. The
+    note is removed first, so only one of a run's guards says it."""
+    note = lights_note(lab_pid)
+    try:
+        with open(note, encoding='utf-8', errors='replace') as f:
+            ways = [x for x in f.read().splitlines() if x.strip()]
+        os.remove(note)
+    except OSError:
+        return
+    if ways:
+        say('A lab run ended without putting the lights back. What it changed may still be as the run '
+            'left it (underglow colour, effect, brightness, on or off; a half may stay lit, held by the PC).')
+        for way in ways:
+            say(way)
+
+
 def foxglove_running():
     out = subprocess.run(['powershell', '-NoProfile', '-Command',
                           '@(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Count'],
@@ -94,6 +121,7 @@ def main(lab_pid, app_pid, paths):
             if app:
                 k.CloseHandle(app)
             return
+    lights_left(lab_pid)  # before anything below that could fail
     if app:  # the test app the dead run left behind (a clean run stopped it already)
         if k.WaitForSingleObject(app, 0) == WAIT_TIMEOUT:
             k.TerminateProcess(app, 1)
