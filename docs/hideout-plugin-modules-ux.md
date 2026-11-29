@@ -158,6 +158,7 @@ themselves." No setup, so no empty state: it works on first start. No microphone
 | Needs password | "Needs password" (attention) | "OBS asks for one" | **Enter password** (opens Settings) |
 | Not allowed (#1534) | "Can't read the password" (attention) | "Allow “Keep its own secrets” for OBS in Hideout" | **How to allow** (opens How to allow it) |
 | Connecting (#1534) | "Connecting…" (neutral) | none | none |
+| Can't connect (#1534) | "Can't connect to OBS" (attention) | "Allow “Connect to 127.0.0.1 port 4455” in Hideout" | **How to allow** (opens How to allow it) |
 
 - It only listens: no Start, Stop or scene buttons anywhere. About says: "Hideout only listens to
   OBS. It never starts, stops or switches anything."
@@ -176,6 +177,15 @@ themselves." No setup, so no empty state: it works on first start. No microphone
   app only at its next start while the hub can't check that the running program is the allowed
   one (contract §6.3). With OBS's authentication off the app connects as usual and says nothing
   about the password.
+- Can't connect (#1534): Hideout doesn't let the app connect, at start or after Hideout closed
+  the connection. The page's section "How to allow it": "If you already allowed it, start at step
+  6." 1. "In Hideout, open Apps." 2. "Under “OBS · Permissions”, press Change…." 3. "Tick
+  “Connect to 127.0.0.1 port 4455”." 4. "Tick “I understand” under it." 5. "Press the Allow
+  button at the bottom." 6. "In the tray menu, choose Quit Hideout. Hideout's apps stop until you
+  open it again. This doesn't close OBS or stop a stream or recording." 7. "Open Hideout again."
+  No **Try again**: an Allow reaches the running app only at its next start. The app asks again
+  only when an OBS window appears. With OBS closed it still says "OBS isn't open". This state
+  comes before "Needs password"; other errors stay "Can't reach OBS".
 - **Try again** (on "Needs password" only) reads the password again, once per press. Read:
   "Connecting…" and the app connects ("OBS isn't open" if OBS is closed). Refused: "Can't read
   the password. Allow “Keep its own secrets” for OBS on the Apps page, then quit Hideout and
@@ -211,12 +221,22 @@ themselves." No setup, so no empty state: it works on first start. No microphone
 | First run (nothing received yet) | "Waiting for OpenRGB" (attention) | "Add Foxglove in OpenRGB" | **How to connect** |
 | Quiet (received before) | "Waiting for OpenRGB" (off) | "Last colours <age> ago" | none |
 | Port busy | "Port 5568 is busy" (attention) | "Another app uses it" | **Try again** |
+| Can't listen (#1534) | "Can't listen for OpenRGB" (attention) | "Allow it to receive on port 5568 in Hideout" | **How to allow** (opens How to allow it) |
 
 - How to connect: 1. "In OpenRGB, open Settings > E1.31 Devices." 2. "Click Add." 3. "Set IP to
   127.0.0.1 and Universe to 1." 4. "Save, then click Rescan Devices." (app-engineer: check the
   menu names against the current OpenRGB release before shipping.)
 - About: "Lets OpenRGB colour your keyboard's lights. Listens on this PC only; nothing leaves your
   PC." "E1.31" appears only in the steps, where OpenRGB uses the word.
+- Can't listen (#1534): Hideout doesn't let the app listen, at start or after Hideout stopped
+  listening for it. The app gives the lights back first and stays running. The page's section "How
+  to allow it": "If you already allowed it, start at step 6." 1. "In Hideout, open Apps." 2.
+  "Under “OpenRGB · Permissions”, press Change…." 3. "Tick “Receive network messages from this PC
+  on port 5568”." 4. "Tick “I understand” under it." 5. "Press the Allow button at the bottom."
+  6. "In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This
+  doesn't close OpenRGB." 7. "Open Hideout again." No **Try again**: an Allow reaches the running
+  app only at its next start. No "How to connect" section in this state; "On your keyboard" and
+  About stay. "Port <port> is busy" is only for other errors.
 - Today a busy port exits with code 1 (`plugin-openrgb-e131/src/main.rs`), so five tries become
   "Stopped after 5 crashes" for an outside problem. Spec S6 makes it the "Port busy" state.
 
@@ -257,8 +277,9 @@ hideout-supervisor-ux.md's.
 | Unbound action | Set key |
 
 Never shown: plugin ids (`org.foxglove.*`), panel ids, tone names, `ui.*` and error ids, port
-numbers except where the user must type or recognise one (OBS's 4455 in its own dialog, OpenRGB's
-busy port), "E1.31" outside the OpenRGB steps, "plugin" (the UI word is module, pick H).
+numbers except where the user must type or recognise one (OBS's 4455 in its own dialog and in its
+permission, OpenRGB's busy port and its permission), "E1.31" outside the OpenRGB steps, "plugin"
+(the UI word is module, pick H).
 
 ## Keyboard and screen reader
 
