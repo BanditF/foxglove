@@ -24,6 +24,11 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.25, clarification** (#1534, a restart claims nothing it couldn't check): only a process
+  its record positively identifies is taken back or ended (§7.9); any other stays on record and
+  nothing starts beside it. How an app runs is never said to be limited unless it was checked.
+  New hub facts `module.<id>.earlier` and `module.<id>.relaunched`, and
+  `module.<id>.failed` can be `earlier` (§7.8). No message, no manifest key, no new version.
 - **1.25** (#1534, app channels end): the hub also sends `channel.closed` (§8.4) when an app may
   no longer open a channel it was handed, and when a provider may no longer offer one, the
   panel host's streams included. A channel being made at that moment is not handed out, a
@@ -1512,7 +1517,7 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   give the app what is saved, and, while a running instance connected without it, to quit
   Hideout and open it again. This is what the hub answers, not what an app that runs as an
   ordinary program can do on its own: for such an app the permission is marked as not limited
-  (#1529). A value an app read earlier stays with that running instance. An Allow reaches a
+  (#1529), and as not checked while Hideout couldn't check how it runs (#1534, §7.9). A value an app read earlier stays with that running instance. An Allow reaches a
   running instance under the rule for a wider grant (v1.22): an instance whose program the hub
   has not checked against the one the Allow is for, which today includes a bridged one (§8.2),
   reads from its next start.
@@ -2209,7 +2214,15 @@ supervisor beside the state:
   waiting.
 - **`module.<id>.failed`:** `launch` while the module is `install-failed` because launching it
   failed (the file check, or the pid or exe-hash check at `initialize`): it then reads "Couldn't
-  start <Module>". `null` once it starts again (#983).
+  start <Module>". `null` once it starts again (#983). (#1534) `earlier` while the module is
+  `install-failed` because a copy from before a hub restart is on record, or is being looked at
+  (§7.9): its row says so, with **Try again**.
+- **`module.<id>.earlier` (v1.25 clarification, #1534):** what is known of such a copy:
+  `unchecked`, `unidentified` or `not-ended` while it is on record (§7.9), `checking` while one
+  look at it runs, `null` once nothing of it runs. Also published for a module that is off.
+- **`module.<id>.relaunched` (v1.25 clarification, #1534):** set once a module runs again after
+  the restarted hub ended it because it couldn't take it back: the local time of day as text, or
+  `true` when the time isn't known. `null` at its next change of state.
 - **`module.<id>.revoked` (v1.6):** `{version, reason}` once an accepted catalog revoked the
   version that was running (§12.4): `reason` is the catalog's `reason` text, as its publisher
   wrote it (it may be empty). The hub stops the module and ends the leases it held (§8.5).
@@ -2305,15 +2318,42 @@ Rules:
 - The hub restarts itself after a panic or a GPU reset. It reads `run\instances.json` and takes
   back running modules: each reconnects with `initialize` and its original token; the hub checks
   pid and exe hash.
-- **Taking back (#986).** Each record in `run\instances.json` holds the pid, the process's start
-  time, the exe path and its SHA-256, and the launch token. The restarted hub takes back a process
-  only when all of them match: the pid is open, its start time is the recorded one (else Windows
-  gave the pid to another process, which is left alone), and it runs the recorded exe with the
-  recorded hash. A process whose pid and start time match but whose exe doesn't is ended, that
-  pid only; a survivor of a module no longer enabled, or of a stdio module (its pipes went with
-  the hub), is ended the same way. The hub never ends a process by name. While a module is taken
-  back, or its grace period runs, the hub starts no second instance of it, and the restart shows
-  no crash bar, notification or crash count.
+- **Taking back (#986, #1534).** Each record in `run\instances.json` holds the pid, the
+  process's start time, its program path (as it was started, at device level, and as a file
+  path), the exe's SHA-256 and the launch token. A process is **positively identified** as the
+  recorded one only when its pid, start time and program path all match. Renaming the file under
+  a running process doesn't change the path it was started from; a record from before that path
+  was kept is compared by its file path. Only a positively identified process is ever taken back
+  or ended, through a handle to that very process; the hub never ends a process by name or by
+  likeness. It is taken back when its module may run, it can reconnect and the file at its path
+  still has the recorded hash. Otherwise it is ended: a module no longer enabled or installed, a
+  stdio module (its pipes went with the hub), a changed file, or any failure while taking it
+  back. Its record goes only once it is seen to end, after one bounded wait. A module that
+  should run and was ended this way starts as usual and `module.<id>.relaunched` says so. While
+  a module is taken back, or its grace period runs, the hub starts no second instance of it, and
+  the restart shows no crash bar, notification or crash count.
+- **A copy that can't be accounted for (#1534).** A record whose process can be neither taken
+  back nor ended stays, marked with why: `unchecked` (a question about the process failed),
+  `unidentified` (no recorded start time, or the program path differs or can't be read; the hub
+  never ends it) or `not-ended` (it is the recorded process and ending it didn't work, or the hub
+  may not end it). While a record is marked:
+  - Nothing starts a second copy, and a marked process is never taken back.
+  - A start first looks once more, once, and never on a timer: a copy that is gone lets the
+    module start; one now positively identified is ended first; any other stays.
+  - The record outlives later hub restarts and removing the module, and is never written over.
+  - It goes once the process is seen gone, or the PC restarts: a record from before the PC last
+    started names nothing that still runs.
+  - The row says that the module wasn't started and the way out: restart the PC, or, for
+    `unidentified`, close the app.
+- **A record file that can't be read (#1534)** isn't an empty one. The hub sets it aside, and
+  until the PC restarts it says that it couldn't check for apps left running, and counts a module
+  without a record as not checked.
+- **How an app runs (#1529, #1534)** is read from its record. Only a positively identified
+  process says ordinary or limited by Windows, and "no such process" or another start time says
+  not running. A failed question, a marked record or an unreadable file is **not checked**: the
+  permissions the module could use on its own are then marked as not checked, never shown as
+  limited. Where they are already known not to be limited (the sandbox setting off, or a grant
+  that runs the module outside), they stay marked not limited.
 - **Job Objects across a restart.** Jobs are made without kill-on-close, so the hub going doesn't
   end its modules (they need the grace period). Only the hub holds a job's handle, so the job's
   name goes with the hub; its processes stay inside it, caps included. The restarted hub puts a

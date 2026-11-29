@@ -3191,7 +3191,7 @@ fn renders_the_access_page_for_review() {
                         .inner_margin(egui::Margin::same(24)),
                 )
                 .show(c, |ui| {
-                    access_ui(ui, &t, groups, contains, note);
+                    access_ui(ui, &t, groups, contains, note, false);
                 });
         })
         .unwrap();

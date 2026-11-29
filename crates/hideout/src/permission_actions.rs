@@ -29,7 +29,7 @@ use hideout_shell::permission_dialog_ui::{
 use hideout_shell::theme::Tokens;
 use hideout_shell::tool_dialog::{tool_dialog_ui, ToolAnswer, ToolDialog};
 use hideout_supervisor::contain::Held;
-use hideout_supervisor::instances::runs_ordinary;
+use hideout_supervisor::instances::{running_as, RunMode};
 
 /// What the user pressed to open the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,7 +383,7 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
     items.sort_by_key(|i| (i.group, i.raw.clone()));
     // #1529: what the dialog may promise, from the setting, what is allowed now and how the
     // app runs now.
-    let reach = reach_of(reg.hub.appcontainer(), runs_ordinary(home, id), &v);
+    let reach = reach_of(reg.hub.appcontainer(), running_as(home, id), &v);
     Ok(PermDialog {
         id: id.into(),
         name: v.listing.name.clone(),
@@ -407,12 +407,12 @@ fn granted_raws(v: &View) -> Vec<String> {
     v.granted.iter().map(|i| i.raw.clone()).collect()
 }
 
-/// How far the choices of a dialog reach. `contains`: the containment setting. `ordinary`: the
-/// app runs now as an ordinary program.
-fn reach_of(contains: bool, ordinary: bool, v: &View) -> Reach {
+/// How far the choices of a dialog reach. `contains`: the containment setting. `runs`: how the
+/// app runs now.
+fn reach_of(contains: bool, runs: RunMode, v: &View) -> Reach {
     let granted = granted_raws(v);
     Reach {
-        held: Held::of(contains, &granted).as_run(ordinary),
+        held: Held::of(contains, &granted).as_run(runs),
         online: granted.iter().any(|g| {
             g == "net" || g.starts_with("net.") || g.starts_with("ai.ask:") || g == "image.generate"
         }),
@@ -689,6 +689,12 @@ pub fn needs_ok(home: &Path, id: &str) -> bool {
         .is_some_and(|v| !v.pending.is_empty() || v.void.is_some())
 }
 
+/// The facts of app `id` whose change is the event that reads its permissions again: its
+/// state, and what is known of an earlier copy (#1534).
+pub fn read_again_on(id: &str) -> [String; 2] {
+    ["state", "earlier"].map(|k| format!("module.{id}.{k}"))
+}
+
 /// What the page keeps for one module with something to show.
 struct Entry {
     id: String,
@@ -697,8 +703,8 @@ struct Entry {
     note: Option<String>,
     /// The containment setting as read with the view (#1529).
     contains: bool,
-    /// Whether the app ran as an ordinary program when the view was read.
-    ordinary: bool,
+    /// How the app ran when the view was read (#1534).
+    runs: RunMode,
 }
 
 /// The dialog, header lines and Permissions sections of the Modules page.
@@ -1005,7 +1011,7 @@ impl PermUi {
                     id: id.clone(),
                     enabled: reg.hub.enabled(id),
                     contains: reg.hub.appcontainer(),
-                    ordinary: runs_ordinary(&self.home, id),
+                    runs: running_as(&self.home, id),
                     note: notes
                         .iter()
                         .find(|(n, _)| n == id)
@@ -1605,7 +1611,7 @@ impl PermUi {
                 continue;
             };
             s.note = e.note.clone().or(s.note);
-            s.held = s.held.as_run(e.ordinary);
+            s.held = s.held.as_run(e.runs);
             match section_ui(ui, t, &s, false) {
                 Some((SectionAsk::TurnOff(raw), _)) => off = Some((e.id.clone(), Some(raw))),
                 Some((SectionAsk::TurnAllOff, _)) => off = Some((e.id.clone(), None)),
@@ -2988,33 +2994,43 @@ on = [\"open\", \"call\"]
         // counts. This test process stands in for the app; nothing is started.
         #[cfg(windows)]
         {
-            runs_here(&f.home, ID);
-            f.ui.dialog = None;
-            f.ui.open(ID, Opener::Change);
-            let d = f.ui.dialog.as_ref().unwrap();
-            assert_eq!(d.reach, reach(Held::Outside, false));
-            assert!(!d.stays_local());
+            use hideout_supervisor::instances::{Instances, Left, Record};
+            let mut running = runs_here();
+            let mut check = |record: &Record, held: Held| {
+                let mut i = Instances::default();
+                i.modules.insert(ID.into(), record.clone());
+                i.save(&f.home).unwrap();
+                f.ui.dialog = None;
+                f.ui.open(ID, Opener::Change);
+                let d = f.ui.dialog.as_ref().unwrap();
+                assert_eq!(d.reach, reach(held, false));
+                assert!(!d.stays_local());
+            };
+            check(&running, Held::Outside);
+            // #1534: a record that identifies nothing reads as not checked, never as limited;
+            // so does one left behind.
+            running.started = None;
+            check(&running, Held::Unchecked);
+            running.leave(Left::Unidentified, hideout_supervisor::win::filetime_now());
+            check(&running, Held::UncheckedEarlier);
         }
     }
 
-    /// Records this test process as the running instance of `id`.
+    /// A record naming this test process as the running instance of an app.
     #[cfg(windows)]
-    fn runs_here(home: &Path, id: &str) {
-        use hideout_supervisor::instances::{Instances, Record};
-        let mut i = Instances::default();
-        i.modules.insert(
-            id.into(),
-            Record {
-                instance: 1,
-                pid: std::process::id(),
-                started: None,
-                token: "t".into(),
-                exe: "C:/m/a.exe".into(),
-                sha256: "00".into(),
-                job: String::new(),
-            },
-        );
-        i.save(home).unwrap();
+    fn runs_here() -> hideout_supervisor::instances::Record {
+        let me = hideout_supervisor::win::Process::open(std::process::id()).unwrap();
+        hideout_supervisor::instances::Record {
+            instance: 1,
+            pid: std::process::id(),
+            started: Some(me.started().unwrap()),
+            token: "t".into(),
+            exe: me.image().unwrap(),
+            sha256: "00".into(),
+            job: String::new(),
+            image: Some(me.native_image().unwrap()),
+            earlier: None,
+        }
     }
 
     /// #1529: asking an AI service counts as reaching out: no promise about this PC.

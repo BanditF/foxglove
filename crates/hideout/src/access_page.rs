@@ -19,7 +19,7 @@ use hideout_shell::access_view::{self, AccessAsk, ThingGroup};
 use hideout_shell::permission_dialog::Section;
 use hideout_supervisor::contain::Open;
 use hideout_supervisor::driver::TurnedOff;
-use hideout_supervisor::instances::runs_ordinary;
+use hideout_supervisor::instances::{left_unread, running_as};
 
 /// Counts the Apps page's re-reads of the permissions (a grant, a turn-off, a module's start).
 static PERMS_READ: AtomicU64 = AtomicU64::new(0);
@@ -46,7 +46,7 @@ enum After {
     Restarts,
     /// Nothing could tell whether the app runs.
     Unreached,
-    /// Turning it off doesn't limit it (#1529): why.
+    /// Turning it off doesn't limit it (#1529), or that couldn't be checked (#1534): why.
     Still(Open),
     /// Saved secrets turned off while the app runs: it keeps what it read (#1534).
     KeepsRead,
@@ -79,6 +79,8 @@ fn turned_off_said(note: Option<&str>, name: Option<&str>, after: After) -> Stri
         (None, Some(name), After::Still(why)) => match why {
             Open::Own => words::turned_off_still_can(name),
             Open::Devices => words::turned_off_still_devices(name),
+            Open::Unchecked => words::turned_off_unchecked(name),
+            Open::Earlier => words::turned_off_earlier(name),
         },
         (None, Some(name), After::KeepsRead) => words::turned_off_keeps_read(name),
         _ => "Turned off".to_string(),
@@ -88,11 +90,13 @@ fn turned_off_said(note: Option<&str>, name: Option<&str>, after: After) -> Stri
 pub struct AccessPage {
     home: PathBuf,
     hub: Hub,
-    /// Every app with permissions, by id (their state facts are the event that re-reads).
+    /// Every app with permissions, by id (a change of their facts is the event that re-reads).
     ids: Vec<String>,
     groups: Vec<ThingGroup>,
     /// The containment setting as last read with the permissions; `None` when it couldn't be.
     contains: Option<bool>,
+    /// Apps left running before a Hideout restart couldn't be looked for (#1534).
+    unread: bool,
     seen: Vec<Option<serde_json::Value>>,
     stamp: u64,
     note: Option<String>,
@@ -114,7 +118,7 @@ fn sections(home: &std::path::Path) -> (Vec<Section>, Option<bool>) {
             let view = reg.permission_view(id).ok()?;
             let mut s = crate::permission_actions::section_for(id, &view, contains)?;
             // How the app runs now counts over how it would start next (#1529).
-            s.held = s.held.as_run(runs_ordinary(home, id));
+            s.held = s.held.as_run(running_as(home, id));
             Some(s)
         })
         .collect();
@@ -129,6 +133,7 @@ impl AccessPage {
             ids: Vec::new(),
             groups: Vec::new(),
             contains: None,
+            unread: false,
             seen: Vec::new(),
             stamp: PERMS_READ.load(Ordering::Relaxed),
             note: None,
@@ -144,16 +149,18 @@ impl AccessPage {
         self.ids = s.iter().map(|s| s.id.clone()).collect();
         self.groups = access_view::group(&s);
         self.contains = contains;
+        self.unread = left_unread(&self.home);
     }
 
-    /// Re-reads when the Apps page did, or when an app's state fact changed (its start can void
-    /// a grant).
+    /// Re-reads when the Apps page did, or when an app's state changed (its start can void a
+    /// grant) or what is known of an earlier copy did (#1534).
     fn sync(&mut self) {
         let stamp = PERMS_READ.load(Ordering::Relaxed);
         let states: Vec<Option<serde_json::Value>> = self.hub.read(|r| {
             self.ids
                 .iter()
-                .map(|id| r.fact(&format!("module.{id}.state")).cloned())
+                .flat_map(|id| crate::permission_actions::read_again_on(id))
+                .map(|key| r.fact(&key).cloned())
                 .collect()
         });
         if stamp != self.stamp || states != self.seen {
@@ -234,7 +241,7 @@ impl hideout_shell::Page for AccessPage {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let note = self.note.as_deref();
-                access_view::access_ui(ui, t, &self.groups, self.contains, note)
+                access_view::access_ui(ui, t, &self.groups, self.contains, note, self.unread)
             })
             .inner;
         match ask {
@@ -330,6 +337,24 @@ mod tests {
         assert_eq!(
             turned_off_said(Some(NOT_SAVED), Some("Art"), after_of(&o, "secrets")),
             NOT_SAVED
+        );
+    }
+
+    /// #1534: when Hideout couldn't check how the app runs, the turn-off claims no limit.
+    #[test]
+    fn a_turn_off_of_an_unchecked_app_claims_no_limit() {
+        let said = |why| {
+            let o = off(&[("net", why)], true);
+            turned_off_said(None, Some("Art"), after_of(&o, "net"))
+        };
+        assert_eq!(
+            said(Open::Unchecked),
+            "Turned off. Couldn't check if Art can still do this on its own. Turn it off and on \
+             again on the Apps page."
+        );
+        assert_eq!(
+            said(Open::Earlier),
+            "Turned off. An earlier copy of Art may still do this. Restart your PC to end it."
         );
     }
 

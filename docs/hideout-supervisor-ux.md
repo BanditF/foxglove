@@ -149,6 +149,28 @@ Taking modules back after the hub restarts (§7.9) shows nothing: no crash bar, 
 notification. Pages draw from the panel cache with "Starting…" until each module answers. A module
 not back within the 30-second grace period is started fresh and reads "Starting…".
 
+Two cases do say something, on the app's row on the Apps page (#1534). Lines are in the attention
+colour, and the words carry the meaning.
+
+| Case | Row line | Button | Said once |
+|---|---|---|---|
+| Ended because Hideout couldn't take it back, running again | "On · Restarted at <time>: Hideout couldn't reconnect to it" | as for a running app | "<App> restarted. Hideout couldn't reconnect to it." |
+| An earlier copy couldn't be checked, app on | "Not started · Couldn't check an earlier copy. Restart your PC to end it." | Try again | "<App> not started. Couldn't check an earlier copy. Restart your PC to end it." |
+| An earlier copy couldn't be ended, app on | "Not started · Couldn't end an earlier copy. Restart your PC to end it." | Try again | "<App> not started. Couldn't end an earlier copy. Restart your PC to end it." |
+| Either, app off | "Off · An earlier copy may still be running. Restart your PC to end it." | Turn on | nothing |
+| Looking again | "Checking for an earlier copy…" | Try again, disabled | nothing |
+
+- Where looking again can't succeed while the copy runs (Hideout can't tell that it is the
+  recorded one), "Restart your PC to end it." reads "Close <App>, or restart your PC to end it."
+  Hideout never ends such a copy.
+- **Try again** looks once more: a copy that is gone lets the app start; one now positively
+  identified is ended first; otherwise the same row returns. Nothing retries by itself, and no
+  second copy starts meanwhile.
+- The row and the button keep their place, and the focus, while Hideout looks. Safe mode holds
+  the button like any other (see Held apps).
+- Permissions that the app could use on its own then say "Couldn't check", never that they are
+  limited (§7.9).
+
 ## Never shown
 
 State ids (`crash-stopped`), error ids (`rpc.frame-too-large`, `rpc.*`), exit codes, pids, exe

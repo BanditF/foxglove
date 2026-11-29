@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::instances::Left;
 use crate::words;
 
 /// Fixed backoff steps (§7.7, v1.1) for the 1st to 7th restart in a run; 60 s after that.
@@ -172,6 +173,18 @@ pub enum Ev {
     Adopted {
         id: String,
         instance: u64,
+    },
+    /// A look at the copy of `id` left from before a hub restart (#1534): why it stays on
+    /// record, or `None` when nothing of it runs. A hub restart says so before [`Ev::Known`];
+    /// later it answers [`Cmd::CheckEarlier`].
+    Earlier {
+        id: String,
+        why: Option<Left>,
+    },
+    /// After a hub restart: an app that should run couldn't be taken back and was ended
+    /// (#1534). Comes before [`Ev::Known`]; the row of its next start says so.
+    Relaunched {
+        id: String,
     },
     /// `module.ready` (§7.5).
     Ready {
@@ -409,6 +422,9 @@ pub enum Cmd {
     /// The answer to [`Ev::Reapply`], once per restart: [`Applied::NotRunning`] with the event
     /// itself, the other two when the restart's outcome is known.
     Applied { id: String, how: Applied },
+    /// A copy from before may still run, so nothing starts (#1534): look at it once, end it if
+    /// it is the recorded process, and answer with [`Ev::Earlier`].
+    CheckEarlier { id: String },
 }
 
 #[derive(Debug)]
@@ -440,6 +456,14 @@ struct Slot {
     applied_restart: bool,
     /// `module.<id>.restarted` is published now; the next state other than Running clears it.
     applied_shown: bool,
+    /// The app was ended because it couldn't be taken back (#1534) and its next start has not
+    /// run yet: that Running says so (`module.<id>.relaunched`). A later cause replaces it.
+    relaunch: bool,
+    /// `module.<id>.relaunched` is published now; the next state other than Running clears it.
+    relaunch_shown: bool,
+    /// A look at the earlier copy is under way (#1534): whether the app starts when the copy
+    /// turns out to be gone.
+    checking: Option<bool>,
     /// Restarts in this run, for the backoff step.
     run_restarts: u32,
     restart_at: Option<Instant>,
@@ -494,6 +518,11 @@ pub struct Policy {
     /// What happened to each module, for Copy diagnostics only (exit codes, crashes, the
     /// ladder steps tried). Never drawn: it holds ids and codes ("Never shown").
     history: BTreeMap<String, VecDeque<(Instant, String)>>,
+    /// Apps with a copy from before a hub restart on record (#1534): nothing starts beside it.
+    /// Apart from the slots, as the record outlives a removal.
+    earlier: BTreeMap<String, Left>,
+    /// Apps ended because they couldn't be taken back, until their [`Ev::Known`].
+    relaunched: BTreeSet<String>,
 }
 
 fn publish(out: &mut Vec<Cmd>, key: String, value: Value) {
@@ -567,6 +596,7 @@ impl Policy {
     /// withdrawn versions already notified stay, so a reinstall isn't notified again.
     pub fn forget(&mut self, id: &str) -> bool {
         self.notified.remove(id);
+        self.relaunched.remove(id);
         self.history.remove(id);
         if let Some(r) = self.round.as_mut() {
             r.remove(id);
@@ -687,6 +717,10 @@ impl Policy {
             return;
         };
         s.state = state;
+        // A look at an earlier copy belongs to the "Checking" row: any other state ends it.
+        if state != State::InstallFailed {
+            s.checking = None;
+        }
         if state != State::Waiting && s.waiting_for.take().is_some() {
             publish(out, format!("module.{id}.waiting"), Value::Null);
         }
@@ -716,12 +750,24 @@ impl Policy {
             s.applied_restart = false;
             s.applied_shown = true;
             publish(out, format!("module.{id}.restarted"), json!(true));
+        } else if state == State::Running && s.relaunch {
+            s.relaunch = false;
+            s.relaunch_shown = true;
+            publish(out, format!("module.{id}.relaunched"), json!(true));
         } else if state != State::Running {
             if state != State::Starting && state != State::Restarting {
                 s.rebuilt_restart = false;
             }
             if !on_the_way {
                 s.applied_restart = false;
+            }
+            // Idle: an app that starts at its first use hasn't had its next start yet.
+            if !on_the_way && state != State::Idle {
+                s.relaunch = false;
+            }
+            if s.relaunch_shown {
+                s.relaunch_shown = false;
+                publish(out, format!("module.{id}.relaunched"), Value::Null);
             }
             if s.rebuilt_shown {
                 s.rebuilt_shown = false;
@@ -750,6 +796,7 @@ impl Policy {
         if how == Applied::Restarted {
             s.applied_restart = true;
             s.rebuilt_restart = false;
+            s.relaunch = false;
         }
         out.push(Cmd::Applied { id: id.into(), how });
     }
@@ -874,6 +921,7 @@ impl Policy {
     }
 
     fn launch(&mut self, id: &str, out: &mut Vec<Cmd>) {
+        let earlier = self.earlier.contains_key(id);
         let Some(s) = self.slots.get_mut(id) else {
             return;
         };
@@ -896,6 +944,11 @@ impl Policy {
                 self.show_blocked(id, out);
             }
             self.applied(id, Applied::Stopped, out);
+            return;
+        }
+        if earlier {
+            // Never a second copy beside one that may still run (#1534).
+            self.check_earlier(id, true, out);
             return;
         }
         s.restart_at = None;
@@ -924,6 +977,78 @@ impl Policy {
             out.push(Cmd::ResetSettings { id: id.into() });
         }
         out.push(Cmd::Launch { id: id.into() });
+    }
+
+    /// A copy from before is on record (#1534), so nothing starts yet: it is looked at once
+    /// more, and the row says so. `start`: whether the app starts if it turns out to be gone.
+    /// One look at a time.
+    fn check_earlier(&mut self, id: &str, start: bool, out: &mut Vec<Cmd>) {
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        s.restart_at = None;
+        s.then_launch = false;
+        s.held = false;
+        s.ready_by = None;
+        s.adopt_by = None;
+        s.exit_by = None;
+        if let Some(wanted) = s.checking {
+            s.checking = Some(wanted || start);
+            return;
+        }
+        let line = words::CHECKING_EARLIER.to_string();
+        self.set_state(id, State::InstallFailed, Some(line), out);
+        for k in ["restart", "recovery", "previous"] {
+            publish(out, format!("module.{id}.{k}"), Value::Null);
+        }
+        publish(out, format!("module.{id}.earlier"), json!("checking"));
+        publish(out, format!("module.{id}.failed"), json!("earlier"));
+        if let Some(s) = self.slots.get_mut(id) {
+            s.checking = Some(start);
+        }
+        out.push(Cmd::CheckEarlier { id: id.into() });
+    }
+
+    /// The row of an app that is on and not started because of an earlier copy: Try again.
+    fn show_earlier(&mut self, id: &str, why: Left, out: &mut Vec<Cmd>) {
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        s.checking = None;
+        let line = words::earlier_row(why, &s.name);
+        self.set_state(id, State::InstallFailed, Some(line), out);
+        for k in ["restart", "recovery", "previous"] {
+            publish(out, format!("module.{id}.{k}"), Value::Null);
+        }
+        publish(out, format!("module.{id}.earlier"), json!(why.id()));
+        publish(out, format!("module.{id}.failed"), json!("earlier"));
+    }
+
+    /// [`Ev::Earlier`]: what a look at the copy from before found. Only a start that waits for
+    /// it goes on.
+    fn earlier_found(&mut self, id: &str, why: Option<Left>, out: &mut Vec<Cmd>) {
+        match why {
+            Some(why) => self.earlier.insert(id.into(), why),
+            None => self.earlier.remove(id),
+        };
+        let fact = why.map_or(Value::Null, |w| json!(w.id()));
+        publish(out, format!("module.{id}.earlier"), fact);
+        let held = self.held(id);
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        let Some(start) = s.checking.take() else {
+            return;
+        };
+        let start = start && s.enabled && !held;
+        match why {
+            Some(why) => self.show_earlier(id, why, out),
+            None if start => self.launch(id, out),
+            None => {
+                self.set_state(id, State::Idle, None, out);
+                publish(out, format!("module.{id}.failed"), Value::Null);
+            }
+        }
     }
 
     /// One event; returns what to do.
@@ -991,6 +1116,8 @@ impl Policy {
                 at_enable,
                 previous,
             } => {
+                let relaunched = self.relaunched.remove(&id);
+                let earlier = self.earlier.get(&id).copied();
                 let s = self.slots.entry(id.clone()).or_insert_with(|| Slot {
                     name: name.clone(),
                     state: State::Idle,
@@ -1008,6 +1135,9 @@ impl Policy {
                     applying: false,
                     applied_restart: false,
                     applied_shown: false,
+                    relaunch: false,
+                    relaunch_shown: false,
+                    checking: None,
                     run_restarts: 0,
                     restart_at: None,
                     held: false,
@@ -1032,11 +1162,18 @@ impl Policy {
                 s.enabled = enabled;
                 s.at_enable = at_enable;
                 s.previous = previous;
+                s.relaunch |= relaunched;
                 let idle = s.state == State::Idle || s.state == State::Off;
                 // Before the state: a card never draws a button the hold takes away.
                 self.publish_held(&id, &mut out);
+                if let Some(why) = earlier {
+                    publish(&mut out, format!("module.{id}.earlier"), json!(why.id()));
+                }
                 if !enabled && idle {
                     self.set_state(&id, State::Off, None, &mut out);
+                } else if let Some(why) = earlier.filter(|_| enabled && idle) {
+                    // The hub has just looked: the row says why, and Try again looks again.
+                    self.show_earlier(&id, why, &mut out);
                 } else if enabled && idle && at_enable && !self.held(&id) {
                     self.launch(&id, &mut out);
                 } else if enabled && s_idle_now(self, &id) {
@@ -1128,6 +1265,10 @@ impl Policy {
                     // "Starting…" until it answers; no crash bar (UX plan, hub restart).
                     self.set_state(&id, State::Starting, None, &mut out);
                 }
+            }
+            Ev::Earlier { id, why } => self.earlier_found(&id, why, &mut out),
+            Ev::Relaunched { id } => {
+                self.relaunched.insert(id);
             }
             Ev::Ready { id } => {
                 if let Some(s) = self.slots.get_mut(&id) {
@@ -1398,12 +1539,20 @@ impl Policy {
             }
             Ev::Enable { id } => {
                 let held = self.held(&id);
+                let earlier = self.earlier.get(&id).copied();
                 if let Some(s) = self.slots.get_mut(&id) {
                     s.enabled = true;
                     if s.state == State::Off {
                         let start = s.at_enable && !held;
                         if start {
                             self.launch(&id, &mut out);
+                        } else if let Some(why) = earlier {
+                            // Turned on, so the row says why it can't start (#1534).
+                            if held {
+                                self.show_earlier(&id, why, &mut out);
+                            } else {
+                                self.check_earlier(&id, false, &mut out);
+                            }
                         } else {
                             self.set_state(&id, State::Idle, None, &mut out);
                         }
@@ -1828,6 +1977,7 @@ impl Policy {
         s.rebuilt_restart = true;
         // The later cause is the one the row names (#1451).
         s.applied_restart = false;
+        s.relaunch = false;
         s.rebuilds.push_back(now);
         match how {
             0 => {
@@ -2085,6 +2235,11 @@ fn history_line(ev: &Ev, p: &Policy) -> Option<(String, String)> {
             id.clone(),
             format!("taken back instance {instance} after a hub restart"),
         ),
+        Ev::Earlier { id, why: Some(why) } => (
+            id.clone(),
+            format!("an earlier copy may still run ({})", why.id()),
+        ),
+        Ev::Earlier { id, why: None } => (id.clone(), "no earlier copy runs".into()),
         Ev::Ready { id } => (id.clone(), "module.ready".into()),
         Ev::Exited { id, instance, code } => {
             let current = p.slots.get(id).is_some_and(|s| s.instance == *instance);
@@ -2174,6 +2329,7 @@ fn history_line(ev: &Ev, p: &Policy) -> Option<(String, String)> {
         | Ev::Activate { .. }
         | Ev::StartNormally
         | Ev::Round { .. }
+        | Ev::Relaunched { .. }
         | Ev::Depends { .. } => return None,
     })
 }
@@ -2249,6 +2405,181 @@ mod history_tests {
         assert_eq!(p.stops(&id), 1);
         assert_eq!(exit_code(1), "1");
         assert_eq!(exit_code(-1), "4294967295 (0xFFFFFFFF)");
+    }
+}
+
+/// #1534: a copy left from before a Hideout restart, and an app restarted because it couldn't
+/// be taken back.
+#[cfg(test)]
+mod earlier_copy_tests {
+    use super::*;
+
+    const ID: &str = "m.art";
+
+    fn known(enabled: bool, at_enable: bool) -> Ev {
+        Ev::Known {
+            id: ID.into(),
+            name: "Art".into(),
+            enabled,
+            at_enable,
+            previous: None,
+        }
+    }
+
+    fn earlier(why: Option<Left>) -> Ev {
+        Ev::Earlier { id: ID.into(), why }
+    }
+
+    fn start_again() -> Ev {
+        Ev::StartAgain { id: ID.into() }
+    }
+
+    fn launches(cmds: &[Cmd]) -> usize {
+        cmds.iter()
+            .filter(|c| matches!(c, Cmd::Launch { .. }))
+            .count()
+    }
+
+    fn checks(cmds: &[Cmd]) -> usize {
+        cmds.iter()
+            .filter(|c| matches!(c, Cmd::CheckEarlier { .. }))
+            .count()
+    }
+
+    /// The last value `cmds` publishes for the app's fact `k`; `None`: it isn't published.
+    fn fact(cmds: &[Cmd], k: &str) -> Option<Value> {
+        let key = format!("module.{ID}.{k}");
+        cmds.iter().rev().find_map(|c| match c {
+            Cmd::Publish { key: at, value } if *at == key => Some(value.clone()),
+            _ => None,
+        })
+    }
+
+    /// A hub restart that found a copy it couldn't account for.
+    fn left(why: Left, at_enable: bool) -> (Policy, Vec<Cmd>) {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        let mut cmds = p.handle(earlier(Some(why)), t);
+        cmds.extend(p.handle(known(true, at_enable), t));
+        (p, cmds)
+    }
+
+    #[test]
+    fn nothing_starts_beside_an_earlier_copy_and_the_row_says_why() {
+        for why in [Left::Unchecked, Left::Unidentified, Left::NotEnded] {
+            let (mut p, cmds) = left(why, true);
+            assert_eq!((launches(&cmds), checks(&cmds)), (0, 0), "{why:?}");
+            assert_eq!(p.state(ID), Some(State::InstallFailed));
+            assert_eq!(
+                fact(&cmds, "reason"),
+                Some(json!(words::earlier_row(why, "Art")))
+            );
+            assert_eq!(fact(&cmds, "earlier"), Some(json!(why.id())));
+            assert_eq!(fact(&cmds, "failed"), Some(json!("earlier")));
+            // No timer and no call starts it.
+            assert_eq!(p.next_deadline(), None);
+            let cmds = p.handle(Ev::Activate { id: ID.into() }, Instant::now());
+            assert_eq!(launches(&cmds), 0, "{why:?}");
+        }
+    }
+
+    #[test]
+    fn try_again_looks_once_and_starts_only_when_the_copy_is_gone() {
+        let (mut p, _) = left(Left::NotEnded, true);
+        let t = Instant::now();
+        let cmds = p.handle(start_again(), t);
+        assert_eq!((launches(&cmds), checks(&cmds)), (0, 1));
+        assert_eq!(fact(&cmds, "reason"), Some(json!(words::CHECKING_EARLIER)));
+        assert_eq!(fact(&cmds, "earlier"), Some(json!("checking")));
+        // Pressed again while the look runs: no second look.
+        let cmds = p.handle(start_again(), t);
+        assert_eq!((launches(&cmds), checks(&cmds)), (0, 0));
+        // Still there: the row says why again.
+        let cmds = p.handle(earlier(Some(Left::NotEnded)), t);
+        assert_eq!((launches(&cmds), checks(&cmds)), (0, 0));
+        assert_eq!(
+            fact(&cmds, "reason"),
+            Some(json!(words::earlier_row(Left::NotEnded, "Art")))
+        );
+        // Gone: it starts, once.
+        assert_eq!(checks(&p.handle(start_again(), t)), 1);
+        let cmds = p.handle(earlier(None), t);
+        assert_eq!((launches(&cmds), checks(&cmds)), (1, 0));
+        assert_eq!(p.state(ID), Some(State::Starting));
+        assert_eq!(fact(&cmds, "earlier"), Some(Value::Null));
+        assert_eq!(fact(&cmds, "failed"), Some(Value::Null));
+    }
+
+    #[test]
+    fn turning_it_off_keeps_the_fact_and_turning_it_on_looks_first() {
+        let (mut p, _) = left(Left::Unidentified, true);
+        let t = Instant::now();
+        let cmds = p.handle(Ev::Disable { id: ID.into() }, t);
+        assert_eq!(p.state(ID), Some(State::Off));
+        assert_eq!(fact(&cmds, "earlier"), None, "the fact stays");
+        let cmds = p.handle(Ev::Enable { id: ID.into() }, t);
+        assert_eq!((launches(&cmds), checks(&cmds)), (0, 1));
+        // Turned off while the look runs: the answer starts nothing.
+        p.handle(Ev::Disable { id: ID.into() }, t);
+        let cmds = p.handle(earlier(None), t);
+        assert_eq!(launches(&cmds), 0);
+        assert_eq!(p.state(ID), Some(State::Off));
+    }
+
+    #[test]
+    fn an_app_that_waits_for_its_first_use_only_gets_the_look() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        p.handle(earlier(Some(Left::Unchecked)), t);
+        p.handle(known(false, false), t);
+        let cmds = p.handle(Ev::Enable { id: ID.into() }, t);
+        assert_eq!((launches(&cmds), checks(&cmds)), (0, 1));
+        let cmds = p.handle(earlier(None), t);
+        assert_eq!(launches(&cmds), 0);
+        assert_eq!(p.state(ID), Some(State::Idle));
+        assert_eq!(fact(&cmds, "failed"), Some(Value::Null));
+    }
+
+    #[test]
+    fn safe_mode_and_start_normally_start_nothing_beside_it() {
+        let mut p = Policy::new();
+        p.safe_mode = true;
+        let t = Instant::now();
+        p.handle(earlier(Some(Left::Unchecked)), t);
+        let cmds = p.handle(known(true, true), t);
+        assert_eq!((launches(&cmds), checks(&cmds)), (0, 0));
+        assert_eq!(p.state(ID), Some(State::InstallFailed));
+        let cmds = p.handle(Ev::StartNormally, t);
+        assert_eq!(launches(&cmds), 0);
+    }
+
+    /// The next start of an app that was ended because it couldn't be taken back says so, also
+    /// when that start waits for the app's first use. The line goes with the next state.
+    #[test]
+    fn the_restart_is_said_once_it_runs_again() {
+        for at_enable in [true, false] {
+            let mut p = Policy::new();
+            let t = Instant::now();
+            p.handle(Ev::Relaunched { id: ID.into() }, t);
+            let mut cmds = p.handle(known(true, at_enable), t);
+            if !at_enable {
+                assert_eq!(launches(&cmds), 0);
+                cmds = p.handle(Ev::Activate { id: ID.into() }, t);
+            }
+            assert_eq!(launches(&cmds), 1);
+            assert_eq!(fact(&cmds, "relaunched"), None);
+            p.handle(
+                Ev::Started {
+                    id: ID.into(),
+                    instance: 1,
+                },
+                t,
+            );
+            let cmds = p.handle(Ev::Ready { id: ID.into() }, t);
+            assert_eq!(fact(&cmds, "relaunched"), Some(json!(true)));
+            let cmds = p.handle(Ev::Disable { id: ID.into() }, t);
+            assert_eq!(fact(&cmds, "relaunched"), Some(Value::Null));
+        }
     }
 }
 

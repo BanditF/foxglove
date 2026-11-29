@@ -21,7 +21,7 @@ use std::time::Duration;
 use hideout_registry::permission::{ItemState, Listing};
 use hideout_registry::Registry;
 use hideout_supervisor::contain::{Held, Open};
-use hideout_supervisor::instances::runs_ordinary;
+use hideout_supervisor::instances::running_as;
 use hideout_supervisor::words;
 
 pub const DONE: i32 = 0;
@@ -116,10 +116,11 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) 
 /// How far the switches of app `id`, allowed `granted`, reach: from the containment setting
 /// and how the app runs now. Reads only.
 fn held(reg: &Registry, home: &Path, id: &str, granted: &[String]) -> Held {
-    Held::of(reg.hub.appcontainer(), granted).as_run(runs_ordinary(home, id))
+    Held::of(reg.hub.appcontainer(), granted).as_run(running_as(home, id))
 }
 
-/// Those of `items` whose switch doesn't limit an app held as `held` (#1529), each with why.
+/// Those of `items` whose switch isn't said to limit an app held as `held` (#1529, #1534),
+/// each with why.
 fn open_of<'a>(
     held: Held,
     items: impl Iterator<Item = &'a str>,

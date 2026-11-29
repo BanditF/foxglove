@@ -1099,8 +1099,9 @@ impl ModulesPage {
             })
             .collect();
         // A rebuild restart is told once, when its line first appears (absent to set). So is a
-        // restart that applied a turn-off, or the stop when it couldn't restart (#1451); a row
-        // has one of the two lines at most.
+        // restart that applied a turn-off, or the stop when it couldn't restart (#1451), a
+        // restart after Hideout couldn't reconnect, and an app not started beside an earlier
+        // copy (#1534); a row has one such line at most.
         for r in &rows {
             let at = r
                 .rebuilt_said
@@ -1112,16 +1113,20 @@ impl ModulesPage {
             // has the same value, and it is the fact's clearing in between (any state other
             // than running) that makes the next one new.
             let applied = r.restarted_said.as_ref().map(|_| {
-                match facts(&format!("module.{}.restarted", r.id)).filter(|v| !v.is_null()) {
-                    Some(v) => format!("restarted {v}"),
+                let fact =
+                    |k: &str| facts(&format!("module.{}.{k}", r.id)).filter(|v| !v.is_null());
+                ["restarted", "relaunched"]
+                    .iter()
+                    .find_map(|k| fact(k).map(|v| format!("{k} {v}")))
                     // A stop: one key per reason it was stopped for.
-                    None => format!(
-                        "stopped {}",
-                        facts(&format!("module.{}.failed", r.id))
-                            .and_then(|v| v.as_str().map(str::to_string))
-                            .unwrap_or_default()
-                    ),
-                }
+                    .unwrap_or_else(|| {
+                        let said = |k| fact(k).and_then(|v| v.as_str().map(str::to_string));
+                        format!(
+                            "stopped {} {}",
+                            said("failed").unwrap_or_default(),
+                            said("earlier").unwrap_or_default()
+                        )
+                    })
             });
             let said = r.rebuilt_said.as_ref().or(r.restarted_said.as_ref());
             match (at.or(applied), said) {
@@ -1288,7 +1293,8 @@ impl hideout_shell::Page for ModulesPage {
             g.sync(state);
         }
         // A module's start voids a grant whose program changed: its state fact is the event
-        // that re-reads the permissions (no timer).
+        // that re-reads the permissions (no timer), as is what is known of an earlier copy
+        // (#1534).
         if let Some(p) = self.perm.as_mut() {
             // Something was turned off on the Access page: the sections here say so too.
             if crate::access_page::take_turned_off() {
@@ -1297,11 +1303,8 @@ impl hideout_shell::Page for ModulesPage {
             let states: Vec<Option<serde_json::Value>> = self
                 .installed
                 .iter()
-                .map(|m| {
-                    self.facts
-                        .as_ref()
-                        .and_then(|f| f(&format!("module.{}.state", m.id)))
-                })
+                .flat_map(|m| crate::permission_actions::read_again_on(&m.id))
+                .map(|key| self.facts.as_ref().and_then(|f| f(&key)))
                 .collect();
             p.sync(states);
         }

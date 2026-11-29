@@ -26,6 +26,8 @@ use std::collections::BTreeSet;
 use hideout_contract::capability::Capability;
 use hideout_contract::permission::Permission;
 
+use crate::instances::RunMode;
+
 /// Permissions the module carries out itself through Windows, and the AppContainer capability
 /// each needs (a name for `DeriveCapabilitySidsFromName`). Data: a new device class is a row.
 pub const CAPABILITIES: &[(&str, &str)] = &[("device.hid", "humaninterfacedevice")];
@@ -132,6 +134,17 @@ pub enum Open {
     Own,
     /// A contained app with any device allowed: Windows has one capability for all devices.
     Devices,
+    /// The app runs, or may, and how it runs couldn't be checked (#1534).
+    Unchecked,
+    /// An earlier copy of the app may run, neither checked nor ended (#1534).
+    Earlier,
+}
+
+impl Open {
+    /// Whether this says "couldn't check" and not "not limited".
+    pub fn unchecked(self) -> bool {
+        matches!(self, Open::Unchecked | Open::Earlier)
+    }
 }
 
 /// How far an app's switches reach, as the hub's pages and dialogs may say it (#1529): from the
@@ -151,6 +164,11 @@ pub enum Held {
     Contained,
     /// Contained, with a device allowed: no single device is then kept from the app.
     ContainedDevices,
+    /// The app runs, or may, and how couldn't be checked: nothing it can do on its own is
+    /// said to be limited.
+    Unchecked,
+    /// The same for an earlier copy that may still run.
+    UncheckedEarlier,
 }
 
 impl Held {
@@ -167,13 +185,16 @@ impl Held {
         }
     }
 
-    /// `self` for an app seen running as an ordinary program (`ordinary_now`): how it runs now
-    /// counts over how it would start next.
-    pub fn as_run(self, ordinary_now: bool) -> Held {
-        match self {
-            Held::Off => Held::Off,
-            _ if ordinary_now => Held::Outside,
-            held => held,
+    /// `self` for an app that runs as `now` says: how it runs counts over how it would start
+    /// next, and not knowing how it runs never reads as limited (#1534). With the setting off,
+    /// or what is allowed running it as an ordinary program, "not limited" stands either way.
+    pub fn as_run(self, now: RunMode) -> Held {
+        match (self, now) {
+            (Held::Off, _) => Held::Off,
+            (_, RunMode::Ordinary) | (Held::Outside, _) => Held::Outside,
+            (_, RunMode::Unknown) => Held::Unchecked,
+            (_, RunMode::Earlier) => Held::UncheckedEarlier,
+            (held, RunMode::Contained | RunMode::NotRunning) => held,
         }
     }
 
@@ -196,13 +217,16 @@ impl Held {
         matches!(self, Held::Contained | Held::ContainedDevices)
     }
 
-    /// Why the switch of `raw` doesn't limit it, or `None` when nothing says it doesn't.
+    /// Why the switch of `raw` isn't said to limit it, or `None` when nothing says so.
     /// `ui.window` is open in every state: the hub has no check that turning it off would
     /// change. `secrets` counts as limited only for an app known to run contained (#1534): not
-    /// knowing how an app runs claims nothing about its saved secrets.
+    /// knowing how an app runs claims nothing about its saved secrets. For an app that couldn't
+    /// be checked, what it can do on its own reads as "couldn't check".
     pub fn open(self, raw: &str) -> Option<Open> {
         match raw {
             "ui.window" => Some(Open::Own),
+            _ if self == Held::Unchecked && direct(raw) => Some(Open::Unchecked),
+            _ if self == Held::UncheckedEarlier && direct(raw) => Some(Open::Earlier),
             "secrets" if !self.contained() => Some(Open::Own),
             _ if self.ordinary() && direct(raw) => Some(Open::Own),
             _ if self == Held::ContainedDevices && (device(raw) || raw == "hid.raw") => {
@@ -212,7 +236,8 @@ impl Held {
         }
     }
 
-    /// Whether `raw` is marked as not limited by its switch.
+    /// Whether `raw` carries any mark: its switch isn't said to limit it, whether because it
+    /// doesn't or because that couldn't be checked ([`Open::unchecked`]).
     pub fn not_limited(self, raw: &str) -> bool {
         self.open(raw).is_some()
     }
@@ -346,19 +371,60 @@ mod tests {
         assert_eq!(held(true, &["not a permission"]), Held::Unsaid);
     }
 
-    /// #1529: how an app runs now counts over how it would start next.
+    const MODES: [RunMode; 5] = [
+        RunMode::Ordinary,
+        RunMode::Contained,
+        RunMode::Unknown,
+        RunMode::Earlier,
+        RunMode::NotRunning,
+    ];
+
+    /// #1529, #1534: how an app runs now counts over how it would start next, and not knowing
+    /// never reads as limited.
     #[test]
-    fn an_app_seen_running_ordinary_is_shown_that_way() {
-        for h in [
-            Held::Unsaid,
-            Held::Outside,
-            Held::Contained,
-            Held::ContainedDevices,
-        ] {
-            assert_eq!(h.as_run(true), Held::Outside, "{h:?}");
-            assert_eq!(h.as_run(false), h, "{h:?}");
+    fn an_app_is_shown_as_it_runs() {
+        for h in [Held::Unsaid, Held::Contained, Held::ContainedDevices] {
+            assert_eq!(h.as_run(RunMode::Ordinary), Held::Outside, "{h:?}");
+            assert_eq!(h.as_run(RunMode::Unknown), Held::Unchecked, "{h:?}");
+            assert_eq!(h.as_run(RunMode::Earlier), Held::UncheckedEarlier, "{h:?}");
+            assert_eq!(h.as_run(RunMode::Contained), h, "{h:?}");
+            assert_eq!(h.as_run(RunMode::NotRunning), h, "{h:?}");
         }
-        assert_eq!(Held::Off.as_run(true), Held::Off);
+        for mode in MODES {
+            assert_eq!(Held::Off.as_run(mode), Held::Off, "{mode:?}");
+            assert_eq!(Held::Outside.as_run(mode), Held::Outside, "{mode:?}");
+        }
+    }
+
+    /// #1534: an app that couldn't be checked has what it can do on its own marked "couldn't
+    /// check"; nothing there reads as limited, and what only the hub does for it has no mark.
+    #[test]
+    fn an_unchecked_app_is_never_shown_as_limited() {
+        for (h, why) in [
+            (Held::Unchecked, Open::Unchecked),
+            (Held::UncheckedEarlier, Open::Earlier),
+        ] {
+            for raw in [
+                "net",
+                "files",
+                "net.connect:example.com:443",
+                "audio.inputs.mute",
+                "apps.watch:obs64.exe",
+                "secrets",
+                "secrets.ref:vault/item",
+                "key.events",
+                "hid.raw",
+                "device.hid:keyboard",
+            ] {
+                assert_eq!(h.open(raw), Some(why), "{h:?} {raw}");
+                assert!(why.unchecked());
+            }
+            assert_eq!(h.open("lighting.write"), None, "{h:?}");
+            assert_eq!(h.open("ui.window"), Some(Open::Own), "{h:?}");
+            assert!(!h.contained() && !h.ordinary(), "{h:?}");
+            assert_eq!(h.asking(["device.hid:keyboard"].into_iter()), h);
+        }
+        assert!(!Open::Own.unchecked() && !Open::Devices.unchecked());
     }
 
     /// #1529: which rows are marked, and why.

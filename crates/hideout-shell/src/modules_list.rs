@@ -16,6 +16,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use hideout_panels::state_words;
+use hideout_supervisor::instances::Left;
 use hideout_supervisor::words;
 use serde_json::Value;
 
@@ -490,8 +491,13 @@ pub struct Row {
     /// row ("Checking Art's source\u{2026}", nothing newer, couldn't check); None before a check
     /// and once a new version moves the row on.
     pub check_note: Option<String>,
-    /// The check is running: the button reads "Checking\u{2026}" and is disabled.
+    /// A check is running and the button is disabled. A withdrawn row's reads
+    /// "Checking\u{2026}"; the **Try again** of a look at an earlier copy (#1534) keeps its
+    /// words and can still have the focus.
     pub checking: bool,
+    /// The state line is drawn in the attention colour (#1534): an earlier copy may run, or
+    /// the app was started again because Hideout couldn't reconnect to it.
+    pub attention: bool,
     /// Safe mode holds the app (`module.<id>.held`) and its button would start nothing: no
     /// `primary`, this line under the row instead (#1517).
     pub held: Option<Held>,
@@ -576,6 +582,7 @@ pub fn search_words(r: &mut Row, on: Option<bool>) {
         (false, None) => return,
     };
     r.state = state.into();
+    r.attention = false;
     r.label = words::row_label(&r.name, state);
 }
 
@@ -677,14 +684,34 @@ pub fn row_changed(
     let sentence = state.as_deref() == Some("install-failed")
         && matches!(get("failed").as_deref(), Some("missing" | "version"))
         && get("reason").is_some();
-    // A restart that applied a turn-off finished (`module.<id>.restarted`): the clock time, or
-    // no time when it is not known (the fact is then `true`; never shown as 00:00 or blank).
-    let restarted = fact(&format!("module.{}.restarted", m.id))
-        .filter(|v| !v.is_null())
-        .map(|v| v.as_str().filter(|t| !t.is_empty()).map(String::from));
+    // A restart that applied a turn-off finished (`module.<id>.restarted`), or one after
+    // Hideout couldn't reconnect to the app did (`module.<id>.relaunched`, #1534): the clock
+    // time, or no time when it is not known (the fact is then `true`; never shown as 00:00 or
+    // blank).
+    let clock = |k: &str| {
+        fact(&format!("module.{}.{k}", m.id))
+            .filter(|v| !v.is_null())
+            .map(|v| v.as_str().filter(|t| !t.is_empty()).map(String::from))
+    };
+    let restarted = clock("restarted");
     let restarted_line = restarted
         .as_ref()
         .map(|at| words::restarted_row(at.as_deref()));
+    let relaunched = clock("relaunched");
+    let relaunched_line = relaunched
+        .as_ref()
+        .map(|at| words::relaunched_row(at.as_deref()));
+    // #1534: a copy from before a Hideout restart that was neither taken back nor ended
+    // (`module.<id>.earlier`): why, or "checking" while Hideout looks again. A reason not known
+    // here reads as not checked.
+    let earlier = get("earlier");
+    let why = earlier
+        .as_deref()
+        .and_then(Left::from_id)
+        .unwrap_or(Left::Unchecked);
+    let looking = earlier.as_deref() == Some("checking");
+    let not_started =
+        state.as_deref() == Some("install-failed") && get("failed").as_deref() == Some("earlier");
     // A withdrawn row's check, said on the row itself (the same words as the module's page).
     let check = get("check");
     let checking = check.as_deref() == Some("checking");
@@ -714,6 +741,16 @@ pub fn row_changed(
             false,
             primary(words::UPDATE_IN_HIDEOUT, Does::UpdateInHideout),
         ),
+        // Off, and an earlier copy may still run: Turn on looks again first.
+        None | Some("running") | Some("off")
+            if earlier.is_some() && (!m.enabled || state.as_deref() == Some("off")) =>
+        {
+            (
+                words::earlier_off_row(why, &m.name),
+                false,
+                primary(words::TURN_ON, Does::TurnOn),
+            )
+        }
         None | Some("running") | Some("off") if !m.enabled => (
             "Off".to_string(),
             false,
@@ -726,9 +763,13 @@ pub fn row_changed(
             primary(words::UPDATE_IN_HIDEOUT, Does::UpdateInHideout),
         ),
         // A rebuild restart finished (`module.<id>.rebuilt` is the clock time) until the next
-        // state change. So for a restart that applied a turn-off; the two never show together.
+        // state change. So for a restart that applied a turn-off, and for one after Hideout
+        // couldn't reconnect; one line shows at a time.
         None | Some("running") => (
-            match (&restarted_line, get("rebuilt").filter(|t| !t.is_empty())) {
+            match (
+                restarted_line.as_ref().or(relaunched_line.as_ref()),
+                get("rebuilt").filter(|t| !t.is_empty()),
+            ) {
                 (Some(line), _) => line.clone(),
                 (None, Some(at)) => words::rebuilt_row(&at),
                 (None, None) => "On".into(),
@@ -788,6 +829,17 @@ pub fn row_changed(
             let label = step.button(&m.name, previous.as_deref());
             (words::STOPPED.into(), true, primary(&label, does))
         }
+        // Not started beside an earlier copy (#1534). Try again looks once more; while it
+        // does, the row keeps its place and its button.
+        Some("install-failed") if not_started => (
+            if looking {
+                words::CHECKING_EARLIER.into()
+            } else {
+                words::earlier_row(why, &m.name)
+            },
+            true,
+            primary(words::TRY_AGAIN, Does::TryAgain),
+        ),
         // Refused (program missing, another version, or only the OK) and changed: the update is
         // what fixes it. Still red and first, the app is not running.
         Some("install-failed")
@@ -850,6 +902,8 @@ pub fn row_changed(
     };
     let shows_changed = matches!(&main, Some(p) if p.does == Does::UpdateInHideout);
     let checks = matches!(&main, Some(p) if p.does == Does::CheckUpdates);
+    let earlier_off = earlier.is_some() && words == words::earlier_off_row(why, &m.name);
+    let relaunch_shown = relaunched_line.as_ref() == Some(&words);
     let held = main
         .as_ref()
         .filter(|_| held)
@@ -867,7 +921,8 @@ pub fn row_changed(
         removal: None,
         turn_on_note: None,
         check_note,
-        checking: checks && checking,
+        checking: (checks && checking) || (not_started && looking),
+        attention: not_started || earlier_off || relaunch_shown,
         held,
         adopted: m.adopted,
         id: m.id.clone(),
@@ -889,11 +944,15 @@ pub fn row_changed(
         rebuilt_said: (state.as_deref().is_none_or(|s| s == "running") && m.enabled)
             .then(|| get("rebuilt").filter(|t| !t.is_empty()))
             .flatten()
-            .filter(|_| restarted.is_none())
+            .filter(|_| restarted.is_none() && relaunched.is_none())
             .map(|_| words::rebuilt_said(&m.name)),
         // Only with its line on the row: what is announced is what can be read.
         restarted_said: if restarted_line.as_ref() == Some(&words) {
             Some(words::restarted_said(&m.name))
+        } else if relaunch_shown {
+            Some(words::relaunched_said(&m.name))
+        } else if not_started && words == words::earlier_row(why, &m.name) {
+            Some(words::earlier_said(why, &m.name))
         } else if state.as_deref() == Some("install-failed")
             && get("failed").as_deref() == Some("apply")
         {
@@ -1202,6 +1261,11 @@ pub fn page_ui_with_head(
             (false, true) => (t.text_muted, t.text_muted),
             (false, false) => (t.text, t.text_muted),
         };
+        let (state_col, mark_col) = if r.attention {
+            (t.attention, t.attention)
+        } else {
+            (state_col, t.danger)
+        };
         ui.push_id(("hub.modules.row", &r.id), |ui| {
             egui::Frame::new()
                 .fill(c(t.surface))
@@ -1215,7 +1279,7 @@ pub fn page_ui_with_head(
                             ui.horizontal(|ui| {
                                 if r.stopped {
                                     ui.label(
-                                        RichText::new("\u{26A0}").size(15.0).color(c(t.danger)),
+                                        RichText::new("\u{26A0}").size(15.0).color(c(mark_col)),
                                     );
                                 }
                                 let name = ui.label(
@@ -1288,10 +1352,15 @@ pub fn page_ui_with_head(
                                 };
                                 let b = egui::Button::new(RichText::new(&p.label).color(c(fg)))
                                     .fill(c(bg));
-                                // A running check: the button waits, the line under the row
-                                // says what is happening.
-                                let resp = ui.add_enabled(!r.checking, b);
-                                if locked {
+                                // A running check: the button waits, and the row or the line
+                                // under it says what is happening. Try again stays focusable,
+                                // so the focus keeps its place until the row changes (#1534).
+                                let waits = r.checking && p.does == Does::TryAgain;
+                                let resp = ui.add_enabled(!r.checking || waits, b);
+                                if waits {
+                                    ui.ctx()
+                                        .accesskit_node_builder(resp.id, |n| n.set_disabled());
+                                } else if locked {
                                     // Focusable, so its description is read (#1033 follow-up 5).
                                     ui.ctx().accesskit_node_builder(resp.id, |n| {
                                         n.set_description(lock_line);
@@ -1765,6 +1834,7 @@ mod tests {
             turn_on_note: None,
             check_note: None,
             checking: false,
+            attention: false,
             held: None,
         };
         let mut rows = vec![
@@ -2002,6 +2072,157 @@ mod tests {
         let mut rows = vec![row(&b, &|_: &str| None, None), r];
         order(&mut rows);
         assert_eq!(rows[0].id, a.id);
+    }
+
+    /// #1534: the rows of an app with an earlier copy, in the exact words, with the button
+    /// each offers and what a screen reader hears.
+    #[test]
+    fn an_app_with_an_earlier_copy_says_so_and_offers_a_way_on() {
+        for (why, row_says, said, off_says) in [
+            (
+                "unchecked",
+                "Not started \u{b7} Couldn't check an earlier copy. Restart your PC to end it.",
+                "PC sensors not started. Couldn't check an earlier copy. Restart your PC to end it.",
+                "Off \u{b7} An earlier copy may still be running. Restart your PC to end it.",
+            ),
+            (
+                "not-ended",
+                "Not started \u{b7} Couldn't end an earlier copy. Restart your PC to end it.",
+                "PC sensors not started. Couldn't end an earlier copy. Restart your PC to end it.",
+                "Off \u{b7} An earlier copy may still be running. Restart your PC to end it.",
+            ),
+            (
+                "unidentified",
+                "Not started \u{b7} Couldn't check an earlier copy. Close PC sensors, or \
+                 restart your PC to end it.",
+                "PC sensors not started. Couldn't check an earlier copy. Close PC sensors, or \
+                 restart your PC to end it.",
+                "Off \u{b7} An earlier copy may still be running. Close PC sensors, or restart \
+                 your PC to end it.",
+            ),
+        ] {
+            let on = facts_of(&[
+                ("state", "install-failed"),
+                ("failed", "earlier"),
+                ("earlier", why),
+            ]);
+            let r = row(&changed_app(true), &on, None);
+            assert_eq!(r.state, row_says);
+            assert_eq!(r.restarted_said.as_deref(), Some(said));
+            assert!(r.stopped && r.attention && !r.off && !r.checking);
+            assert_eq!(
+                r.primary,
+                Some(Primary {
+                    label: words::TRY_AGAIN.into(),
+                    does: Does::TryAgain,
+                })
+            );
+            // A changed file doesn't hide it.
+            let changed = row_changed(&changed_app(true), &[], &on, None, true);
+            assert_eq!(changed.state, row_says);
+
+            // Off, before and after the state says so.
+            for pairs in [
+                vec![("state", "off"), ("earlier", why)],
+                vec![("earlier", why)],
+            ] {
+                let r = row(&changed_app(false), &facts_of(&pairs), None);
+                assert_eq!(r.state, off_says);
+                assert!(r.off && r.attention && !r.stopped);
+                assert_eq!(r.primary.map(|p| p.does), Some(Does::TurnOn));
+                assert_eq!(r.restarted_said, None);
+            }
+        }
+    }
+
+    /// #1534: while Hideout looks again the row says so, keeps its place and its disabled Try
+    /// again, and nothing is announced. A reason not known reads as not checked.
+    #[test]
+    fn a_look_at_an_earlier_copy_keeps_the_row_and_its_button() {
+        let looking = facts_of(&[
+            ("state", "install-failed"),
+            ("failed", "earlier"),
+            ("earlier", "checking"),
+        ]);
+        let r = row(&changed_app(true), &looking, None);
+        assert_eq!(r.state, "Checking for an earlier copy\u{2026}");
+        assert!(r.stopped && r.attention && r.checking);
+        assert_eq!(
+            r.primary,
+            Some(Primary {
+                label: words::TRY_AGAIN.into(),
+                does: Does::TryAgain,
+            })
+        );
+        assert_eq!(r.restarted_said, None);
+        for pairs in [
+            vec![("state", "install-failed"), ("failed", "earlier")],
+            vec![
+                ("state", "install-failed"),
+                ("failed", "earlier"),
+                ("earlier", "something-new"),
+            ],
+        ] {
+            let r = row(&changed_app(true), &facts_of(&pairs), None);
+            assert_eq!(
+                r.state,
+                "Not started \u{b7} Couldn't check an earlier copy. Restart your PC to end it."
+            );
+        }
+        // Without such a copy the rows are the usual ones.
+        let r = row(&changed_app(false), &facts_of(&[("state", "off")]), None);
+        assert_eq!((r.state.as_str(), r.attention), ("Off", false));
+    }
+
+    /// #1534: safe mode holds Try again like any button that would start the app.
+    #[test]
+    fn safe_mode_holds_the_try_again_of_an_earlier_copy() {
+        let pairs = [
+            ("module.vulpes.state", json!("install-failed")),
+            ("module.vulpes.failed", json!("earlier")),
+            ("module.vulpes.earlier", json!("unchecked")),
+            ("module.vulpes.held", json!(true)),
+            ("hub.safe_mode", json!(true)),
+        ];
+        let fact = |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| p.1.clone());
+        let r = row(&changed_app(true), &fact, None);
+        assert_eq!((r.primary, r.held), (None, Some(Held::Start)));
+        assert!(r.state.starts_with("Not started \u{b7} "));
+    }
+
+    /// #1534: an app started again because Hideout couldn't reconnect to it says so, once to a
+    /// screen reader, only while it runs.
+    #[test]
+    fn a_restart_after_a_failed_reconnect_shows_its_line_and_is_told() {
+        let a = changed_app(true);
+        let with = |state: &'static str, at: Value| {
+            move |k: &str| -> Option<Value> {
+                match k.strip_prefix("module.vulpes.")? {
+                    "state" => Some(Value::String(state.into())),
+                    "relaunched" => Some(at.clone()),
+                    "rebuilt" => Some(Value::String("20:30".into())),
+                    _ => None,
+                }
+            }
+        };
+        let said = "PC sensors restarted. Hideout couldn't reconnect to it.";
+        let r = row(&a, &with("running", "20:41".into()), None);
+        assert_eq!(
+            r.state,
+            "On \u{b7} Restarted at 20:41: Hideout couldn't reconnect to it"
+        );
+        assert_eq!(r.restarted_said.as_deref(), Some(said));
+        assert_eq!(r.rebuilt_said, None);
+        assert!(r.attention && !r.stopped && !r.off && r.primary.is_none());
+        let r = row(&a, &with("running", Value::Bool(true)), None);
+        assert_eq!(
+            r.state,
+            "On \u{b7} Restarted: Hideout couldn't reconnect to it"
+        );
+        assert_eq!(r.restarted_said.as_deref(), Some(said));
+        // A start that failed keeps its own row.
+        let r = row(&a, &with("crash-stopped", "20:41".into()), None);
+        assert_eq!((r.restarted_said, r.attention), (None, false));
     }
 
     fn changed_app(enabled: bool) -> Installed {
