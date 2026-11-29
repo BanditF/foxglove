@@ -1131,6 +1131,7 @@ mod tests {
             let records = Instances {
                 modules: record.map(|r| (f.id.clone(), r)).into_iter().collect(),
                 unread: unread.then_some(u64::MAX),
+                ..Instances::default()
             };
             records.save(&f.paths.root).unwrap();
 

@@ -14,18 +14,19 @@ use std::process::{Child, Command};
 
 use hideout_contract::module::ResourceLimits;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, DuplicateHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, FILETIME,
+    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-    JobObjectBasicAccountingInformation, JobObjectBasicUIRestrictions,
-    JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectBasicUIRestrictions, JobObjectCpuRateControlInformation,
+    JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_BASIC_UI_RESTRICTIONS,
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
     JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
@@ -34,11 +35,11 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenThread,
+    CreateMutexW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenThread,
     QueryFullProcessImageNameW, ResumeThread, TerminateProcess, WaitForSingleObject,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_NAME_FORMAT, PROCESS_NAME_NATIVE,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, THREAD_SUSPEND_RESUME,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_DUP_HANDLE, PROCESS_NAME_FORMAT,
+    PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, THREAD_SUSPEND_RESUME,
 };
 
 /// An owned kernel handle.
@@ -132,10 +133,13 @@ impl Default for Caps {
 }
 
 /// A named Job Object. Closing the handle does not end the processes (no kill-on-close): a
-/// module keeps running for its grace period when the hub goes (§7.9). Only the hub holds a
-/// handle, so the name goes with the hub: the process stays inside the (now nameless) job with
-/// its caps, and a restarted hub nests it into a fresh job ([`Job::assign`]) instead of opening
-/// the old one (#986).
+/// module keeps running for its grace period when the hub goes (§7.9).
+///
+/// Windows keeps a job's name only while a handle on it is open, so the job's processes are
+/// given one that allows nothing ([`Job::hand_to`]): a restarted hub opens the job again, and
+/// ending it ends everything in it, what started before the restart too (#1516). A job none of
+/// whose processes holds such a handle loses its name with the hub; its processes stay in it
+/// with its caps, and can only be nested into a fresh job ([`Job::assign`], #986).
 pub struct Job {
     handle: Handle,
     pub name: String,
@@ -161,24 +165,21 @@ impl Job {
     fn create_with(name: &str, caps: Caps, ui_limits: bool) -> io::Result<Job> {
         let w = wide(name);
         // SAFETY: a valid wide string; default security (the creator's).
-        let handle = check(unsafe { CreateJobObjectW(std::ptr::null(), w.as_ptr()) })?;
-        let mut ext = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        // No JOB_OBJECT_LIMIT_BREAKAWAY_OK / SILENT_BREAKAWAY_OK: children stay in the job.
-        ext.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-        ext.JobMemoryLimit = caps.memory;
-        // SAFETY: the struct and its size match the info class.
-        let ok = unsafe {
-            SetInformationJobObject(
-                handle.0,
-                JobObjectExtendedLimitInformation,
-                &ext as *const _ as *const _,
-                std::mem::size_of_val(&ext) as u32,
-            )
+        let h = unsafe { CreateJobObjectW(std::ptr::null(), w.as_ptr()) };
+        // SAFETY: read right after the call that set it.
+        let found = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let job = Job {
+            handle: check(h)?,
+            name: name.into(),
         };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
+        // A job of that name still held by processes is theirs, never a new instance's.
+        if found {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("a job named {name} exists"),
+            ));
         }
+        job.set_caps(caps)?;
         if ui_limits {
             let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
                 UIRestrictionsClass: UI_LIMITS,
@@ -186,7 +187,7 @@ impl Job {
             // SAFETY: the struct and its size match the info class.
             let ok = unsafe {
                 SetInformationJobObject(
-                    handle.0,
+                    job.handle.0,
                     JobObjectBasicUIRestrictions,
                     &ui as *const _ as *const _,
                     std::mem::size_of_val(&ui) as u32,
@@ -196,6 +197,28 @@ impl Job {
                 return Err(io::Error::last_os_error());
             }
         }
+        Ok(job)
+    }
+
+    /// Gives the job the memory and CPU caps `caps` (§7.7).
+    pub fn set_caps(&self, caps: Caps) -> io::Result<()> {
+        let mut ext = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // No JOB_OBJECT_LIMIT_BREAKAWAY_OK / SILENT_BREAKAWAY_OK: children stay in the job.
+        ext.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        ext.JobMemoryLimit = caps.memory;
+        // SAFETY: the struct and its size match the info class.
+        let ok = unsafe {
+            SetInformationJobObject(
+                self.handle.0,
+                JobObjectExtendedLimitInformation,
+                &ext as *const _ as *const _,
+                std::mem::size_of_val(&ext) as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
             ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
             ..Default::default()
@@ -204,7 +227,7 @@ impl Job {
         // SAFETY: as above.
         let ok = unsafe {
             SetInformationJobObject(
-                handle.0,
+                self.handle.0,
                 JobObjectCpuRateControlInformation,
                 &cpu as *const _ as *const _,
                 std::mem::size_of_val(&cpu) as u32,
@@ -213,15 +236,10 @@ impl Job {
         if ok == 0 {
             // A CPU cap can be refused in a nested job (a lab runner's own job): the memory cap
             // and containment still hold.
-            log::warn!(
-                "supervisor: CPU cap on {name} refused: {}",
-                io::Error::last_os_error()
-            );
+            let e = io::Error::last_os_error();
+            log::warn!("supervisor: CPU cap on {} refused: {e}", self.name);
         }
-        Ok(Job {
-            handle,
-            name: name.into(),
-        })
+        Ok(())
     }
 
     /// The caps the job holds now, read back from Windows: the job memory limit (0 when none)
@@ -320,6 +338,121 @@ impl Job {
         Ok(inside != 0)
     }
 
+    /// Whether this hub itself runs inside the job (an app of it started the hub): such a job
+    /// is never used or ended. A question that fails counts as yes.
+    pub fn holds_this_process(&self) -> bool {
+        let mut inside = 0;
+        // SAFETY: the pseudo handle of this process and an owned job handle.
+        let ok = unsafe { IsProcessInJob(GetCurrentProcess(), self.handle.0, &mut inside) };
+        ok == 0 || inside != 0
+    }
+
+    /// The pids of the processes in the job and the jobs nested in it.
+    fn pids(&self) -> io::Result<Vec<u32>> {
+        // The two counts before the list, in words.
+        const HEAD: usize = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+            / std::mem::size_of::<usize>();
+        let mut room = 64;
+        loop {
+            let mut buf = vec![0usize; HEAD + room];
+            // SAFETY: an aligned buffer of the size given, for the info class.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.handle.0,
+                    JobObjectBasicProcessIdList,
+                    buf.as_mut_ptr().cast(),
+                    std::mem::size_of_val(buf.as_slice()) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                // SAFETY: Windows filled the head of the buffer.
+                let list = unsafe { &*buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+                let n = (list.NumberOfProcessIdsInList as usize).min(room);
+                return Ok(buf[HEAD..HEAD + n].iter().map(|&p| p as u32).collect());
+            }
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(ERROR_MORE_DATA as i32) || room >= 1 << 16 {
+                return Err(e);
+            }
+            room *= 2;
+        }
+    }
+
+    /// Whether the process with this pid and start time runs in the job now.
+    pub fn runs(&self, pid: u32, started: u64) -> bool {
+        Process::open_to_check(pid).is_ok_and(|p| {
+            p.running()
+                && p.started().is_ok_and(|s| s == started)
+                && self.holds(&p).unwrap_or(false)
+        })
+    }
+
+    /// The processes running in the job now, as (pid, start time), each handed the job
+    /// ([`Job::hand_to`]). One that can't be asked is left out.
+    pub fn keep_members(&self) -> Vec<(u32, u64)> {
+        let pids = self.pids().unwrap_or_else(|e| {
+            log::warn!("supervisor: processes of {} not listed: {e}", self.name);
+            Vec::new()
+        });
+        let mut members = Vec::new();
+        for pid in pids {
+            let Ok(p) = Process::open_to_check(pid) else {
+                continue;
+            };
+            // A pid that has gone to another process since the list was made isn't a member.
+            if !(p.running() && self.holds(&p).unwrap_or(false)) {
+                continue;
+            }
+            let Ok(started) = p.started() else {
+                continue;
+            };
+            // `p` stays open, so the pid still names this process.
+            if let Err(e) = open(pid, PROCESS_DUP_HANDLE).and_then(|d| self.hand_to(d.0)) {
+                log::debug!("supervisor: {} not handed to pid {pid}: {e}", self.name);
+            }
+            members.push((pid, started));
+        }
+        members
+    }
+
+    /// Gives `process`, one of the job's (a handle with the right to duplicate into it), a
+    /// handle on the job. The handle allows its holder nothing. It is inheritable, so what the
+    /// process starts with handle inheritance holds one too. While one is open the job keeps its
+    /// name. Answers the handle's value in that process.
+    pub(crate) fn hand_to(&self, process: HANDLE) -> io::Result<HANDLE> {
+        let mut theirs: HANDLE = std::ptr::null_mut();
+        // SAFETY: an owned job handle and a process handle; a valid out-pointer. No access and
+        // no `DUPLICATE_SAME_ACCESS`: the new handle grants nothing.
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                self.handle.0,
+                process,
+                &mut theirs,
+                0,
+                1,
+                0,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(theirs)
+    }
+
+    /// [`Job::hand_to`] for a process being started, before it runs. A refusal only costs the
+    /// job's name after a hub restart: it is logged, and the start goes on.
+    pub(crate) fn hand_at_start(&self, process: HANDLE) {
+        if let Err(e) = self.hand_to(process) {
+            log::warn!(
+                "supervisor: {} not handed to its process ({e}); after a hub restart a stop \
+                 won't reach what it started before",
+                self.name
+            );
+        }
+    }
+
     /// Opens a job the hub made before it restarted (§7.9).
     pub fn open(name: &str) -> io::Result<Job> {
         let w = wide(name);
@@ -331,9 +464,10 @@ impl Job {
         })
     }
 
-    /// Puts a running process in this job (§7.9 take-back). A process already in a job is nested:
-    /// this job must be new and empty, and it becomes a child of the old one, whose caps still
-    /// hold. Processes the module started before are not moved.
+    /// Puts a running process in this job (§7.9 take-back, when its own job can't be opened). A
+    /// process already in a job is nested: this job must be new and empty, and it becomes a
+    /// child of the old one, whose caps still hold. Processes the module started before are not
+    /// moved.
     pub fn assign(&self, p: &Process) -> io::Result<()> {
         // SAFETY: owned job and process handles; the process has PROCESS_SET_QUOTA.
         if unsafe { AssignProcessToJobObject(self.handle.0, p.0 .0) } == 0 {
@@ -381,9 +515,16 @@ impl Job {
             let _ = child.wait();
             return Err(e);
         }
+        self.hand_at_start(child.as_raw_handle() as _);
         resume(child.id())?;
         Ok(child)
     }
+}
+
+/// A handle on process `pid` with the rights `access`.
+fn open(pid: u32, access: u32) -> io::Result<Handle> {
+    // SAFETY: plain call; the handle is checked.
+    check(unsafe { OpenProcess(access, 0, pid) })
 }
 
 /// Resumes every thread of a process started suspended (only its first thread exists).
@@ -434,31 +575,19 @@ impl Process {
     }
 
     pub fn open(pid: u32) -> io::Result<Process> {
-        // SAFETY: plain call; the handle is checked.
-        let h = unsafe {
-            OpenProcess(
-                PROCESS_SYNCHRONIZE
-                    | PROCESS_QUERY_LIMITED_INFORMATION
-                    | PROCESS_TERMINATE
-                    | PROCESS_SET_QUOTA,
-                0,
-                pid,
-            )
-        };
-        Ok(Process(check(h)?))
+        open(
+            pid,
+            PROCESS_SYNCHRONIZE
+                | PROCESS_QUERY_LIMITED_INFORMATION
+                | PROCESS_TERMINATE
+                | PROCESS_SET_QUOTA,
+        )
+        .map(Process)
     }
 
     /// Like [`Process::open`], with only the rights to ask what it is: it can't be ended.
     pub(crate) fn open_to_check(pid: u32) -> io::Result<Process> {
-        // SAFETY: plain call; the handle is checked.
-        let h = unsafe {
-            OpenProcess(
-                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                0,
-                pid,
-            )
-        };
-        Ok(Process(check(h)?))
+        open(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION).map(Process)
     }
 
     /// Whether it has ended; `None` when Windows doesn't say.
