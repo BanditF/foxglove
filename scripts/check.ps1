@@ -202,7 +202,7 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
         Step 'app: lab build' {
             $on = '--manifest-path', 'app/Cargo.toml', '--features', 'lab-hooks'
             cargo clippy @on --all-targets -- -D warnings
-            if (!$LASTEXITCODE) { cargo test @on -- pipe_run build_mark }
+            if (!$LASTEXITCODE) { cargo test @on -- pipe_run build_mark only_a_lab_run }
         }
         Step 'app: tests' { cargo test --manifest-path app/Cargo.toml }
     }

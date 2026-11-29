@@ -14,8 +14,6 @@
 //!   ([`in_settings_tree`]) and not on a network drive ([`on_network`]). It is read once at
 //!   start. Nothing a pipe client sends (its name, its `initialize`, any call) is looked at, so
 //!   a client can't turn it on.
-//! - It is a test convenience, not a protection: anyone who can start a lab build can have a
-//!   lab run.
 //! - It is off by default: a normal install has neither variable, and the marker alone (or on
 //!   a folder in the user's settings) is refused and said in the log.
 //! - It is said once in the log at start, without a path, a name or a secret.
