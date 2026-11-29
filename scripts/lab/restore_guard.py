@@ -10,8 +10,12 @@ has stopped the user's app and started the test app:
 It waits for the lab's process to end (at most GUARD_S, then it gives up and does nothing), then:
 the test app still running is stopped by its own PID (never by name); with no process named
 exactly foxglove running, the user's paths are started again, to the tray (`--tray`, so no
-window opens; #1528). After a clean run App has already done both, so the guard finds Foxglove
-running and ends without touching anything.
+window opens; #1528), except a lab build (#1449). After a clean run App has already done both, so
+the guard finds Foxglove running and ends without touching anything.
+
+The guard runs with no console. What it says (a lab build it did not start) is added, with the
+time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log: read it after a run that was cut short and
+left no Foxglove running.
 """
 import ctypes
 import os
@@ -21,6 +25,43 @@ import time
 
 GUARD_S = 3 * 3600  # longer than any lab run; then the guard ends on its own
 SYNCHRONIZE, PROCESS_TERMINATE, WAIT_TIMEOUT = 0x00100000, 0x0001, 0x102
+# What a lab build carries (scripts/foxglove_build_mark.py's ON; this file imports stdlib only,
+# and a test keeps the two the same).
+LAB_MARK = b'foxglove-build: lab=on'
+
+
+def is_lab(path):
+    """True when the file at `path` says it is a lab build; an unreadable one is not called one."""
+    try:
+        with open(path, 'rb') as f:
+            return LAB_MARK in f.read()
+    except OSError:
+        return False
+
+
+def log_line(line):
+    """Adds `line`, with the time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log. Where that cannot
+    be written, nothing is: it never stops a restore."""
+    local = os.environ.get('LOCALAPPDATA')
+    if not local:
+        return
+    try:
+        folder = os.path.join(local, 'Foxglove')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'lab-restore.log'), 'a', encoding='utf-8', errors='backslashreplace') as f:
+            f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {line}\n')
+    except OSError:
+        pass
+
+
+def say(line):
+    """Logs `line`, and prints it where there is somewhere to print: neither failing stops a
+    restore."""
+    log_line(line)
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 def foxglove_running():
@@ -62,6 +103,9 @@ def main(lab_pid, app_pid, paths):
     if paths and not foxglove_running():
         env = users_env()
         for p in paths:
+            if is_lab(p):
+                say(f'Not starting {p}: it is a lab build. Start your own Foxglove from the Start menu.')
+                continue
             subprocess.Popen([p, '--tray'], env=env, creationflags=0x00000008 | 0x00000200)  # detached, own group
 
 

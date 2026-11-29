@@ -30,7 +30,7 @@ FOXGLOVE_LAB_REAL_WINDOWS=1; BLOCKED otherwise, #1528).
 """
 import argparse, json, os, re, subprocess, threading, time
 from labkit import (App, tool_arg, Checks, REPO, TARGET, Windows, connect, log_lines, require_app_ok, require_real_keyboard,
-                    require_real_windows, require_user_idle, temp_config, users_env, wait)
+                    require_real_windows, require_user_idle, temp_config, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove build under test')
@@ -89,14 +89,15 @@ def redraws(env):
 cfg = temp_config('foxglove-soak-')
 with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
     # The hard stop: the test app by its own PID, then out (App's cleanup can't run after this,
-    # so the user's Foxglove is started here too).
+    # so the user's Foxglove is given back here, as that cleanup does it).
     def hard_stop():
         print(f'SOAK: hard stop at {args.cap_min} min', flush=True)
         app.proc.kill()
-        for p in app.previous:
-            subprocess.Popen([p, '--tray'], env=users_env())
-        print('RESULT FAIL', flush=True)
-        os._exit(1)
+        try:
+            app.restore()
+        finally:
+            print('RESULT FAIL', flush=True)
+            os._exit(1)
     watchdog = threading.Timer(args.cap_min * 60, hard_stop)
     watchdog.daemon = True
     watchdog.start()

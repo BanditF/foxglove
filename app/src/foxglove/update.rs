@@ -2,6 +2,9 @@
 //! download, and a copied helper that runs the (per-user, no UAC) upgrade after the app exits.
 //! A lab run (`lab_run`) asks nothing online: no check at its start, and every request is
 //! refused before it leaves (#1528).
+//! A lab build (`build_mark`) doesn't update itself (#1449): no check, no install, no start
+//! after one, and the last update error is left for the user's own Foxglove.
+use super::build_mark::LAB_BUILD;
 use foxglove_update::{Manifest, Release, Result, Transport};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 #[derive(Clone, Default)]
@@ -41,6 +44,26 @@ mod ed_key {
 }
 /// What a lab run's update requests answer (#1528).
 const LAB_REFUSAL: &str = "This lab run doesn't ask the published update address";
+/// What a lab build shows in Settings, and answers outside a lab run (#1449).
+const LAB_BUILD_REFUSAL: &str = "A lab build doesn't update itself. Quit it, then start your own \
+                                 Foxglove from the Start menu to check for updates.";
+
+/// Why this process asks for no update; `None` when it may. A lab run's reason comes first.
+fn off(lab_run: bool, lab_build: bool) -> Option<&'static str> {
+    if lab_run {
+        Some(LAB_REFUSAL)
+    } else if lab_build {
+        Some(LAB_BUILD_REFUSAL)
+    } else {
+        None
+    }
+}
+
+/// Whether this process may read and clear the last update error in its update folder. A lab
+/// build leaves it (#1449), and so does a lab run (#1526); a test build's folder is its own.
+fn takes_the_error(test: bool, lab_run: bool, lab_build: bool) -> bool {
+    !lab_build && (test || !lab_run)
+}
 
 struct Http;
 impl Transport for Http {
@@ -48,9 +71,9 @@ impl Transport for Http {
         if !url.starts_with("https://") {
             return Err("Update URL must use HTTPS".into());
         }
-        // The one way out to the network for updates, so the one guard (#1528).
-        if super::lab_run::lab_run() {
-            return Err(LAB_REFUSAL.into());
+        // The one way out to the network for updates, so the one guard (#1528, #1449).
+        if let Some(why) = off(super::lab_run::lab_run(), LAB_BUILD) {
+            return Err(why.into());
         }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(120)))
@@ -120,17 +143,17 @@ fn folder() -> Result<PathBuf> {
 const NO_RESTART: &str = "--no-restart";
 
 pub fn start() {
-    // A lab run leaves the user's own update folder alone (#1526): its last error is the user's
-    // Foxglove's to read and clear. (A test build's folder is its own, above.)
-    let own = cfg!(test) || !super::lab_run::lab_run();
+    let lab_run = super::lab_run::lab_run();
+    // The last error in the user's own update folder is the user's Foxglove's to read and clear.
+    let own = takes_the_error(cfg!(test), lab_run, LAB_BUILD);
     if let Some(p) = folder().ok().filter(|_| own) {
         if let Ok(error) = std::fs::read_to_string(p.join("error.txt")) {
             state().message = error;
             let _ = std::fs::remove_file(p.join("error.txt"));
         }
     }
-    // A lab run starts no check of its own (#1528).
-    if !super::lab_run::lab_run() && key().is_ok() && startup_enabled() {
+    // A lab run and a lab build start no check of their own (#1528, #1449).
+    if off(lab_run, LAB_BUILD).is_none() && key().is_ok() && startup_enabled() {
         let _ = std::thread::Builder::new()
             .name("update-startup".into())
             .spawn(|| {
@@ -215,13 +238,26 @@ pub fn available_version() -> Option<String> {
 /// Where releases are published, for builds that can't update themselves.
 const RELEASES_PAGE: &str = "https://github.com/BanditF/foxglove/releases";
 
+/// A lab build's version and update line, in place of the check and the install (#1449). True
+/// when it drew them: the section ends there.
+fn lab_build_rows(ui: &mut egui::Ui, lab_build: bool, version: &str) -> bool {
+    if lab_build {
+        ui.label(version);
+        ui.weak(LAB_BUILD_REFUSAL);
+    }
+    lab_build
+}
+
 pub fn group(ui: &mut egui::Ui) {
     let _ = WAKE.set(crate::ui_wake::UiWake::from_ctx(ui.ctx()));
     // The window theme (#390), then starting with Windows and the version.
     super::settings_ui::section(ui, "Appearance", super::theme::picker);
     super::settings_ui::section(ui, "Startup and updates", |ui| {
         super::autostart::checkbox(ui);
-        let version = format!("Foxglove {}", env!("CARGO_PKG_VERSION"));
+        let version = super::build_mark::version_label("Foxglove");
+        if lab_build_rows(ui, LAB_BUILD, &version) {
+            return;
+        }
         // Builds without the release signing key (0.1) can't verify an update, so they don't
         // offer one: they point at the release page instead.
         if key().is_err() {
@@ -316,6 +352,12 @@ pub fn group(ui: &mut egui::Ui) {
         }
     });
 }
+/// Whether the helper starts a plain copy after the install: not in the hub's module mode (its
+/// eight arguments: the supervisor starts the module), and never from a lab build (#1449).
+#[cfg(windows)]
+fn restarts(args: usize, lab_build: bool) -> bool {
+    args != 8 && !lab_build
+}
 #[cfg(not(windows))]
 pub fn helper_entry() -> bool {
     false
@@ -387,7 +429,7 @@ pub fn helper_entry() -> bool {
         }
     }
     // Module mode (#1143 P7): the supervisor restarts the module; no plain copy starts here.
-    if args.len() != 8 {
+    if restarts(args.len(), LAB_BUILD) {
         if let Some(exe) = args.get(6) {
             let _ = std::process::Command::new(exe).spawn();
         }
@@ -421,5 +463,81 @@ mod tests {
         // The HTTPS rule still comes first.
         let plain = super::Http.get("http://127.0.0.1:9/", 1).unwrap_err();
         assert!(plain.to_string().contains("HTTPS"));
+    }
+
+    /// #1449: only an everyday build outside a lab run asks for updates, and a lab run's
+    /// answer stays its own in a lab build.
+    #[test]
+    fn a_lab_build_asks_for_no_update() {
+        assert_eq!(super::off(false, false), None);
+        assert_eq!(super::off(false, true), Some(super::LAB_BUILD_REFUSAL));
+        assert_eq!(super::off(true, false), Some(super::LAB_REFUSAL));
+        assert_eq!(super::off(true, true), Some(super::LAB_REFUSAL));
+        assert_eq!(
+            super::LAB_BUILD_REFUSAL,
+            "A lab build doesn't update itself. Quit it, then start your own Foxglove from the \
+             Start menu to check for updates."
+        );
+    }
+
+    #[test]
+    fn a_lab_build_leaves_the_last_update_error() {
+        for test in [false, true] {
+            for lab_run in [false, true] {
+                assert!(!super::takes_the_error(test, lab_run, true));
+            }
+        }
+        assert!(super::takes_the_error(false, false, false));
+        assert!(!super::takes_the_error(false, true, false));
+        assert!(super::takes_the_error(true, true, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lab_build_starts_no_copy_after_an_install() {
+        assert!(super::restarts(7, false));
+        assert!(!super::restarts(8, false));
+        assert!(!super::restarts(7, true));
+        assert!(!super::restarts(8, true));
+    }
+
+    /// The Settings section of a lab build: its version and the line, no check and no install.
+    #[test]
+    fn a_lab_build_offers_no_check_and_no_install() {
+        let draw = |lab_build| {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut drew = false;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                drew = super::lab_build_rows(ui, lab_build, "Foxglove 0.3.0, lab build");
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("a tree");
+            let said: Vec<String> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string))
+                .collect();
+            (drew, said)
+        };
+        let (drew, said) = draw(true);
+        assert!(drew);
+        for line in ["Foxglove 0.3.0, lab build", super::LAB_BUILD_REFUSAL] {
+            assert!(said.iter().any(|s| s == line), "{line}: {said:?}");
+        }
+        let (drew, said) = draw(false);
+        assert!(!drew);
+        assert!(
+            !said.iter().any(|s| s == super::LAB_BUILD_REFUSAL),
+            "{said:?}"
+        );
+        // The section asks before it draws a check or an install.
+        let src = include_str!("update.rs").replace("\r\n", "\n");
+        let code = &src[..src.find("mod tests {").unwrap()];
+        let group = &code[code.find("pub fn group(").unwrap()..];
+        let asked = group.find("lab_build_rows(ui, LAB_BUILD").unwrap();
+        assert!(asked < group.find("\"Check now\"").unwrap());
+        assert!(asked < group.find("\"Check for updates at startup\"").unwrap());
+        assert!(asked < group.find("Install v{}").unwrap());
     }
 }

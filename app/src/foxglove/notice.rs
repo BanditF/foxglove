@@ -14,6 +14,8 @@
 //! - **None from a lab run (#1528):** a copy with its own settings folder (`lab_run`) sends none
 //!   to the wallpaper, shows no Windows notification and writes nothing under the user's
 //!   registry identity. Its log still says each notice. No switch opens this.
+//! - **No Windows notification from a lab build (#1449, `build_mark`)**, in a lab run or not,
+//!   so it never writes that identity. Its log says each one.
 //!
 //! Tests never show a real Windows notification: under `cfg(test)` [`toast`] records instead.
 
@@ -180,6 +182,11 @@ mod imp {
             eprintln!("Foxglove: notice not shown (a lab or test run): {title}");
             return;
         }
+        // Nor does a lab build: it makes no notification identity (#1449).
+        if super::super::build_mark::LAB_BUILD {
+            eprintln!("Foxglove: notice not shown (a lab build): {title}");
+            return;
+        }
         if let Err(e) = register() {
             eprintln!("Foxglove: can't register for notifications: {e}");
         }
@@ -222,7 +229,10 @@ mod tests {
                 < route.find("live_feed::notify(note)").unwrap()
         );
         let show = after("    pub fn show(title: &str, text: &str) {");
-        assert!(show.find("lab_run::lab_run()").unwrap() < show.find("register()").unwrap());
+        let registers = show.find("register()").unwrap();
+        assert!(show.find("lab_run::lab_run()").unwrap() < registers);
+        // #1449: a lab build registers no identity either.
+        assert!(show.find("if super::super::build_mark::LAB_BUILD").unwrap() < registers);
         // The registry is written in `register` only, and `show` is its one caller.
         assert_eq!(code.matches("register()").count(), 2);
         assert_eq!(code.matches("CURRENT_USER").count(), 1);

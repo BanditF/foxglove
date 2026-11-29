@@ -213,20 +213,25 @@ class OwnApiName(unittest.TestCase):
 
     def test_every_restart_of_the_users_app_drops_the_lab_name(self):
         """The user's app is started again from its saved paths (`Popen([p`): always to the tray,
-        so no window opens, and with users_env(), in every lab script."""
+        so no window opens, and with users_env(). Only labkit.give_back and the restore guard do
+        it, so the other scripts go through them, and a lab build is never started (#1449)."""
         starts = re.compile(r'subprocess\.Popen\(\[p\b[^\n]*')
         found = {p.name: starts.findall(p.read_text(encoding='utf-8')) for p in sorted(LAB.glob('*.py'))
                  if not p.name.startswith('test_')}
         found = {name: calls for name, calls in found.items() if calls}
-        self.assertEqual(sorted(found), ['labkit.py', 'plugin_actions.py', 'restore_guard.py', 'soak.py'])
+        self.assertEqual(sorted(found), ['labkit.py', 'restore_guard.py'])
         for name, calls in found.items():
-            for call in calls:
-                self.assertRegex(call, r"^subprocess\.Popen\(\[p, '--tray'\], env=(users_env\(\)|env\b)", name)
-        # The PowerShell sittings give the app back the same way.
+            self.assertEqual(len(calls), 1, name)
+            self.assertRegex(calls[0], r"^subprocess\.Popen\(\[p, '--tray'\], env=(users_env\(\)|env\b)", name)
+        self.assertIn('app.restore()', (LAB / 'soak.py').read_text(encoding='utf-8'))
+        self.assertIn('give_back(previous)', (LAB / 'plugin_actions.py').read_text(encoding='utf-8'))
+        # The PowerShell sittings give the app back the same way, after asking about a lab build.
         for path in (LAB / 'sitting.ps1', SCRIPTS / 'release-test.ps1'):
-            lines = [x for x in path.read_text(encoding='utf-8').splitlines() if 'Start-Process -FilePath $p' in x]
+            text = path.read_text(encoding='utf-8')
+            lines = [x for x in text.splitlines() if 'Start-Process -FilePath $p' in x]
             self.assertEqual(len(lines), 1, path.name)
             self.assertIn("-ArgumentList '--tray'", lines[0], path.name)
+            self.assertLess(text.index('foxglove_build_mark.py'), text.index(lines[0]), path.name)
 
     def test_no_lab_script_names_the_users_api_itself(self):
         """Every client goes through labkit (api_pipe), so it asks the lab app while one runs."""

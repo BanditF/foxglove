@@ -17,7 +17,8 @@
 //! `tools/local.toml` says `[identity] sparse = true`; see `identity_build.rs`), which also
 //! embeds the `<msix>` manifest; without a Windows-trusted signature whose subject matches
 //! [`PUBLISHER`], registration fails and Foxglove carries on without identity. A run with
-//! `FOXGLOVE_CONFIG_DIR` (tests, the Test lab) never registers.
+//! `FOXGLOVE_CONFIG_DIR` (tests, the Test lab) and a lab build (#1449, `build_mark`) never
+//! register.
 //!
 //! **Version rule.** Windows refuses to register the same package version again with other
 //! contents (0x80073CF9). Any change to `AppxManifest.xml` or the logos bumps [`VERSION`] (and
@@ -101,7 +102,7 @@ pub fn after_register(registered: bool, relaunched: bool) -> Next {
 
 /// Whether this start may register at all: a build with the identity manifest, no identity
 /// yet (or an older package than the one shipped, [`needs_update`]), not elevated
-/// (registration is per user), and not a sandboxed run.
+/// (registration is per user), and not a sandboxed run (a test folder, or a lab build).
 pub fn may_register(enabled: bool, current: bool, elevated: bool, sandboxed: bool) -> bool {
     enabled && !current && !elevated && !sandboxed
 }
@@ -162,7 +163,8 @@ pub fn start() {
     #[cfg(windows)]
     if ENABLED && !super::repaint_trace::disabled("identity") && !super::hub_link::module_mode() {
         super::services::spawn_named("identity", || {
-            let sandboxed = std::env::var_os("FOXGLOVE_CONFIG_DIR").is_some()
+            let sandboxed = super::build_mark::LAB_BUILD
+                || std::env::var_os("FOXGLOVE_CONFIG_DIR").is_some()
                 || super::store::test_sandbox().is_some();
             if !may_register(ENABLED, identity_is_current(), elevated(), sandboxed) {
                 return;

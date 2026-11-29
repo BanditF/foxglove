@@ -10,6 +10,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / 'scripts'))
 import appdata_redirect  # noqa: E402  (#894, shared with the flasher)
+import foxglove_build_mark  # noqa: E402  (#1449: a lab build is never the user's app)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab_env  # noqa: E402  (what a lab app is started with, #1528)
 
@@ -378,6 +379,37 @@ def users_env():
     return {k: v for k, v in os.environ.items() if k.upper() != 'FOXGLOVE_PIPE'}
 
 
+def say_if_possible(line):
+    """Prints `line`; a failed print (a closed pipe, a character the output cannot write) is
+    dropped. For what is said while the user's app is stopped: it must not end the restore."""
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def without_lab_builds(paths):
+    """`paths` without the lab builds (#1449): a lab build is never started again as the user's
+    app. Each one left out is said."""
+    keep = []
+    for p in paths:
+        if foxglove_build_mark.is_lab_file(p):
+            say_if_possible(foxglove_build_mark.refusal(p))
+        else:
+            keep.append(p)
+    return keep
+
+
+def give_back(paths):
+    """Starts the user's Foxglove again from `paths`, never from a lab build. Returns the paths
+    it started."""
+    started = without_lab_builds(paths)
+    for p in started:
+        # To the tray: giving the user's app back opens no window (#1528).
+        subprocess.Popen([p, '--tray'], env=users_env())
+    return started
+
+
 def api_pipe():
     """Where a lab client asks: the lab app's own name while one runs (`App` sets FOXGLOVE_PIPE
     for this process and the tools it starts), else the user's own Foxglove (the cases that
@@ -696,9 +728,12 @@ class App:
         # sessions' work and must never be stopped.
         # Then a wait on those processes' own exit (an event, at most 20 s) in place of a fixed 2 s:
         # the test app must not start while the user's still holds the keyboard's HID handles.
-        self.previous = ps("$p = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue); "
-                           "$p | % { $_.Path }; $p | Stop-Process -Confirm:$false; "
-                           "$p | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue").split()
+        # A lab build left running (#1449) is stopped with the rest and not kept for later.
+        stopped = ps("$p = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue); "
+                     "$p | % { $_.Path }; $p | Stop-Process -Confirm:$false; "
+                     "$p | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue")
+        # One path a line: a path may have spaces in it.
+        self.previous = without_lab_builds([p for p in stopped.splitlines() if p.strip()])
         for p in self.plugins:
             kill(p)
         self._launch()
@@ -763,14 +798,12 @@ class App:
             kill(p)
 
     def restore(self):
-        """Starts the user's Foxglove again by its path(s), as it was before; once only. Returns
-        the paths running again."""
+        """Starts the user's Foxglove again by its path(s), as it was before; once only. A lab
+        build is left stopped (`give_back`). Returns the paths running again."""
         previous, self.previous = self.previous, []
         if os.environ.get('FOXGLOVE_PIPE') == PIPE:
             del os.environ['FOXGLOVE_PIPE']  # the lab app is gone: clients ask the user's again
-        for p in previous:
-            # To the tray: giving the user's app back opens no window (#1528).
-            subprocess.Popen([p, '--tray'], env=users_env())
+        previous = give_back(previous)
         if not previous:
             return []
         time.sleep(5)

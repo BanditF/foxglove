@@ -71,6 +71,13 @@ else {
     if (Test-Path -LiteralPath $own -PathType Leaf) { $App = $own }
 }
 
+# A lab build (#1449) is never started again as the user's app. Exit 0 says it is one; when it
+# can't be asked, the app is given back.
+function Test-LabBuild([string]$Path) {
+    try { $null = & python -I (Join-Path $root 'scripts\foxglove_build_mark.py') is-lab $Path; $LASTEXITCODE -eq 0 }
+    catch { $false }
+}
+
 Push-Location $root
 try {
     $sha = (git rev-parse --short HEAD).Trim()
@@ -159,8 +166,17 @@ try {
                 if ($skip) { $blocked += "suite resilience ($($skip -join ', '))" }
             }
         } finally {
-            # To the tray: giving the user's app back opens no window (#1528).
-            foreach ($p in ($running | Select-Object -Unique)) { Start-Process -FilePath $p -ArgumentList '--tray' }
+            $startedAgain = 0
+            foreach ($p in ($running | Select-Object -Unique)) {
+                if (Test-LabBuild $p) { Write-Host "Not starting ${p}: it is a lab build. Start your own Foxglove from the Start menu."; continue }
+                # To the tray: giving the user's app back opens no window (#1528).
+                Start-Process -FilePath $p -ArgumentList '--tray'
+                $startedAgain++
+            }
+            # Only lab builds ran: no app comes back, so the summary says so, not just the console.
+            if ($running -and -not $startedAgain) {
+                $blocked += 'release suite (the running Foxglove was a lab build and was not started again; start your own Foxglove from the Start menu, then run again)'
+            }
         }
         if ($restarted) {
             # The release suite sees the app as running only once it is up (its API, its panel),

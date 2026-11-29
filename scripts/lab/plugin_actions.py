@@ -15,7 +15,7 @@ FOXGLOVE_LAB_REAL_KEYBOARD=1 isn't set: the case types on the real keyboard, #15
 import argparse, ctypes, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
-from labkit import PIPE, REPO, TARGET, require_real_keyboard, tool_arg, users_env  # absolute paths, relative ones from the repo root (#618)
+from labkit import PIPE, REPO, TARGET, give_back, require_real_keyboard, tool_arg  # absolute paths, relative ones from the repo root (#618)
 import lab_env
 PLUGIN = 'org.foxglove.focus-timer'
 # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
@@ -96,8 +96,9 @@ def kill_plugin():  # a hard-stopped app leaves its plugin running until its nex
                     'Get-Process focus-timer -ErrorAction SilentlyContinue | Stop-Process -Force'], capture_output=True)
 
 
-previous = subprocess.run(['powershell', '-NoProfile', '-Command', STOP_FOXGLOVE],
-                          capture_output=True, text=True).stdout.split()
+stopped = subprocess.run(['powershell', '-NoProfile', '-Command', STOP_FOXGLOVE],
+                         capture_output=True, text=True).stdout
+previous = [p for p in stopped.splitlines() if p.strip()]  # one path a line, spaces and all
 time.sleep(2)
 kill_plugin()
 app = subprocess.Popen([str(args.app)], env={**env, 'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1',
@@ -125,8 +126,7 @@ finally:
     except subprocess.TimeoutExpired:
         app.kill()
     kill_plugin()
-    for p in previous:
-        subprocess.Popen([p, '--tray'], env=users_env())  # to the tray, on the user's own name
-    print('restored:', previous, flush=True)
+    restored = give_back(previous)  # to the tray, on the user's own name; never a lab build
+    print('restored:', restored, flush=True)
 print('RESULT', 'PASS' if results and all(results) else 'FAIL')
 sys.exit(0 if results and all(results) else 1)
