@@ -1,9 +1,9 @@
 //! The network broker through a real hub, window-free, against loopback servers (contract
 //! §8.10): grants enforced with their error ids, the SDK's own client code (the first-party
 //! plugins' path: `connect_tcp`, `listen_tcp` with a WebSocket handshake, `listen_udp`), every
-//! stream closed when its connection ends, and the caps.
+//! stream closed when its connection ends or loses the permission for it (v1.27), and the caps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use foxglove_plugin::{NetEvent, Plugin};
 use hideout_contract::capability::Holder;
-use hideout_router::server::Hub;
-use hideout_router::{ModuleEntry, Origin, Out, Router, Settings};
+use hideout_router::server::{Hub, Services, Sink};
+use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, ServiceCall, Settings};
 use hideout_services::net::{Broker, Caps};
 use hideout_services::HostServices;
 use serde_json::{json, Value};
@@ -788,5 +788,346 @@ fn a_listen_is_exclusive() {
         );
         closesocket(s);
         assert_ne!(r, 0, "a second bind took the module's port");
+    }
+}
+
+/// Takes permissions away from a running module, as turning them off does. The broker has
+/// ended what they covered when it returns.
+fn turn_off(hub: &Hub, id: &str, items: &[&str]) {
+    let items: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+    hub.act(|r| r.drop_module_grants(id, Some(&items)));
+}
+
+/// Every `net.closed` that reached `m` so far, as (stream, reason), by stream. A call goes
+/// round first: what the hub queued before it arrives before its answer.
+fn closed_so_far(m: &mut Raw) -> Vec<(u64, String)> {
+    let r = m.call(900, "net.close", json!({"stream": 900}));
+    assert_eq!(r["result"], json!({}), "{r}");
+    let (closed, rest): (Vec<Value>, Vec<Value>) = std::mem::take(&mut m.events)
+        .into_iter()
+        .partition(|e| e["method"] == "net.closed");
+    m.events = rest;
+    let mut closed: Vec<(u64, String)> = closed
+        .iter()
+        .map(|e| {
+            (
+                e["params"]["stream"].as_u64().unwrap(),
+                e["params"]["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    closed.sort();
+    closed
+}
+
+/// The `net.closed` reason of a lost permission (§8.10, v1.27), for a module named by its id.
+fn no_longer(id: &str, does: &str, ended: &str) -> String {
+    format!(
+        "{id} is no longer allowed to {does}, so Hideout {ended}. Allow it in Hideout's permissions for {id}."
+    )
+}
+
+/// Waits for the hub to shut the connection `c` is the far side of.
+fn assert_shut(c: &mut TcpStream) {
+    c.set_read_timeout(Some(WAIT)).unwrap();
+    let mut buf = [0u8; 1];
+    match c.read(&mut buf) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("not shut: {other:?}"),
+    }
+}
+
+/// Waits until a port is free again: the stream's own thread lets it go.
+fn assert_released(free: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + WAIT;
+    while !free() {
+        assert!(std::time::Instant::now() < until, "the port is still held");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn only_what_a_lost_permission_covered_closes_each_stream_told_once() {
+    const ID: &str = "example.status";
+    let (a, a_ended) = echo_server();
+    let (b, _b_ended) = echo_server();
+    let listen = free_port();
+    let udp = free_port();
+    let to_a = format!("net.connect:127.0.0.1:{a}");
+    let to_b = format!("net.connect:127.0.0.1:{b}");
+    let on_tcp = format!("net.listen:tcp:127.0.0.1:{listen}");
+    let on_udp = format!("net.listen:udp:127.0.0.1:{udp}");
+    let granted = vec![to_a.clone(), to_b.clone(), on_tcp.clone(), on_udp.clone()];
+    let (hub, broker, _rx) = hub(&[(ID, granted)], Caps::default());
+    let mut m = Raw::attach(&hub, ID);
+    for (i, (kind, p)) in [("tcp", a), ("tcp", b), ("tcp-listen", listen), ("udp", udp)]
+        .into_iter()
+        .enumerate()
+    {
+        let r = open(&mut m, i as u64 + 1, kind, "127.0.0.1", p);
+        assert_eq!(r["result"], json!({"stream": i + 1}), "{kind}: {r}");
+    }
+    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, listen)).unwrap();
+    assert_eq!(m.event("net.accepted")["params"]["stream"], 5);
+
+    // One connection's permission: that connection ends, the others stay.
+    turn_off(&hub, ID, &[&to_a]);
+    let does = format!("connect to 127.0.0.1 port {a}");
+    assert_eq!(
+        closed_so_far(&mut m),
+        [(1, no_longer(ID, &does, "closed this connection"))]
+    );
+    a_ended.recv_timeout(WAIT).expect("the connection was shut");
+    assert_eq!(broker.open_streams(), 4);
+    let sent = m.call(10, "net.send", json!({"stream": 2, "data": "aGk="}));
+    assert_eq!(sent["result"], json!({}), "{sent}");
+    assert_eq!(m.event("net.data")["params"]["stream"], 2);
+    // A new open is refused.
+    assert_eq!(
+        data_id(&open(&mut m, 11, "tcp", "127.0.0.1", a)),
+        (5, "net.denied")
+    );
+
+    // A listener ends with the connections it accepted.
+    turn_off(&hub, ID, &[&on_tcp]);
+    let does = format!("accept connections from this PC on port {listen}");
+    assert_eq!(
+        closed_so_far(&mut m),
+        [
+            (3, no_longer(ID, &does, "stopped listening")),
+            (5, no_longer(ID, &does, "closed this connection")),
+        ]
+    );
+    assert_shut(&mut client);
+    assert_released(|| TcpListener::bind((Ipv4Addr::LOCALHOST, listen)).is_ok());
+    assert_eq!(broker.open_streams(), 2);
+
+    turn_off(&hub, ID, &[&on_udp]);
+    let does = format!("receive network messages from this PC on port {udp}");
+    assert_eq!(
+        closed_so_far(&mut m),
+        [(4, no_longer(ID, &does, "stopped listening"))]
+    );
+    assert_released(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, udp)).is_ok());
+
+    // Nothing follows the module's own close.
+    assert_eq!(
+        m.call(12, "net.close", json!({"stream": 2}))["result"],
+        json!({})
+    );
+    turn_off(&hub, ID, &[&to_b]);
+    assert_eq!(closed_so_far(&mut m), []);
+    assert_eq!(broker.open_streams(), 0);
+}
+
+#[test]
+fn a_stream_still_covered_stays_and_a_wider_permission_says_nothing() {
+    const ID: &str = "example.status";
+    let (port, _ended) = echo_server();
+    let to = format!("net.connect:127.0.0.1:{port}");
+    let (hub, broker, _rx) = hub(&[(ID, vec!["net".into(), to.clone()])], Caps::default());
+    let mut m = Raw::attach(&hub, ID);
+    assert_eq!(
+        open(&mut m, 1, "tcp", "127.0.0.1", port)["result"],
+        json!({"stream": 1})
+    );
+    // `net` still covers it.
+    turn_off(&hub, ID, &[&to]);
+    assert_eq!(closed_so_far(&mut m), []);
+    // More permission: nothing to say.
+    hub.act(|r| r.set_module_grants(ID, vec!["net".into(), to.clone()]));
+    assert_eq!(closed_so_far(&mut m), []);
+    assert_eq!(broker.open_streams(), 1);
+    // Nothing covers it now.
+    turn_off(&hub, ID, &["net", &to]);
+    let closed = closed_so_far(&mut m);
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(broker.open_streams(), 0);
+}
+
+#[test]
+fn an_accepted_connection_outliving_its_listener_still_ends() {
+    const ID: &str = "example.status";
+    let listen = free_port();
+    let on = format!("net.listen:tcp:127.0.0.1:{listen}");
+    let (hub, broker, _rx) = hub(&[(ID, vec![on.clone()])], Caps::default());
+    let mut m = Raw::attach(&hub, ID);
+    assert_eq!(
+        open(&mut m, 1, "tcp-listen", "127.0.0.1", listen)["result"],
+        json!({"stream": 1})
+    );
+    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, listen)).unwrap();
+    assert_eq!(m.event("net.accepted")["params"]["stream"], 2);
+    // The module closes the listener: the connection it took stays.
+    assert_eq!(
+        m.call(2, "net.close", json!({"stream": 1}))["result"],
+        json!({})
+    );
+    assert_eq!(broker.open_streams(), 1);
+    turn_off(&hub, ID, &[&on]);
+    let does = format!("accept connections from this PC on port {listen}");
+    assert_eq!(
+        closed_so_far(&mut m),
+        [(2, no_longer(ID, &does, "closed this connection"))]
+    );
+    assert_shut(&mut client);
+    assert_eq!(broker.open_streams(), 0);
+}
+
+#[test]
+fn an_open_still_connecting_is_refused_like_a_new_one() {
+    const ID: &str = "example.status";
+    let (port, ended) = echo_server();
+    let to = format!("net.connect:127.0.0.1:{port}");
+    let (looking_tx, looking) = mpsc::channel::<()>();
+    let (release_tx, release) = mpsc::channel::<()>();
+    let held = Mutex::new((looking_tx, release));
+    // The lookup says it has started, then waits.
+    let broker = Broker::with_resolver(
+        Caps::default(),
+        Arc::new(move |_, _| {
+            let held = held.lock().unwrap();
+            held.0.send(()).unwrap();
+            held.1.recv_timeout(WAIT).unwrap();
+            Ok(vec![std::net::SocketAddr::from((
+                Ipv4Addr::LOCALHOST,
+                port,
+            ))])
+        }),
+    );
+    let hub = hub_with(
+        &[(ID, vec![to.clone()])],
+        Settings::default(),
+        broker.clone(),
+    );
+    let mut m = Raw::attach(&hub, ID);
+    m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "net.open",
+        "params": {"kind": "tcp", "host": "127.0.0.1", "port": port}}));
+    looking.recv_timeout(WAIT).expect("the open is under way");
+    turn_off(&hub, ID, &[&to]);
+    // Answered now, while the connect is still held.
+    let refused = m.rx.recv_timeout(WAIT).expect("an answer");
+    assert_eq!(refused["id"], 1, "{refused}");
+    assert_eq!(data_id(&refused), (5, "net.denied"), "{refused}");
+    assert_eq!(broker.open_streams(), 0);
+    let again = open(&mut m, 2, "tcp", "127.0.0.1", port);
+    assert_eq!(refused["error"], again["error"]);
+    // The held connect then succeeds, and is dropped with nothing said.
+    release_tx.send(()).unwrap();
+    ended
+        .recv_timeout(WAIT)
+        .expect("the late connection was shut");
+    assert_eq!(closed_so_far(&mut m), []);
+    assert!(m.events.is_empty(), "{:?}", m.events);
+}
+
+/// The broker behind a permission that goes away between the router's check and the open.
+struct LostOnTheWay {
+    inner: HostServices,
+    hub: std::sync::OnceLock<Hub>,
+    id: &'static str,
+    item: String,
+}
+
+impl Services for LostOnTheWay {
+    fn methods(&self) -> Vec<&'static str> {
+        self.inner.methods()
+    }
+    fn call(&self, call: ServiceCall, sink: &Sink) {
+        if call.method == "net.open" {
+            turn_off(self.hub.get().unwrap(), self.id, &[&self.item]);
+        }
+        self.inner.call(call, sink);
+    }
+    fn gone(&self, conn: ConnId) {
+        self.inner.gone(conn);
+    }
+    fn narrowed(&self, conn: ConnId, sink: &Sink) {
+        self.inner.narrowed(conn, sink);
+    }
+}
+
+#[test]
+fn a_permission_lost_before_the_broker_has_the_open_refuses_it() {
+    const ID: &str = "example.status";
+    let (port, _ended) = echo_server();
+    let to = format!("net.connect:127.0.0.1:{port}");
+    let (hub, broker, _rx) = hub(&[(ID, vec![to.clone()])], Caps::default());
+    let services = Arc::new(LostOnTheWay {
+        inner: HostServices {
+            net: Some(broker.clone()),
+            mic: None,
+        },
+        hub: Default::default(),
+        id: ID,
+        item: to,
+    });
+    let _ = services.hub.set(hub.clone());
+    hub.set_services(services);
+    let mut m = Raw::attach(&hub, ID);
+    let r = open(&mut m, 1, "tcp", "127.0.0.1", port);
+    assert_eq!(data_id(&r), (5, "net.denied"), "{r}");
+    assert_eq!(broker.open_streams(), 0);
+    assert_eq!(closed_so_far(&mut m), []);
+}
+
+/// Whatever the timing, a module hears of a stream before it hears that it closed, and every
+/// stream it heard of is closed.
+#[test]
+fn a_permission_lost_during_opens_and_accepts_never_says_closed_first() {
+    const ID: &str = "example.status";
+    let (port, _ended) = echo_server();
+    let (hub, broker, _rx) = hub(&[(ID, vec![])], Caps::default());
+    for round in 0..40u64 {
+        let listen = free_port();
+        let items = [
+            format!("net.connect:127.0.0.1:{port}"),
+            format!("net.listen:tcp:127.0.0.1:{listen}"),
+        ];
+        hub.act(|r| r.set_module_grants(ID, items.to_vec()));
+        let mut m = Raw::attach(&hub, ID);
+        let r = open(&mut m, 1, "tcp-listen", "127.0.0.1", listen);
+        assert_eq!(r["result"], json!({"stream": 1}), "round {round}: {r}");
+        let clients = std::thread::spawn(move || {
+            (0..4)
+                .filter_map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, listen)).ok())
+                .collect::<Vec<_>>()
+        });
+        m.send(json!({"jsonrpc": "2.0", "id": 2, "method": "net.open",
+            "params": {"kind": "tcp", "host": "127.0.0.1", "port": port}}));
+        // Spread the narrowing across the open and the accepts.
+        std::thread::sleep(Duration::from_micros(round * 50));
+        turn_off(&hub, ID, &[&items[0], &items[1]]);
+        m.send(json!({"jsonrpc": "2.0", "id": 3, "method": "net.close",
+            "params": {"stream": 900}}));
+        // Stream 1 is the listener, known from its answer.
+        let mut known = BTreeSet::from([1u64]);
+        let mut ended = BTreeSet::new();
+        let (mut answered, mut pinged) = (false, false);
+        while !(answered && pinged) {
+            let v = m.rx.recv_timeout(WAIT).expect("a message");
+            let stream = |at: &str| v[at]["stream"].as_u64().unwrap();
+            if v["id"] == 2 {
+                answered = true;
+                if v.get("result").is_some() {
+                    assert!(known.insert(stream("result")), "round {round}: {v}");
+                } else {
+                    assert_eq!(data_id(&v), (5, "net.denied"), "round {round}: {v}");
+                }
+            } else if v["id"] == 3 {
+                pinged = true;
+            } else if v["method"] == "net.accepted" {
+                assert!(known.insert(stream("params")), "round {round}: {v}");
+            } else if v["method"] == "net.closed" {
+                let s = stream("params");
+                assert!(known.contains(&s), "round {round}: closed first: {v}");
+                assert!(ended.insert(s), "round {round}: closed twice: {v}");
+            }
+        }
+        assert_eq!(known, ended, "round {round}");
+        assert_eq!(broker.open_streams(), 0, "round {round}");
+        drop(clients.join().unwrap());
+        m.hang_up();
     }
 }

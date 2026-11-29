@@ -60,7 +60,7 @@ pub use asked::Asked;
 mod hub_queue;
 pub use hub_queue::{MAX_HUB_QUEUED, NOT_STARTED};
 mod services;
-pub use services::{all_methods as host_methods, ServiceCall, ServiceError};
+pub use services::{all_methods as host_methods, NetLost, ServiceCall, ServiceError};
 
 /// What a caller reads when the method exists but its module has not been allowed it (#1238).
 const NOT_ALLOWED_YET: &str = "Not allowed in Hideout yet. The user can allow it there.";
@@ -187,6 +187,10 @@ pub enum Out {
     /// A connection ended (v1.12): the hub's services end what it held (its network streams).
     /// Sent only while the hub serves a host service.
     ServiceGone(ConnId),
+    /// A connection holds less than it did (v1.27): the hub's services end what it may no
+    /// longer hold (its network streams, [`Router::net_lost`]). Sent only while the hub serves
+    /// a host service.
+    ServiceNarrowed(ConnId),
     /// The answer to [`Router::call_module`].
     HubResult {
         tag: u64,
@@ -1717,7 +1721,8 @@ impl Router {
     /// ([`Router::bind_module_grants`]); without a lookup (tests, lab) every connection.
     /// Channels already handed out are ended by [`Router::end_lost_channels`], which follows
     /// this. A call already under way or waiting is checked when it moves on (`take_lease`,
-    /// `mark_ready`).
+    /// `mark_ready`). What the host services hold for a connection that lost something is
+    /// theirs to end ([`Out::ServiceNarrowed`]).
     fn sync_conn_caps(&mut self, out: &mut Vec<Out>) {
         self.widened.clear();
         let verify = self.identity_lookup.is_some();
@@ -1764,7 +1769,11 @@ impl Router {
                         .collect(),
                 )
             };
-            if caps.strings() != have {
+            let now = caps.strings();
+            if now != have {
+                if !self.services.is_empty() && have.iter().any(|s| !now.contains(s)) {
+                    out.push(Out::ServiceNarrowed(*k));
+                }
                 c.caps = caps;
                 changed.push(*k);
             }

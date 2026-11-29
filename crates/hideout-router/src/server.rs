@@ -14,7 +14,8 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::router::{ConnId, Origin, Out, Router, ServiceCall, ServiceError, MAX_MESSAGE};
+use crate::router::{ConnId, NetLost, Origin, Out, Router, ServiceCall, ServiceError, MAX_MESSAGE};
+use hideout_contract::services::NetOpen;
 
 /// `<user>` for the pipe names (§8.2): `%USERNAME%` keeping ASCII letters, digits, `-`, `_`.
 pub fn user() -> String {
@@ -105,6 +106,9 @@ pub trait Services: Send + Sync {
     fn call(&self, call: ServiceCall, sink: &Sink);
     /// Connection `conn` ended: drop everything it held.
     fn gone(&self, conn: ConnId);
+    /// Connection `conn` holds less than it did (v1.27): end what it may no longer hold
+    /// ([`Sink::net_lost`]). It runs on the thread that narrowed it.
+    fn narrowed(&self, conn: ConnId, sink: &Sink);
 }
 
 /// What a host service sends back through: answers, events to one connection, and hub facts.
@@ -156,6 +160,14 @@ impl Sink {
         } else {
             Delivery::Gone
         }
+    }
+
+    /// [`Router::net_lost`]: why `conn` may no longer hold a stream; `None` while it may, and
+    /// once the connection or the hub is gone. It takes the router's lock, and a service may
+    /// hold a lock of its own across it: the router never calls a service while holding its.
+    pub fn net_lost(&self, conn: ConnId, p: &NetOpen, accepted: bool) -> Option<NetLost> {
+        let shared = self.0.upgrade()?;
+        Hub(shared).read(|r| r.net_lost(conn, p, accepted))
     }
 
     /// Sets (or with `null` removes) hub fact `key`, as any hub fact (§8.3).
@@ -306,6 +318,12 @@ impl Hub {
                     let services = self.0.services.lock().unwrap().clone();
                     if let Some(s) = services {
                         s.gone(conn);
+                    }
+                }
+                Out::ServiceNarrowed(conn) => {
+                    let services = self.0.services.lock().unwrap().clone();
+                    if let Some(s) = services {
+                        s.narrowed(conn, &self.sink());
                     }
                 }
                 other => {
