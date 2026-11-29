@@ -806,6 +806,8 @@ struct Hub {
     /// This frame's modules in the search that are off now (id, name): their sidebar entries
     /// are muted and their pages say "Off for this round".
     search_off: HashMap<String, String>,
+    /// This frame's search bar offers Stop finding: a held app's line names it (#1517).
+    search_stop: bool,
     /// Home is on screen, so the tiles are live (as while the flyout is open).
     home_live: bool,
     /// A card's primary button had the focus at the end of the last frame: Esc keeps it there.
@@ -1168,6 +1170,7 @@ impl Hub {
             search: None,
             search_seq: 0,
             search_off: HashMap::new(),
+            search_stop: false,
             home_live: false,
             search_focused: false,
             removed_notice: None,
@@ -1613,7 +1616,36 @@ impl Hub {
                 None => TabState::Busy(words::RESTARTING_PLANNED.into()),
             };
         }
+        // Safe mode caught it while it was starting (#1517): it won't finish, so no ring.
+        if self.held(&key.module) && greyed_starting(&p.state) {
+            look.state = TabState::Note(words::TAB_HELD.into());
+        }
         look
+    }
+
+    /// A tab whose app has no panel registered: restored before the app registered again
+    /// (§2.4) it reads "Starting". A held app (#1517) won't register, so nothing is under way.
+    fn unregistered_look(&self, module: &str, tab_title: &str, popped: bool) -> Look {
+        let held = self.held(module);
+        let state = if !held {
+            TabState::Busy(hideout_panels::state_words("starting").into())
+        } else if self.panels.module_state(module) == Some("off") {
+            TabState::Off
+        } else {
+            TabState::Note(words::TAB_HELD.into())
+        };
+        Look {
+            // A tab just opened has no title yet.
+            title: if held && tab_title.is_empty() {
+                self.panels.module_name(module)
+            } else {
+                tab_title.to_string()
+            },
+            icon: hideout_panels::tray::icon_glyph(""),
+            state,
+            mark: Mark::None,
+            popped,
+        }
     }
 
     fn look(&self, i: usize) -> Look {
@@ -1629,14 +1661,7 @@ impl Hub {
             },
             Some(Target::Panel(key)) => match self.panels.panel(&key) {
                 Some(p) => self.panel_look(p, tab.popped),
-                // Restored before its module registered again (§2.4): "Starting".
-                None => Look {
-                    title: tab.title.clone(),
-                    icon: hideout_panels::tray::icon_glyph(""),
-                    state: TabState::Busy(hideout_panels::state_words("starting").into()),
-                    mark: Mark::None,
-                    popped: tab.popped,
-                },
+                None => self.unregistered_look(&key.module, &tab.title, tab.popped),
             },
             None => Look {
                 title: tab.title.clone(),
@@ -1656,6 +1681,15 @@ impl Hub {
                 .fact(&format!("module.{module}.failed"))
                 .and_then(|v| v.as_str())
                 .is_some_and(|f| matches!(f, "launch" | "missing" | "version"))
+    }
+
+    /// Safe mode holds the module back (`module.<id>.held`, #1517): a button that would start
+    /// it is not drawn.
+    fn held(&self, module: &str) -> bool {
+        self.panels
+            .fact(&format!("module.{module}.held"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
     }
 
     /// The module's log (`logs\<id>.log`), in the app Windows opens `.log` files with.
@@ -1774,7 +1808,17 @@ impl Hub {
             self.panels.module_state(module).unwrap_or("unknown"),
             step.id()
         );
-        let focus = self.card_takes_focus(ui, key, step.id());
+        // Held (#1517): the step that would start nothing is a line instead, and no button
+        // takes the focus in its place. The last step, Turn off, stays.
+        let held = match (step, previous.is_some()) {
+            _ if !self.held(module) => None,
+            (Recovery::StartAgain | Recovery::Defaults, _) => {
+                Some(words::held_start(self.search_stop))
+            }
+            (Recovery::GoBack, true) => Some(words::held_back(self.search_stop)),
+            (Recovery::GoBack, false) | (Recovery::Last, _) => None,
+        };
+        let focus = held.is_none() && self.card_takes_focus(ui, key, step.id());
         let (mut pressed, mut copy) = (false, false);
         region_card(ui, t, words::STOPPED, |ui| {
             ui.label(
@@ -1788,9 +1832,14 @@ impl Hub {
             if let Some(l) = &line {
                 ui.label(egui::RichText::new(l).color(c(t.text_muted)));
             }
+            if let Some(l) = held {
+                held_line_ui(ui, t, l);
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                pressed = main_button(ui, t, &main, focus).clicked();
+                if held.is_none() {
+                    pressed = main_button(ui, t, &main, focus).clicked();
+                }
                 copy = ui.button(words::COPY_DIAGNOSTICS).clicked();
             });
         });
@@ -1915,6 +1964,9 @@ impl Hub {
             .map(String::from);
         let focus = self.card_takes_focus(ui, key, "withdrawn");
         let refocus = self.check_ended(key, self.checking(module));
+        // Held (#1517): Go back would do nothing, so a line says why where it would be.
+        let held =
+            (previous.is_some() && self.held(module)).then(|| words::held_back(self.search_stop));
         let (mut check, mut back, mut off, mut copy) = (false, false, false, false);
         let mut checking = false;
         ui.push_id(("hideout.withdrawn-card", module), |ui| {
@@ -1945,10 +1997,13 @@ impl Hub {
                 }
                 ui.add_space(4.0);
                 checking = self.check_status_ui(ui, t, module, name);
+                if let Some(l) = held {
+                    held_line_ui(ui, t, l);
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     check = Self::check_button(ui, t, checking, focus, refocus);
-                    if let Some(p) = &previous {
+                    if let Some(p) = previous.as_ref().filter(|_| held.is_none()) {
                         back = ui.button(words::go_back(p)).clicked();
                     }
                     off = ui.button(words::turn_off(name)).clicked();
@@ -2016,13 +2071,20 @@ impl Hub {
     fn couldnt_start_ui(&mut self, ui: &mut egui::Ui, t: &Tokens, key: &PanelKey, name: &str) {
         let (title, files, buttons) = words::couldnt_start(name);
         // The supervisor's reason is one of its own plain lines (words.rs).
-        let body = self
+        let mut body = self
             .panels
             .fact(&format!("module.{}.reason", key.module))
             .and_then(|v| v.as_str())
             .map(String::from)
             .unwrap_or(files);
-        let focus = self.card_takes_focus(ui, key, "couldnt-start");
+        // Held (#1517): no Try again, and no sentence that asks for it.
+        let held = self
+            .held(&key.module)
+            .then(|| words::held_start(self.search_stop));
+        if held.is_some() && body == words::CANT_READ_APP_FILE {
+            body = words::CANT_READ_APP_FILE_HELD.into();
+        }
+        let focus = held.is_none() && self.card_takes_focus(ui, key, "couldnt-start");
         let (mut again, mut log) = (false, false);
         card(ui, t, |ui| {
             ui.label(
@@ -2033,9 +2095,14 @@ impl Hub {
             );
             ui.add_space(4.0);
             ui.label(egui::RichText::new(body).color(c(t.text)));
+            if let Some(l) = held {
+                held_line_ui(ui, t, l);
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                again = main_button(ui, t, &buttons[0], focus).clicked();
+                if held.is_none() {
+                    again = main_button(ui, t, &buttons[0], focus).clicked();
+                }
                 log = ui.button(&buttons[1]).clicked();
             });
         });
@@ -2814,7 +2881,7 @@ impl Hub {
                     .panels
                     .panel(&key)
                     .map(|p| p.module_name.clone())
-                    .unwrap_or_else(|| look.title.clone());
+                    .unwrap_or_else(|| self.panels.module_name(&key.module));
                 let fact_state = self.panels.module_state(&key.module).map(String::from);
                 let stopped = matches!(
                     fact_state.as_deref(),
@@ -2855,6 +2922,21 @@ impl Hub {
                 {
                     self.card_focus.remove(&key);
                 }
+                let held = self
+                    .held(&key.module)
+                    .then(|| words::held_start(self.search_stop));
+                // An idle app safe mode holds (#1517): opening its page starts nothing, and the
+                // line at the top says why. A stopped look's card below carries it instead. With
+                // no panel and no card, the line is all the page has, whatever the state but off.
+                let greyed = self.panels.panel(&key).map(|p| greyed_starting(&p.state));
+                let idle = fact_state.is_none()
+                    || (greyed.is_none() && !own && fact_state.as_deref() != Some("off"));
+                if let Some(l) = held.filter(|_| idle) {
+                    if !matches!(look.state, TabState::Stopped(_)) {
+                        held_line_ui(ui, t, l);
+                        ui.add_space(12.0);
+                    }
+                }
                 match &look.state {
                     _ if own => {}
                     TabState::Stopped(words) => {
@@ -2879,9 +2961,15 @@ impl Hub {
                                 ))
                                 .color(c(t.text_muted)),
                             );
+                            if let Some(l) = held {
+                                held_line_ui(ui, t, l);
+                            }
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                again = ui.button("Start again").clicked();
+                                // Held: nothing would start, and the panels stay as they are.
+                                if held.is_none() {
+                                    again = ui.button("Start again").clicked();
+                                }
                                 if ui.button("Copy diagnostics").clicked() {
                                     ui.ctx().copy_text(details.clone());
                                 }
@@ -2918,8 +3006,9 @@ impl Hub {
                     // Waiting draws its own line (shell_states.rs).
                     TabState::Off | TabState::Live | TabState::Waiting(_) | TabState::Note(_) => {}
                 }
-                if self.panels.panel(&key).is_some() {
-                    let report = if own {
+                if let Some(starting) = greyed {
+                    // Held while starting: the panel's own "Starting." line would be wrong.
+                    let report = if own || (starting && held.is_some()) {
                         hideout_panels::panel_ui_quiet(&mut self.panels, ui, &key)
                     } else {
                         hideout_panels::panel_ui(&mut self.panels, ui, &key)
@@ -2943,6 +3032,9 @@ impl Hub {
             .as_ref()
             .map(|v| v.off_now.iter().cloned().collect())
             .unwrap_or_default();
+        self.search_stop = view
+            .as_ref()
+            .is_some_and(|v| v.buttons.iter().any(|(a, _)| *a == Act::Stop));
         let Some(v) = view else {
             self.search_seq = 0;
             self.search_focused = false;
@@ -4191,6 +4283,17 @@ fn close_page_ask(ctx: &egui::Context, t: &Tokens, title: &str) -> Option<PopCmd
         choice = Some(PopCmd::KeepOpen);
     }
     choice
+}
+
+/// A panel still waiting for its app's first `ui.register`: "Starting".
+fn greyed_starting(state: &PanelState) -> bool {
+    matches!(state, PanelState::Greyed(s) if s == "starting")
+}
+
+/// The line where safe mode hid a button (#1517): a plain muted note, no live region.
+fn held_line_ui(ui: &mut egui::Ui, t: &Tokens, line: &str) {
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new(line).color(c(t.text_muted)));
 }
 
 /// A card's main button: the accent fill; takes the focus when `focus`.

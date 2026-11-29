@@ -282,10 +282,13 @@ pub fn date_words(at: &str) -> String {
 /// First-run presentation (FR2): when Allow also starts the app, the button says so and the
 /// keyboard-sharing section stays out of the dialog (it is still offered from the app's
 /// Permissions, and nothing is recorded for it, so it is asked later, not declined now).
-fn present_first_run(d: &mut PermDialog, how: Opener, standalone: bool, starts: bool) {
+/// An app safe mode holds (`held`, #1517) is neither started nor taken over from its own copy,
+/// so the button doesn't say "start" and an open copy gets the line that says it is left alone.
+fn present_first_run(d: &mut PermDialog, how: Opener, standalone: bool, starts: bool, held: bool) {
     if how.then() == Then::TurnOn {
-        d.view.starts = starts;
-        d.view.handover = standalone;
+        d.view.starts = starts && !held;
+        d.view.handover = standalone && !held;
+        d.view.held_copy_open = standalone && held;
         d.keyboard = None;
         if d.reason.is_none() && d.sensitive_count() > 0 && d.items.iter().all(|i| !i.before) {
             // One "I understand" for the whole sensitive group.
@@ -733,6 +736,8 @@ pub struct PermUi {
     first_hidden: Vec<(String, String)>,
     /// What the hub can see of standalone copies (FR5); none in tests that do not need it.
     standalone: Option<std::sync::Arc<dyn crate::handover::Standalone>>,
+    /// Which apps safe mode holds (#1517); none without a supervisor.
+    held: Option<HeldLookup>,
     /// The note after a hand-over that did not happen, with Start again.
     pub(crate) retry: Option<String>,
     /// The app whose standalone copy is being closed, and the worker's answer when it comes.
@@ -753,6 +758,10 @@ pub struct Handed {
 
 /// Starts one app from any thread (the supervisor's Turn on).
 pub type Starter = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// Whether safe mode holds an app (#1517): asked when a dialog is built, which can be before
+/// the app has any fact (it was added a moment ago).
+pub type HeldLookup = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl PermUi {
     pub fn new(home: &Path, hub: Hub) -> PermUi {
@@ -779,6 +788,7 @@ impl PermUi {
             tool_files_look: None,
             first_hidden: Vec::new(),
             standalone: None,
+            held: None,
             handover_notes: Vec::new(),
             retry: None,
             handing: Vec::new(),
@@ -793,6 +803,16 @@ impl PermUi {
     pub fn with_standalone(mut self, s: std::sync::Arc<dyn crate::handover::Standalone>) -> PermUi {
         self.standalone = Some(s);
         self
+    }
+
+    /// Lets the dialog know which apps safe mode holds (#1517).
+    pub fn with_held(mut self, held: HeldLookup) -> PermUi {
+        self.held = Some(held);
+        self
+    }
+
+    fn held(&self, id: &str) -> bool {
+        self.held.as_ref().is_some_and(|h| h(id))
     }
 
     /// Whether a verified standalone copy of `id` is open now (an unsure case is not one).
@@ -1053,7 +1073,7 @@ impl PermUi {
                 }
                 let copy = how.then() == Then::TurnOn && self.copy_open(id);
                 let starts = self.starts_at_enable(id);
-                present_first_run(&mut d, how, copy, starts);
+                present_first_run(&mut d, how, copy, starts, self.held(id));
                 let asked = d.items.iter().filter(|i| i.allowable).count();
                 log::info!(
                     "permissions: {id}: dialog shown, list {}, {asked} asked, {} can't be allowed",
@@ -1190,7 +1210,8 @@ impl PermUi {
             .map(|mut d| {
                 let copy = self.copy_open(&d.id);
                 let starts = self.starts_at_enable(&d.id);
-                present_first_run(&mut d, Opener::Header, copy, starts);
+                let held = self.held(&d.id);
+                present_first_run(&mut d, Opener::Header, copy, starts, held);
                 d
             })
             .collect();
@@ -1442,7 +1463,9 @@ impl PermUi {
             hideout_shell::handover::closing_ui(ui, t, &name);
         }
         let mut again = None;
-        for n in &self.handover_notes {
+        // A held app's note is kept but not drawn (#1517): its Start again would start
+        // nothing. It comes back when the hold lifts.
+        for n in self.handover_notes.iter().filter(|n| !self.held(&n.id)) {
             if hideout_shell::handover::note_ui(ui, t, n) {
                 again = Some(n.id.clone());
             }
@@ -1503,7 +1526,7 @@ impl PermUi {
             Vec::new()
         };
         if !first_ids.is_empty() {
-            let h = first_run_header(first_ids.len());
+            let h = first_run_header(first_ids.len(), first_ids.iter().any(|i| self.held(i)));
             match perm_header_ui(ui, t, &h) {
                 Some((true, id)) => open_first = Some(id),
                 Some((false, _)) => {
@@ -2768,6 +2791,76 @@ on = [\"open\", \"call\"]
         let d = f.ui.dialog.clone().unwrap();
         assert!(!d.view.starts);
         assert_eq!(d.allow_label(), "Allow 1");
+    }
+
+    /// #1517: in safe mode the dialog's button never says "start" and no copy is taken over.
+    /// An open copy gets the line that says it is left alone. Not held: as before.
+    #[test]
+    fn a_held_app_gets_plain_allow_and_no_hand_over() {
+        struct Open;
+        impl crate::handover::Standalone for Open {
+            fn seen(&self, _: &str) -> crate::handover::Seen {
+                crate::handover::Seen::Standalone
+            }
+            fn ask_to_quit(&self, _: &str) -> bool {
+                panic!("a held app's own copy is never closed")
+            }
+        }
+        for held in [true, false] {
+            let mut f = fx(&format!("held-{held}"), &["ui.window"]);
+            f.ui =
+                f.ui.with_standalone(std::sync::Arc::new(Open))
+                    .with_held(std::sync::Arc::new(move |id: &str| held && id == ID));
+            f.ui.open(ID, Opener::TurnOn);
+            let d = f.ui.dialog.clone().unwrap();
+            assert_eq!((d.view.starts, d.view.handover), (!held, !held));
+            assert_eq!(d.view.held_copy_open, held);
+            let line = d.handover_line().expect("a line for the open copy");
+            if held {
+                assert_eq!(d.allow_label(), "Allow 1");
+                assert_eq!(line, hideout_supervisor::words::held_copy_open("Vulpes"));
+            } else {
+                assert_eq!(d.allow_label(), "Allow and start");
+                assert_eq!(line, hideout_shell::handover::dialog_line("Vulpes"));
+            }
+            let done = f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+            assert_eq!((done.then, done.handover), (Then::TurnOn, !held));
+        }
+    }
+
+    /// #1517: a hand-over note made before the hold (a search round changed, or Stop finding)
+    /// is not drawn while held, so no "Start again" is offered. It is back when the hold lifts.
+    #[test]
+    fn a_held_app_shows_no_hand_over_note_until_the_hold_lifts() {
+        use hideout_shell::egui;
+        let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut f = fx("held-note", &["ui.window"]);
+        let read = held.clone();
+        f.ui = f.ui.with_held(std::sync::Arc::new(move |id: &str| {
+            id == ID && read.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        f.ui.stays(ID);
+        let again = hideout_shell::handover::start_again_label("Vulpes");
+        for hold in [true, false] {
+            held.store(hold, std::sync::atomic::Ordering::SeqCst);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let t = hideout_shell::theme::tokens(true);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| f.ui.top(ui, &t));
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let shown = nodes.iter().any(|(_, n)| n.label() == Some(again.as_str()));
+            assert_eq!(shown, !hold, "held: {hold}");
+        }
+        assert_eq!(f.ui.handover_notes.len(), 1, "kept");
     }
 
     /// #1529: the dialog and the section are built from the containment setting and from what
@@ -4367,10 +4460,16 @@ appcontainer = true
             sections: Vec::new(),
             error: None,
         };
-        let h = first_run_header(2);
+        let h = first_run_header(2, false);
+        let held = first_run_header(2, true);
+        // Held (#1517): no promise that allowing starts it.
+        assert!(h.body.contains("starts when you do"));
+        assert!(!held.body.contains("start"), "{}", held.body);
+        assert_eq!(held.title, h.title);
         let all = [
             h.title,
             h.body,
+            held.body,
             d.title(),
             hideout_shell::permission_dialog::FIRST_RUN_INTRO.to_string(),
             f.ui.first_run_ids().len().to_string(),

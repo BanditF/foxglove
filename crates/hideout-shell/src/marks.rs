@@ -109,6 +109,8 @@ pub struct Marks {
     states: BTreeMap<String, String>,
     /// Why an install-failed module failed (`module.<id>.failed`: "ok" or "launch").
     failed: BTreeMap<String, String>,
+    /// The modules safe mode holds (`module.<id>.held` is true, #1517).
+    held_apps: BTreeSet<String>,
     /// This hub runs on a folder of its own: "Hideout (lab)".
     lab: bool,
 }
@@ -125,6 +127,7 @@ impl Marks {
         self.names.remove(id);
         self.states.remove(id);
         self.failed.remove(id);
+        self.held_apps.remove(id);
         self.holders.remove(id);
         self.needs.retain(|(n, _)| n != id);
     }
@@ -208,8 +211,8 @@ impl Marks {
         }
     }
 
-    /// A hub fact. Only `module.<id>.state`, `module.<id>.lease_holders` and `hub.safe_mode`
-    /// matter here.
+    /// A hub fact. Only `module.<id>.state`, `.failed`, `.held` and `.lease_holders`,
+    /// `apps.seen.<name>` and `hub.safe_mode` matter here.
     pub fn fact(&mut self, key: &str, value: &serde_json::Value) {
         if key == "hub.safe_mode" {
             self.safe_mode = value.as_bool() == Some(true);
@@ -245,6 +248,17 @@ impl Marks {
                 Some(f) => self.failed.insert(id.into(), f.into()),
                 None => self.failed.remove(id),
             };
+            return;
+        }
+        if let Some(id) = key
+            .strip_prefix("module.")
+            .and_then(|r| r.strip_suffix(".held"))
+        {
+            if value.as_bool() == Some(true) {
+                self.held_apps.insert(id.into());
+            } else {
+                self.held_apps.remove(id);
+            }
             return;
         }
         let Some(id) = key
@@ -367,6 +381,10 @@ impl Marks {
         if let Some((id, need)) = self.needs.first() {
             let name = self.module_name(id);
             let line = match need {
+                // Held by safe mode, opening the app cannot start it (#1517).
+                Need::Stopped if self.held_apps.contains(id) => {
+                    hideout_supervisor::words::held_tray_line(&name)
+                }
                 Need::Stopped => {
                     let (a, b) = hideout_supervisor::words::tray_lines(&name);
                     format!("{a} \u{b7} {b}")
@@ -590,6 +608,34 @@ mod tests {
         assert_eq!(m.look().0, State::NeedsYou);
         m.set_paused(true);
         assert_eq!(m.look().0, State::Paused);
+    }
+
+    /// A stopped app that safe mode holds (#1517): the line no longer says opening it starts it.
+    /// The line follows the fact both ways, and another app's hold changes nothing.
+    #[test]
+    fn a_held_stopped_app_says_safe_mode_is_on() {
+        let mut m = Marks::default();
+        m.name("a.art", "Art");
+        m.fact("hub.safe_mode", &json!(true));
+        m.fact("module.a.art.state", &json!("crash-stopped"));
+        m.fact("module.b.x.held", &json!(true));
+        let plain = "Art stopped \u{b7} Open Art to start it again";
+        assert_eq!(m.take_change().unwrap().1, plain);
+        for stopped in ["crash-stopped", "crash-looped"] {
+            m.fact("module.a.art.state", &json!(stopped));
+            m.fact("module.a.art.held", &json!(true));
+            let (state, line, tip) = m.look();
+            assert_eq!(state, State::NeedsYou);
+            assert_eq!(line, "Art stopped \u{b7} Safe mode is on");
+            assert_eq!(tip, "Hideout \u{b7} Art stopped \u{b7} Safe mode is on");
+        }
+        assert!(m.changed(), "the held fact wakes the tray");
+        m.fact("module.a.art.held", &serde_json::Value::Null);
+        assert_eq!(m.look().1, plain);
+        m.fact("module.a.art.held", &json!(true));
+        m.forget("a.art");
+        m.fact("module.a.art.state", &json!("crash-stopped"));
+        assert!(m.look().1.ends_with("to start it again"), "{}", m.look().1);
     }
 
     /// A withdrawn version (#1026): the red dot and "Art was withdrawn", root cause only; the

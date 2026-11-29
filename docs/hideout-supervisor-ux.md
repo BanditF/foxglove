@@ -124,6 +124,25 @@ Banner on the Apps page, the only page that opens:
   choice does.
 - Turning a module off from the safe-mode Apps page is saved as usual.
 
+### Held apps (#1517)
+
+In safe mode an app that isn't on in the running search round is **held**: nothing starts it. A
+button that would start it is hidden, and one muted line says why and names the way out. The
+line is a plain label (not a live region, not red, not a tooltip), and no other button takes the
+focus in the hidden one's place.
+
+| Where | While held |
+|---|---|
+| Apps row | No Start again, Try again, Start with default settings or Go back; the line under the row. A failed apply or save reads shorter: "Couldn't restart to apply your change." / "Your change couldn't be saved." |
+| App page cards | The same buttons are hidden and the line shows. Open log, Copy diagnostics, Update Hideout, Check for updates and Turn off stay. A quarantined app's panels are kept |
+| App page, idle app | The line at the top: opening it starts nothing. The same line when the app has shown no page and no card covers it, a failed install included |
+| App tab | "Not running", never "Starting", for an app that has shown no page or was caught while starting |
+| Allow dialog | **Allow**, never "Allow and start". A copy open on its own is not closed |
+| First run header | No "and starts when you do" |
+| Hand-over note | Not shown; it returns when the hold lifts |
+| Done card | The app is turned on or stopped and won't start while safe mode is on; never "starting" |
+| Tray | Status line "<Module> stopped · Safe mode is on"; tile "Not running" / "Safe mode is on", start-at-enable apps included. The crash notification's Start again opens the app's page |
+
 ### Hub restart and adoption
 
 Taking modules back after the hub restarts (§7.9) shows nothing: no crash bar, no count, no
@@ -150,6 +169,11 @@ as `install-failed`: "Couldn't start Art" / "Its files don't match what was inst
 | Rollback | "Went back to <Module> <old>" / "<new> crashed 5 times after the update." |
 | Safe mode | "Safe mode" / "Hideout closed 3 times in 5 minutes, so no modules were started." (the closes set it) or "Safe mode is on, so no modules were started." (set by hand) |
 | Needs hub | "Needs a newer Hideout" / Update Hideout |
+| Held, a start hidden | "Safe mode is on, so it won't start. To start it, first press Start normally on the Apps page." |
+| Held, only Go back hidden | "Safe mode is on, so Hideout can't go back yet. First press Start normally on the Apps page." |
+
+While the search bar offers Stop finding, both held lines say "press Stop finding, then Start
+normally" instead.
 
 #956's banner said "Stopped after repeated crashes"; this plan uses §7.8's "Stopped after 5
 crashes" everywhere (state_words should change to match, or both to the other; see question 3).

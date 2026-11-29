@@ -128,6 +128,8 @@ mod tests {
             closing_line("Gizmo"),
             START_AGAIN.to_string(),
             start_again_label("Gizmo"),
+            // The dialog's line in safe mode (#1517).
+            hideout_supervisor::words::held_copy_open("Gizmo"),
         ];
         for w in &words {
             let l = w.to_lowercase();

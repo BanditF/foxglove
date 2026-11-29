@@ -3535,6 +3535,7 @@ fn renders_the_done_card_for_review() {
                             } else {
                                 Vec::new()
                             },
+                            search_stop: false,
                         };
                         i.sharing_open = tail;
                         if let Some(c) = done.card(&i) {
@@ -4401,6 +4402,7 @@ fn keep_test_dialog(
         view: crate::permission_dialog::View {
             starts: false,
             handover: false,
+            held_copy_open: false,
             everyday_open: true,
             args_open: false,
             group_ack: None,
@@ -5032,6 +5034,7 @@ fn fr2_test_dialog() -> crate::permission_dialog::PermDialog {
         view: View {
             starts: true,
             handover: false,
+            held_copy_open: false,
             everyday_open: false,
             args_open: false,
             group_ack: Some(false),

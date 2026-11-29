@@ -132,16 +132,39 @@ impl hideout_shell::TabHooks for Hooks {
 /// toast itself opens the module too) or `open-log:<id>` (`logs\<id>.log`, as the crash bar's
 /// Open log). OK only closes the toast.
 pub fn on_toast(sup: &Supervisor, home: &Path, arg: &str) {
-    match arg.split_once(':') {
-        Some(("start-again", id)) => sup.start_again(id),
+    match toast_does(arg, |id| sup.held(id)) {
+        ToastDoes::StartAgain(id) => sup.start_again(id),
         // The withdrawn notification (#1026): the check runs, and the page shows its result.
-        Some(("check-updates", id)) => {
+        ToastDoes::CheckUpdates(id) => {
             sup.check_for_updates(id);
             hideout_shell::open_module(id);
         }
-        Some(("open", id)) => hideout_shell::open_module(id),
-        Some(("open-log", id)) => hideout_shell::open_module_log(home, id),
-        _ => {}
+        ToastDoes::Open(id) => hideout_shell::open_module(id),
+        ToastDoes::OpenLog(id) => hideout_shell::open_module_log(home, id),
+        ToastDoes::Nothing => {}
+    }
+}
+
+/// What one notification argument does, apart from doing it.
+#[derive(Debug, PartialEq, Eq)]
+enum ToastDoes<'a> {
+    StartAgain(&'a str),
+    CheckUpdates(&'a str),
+    Open(&'a str),
+    OpenLog(&'a str),
+    Nothing,
+}
+
+/// `held`: whether safe mode holds the module now. A toast already sent keeps its Start again
+/// button, so a held module's page opens instead (#1517): it says why nothing starts.
+fn toast_does(arg: &str, held: impl Fn(&str) -> bool) -> ToastDoes<'_> {
+    match arg.split_once(':') {
+        Some(("start-again", id)) if held(id) => ToastDoes::Open(id),
+        Some(("start-again", id)) => ToastDoes::StartAgain(id),
+        Some(("check-updates", id)) => ToastDoes::CheckUpdates(id),
+        Some(("open", id)) => ToastDoes::Open(id),
+        Some(("open-log", id)) => ToastDoes::OpenLog(id),
+        _ => ToastDoes::Nothing,
     }
 }
 
@@ -1338,6 +1361,23 @@ permissions = [\"apps.watch:{label}.exe\"]
                 ("Open log".into(), "open-log:m.art".into()),
             ]
         );
+    }
+
+    /// #1517: while safe mode holds the module, a toast's Start again opens its page and starts
+    /// nothing. Unheld, and every other button, as before.
+    #[test]
+    fn a_held_modules_start_again_toast_opens_its_page() {
+        let held = |id: &str| id == "m.art";
+        for (arg, does) in [
+            ("start-again:m.art", ToastDoes::Open("m.art")),
+            ("start-again:m.other", ToastDoes::StartAgain("m.other")),
+            ("open:m.art", ToastDoes::Open("m.art")),
+            ("check-updates:m.art", ToastDoes::CheckUpdates("m.art")),
+            ("open-log:m.art", ToastDoes::OpenLog("m.art")),
+            ("dismiss", ToastDoes::Nothing),
+        ] {
+            assert_eq!(toast_does(arg, held), does, "{arg}");
+        }
     }
 
     fn caps(list: &[&str]) -> Vec<Capability> {

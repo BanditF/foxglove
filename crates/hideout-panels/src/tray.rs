@@ -32,6 +32,10 @@ pub fn tile_waiting(root: &str) -> String {
 /// instance: the hub draws this, never the module's last numbers (UX plan #1117). A click on the
 /// tile opens the page, which is the `open` activation that starts the module.
 pub const TILE_NOT_RUNNING: (&str, &str) = ("Not running", "Open to start it");
+/// The same tile while safe mode holds the module (`module.<id>.held`, #1517): opening it cannot
+/// start it, and the click still opens the page, which says why. The supervisor's
+/// `words::TILE_HELD` (kept equal by a hideout-shell test).
+pub const TILE_HELD: (&str, &str) = ("Not running", "Safe mode is on");
 /// Tiles per row.
 pub const COLUMNS: usize = 2;
 
@@ -621,14 +625,19 @@ fn tile_ui_keyed(
             }
             // An on-demand module that is not running (idle: the supervisor publishes no state)
             // reads "Not running", whatever it last drew: a cached GPU reading is not current.
+            // So does any module safe mode holds (#1517), start-at-enable ones included.
             let on_demand = host
                 .manifest(&key.module)
                 .is_some_and(|m| !m.activation_on.iter().any(|e| e == "enable"));
-            let cold = on_demand
+            let held = host
+                .fact(&format!("module.{}.held", key.module))
+                .and_then(|v| v.as_bool())
+                == Some(true);
+            let cold = (on_demand || held)
                 && fact_state.is_none()
                 && matches!(state, None | Some(PanelState::Greyed(_)));
             if cold {
-                let (a, b) = TILE_NOT_RUNNING;
+                let (a, b) = if held { TILE_HELD } else { TILE_NOT_RUNNING };
                 spoken.push(format!("{a}. {b}"));
                 ui.label(RichText::new(a).strong().size(18.0).weak());
                 ui.label(RichText::new(b).weak());
