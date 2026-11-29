@@ -616,6 +616,38 @@ fn a_held_cold_tile_says_safe_mode_is_on_and_still_opens_the_page() {
     assert_eq!(r.phase.unwrap().words, words(TILE_NOT_RUNNING));
 }
 
+/// A module that starts at enable (the default) and is held (#1517) won't start either: its tile
+/// says safe mode is on, not "Starting", before it ever registered and with a greyed panel.
+#[test]
+fn a_held_start_at_enable_tile_says_safe_mode_is_on_not_starting() {
+    if !has_fonts() {
+        return;
+    }
+    let words = |(a, b): (&str, &str)| format!("AI, {a}. {b}");
+    let ctx = ctx();
+    let mut host = PanelHost::default();
+    let text = MANIFEST.replace("on = [\"open\", \"call\"]", "on = [\"enable\"]");
+    host.set_manifest(Module::parse(&text, &Context::default()).unwrap());
+    let r = draw_tile(&ctx, &mut host, vec![]);
+    assert!(r.phase.unwrap().words.contains("Starting"));
+
+    host.set_fact("module.vulpes.held", json!(true));
+    let r = draw_tile(&ctx, &mut host, vec![]);
+    assert_eq!(r.phase.unwrap().words, words(TILE_HELD));
+
+    // It was starting when the hold began: the greyed panel's words are not drawn.
+    register(&mut host, &state_named("held-chat"));
+    host.module_gone(M, "starting");
+    let r = draw_tile(&ctx, &mut host, vec![]);
+    assert_eq!(r.phase.unwrap().words, words(TILE_HELD));
+    assert!(r.draw.texts.is_empty(), "{:?}", r.draw.texts);
+
+    // The hold lifts: its old words are back.
+    host.set_fact("module.vulpes.held", Value::Null);
+    let r = draw_tile(&ctx, &mut host, vec![]);
+    assert!(!r.phase.unwrap().words.contains(TILE_HELD.1));
+}
+
 /// The page opening sends `visible` to the module, also when the module registers after the
 /// page is already on screen (the cold start): the hub's every-frame `set_visible` does it.
 /// A failed action's `ui.badge` attention reaches the page panel and clears.

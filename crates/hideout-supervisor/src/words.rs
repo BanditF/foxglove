@@ -206,6 +206,10 @@ pub fn held_tray_line(app: &str) -> String {
 /// The tray tile's two lines for a held app.
 pub const TILE_HELD: (&str, &str) = ("Not running", "Safe mode is on");
 
+/// The tab's state words for a held app that never got to show its page: nothing is under
+/// way, so not "Starting".
+pub const TAB_HELD: &str = "Not running";
+
 /// A Modules row's accessible name: "<Module>, <state>" with the state's first letter
 /// lowered ("Art, stopped after 5 crashes", the red mark's words).
 pub fn row_label(module: &str, state: &str) -> String {
@@ -774,6 +778,7 @@ fn held_strings(app: &str) -> Vec<String> {
         held_tray_line(app),
         TILE_HELD.0.into(),
         TILE_HELD.1.into(),
+        TAB_HELD.into(),
     ];
     for search in [false, true] {
         v.push(held_start(search).into());
@@ -1441,6 +1446,7 @@ mod tests {
             "Foxglove stopped \u{b7} Safe mode is on"
         );
         assert_eq!(TILE_HELD, ("Not running", "Safe mode is on"));
+        assert_eq!(TAB_HELD, "Not running");
         for line in held_strings("Art") {
             let low = line.to_lowercase();
             for bad in ["module", "hash", "grant", "foxglove", "vulpes", "arete"] {

@@ -135,10 +135,13 @@ focus in the hidden one's place.
 |---|---|
 | Apps row | No Start again, Try again, Start with default settings or Go back; the line under the row. A failed apply or save reads shorter: "Couldn't restart to apply your change." / "Your change couldn't be saved." |
 | App page cards | The same buttons are hidden and the line shows. Open log, Copy diagnostics, Update Hideout, Check for updates and Turn off stay. A quarantined app's panels are kept |
-| App page, idle app | The line at the top: opening it starts nothing |
+| App page, idle app | The line at the top: opening it starts nothing. The same line when the app has shown no page and no card covers it, a failed install included |
+| App tab | "Not running", never "Starting", for an app that has shown no page or was caught while starting |
 | Allow dialog | **Allow**, never "Allow and start". A copy open on its own is not closed |
+| First run header | No "and starts when you do" |
+| Hand-over note | Not shown; it returns when the hold lifts |
 | Done card | The app is turned on or stopped and won't start while safe mode is on; never "starting" |
-| Tray | Status line "<Module> stopped · Safe mode is on"; tile "Not running" / "Safe mode is on". The crash notification's Start again opens the app's page |
+| Tray | Status line "<Module> stopped · Safe mode is on"; tile "Not running" / "Safe mode is on", start-at-enable apps included. The crash notification's Start again opens the app's page |
 
 ### Hub restart and adoption
 

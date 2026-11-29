@@ -1616,7 +1616,36 @@ impl Hub {
                 None => TabState::Busy(words::RESTARTING_PLANNED.into()),
             };
         }
+        // Safe mode caught it while it was starting (#1517): it won't finish, so no ring.
+        if self.held(&key.module) && greyed_starting(&p.state) {
+            look.state = TabState::Note(words::TAB_HELD.into());
+        }
         look
+    }
+
+    /// A tab whose app has no panel registered: restored before the app registered again
+    /// (§2.4) it reads "Starting". A held app (#1517) won't register, so nothing is under way.
+    fn unregistered_look(&self, module: &str, tab_title: &str, popped: bool) -> Look {
+        let held = self.held(module);
+        let state = if !held {
+            TabState::Busy(hideout_panels::state_words("starting").into())
+        } else if self.panels.module_state(module) == Some("off") {
+            TabState::Off
+        } else {
+            TabState::Note(words::TAB_HELD.into())
+        };
+        Look {
+            // A tab just opened has no title yet.
+            title: if held && tab_title.is_empty() {
+                self.panels.module_name(module)
+            } else {
+                tab_title.to_string()
+            },
+            icon: hideout_panels::tray::icon_glyph(""),
+            state,
+            mark: Mark::None,
+            popped,
+        }
     }
 
     fn look(&self, i: usize) -> Look {
@@ -1632,14 +1661,7 @@ impl Hub {
             },
             Some(Target::Panel(key)) => match self.panels.panel(&key) {
                 Some(p) => self.panel_look(p, tab.popped),
-                // Restored before its module registered again (§2.4): "Starting".
-                None => Look {
-                    title: tab.title.clone(),
-                    icon: hideout_panels::tray::icon_glyph(""),
-                    state: TabState::Busy(hideout_panels::state_words("starting").into()),
-                    mark: Mark::None,
-                    popped: tab.popped,
-                },
+                None => self.unregistered_look(&key.module, &tab.title, tab.popped),
             },
             None => Look {
                 title: tab.title.clone(),
@@ -2859,7 +2881,7 @@ impl Hub {
                     .panels
                     .panel(&key)
                     .map(|p| p.module_name.clone())
-                    .unwrap_or_else(|| look.title.clone());
+                    .unwrap_or_else(|| self.panels.module_name(&key.module));
                 let fact_state = self.panels.module_state(&key.module).map(String::from);
                 let stopped = matches!(
                     fact_state.as_deref(),
@@ -2904,8 +2926,12 @@ impl Hub {
                     .held(&key.module)
                     .then(|| words::held_start(self.search_stop));
                 // An idle app safe mode holds (#1517): opening its page starts nothing, and the
-                // line at the top says why. A stopped look's card below carries it instead.
-                if let (Some(l), None) = (held, &fact_state) {
+                // line at the top says why. A stopped look's card below carries it instead. With
+                // no panel and no card, the line is all the page has, whatever the state but off.
+                let greyed = self.panels.panel(&key).map(|p| greyed_starting(&p.state));
+                let idle = fact_state.is_none()
+                    || (greyed.is_none() && !own && fact_state.as_deref() != Some("off"));
+                if let Some(l) = held.filter(|_| idle) {
                     if !matches!(look.state, TabState::Stopped(_)) {
                         held_line_ui(ui, t, l);
                         ui.add_space(12.0);
@@ -2980,8 +3006,9 @@ impl Hub {
                     // Waiting draws its own line (shell_states.rs).
                     TabState::Off | TabState::Live | TabState::Waiting(_) | TabState::Note(_) => {}
                 }
-                if self.panels.panel(&key).is_some() {
-                    let report = if own {
+                if let Some(starting) = greyed {
+                    // Held while starting: the panel's own "Starting." line would be wrong.
+                    let report = if own || (starting && held.is_some()) {
                         hideout_panels::panel_ui_quiet(&mut self.panels, ui, &key)
                     } else {
                         hideout_panels::panel_ui(&mut self.panels, ui, &key)
@@ -4256,6 +4283,11 @@ fn close_page_ask(ctx: &egui::Context, t: &Tokens, title: &str) -> Option<PopCmd
         choice = Some(PopCmd::KeepOpen);
     }
     choice
+}
+
+/// A panel still waiting for its app's first `ui.register`: "Starting".
+fn greyed_starting(state: &PanelState) -> bool {
+    matches!(state, PanelState::Greyed(s) if s == "starting")
 }
 
 /// The line where safe mode hid a button (#1517): a plain muted note, no live region.

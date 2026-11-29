@@ -1475,6 +1475,9 @@ impl Section {
 /// pre-confirms or allows anything.
 pub const FIRST_RUN_BODY: &str =
     "Each app stays off until you allow it, and starts when you do. You review each app's permissions one by one.";
+/// The body while safe mode holds one of them (#1517): allowing it would not start it.
+pub const FIRST_RUN_BODY_HELD: &str =
+    "Each app stays off until you allow it. You review each app's permissions one by one.";
 pub const FIRST_RUN_INTRO: &str = "Each app has its own list. Nothing is allowed until you press Allow, and each sensitive item needs its own “I understand”.";
 
 /// "2 apps wait for your OK".
@@ -1482,9 +1485,14 @@ pub fn first_run_title(n: usize) -> String {
     format!("{n} apps wait for your OK")
 }
 
-/// The one header line for apps that wait for their first OK.
-pub fn first_run_header(n: usize) -> PermHeader {
-    header(HeaderKind::FirstRun, "", "", Some((n, "")))
+/// The one header line for apps that wait for their first OK. `held`: safe mode holds one of
+/// them.
+pub fn first_run_header(n: usize, held: bool) -> PermHeader {
+    let mut h = header(HeaderKind::FirstRun, "", "", Some((n, "")));
+    if held {
+        h.body = FIRST_RUN_BODY_HELD.into();
+    }
+    h
 }
 
 /// The first-run dialog: one section per app, each the app's own permission dialog.

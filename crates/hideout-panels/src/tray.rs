@@ -625,19 +625,19 @@ fn tile_ui_keyed(
             }
             // An on-demand module that is not running (idle: the supervisor publishes no state)
             // reads "Not running", whatever it last drew: a cached GPU reading is not current.
+            // So does any module safe mode holds (#1517), start-at-enable ones included.
             let on_demand = host
                 .manifest(&key.module)
                 .is_some_and(|m| !m.activation_on.iter().any(|e| e == "enable"));
-            let cold = on_demand
+            let held = host
+                .fact(&format!("module.{}.held", key.module))
+                .and_then(|v| v.as_bool())
+                == Some(true);
+            let cold = (on_demand || held)
                 && fact_state.is_none()
                 && matches!(state, None | Some(PanelState::Greyed(_)));
             if cold {
-                let held = host.fact(&format!("module.{}.held", key.module));
-                let (a, b) = if held.and_then(|v| v.as_bool()) == Some(true) {
-                    TILE_HELD
-                } else {
-                    TILE_NOT_RUNNING
-                };
+                let (a, b) = if held { TILE_HELD } else { TILE_NOT_RUNNING };
                 spoken.push(format!("{a}. {b}"));
                 ui.label(RichText::new(a).strong().size(18.0).weak());
                 ui.label(RichText::new(b).weak());

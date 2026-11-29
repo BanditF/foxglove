@@ -1727,3 +1727,86 @@ fn a_held_idle_page_and_the_plain_stopped_card_have_the_line() {
     assert!(asked(&rec).is_empty(), "{:?}", asked(&rec));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Nothing drawn or spoken says the app is starting.
+fn assert_not_starting(out: &egui::FullOutput) {
+    let t = drawn(out);
+    assert!(!t.iter().any(|s| s.contains("Starting")), "{t:?}");
+    let said: Vec<_> = out
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|u| u.nodes.iter())
+        .filter_map(|(_, n)| n.label().or_else(|| n.value()))
+        .filter(|s| s.to_lowercase().contains("starting"))
+        .collect();
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// A held app that never registered a page (the usual safe-mode start): its tab reads "Not
+/// running" under the app's name and the page has the line, a failed install included. Off
+/// stays off, with no line.
+#[test]
+fn a_held_tab_with_no_panel_reads_not_running_never_starting() {
+    for state in [None, Some("install-failed"), Some("off")] {
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let dir = temp_dir("st-held-unregistered");
+        let mut hub = hub_in(&dir, None);
+        let rec = Asked::default();
+        hub.hooks = Some(Box::new(rec.clone()));
+        hub.panels.set_manifest(art_manifest());
+        hub.open(TabId::panel(SUP, "art"));
+        if let Some(s) = state {
+            hub.panels
+                .set_fact(&format!("module.{SUP}.state"), serde_json::json!(s));
+        }
+        // Not held: as before.
+        let out = frames(&ctx, &mut hub, vec![]);
+        assert_no_held_line(&out);
+        assert_eq!(art_tab(&hub).state, TabState::Busy("Starting".into()));
+
+        hold(&mut hub, true);
+        let out = frames(&ctx, &mut hub, vec![]);
+        let tab = art_tab(&hub);
+        assert_eq!(tab.title, "Art", "{state:?}");
+        if state == Some("off") {
+            assert_eq!(tab.state, TabState::Off);
+            assert_no_held_line(&out);
+        } else {
+            assert_eq!(
+                tab.state,
+                TabState::Note(words::TAB_HELD.into()),
+                "{state:?}"
+            );
+            assert_held_line(&out, words::HELD_START);
+        }
+        assert_not_starting(&out);
+        assert_no_start_buttons(&out);
+        assert!(asked(&rec).is_empty(), "{:?}", asked(&rec));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Held while it was starting: the greyed panel has no ring and no "Starting." line.
+#[test]
+fn a_held_panel_greyed_as_starting_reads_not_running() {
+    let ctx = ctx();
+    ctx.enable_accesskit();
+    let dir = temp_dir("st-held-greyed");
+    let (mut hub, rec) = supervised(&dir, &[]);
+    hub.panels.module_gone(SUP, "starting");
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_eq!(art_tab(&hub).state, TabState::Busy("Starting".into()));
+    let t = drawn(&out);
+    assert!(t.iter().any(|s| s.ends_with(": Starting.")), "{t:?}");
+
+    hold(&mut hub, true);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_eq!(art_tab(&hub).state, TabState::Note(words::TAB_HELD.into()));
+    assert_held_line(&out, words::HELD_START);
+    assert_not_starting(&out);
+    assert!(drawn(&out).iter().any(|s| s == "Art page from Art."));
+    assert!(asked(&rec).is_empty(), "{:?}", asked(&rec));
+    let _ = std::fs::remove_dir_all(&dir);
+}

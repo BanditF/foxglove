@@ -1463,7 +1463,9 @@ impl PermUi {
             hideout_shell::handover::closing_ui(ui, t, &name);
         }
         let mut again = None;
-        for n in &self.handover_notes {
+        // A held app's note is kept but not drawn (#1517): its Start again would start
+        // nothing. It comes back when the hold lifts.
+        for n in self.handover_notes.iter().filter(|n| !self.held(&n.id)) {
             if hideout_shell::handover::note_ui(ui, t, n) {
                 again = Some(n.id.clone());
             }
@@ -1524,7 +1526,7 @@ impl PermUi {
             Vec::new()
         };
         if !first_ids.is_empty() {
-            let h = first_run_header(first_ids.len());
+            let h = first_run_header(first_ids.len(), first_ids.iter().any(|i| self.held(i)));
             match perm_header_ui(ui, t, &h) {
                 Some((true, id)) => open_first = Some(id),
                 Some((false, _)) => {
@@ -2824,6 +2826,41 @@ on = [\"open\", \"call\"]
             let done = f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
             assert_eq!((done.then, done.handover), (Then::TurnOn, !held));
         }
+    }
+
+    /// #1517: a hand-over note made before the hold (a search round changed, or Stop finding)
+    /// is not drawn while held, so no "Start again" is offered. It is back when the hold lifts.
+    #[test]
+    fn a_held_app_shows_no_hand_over_note_until_the_hold_lifts() {
+        use hideout_shell::egui;
+        let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut f = fx("held-note", &["ui.window"]);
+        let read = held.clone();
+        f.ui = f.ui.with_held(std::sync::Arc::new(move |id: &str| {
+            id == ID && read.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        f.ui.stays(ID);
+        let again = hideout_shell::handover::start_again_label("Vulpes");
+        for hold in [true, false] {
+            held.store(hold, std::sync::atomic::Ordering::SeqCst);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let t = hideout_shell::theme::tokens(true);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| f.ui.top(ui, &t));
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let shown = nodes.iter().any(|(_, n)| n.label() == Some(again.as_str()));
+            assert_eq!(shown, !hold, "held: {hold}");
+        }
+        assert_eq!(f.ui.handover_notes.len(), 1, "kept");
     }
 
     /// #1529: the dialog and the section are built from the containment setting and from what
@@ -4423,10 +4460,16 @@ appcontainer = true
             sections: Vec::new(),
             error: None,
         };
-        let h = first_run_header(2);
+        let h = first_run_header(2, false);
+        let held = first_run_header(2, true);
+        // Held (#1517): no promise that allowing starts it.
+        assert!(h.body.contains("starts when you do"));
+        assert!(!held.body.contains("start"), "{}", held.body);
+        assert_eq!(held.title, h.title);
         let all = [
             h.title,
             h.body,
+            held.body,
             d.title(),
             hideout_shell::permission_dialog::FIRST_RUN_INTRO.to_string(),
             f.ui.first_run_ids().len().to_string(),
