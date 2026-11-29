@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.26** (v1.25 plus asked and not allowed meaning off: a declaration in the manifest does nothing for an app that asks for the permission covering it and isn't allowed it, #1534; v1.25 was v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
+Status: spec, contract version **1.27** (v1.26 plus the hub closing the network connections and listeners an app may no longer use, #1534; v1.26 was v1.25 plus asked and not allowed meaning off: a declaration in the manifest does nothing for an app that asks for the permission covering it and isn't allowed it, #1534; v1.25 was v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
 and the user's Resume that ends them, #1142; v1.16 was v1.15 plus the tray menu's quick actions: an `action`
 panel is a tray menu item, a press on a cold module starts it and is delivered, and `tray` is a
 user source, #1234; v1.15 was v1.14 plus a cap on the leases one caller holds at one
@@ -18,12 +18,21 @@ and the page caps in the schema; v1.7 was v1.6 plus the routed `ui.asset.put` an
 watch's `apps.running.<name>`, #991; additive, no breaking change; every v1.1 addition is marked
 "(v1.1)", every v1.2 one "(v1.2)", every v1.3 one "(v1.3)", every v1.4 one "(v1.4)", every v1.5
 one "(v1.5)", every v1.6 one "(v1.6)", every v1.7 one "(v1.7)", every v1.8 one "(v1.8)", every
-v1.9 one "(v1.9)", every v1.10 one "(v1.10)", every v1.11 one "(v1.11)", every v1.12 one "(v1.12)", every v1.13 one "(v1.13)", every v1.14 one "(v1.14)", every v1.15 one "(v1.15)", every v1.16 one "(v1.16)", every v1.17 one "(v1.17)", every v1.18 one "(v1.18)", every v1.19 one "(v1.19)", every v1.20 one "(v1.20)", every v1.21 one "(v1.21)", every v1.22 one "(v1.22)", every v1.23 one "(v1.23)", every v1.24 one "(v1.24)", every v1.25 one "(v1.25)", every v1.26 one "(v1.26)"; v1.1 was v1.0 plus the decisions of #918), originally **1.0** (#905), hub-first design (re-scoped 11/09). Nothing in it
+v1.9 one "(v1.9)", every v1.10 one "(v1.10)", every v1.11 one "(v1.11)", every v1.12 one "(v1.12)", every v1.13 one "(v1.13)", every v1.14 one "(v1.14)", every v1.15 one "(v1.15)", every v1.16 one "(v1.16)", every v1.17 one "(v1.17)", every v1.18 one "(v1.18)", every v1.19 one "(v1.19)", every v1.20 one "(v1.20)", every v1.21 one "(v1.21)", every v1.22 one "(v1.22)", every v1.23 one "(v1.23)", every v1.24 one "(v1.24)", every v1.25 one "(v1.25)", every v1.26 one "(v1.26)", every v1.27 one "(v1.27)"; v1.1 was v1.0 plus the decisions of #918), originally **1.0** (#905), hub-first design (re-scoped 11/09). Nothing in it
 is built yet beyond what Foxglove's plugin system already does. Rationale lives in the Hideout
 design, `review/hideout-modular-design.md` ("the design"); this spec links to it by section and
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.27** (#1534, a connection ends when it is no longer allowed): the network broker's grant
+  is checked after `net.open` too (§8.10). When what a connection may do narrows, the hub ends
+  every stream that `net.open` would no longer allow, a listener together with the connections it
+  accepted, with one `net.closed` each, and answers an open still connecting with error 5
+  `net.denied`. Streams still covered stay open. Nothing is sent when a grant widens. While an
+  app's running version is revoked (§12.4), none of its connections may hold such a stream:
+  they end the same way and `net.open` answers error 5 `net.denied`. A connection a module made
+  by itself, not through the hub, is not one the hub can end (§7.7). No new message, field or
+  manifest key; `hub` stays 1.5.
 - **1.26, clarification** (#1534, a revoked version gets no new channel): while an app's version
   is revoked (§12.4), no connection of the app gets a new channel, whether it was made before or
   after the revocation (§8.4). Of two reads of what an app asks for, an older one never replaces
@@ -1767,7 +1776,8 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   - Dev-folder steps (`dev-folder` attestations) are a separate carry and are unchanged.
 - (#1178) **After a grant only narrowing.** Turn off (one item or all) acts at once and needs no
   confirmation: the router drops the grant (routes and the leases through them end) before the
-  file is written. Turning an item back on is a new Allow through the dialog. A change of
+  file is written. (v1.27) The network streams the grant no longer covers end at the same time
+  (§8.10). Turning an item back on is a new Allow through the dialog. A change of
   `inventory.json` by another process never widens a running hub's grants.
 - (v1.26, #1534) **Asked and not allowed means off.** A manifest's declaration is enough for an
   app to offer a declared channel (§8.4), write the facts it provides (§8.3) and be started by
@@ -3040,7 +3050,8 @@ an outside tool); the grant decides.
   for 10 s) error 6 `net.io`, and the stream ends with `net.closed`.
 - **`net.close {stream}`** ends the stream and answers `{}`, also for a stream that already
   ended (the SDK closes on drop). Closing a listener stops accepting; the connections it
-  accepted stay. No `net.closed` follows a close the caller asked for.
+  accepted stay (they end with it only when it is no longer allowed, below, v1.27). No
+  `net.closed` follows a close the caller asked for.
 - **Events** go only to the connection that holds the stream, never broadcast:
   - `net.data {stream, data, from?}`: bytes that arrived, base64: at most 16 KiB of bytes in one
     event for `tcp`; one datagram (at most 64 KiB) for `udp`, with `from` (`<ip>:<port>`), the
@@ -3048,7 +3059,8 @@ an outside tool); the grant decides.
   - `net.accepted {listener, stream, from}`: a listener accepted a connection from `from`; sent
     before any `net.data` of that stream.
   - `net.closed {stream, reason}`: the stream ended other than by `net.close`: the other side
-    closed it, an error, or a cap below. Once per stream; `reason` is plain words for the log.
+    closed it, an error, a cap below, or (v1.27) the caller may no longer have it. Once per
+    stream; `reason` is plain words for the log.
 
   An event MAY arrive before the `net.open` answer that names its stream; a client keeps it
   until it knows the stream (the SDK does). An open whose caller no longer waits (its call
@@ -3065,8 +3077,15 @@ an outside tool); the grant decides.
 - **Clean-up.** Every stream a connection holds (connected, listening, accepted, or still
   connecting) ends when the connection ends: the module exits, crashes, is stopped or swapped
   (§7.6, §7.7), or a tool disconnects. Nothing is sent for them, and a connect that finishes
-  afterwards is closed at once. The grant is checked at `net.open`; a changed grant comes with a
-  restart (§6.4).
+  afterwards is closed at once.
+- **Narrowing (v1.27, #1534).** The grant is checked at `net.open` and again whenever what the
+  connection may do narrows: the hub then ends every stream that `net.open` would no longer allow
+  (a listener together with the connections it accepted), with one `net.closed` each, and answers
+  an open still connecting with error 5 `net.denied`. Streams still covered stay open. Nothing is
+  sent when a grant widens. A revocation of the running version (§12.4) narrows too: while it
+  lasts (as for channels, §8.4), none of the app's connections may hold a stream, whatever it was
+  granted. The hub ends those it holds as above and answers `net.open` with error 5 `net.denied`,
+  its `data.reason` saying the version was withdrawn and to open the app in Hideout.
 - **No polling.** Each stream waits on the OS (a blocking read, accept or receive, woken by its
   data or by its close); nothing runs on a timer. The connect and write timeouts are fallbacks
   only.
@@ -3528,7 +3547,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `trust.sideload-scope` | a sideloaded module uses a first-party id |
 | `rpc.duplicate-request-id` | (v1.2) a request id already in flight on the connection: error -32600, id null (§8.1) |
 | `rpc.frame-too-large` | (v1.2) a line over 256 KiB: error -32600, id null, then the channel closes (§8.1) |
-| `net.denied` | (v1.12) `net.open` without the grant its kind needs: error 5 (§8.10) |
+| `net.denied` | (v1.12) `net.open` without the grant its kind needs: error 5; (v1.27) also an open still connecting when it stops being allowed (§8.10) |
 | `net.argument` | (v1.12) a `net.open` kind, host or port the broker doesn't take, or bad base64 in `net.send`: −32602 (§8.10) |
 | `net.stream` | (v1.12) `net.send` to a stream the caller doesn't hold, a `udp` stream or a listener: −32602 (§8.10) |
 | `net.io` | (v1.12) the network refused: resolve, connect, bind or write failed: error 6 (§8.10) |

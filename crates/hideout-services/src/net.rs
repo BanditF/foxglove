@@ -8,7 +8,12 @@
 //! open stream has one thread blocked on the OS (a read, an accept or a receive): data or a
 //! close wakes it, nothing runs on a timer. Closing wakes a blocked reader by shutting the
 //! socket down, a listener by connecting to it once, and a UDP receiver with one empty
-//! datagram. When a connection ends, everything it held ends with it.
+//! datagram. When a connection ends, everything it held ends with it. When it holds less than
+//! it did (v1.27), the streams a `net.open` would no longer give it end too
+//! ([`Broker::narrowed`]).
+//!
+//! Locks, in order: one stream's [`Live::said`], the broker's, the router's. A stream's is
+//! never taken while the broker's is held.
 //!
 //! The shape follows `foxglove-plugin-host`'s broker (MIT, this repository), re-keyed per
 //! connection and with the hub-wide caps.
@@ -19,7 +24,7 @@ use std::net::{
     IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
@@ -29,8 +34,8 @@ use hideout_contract::services::{
     NET_BACKLOG_BYTES, NET_DATAGRAM, NET_OPEN_DEADLINE_S, NET_READ_CHUNK,
     NET_STREAMS_PER_CONNECTION, NET_STREAMS_PER_HUB, NET_TIMEOUT_S,
 };
-use hideout_router::server::{Delivery, Sink};
-use hideout_router::{ConnId, ServiceCall, ServiceError};
+use hideout_router::server::{Delivery, OpenAnswer, Sink};
+use hideout_router::{ConnId, NetLost, ServiceCall, ServiceError};
 use serde_json::{json, Value};
 
 const TIMEOUT: Duration = Duration::from_secs(NET_TIMEOUT_S);
@@ -65,13 +70,50 @@ enum Handle {
     Listener(SocketAddr),
 }
 
-enum Slot {
-    /// `net.open` is still connecting or binding (it counts toward the caps).
-    Opening,
+/// What an open stream shares with its reader.
+#[derive(Default)]
+struct Live {
+    /// Set once nothing more is to be delivered or said about the stream.
+    stop: AtomicBool,
+    /// Held while the holder is told something about the stream (its open's answer,
+    /// `net.accepted`, data, `net.closed`), so a `net.closed` comes after the rest.
+    said: Mutex<()>,
+}
+
+impl Live {
+    fn said(&self) -> MutexGuard<'_, ()> {
+        self.said.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// One stream (it counts toward the caps). Whoever removes it says whatever is said about
+/// its end.
+struct Slot {
+    /// The `net.open` it came from (an accepted connection's: its listener's), which is what
+    /// the holder must still be allowed.
+    target: NetOpen,
+    state: SlotState,
+}
+
+enum SlotState {
+    /// `net.open` call `call` is still connecting or binding.
+    Opening {
+        call: u64,
+        /// Set once [`Broker::narrowed`] took the call over: it answers, the open doesn't.
+        refused: Arc<AtomicBool>,
+    },
     Open {
         handle: Handle,
-        stop: Arc<AtomicBool>,
+        live: Arc<Live>,
+        /// A connection a listener took.
+        accepted: bool,
     },
+}
+
+impl Slot {
+    fn accepted(&self) -> bool {
+        matches!(self.state, SlotState::Open { accepted: true, .. })
+    }
 }
 
 #[derive(Default)]
@@ -95,8 +137,12 @@ impl State {
         Some(slot)
     }
 
-    /// Takes a stream id for `conn`, within the caps.
-    fn reserve(&mut self, conn: ConnId, caps: &Caps) -> Result<u64, ServiceError> {
+    fn slot(&mut self, conn: ConnId, id: u64) -> Option<&mut Slot> {
+        self.conns.get_mut(&conn)?.slots.get_mut(&id)
+    }
+
+    /// Takes a stream id for `conn` and puts `slot` there, within the caps.
+    fn reserve(&mut self, conn: ConnId, caps: &Caps, slot: Slot) -> Result<u64, ServiceError> {
         if self.gone.contains(&conn) {
             return Err(ServiceError::new(
                 2,
@@ -124,7 +170,7 @@ impl State {
         }
         streams.next += 1;
         let id = streams.next;
-        streams.slots.insert(id, Slot::Opening);
+        streams.slots.insert(id, slot);
         self.total += 1;
         Ok(id)
     }
@@ -147,10 +193,49 @@ fn wake(handle: Handle) {
     }
 }
 
+/// [`wake`] for stopped streams without holding up the caller, which may have another
+/// connection's streams to stop next: sockets at once (that never blocks), listeners on a
+/// thread of their own.
+fn wake_apart(conn: ConnId, handles: Vec<Handle>) {
+    let mut listeners = Vec::new();
+    for handle in handles {
+        match handle {
+            Handle::Listener(local) => listeners.push(local),
+            h => wake(h),
+        }
+    }
+    if listeners.is_empty() {
+        return;
+    }
+    let wake_all = |all: Vec<SocketAddr>| all.into_iter().map(Handle::Listener).for_each(wake);
+    let theirs = listeners.clone();
+    let spawned = std::thread::Builder::new()
+        .name(format!("hideout-net-wake-{conn}"))
+        .spawn(move || wake_all(theirs));
+    if let Err(e) = spawned {
+        log::warn!("net: no thread to end a listener: {e}");
+        wake_all(listeners);
+    }
+}
+
+/// Ends a removed stream with nothing said (its holder closed it, or is gone).
 fn close_slot(slot: Slot) {
-    if let Slot::Open { handle, stop } = slot {
-        stop.store(true, Ordering::SeqCst);
+    if let SlotState::Open { handle, live, .. } = slot.state {
+        live.stop.store(true, Ordering::SeqCst);
         wake(handle);
+    }
+}
+
+/// Tells `conn` a removed stream ended, after whatever else is being said about it; nothing
+/// if it was already stopped.
+fn tell_closed(conn: ConnId, id: u64, sink: &Sink, live: &Live, reason: &str) {
+    let _said = live.said();
+    if !live.stop.swap(true, Ordering::SeqCst) {
+        let closed = json!(NetClosed {
+            stream: id,
+            reason: reason.into()
+        });
+        sink.event(conn, "net.closed", closed, usize::MAX);
     }
 }
 
@@ -263,8 +348,78 @@ impl Broker {
         slots.into_iter().for_each(close_slot);
     }
 
+    /// Connection `conn` holds less than it did (v1.27, §8.10): every stream a `net.open`
+    /// would no longer give it ends, a listener together with the connections it accepted.
+    /// Each open one gets one `net.closed`; an open still connecting is answered with the
+    /// refusal. Streams still allowed stay as they are.
+    ///
+    /// An open or an accept that this look doesn't find asks the router again in the step that
+    /// answers it or sends `net.accepted` ([`Sink::answer_open`], [`Sink::accepted`]), so
+    /// neither succeeds once the router has taken the permission.
+    pub fn narrowed(&self, conn: ConnId, sink: &Sink) {
+        let mut ended: Vec<(u64, Slot, NetLost)> = {
+            let mut st = self.lock();
+            let Some(streams) = st.conns.get(&conn) else {
+                return;
+            };
+            let lost: Vec<(u64, NetLost)> = streams
+                .slots
+                .iter()
+                .filter_map(|(id, s)| Some((*id, sink.net_lost(conn, &s.target, s.accepted())?)))
+                .collect();
+            lost.into_iter()
+                .filter_map(|(id, why)| {
+                    let slot = st.remove(conn, id)?;
+                    if let SlotState::Opening { refused, .. } = &slot.state {
+                        refused.store(true, Ordering::SeqCst);
+                    }
+                    Some((id, slot, why))
+                })
+                .collect()
+        };
+        if !ended.is_empty() {
+            log::info!(
+                "net: connection {conn} may do less; {} stream(s) closed",
+                ended.len()
+            );
+        }
+        ended.sort_by_key(|(id, ..)| *id);
+        // First everything lost stops carrying data; waking a listener can block, so after.
+        let mut handles = Vec::new();
+        for (id, slot, why) in ended {
+            match slot.state {
+                SlotState::Opening { call, .. } => {
+                    sink.answer(call, Err(why.refusal));
+                }
+                SlotState::Open { handle, live, .. } => {
+                    tell_closed(conn, id, sink, &live, &why.reason);
+                    handles.push(handle);
+                }
+            }
+        }
+        wake_apart(conn, handles);
+    }
+
     fn open(&self, conn: ConnId, call: u64, p: NetOpen, sink: Sink) {
-        let id = match self.lock().reserve(conn, &self.caps) {
+        let refused = Arc::new(AtomicBool::new(false));
+        let reserved = {
+            // The router checked the call before it got here: asked again under the broker's
+            // lock, so nothing narrows between the check and the slot [`Broker::narrowed`]
+            // looks for.
+            let mut st = self.lock();
+            match sink.net_lost(conn, &p, false) {
+                Some(lost) => Err(lost.refusal),
+                None => {
+                    let state = SlotState::Opening {
+                        call,
+                        refused: refused.clone(),
+                    };
+                    let target = p.clone();
+                    st.reserve(conn, &self.caps, Slot { target, state })
+                }
+            }
+        };
+        let id = match reserved {
             Ok(id) => id,
             Err(e) => {
                 sink.answer(call, Err(e));
@@ -276,7 +431,7 @@ impl Broker {
             .name(format!("hideout-net-open-{conn}-{id}"))
             .spawn(move || {
                 let opened = connect(&p, &broker.resolve, broker.caps.open_deadline);
-                broker.opened(conn, id, call, opened, sink);
+                broker.opened(conn, id, call, &p, &refused, opened, sink);
             });
         if let Err(e) = spawned {
             self.lock().remove(conn, id);
@@ -285,11 +440,14 @@ impl Broker {
     }
 
     /// An open finished: the stream goes live (and is answered) or its slot is freed.
+    #[allow(clippy::too_many_arguments)]
     fn opened(
         &self,
         conn: ConnId,
         id: u64,
         call: u64,
+        p: &NetOpen,
+        refused: &AtomicBool,
         opened: Result<Opened, ServiceError>,
         sink: Sink,
     ) {
@@ -297,100 +455,115 @@ impl Broker {
             Ok(o) => o,
             Err(e) => {
                 self.lock().remove(conn, id);
-                sink.answer(call, Err(e));
+                if !refused.load(Ordering::SeqCst) {
+                    sink.answer_open(conn, call, p, Err(e));
+                }
                 return;
             }
         };
-        let stop = Arc::new(AtomicBool::new(false));
+        let live = Arc::new(Live::default());
         let (handle, run): (Handle, Box<dyn FnOnce() + Send>) = match opened {
             Opened::Tcp(s) => {
                 let s = Arc::new(s);
-                let (b, sink, stop, reader) = (self.clone(), sink.clone(), stop.clone(), s.clone());
+                let (b, sink, live, reader) = (self.clone(), sink.clone(), live.clone(), s.clone());
                 (
                     Handle::Tcp(s),
-                    Box::new(move || b.read_tcp(conn, id, reader, sink, stop)),
+                    Box::new(move || b.read_tcp(conn, id, reader, sink, live)),
                 )
             }
             Opened::Udp(sock, local) => {
-                let (b, sink, stop) = (self.clone(), sink.clone(), stop.clone());
+                let (b, sink, live) = (self.clone(), sink.clone(), live.clone());
                 (
                     Handle::Udp(local),
-                    Box::new(move || b.read_udp(conn, id, sock, sink, stop)),
+                    Box::new(move || b.read_udp(conn, id, sock, sink, live)),
                 )
             }
             Opened::Listener(l, local) => {
-                let (b, sink, stop) = (self.clone(), sink.clone(), stop.clone());
+                let (b, sink, live) = (self.clone(), sink.clone(), live.clone());
                 (
                     Handle::Listener(local),
-                    Box::new(move || b.accept(conn, id, l, sink, stop)),
+                    Box::new(move || b.accept(conn, id, l, sink, live)),
                 )
             }
         };
+        // Held until the open is answered: a `net.closed` for the stream goes after that.
+        let said = live.said();
         {
             let mut st = self.lock();
-            match st.conns.get_mut(&conn).and_then(|s| s.slots.get_mut(&id)) {
+            match st.slot(conn, id) {
                 Some(slot) => {
-                    *slot = Slot::Open {
+                    slot.state = SlotState::Open {
                         handle,
-                        stop: stop.clone(),
+                        live: live.clone(),
+                        accepted: false,
                     }
                 }
-                // Closed or its connection ended while it opened: dropped, nothing sent.
+                // Closed, refused or its connection ended while it opened: dropped, and
+                // whoever removed it said what there was to say.
                 None => {
                     drop(st);
-                    stop.store(true, Ordering::SeqCst);
+                    live.stop.store(true, Ordering::SeqCst);
                     wake(handle);
                     return;
                 }
             }
         }
-        // The answer goes first, then what arrives (a client keeps early events anyway).
-        if !sink.answer(call, Ok(json!(NetStream { stream: id }))) {
-            // Its caller stopped waiting (the call timed out): nobody knows this stream's id, so
-            // it closes at once and nothing is sent for it (§8.10).
-            log::info!("net: connection {conn}: stream {id} opened after its call ended; closed");
+        // The answer goes first, then what arrives (a client keeps early events anyway). The
+        // permission is asked again in the step that answers.
+        let answered = sink.answer_open(conn, call, p, Ok(json!(NetStream { stream: id })));
+        if answered != OpenAnswer::Given {
+            // The caller doesn't have this stream: refused, or it stopped waiting (the call
+            // timed out). It closes at once and nothing is sent for it (§8.10). Stopped
+            // before `said` goes, so a `narrowed` that took the slot says nothing either.
+            live.stop.store(true, Ordering::SeqCst);
+            drop(said);
+            if answered == OpenAnswer::Nobody {
+                log::info!(
+                    "net: connection {conn}: stream {id} opened after its call ended; closed"
+                );
+            }
             self.close(conn, id);
             return;
         }
+        drop(said);
         let spawned = std::thread::Builder::new()
             .name(format!("hideout-net-{conn}-{id}"))
             .spawn(run);
         if spawned.is_err() {
-            self.end(conn, id, &sink, &stop, "the hub couldn't start a reader");
+            self.end(conn, id, &sink, "the hub couldn't start a reader");
         }
     }
 
-    /// Ends a stream the broker gave up on: removed, woken and, unless its holder closed it,
-    /// told with `net.closed` once.
-    fn end(&self, conn: ConnId, id: u64, sink: &Sink, stop: &AtomicBool, reason: &str) {
-        let slot = self.lock().remove(conn, id);
-        // `stop` set: the holder closed it (or its connection ended), nothing is said.
-        if stop.swap(true, Ordering::SeqCst) {
-            return;
+    /// Ends a stream the broker gave up on: removed, told with `net.closed` and woken. One
+    /// already removed (its holder's close, its connection's end, a lost permission) is left.
+    fn end(&self, conn: ConnId, id: u64, sink: &Sink, reason: &str) {
+        let removed = self.lock().remove(conn, id);
+        if let Some(Slot {
+            state: SlotState::Open { handle, live, .. },
+            ..
+        }) = removed
+        {
+            tell_closed(conn, id, sink, &live, reason);
+            wake(handle);
         }
-        if let Some(slot) = slot {
-            if let Slot::Open { handle, .. } = slot {
-                wake(handle);
+    }
+
+    /// Sends the stream's holder what arrived; false once the stream ends.
+    fn deliver(&self, conn: ConnId, id: u64, sink: &Sink, live: &Live, data: Value) -> bool {
+        let delivery = {
+            let _said = live.said();
+            if live.stop.load(Ordering::SeqCst) {
+                return false;
             }
-            let closed = json!(NetClosed {
-                stream: id,
-                reason: reason.into()
-            });
-            sink.event(conn, "net.closed", closed, usize::MAX);
-        }
+            sink.event(conn, "net.data", data, self.caps.backlog_bytes)
+        };
+        self.delivered(conn, id, sink, delivery)
     }
 
-    /// What the stream's holder gets; false once the stream ends.
-    fn deliver(
-        &self,
-        conn: ConnId,
-        id: u64,
-        sink: &Sink,
-        stop: &AtomicBool,
-        method: &str,
-        params: Value,
-    ) -> bool {
-        match sink.event(conn, method, params, self.caps.backlog_bytes) {
+    /// What became of an event about a stream; false once the stream ends. Not for a caller
+    /// holding the stream's [`Live::said`].
+    fn delivered(&self, conn: ConnId, id: u64, sink: &Sink, delivery: Delivery) -> bool {
+        match delivery {
             Delivery::Sent => true,
             Delivery::Gone => {
                 self.lock().remove(conn, id);
@@ -398,20 +571,13 @@ impl Broker {
             }
             Delivery::Backlogged => {
                 log::warn!("net: connection {conn} isn't reading; stream {id} closed");
-                self.end(conn, id, sink, stop, "the module isn't reading");
+                self.end(conn, id, sink, "the module isn't reading");
                 false
             }
         }
     }
 
-    fn read_tcp(
-        &self,
-        conn: ConnId,
-        id: u64,
-        s: Arc<TcpStream>,
-        sink: Sink,
-        stop: Arc<AtomicBool>,
-    ) {
+    fn read_tcp(&self, conn: ConnId, id: u64, s: Arc<TcpStream>, sink: Sink, live: Arc<Live>) {
         let mut buf = vec![0u8; NET_READ_CHUNK];
         let reason = loop {
             match (&*s).read(&mut buf) {
@@ -422,35 +588,35 @@ impl Broker {
                         data: STANDARD.encode(&buf[..n]),
                         from: None
                     });
-                    if !self.deliver(conn, id, &sink, &stop, "net.data", data) {
+                    if !self.deliver(conn, id, &sink, &live, data) {
                         return;
                     }
                 }
                 Err(e) => break e.to_string(),
             }
         };
-        self.end(conn, id, &sink, &stop, &reason);
+        self.end(conn, id, &sink, &reason);
     }
 
-    fn read_udp(&self, conn: ConnId, id: u64, sock: UdpSocket, sink: Sink, stop: Arc<AtomicBool>) {
+    fn read_udp(&self, conn: ConnId, id: u64, sock: UdpSocket, sink: Sink, live: Arc<Live>) {
         let mut buf = vec![0u8; NET_DATAGRAM];
         // Blocks until a datagram arrives; a close wakes it with an empty one after `stop`.
         loop {
             match sock.recv_from(&mut buf) {
-                _ if stop.load(Ordering::SeqCst) => return,
+                _ if live.stop.load(Ordering::SeqCst) => return,
                 Ok((n, from)) => {
                     let data = json!(NetData {
                         stream: id,
                         data: STANDARD.encode(&buf[..n]),
                         from: Some(from.to_string())
                     });
-                    if !self.deliver(conn, id, &sink, &stop, "net.data", data) {
+                    if !self.deliver(conn, id, &sink, &live, data) {
                         return;
                     }
                 }
                 // Windows reports an earlier send's ICMP error on the next receive.
                 Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
-                Err(e) => return self.end(conn, id, &sink, &stop, &e.to_string()),
+                Err(e) => return self.end(conn, id, &sink, &e.to_string()),
             }
         }
     }
@@ -463,10 +629,10 @@ impl Broker {
         listener_id: u64,
         l: TcpListener,
         sink: Sink,
-        stop: Arc<AtomicBool>,
+        listener: Arc<Live>,
     ) {
         for accepted in l.incoming() {
-            if stop.load(Ordering::SeqCst) {
+            if listener.stop.load(Ordering::SeqCst) {
                 return;
             }
             let s = match accepted {
@@ -481,34 +647,44 @@ impl Broker {
                     continue
                 }
                 // Anything else would fail again at once: the listener ends (never a spin).
-                Err(e) => return self.end(conn, listener_id, &sink, &stop, &e.to_string()),
+                Err(e) => return self.end(conn, listener_id, &sink, &e.to_string()),
             };
             let from = s.peer_addr().map(|a| a.to_string()).unwrap_or_default();
             let _ = s.set_write_timeout(Some(TIMEOUT));
             let s = Arc::new(s);
-            let s_stop = Arc::new(AtomicBool::new(false));
-            let id = {
+            let live = Arc::new(Live::default());
+            // Held until `net.accepted` is sent: a `net.closed` for the stream goes after it.
+            let said = live.said();
+            let reserved = {
                 let mut st = self.lock();
-                match st.reserve(conn, &self.caps) {
-                    Ok(id) => {
-                        if let Some(slot) =
-                            st.conns.get_mut(&conn).and_then(|c| c.slots.get_mut(&id))
-                        {
-                            *slot = Slot::Open {
-                                handle: Handle::Tcp(s.clone()),
-                                stop: s_stop.clone(),
-                            };
-                        }
-                        id
-                    }
-                    Err(e) => {
+                // A listener already removed takes nobody: what is accepted under it is held
+                // under its target, and ends with it.
+                st.slot(conn, listener_id)
+                    .map(|l| l.target.clone())
+                    .map(|target| {
+                        let state = SlotState::Open {
+                            handle: Handle::Tcp(s.clone()),
+                            live: live.clone(),
+                            accepted: true,
+                        };
+                        let slot = Slot {
+                            target: target.clone(),
+                            state,
+                        };
+                        st.reserve(conn, &self.caps, slot).map(|id| (id, target))
+                    })
+            };
+            let (id, target) = match reserved {
+                Some(Ok(taken)) => taken,
+                refused => {
+                    if let Some(Err(e)) = refused {
                         log::info!(
                             "net: connection {conn}: an accepted connection refused: {}",
                             e.reason
                         );
-                        let _ = s.shutdown(Shutdown::Both);
-                        continue;
                     }
+                    let _ = s.shutdown(Shutdown::Both);
+                    continue;
                 }
             };
             let accepted = json!(NetAccepted {
@@ -516,14 +692,25 @@ impl Broker {
                 stream: id,
                 from
             });
-            if !self.deliver(conn, id, &sink, &s_stop, "net.accepted", accepted) {
+            // The permission is asked again in the step that sends it.
+            let sent = sink.accepted(conn, &target, accepted, self.caps.backlog_bytes);
+            let Some(delivery) = sent else {
+                // Lost: nothing is said, here or by a `narrowed` that took the slot.
+                live.stop.store(true, Ordering::SeqCst);
+                drop(said);
+                self.lock().remove(conn, id);
+                let _ = s.shutdown(Shutdown::Both);
+                continue;
+            };
+            drop(said);
+            if !self.delivered(conn, id, &sink, delivery) {
                 let _ = s.shutdown(Shutdown::Both);
                 continue;
             }
             let (b, sink2) = (self.clone(), sink.clone());
             let spawned = std::thread::Builder::new()
                 .name(format!("hideout-net-{conn}-{id}"))
-                .spawn(move || b.read_tcp(conn, id, s, sink2, s_stop.clone()));
+                .spawn(move || b.read_tcp(conn, id, s, sink2, live));
             if spawned.is_err() {
                 self.lock().remove(conn, id);
             }
@@ -536,12 +723,13 @@ impl Broker {
         })?;
         let s = {
             let st = self.lock();
-            match st.conns.get(&conn).and_then(|c| c.slots.get(&p.stream)) {
-                Some(Slot::Open {
+            let slot = st.conns.get(&conn).and_then(|c| c.slots.get(&p.stream));
+            match slot.map(|s| &s.state) {
+                Some(SlotState::Open {
                     handle: Handle::Tcp(s),
-                    stop,
-                }) => (s.clone(), stop.clone()),
-                Some(Slot::Open {
+                    ..
+                }) => s.clone(),
+                Some(SlotState::Open {
                     handle: Handle::Udp(_),
                     ..
                 }) => {
@@ -550,7 +738,7 @@ impl Broker {
                         "a udp stream only receives",
                     ))
                 }
-                Some(Slot::Open {
+                Some(SlotState::Open {
                     handle: Handle::Listener(_),
                     ..
                 }) => {
@@ -559,7 +747,7 @@ impl Broker {
                         "send to an accepted stream, not the listener",
                     ))
                 }
-                Some(Slot::Opening) => {
+                Some(SlotState::Opening { .. }) => {
                     return Err(ServiceError::argument(
                         error_id::NET_STREAM,
                         "the stream isn't open yet",
@@ -574,11 +762,11 @@ impl Broker {
             }
         };
         // Outside the lock: a write may wait for the other side (10 s at most).
-        match (&*s.0).write_all(&bytes) {
+        match (&*s).write_all(&bytes) {
             Ok(()) => Ok(json!({})),
             Err(e) => {
                 let reason = format!("write failed: {e}");
-                self.end(conn, p.stream, sink, &s.1, &reason);
+                self.end(conn, p.stream, sink, &reason);
                 Err(io(reason))
             }
         }

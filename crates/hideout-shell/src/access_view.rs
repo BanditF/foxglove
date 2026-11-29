@@ -27,18 +27,20 @@ pub const INTRO: &str = "What your apps asked to use on this PC, by thing. These
      switches as on each app: turning one off here turns it off there.";
 /// The heading of the card that says how far the switches reach (#1529).
 pub const LIMITS_TITLE: &str = "What these switches limit";
-/// The card's first line. A turn-off does not close what is already open.
+/// The card's first line. A turn-off closes what Hideout holds; a Not limited connection and a
+/// stream from an app can stay open (§8.4).
 pub const LIMITS_THROUGH: &str = "What an app does through Hideout, such as your keyboard and \
-     lights. Turning one off takes effect at once, except on rows that say “Not limited”; a \
-     connection already open can stay open until the app stops.";
+     lights. Turning one off takes effect at once, except on rows that say “Not limited”, where a \
+     connection already open can stay open until the app stops. A live stream already coming from \
+     an app may stay open until that app stops.";
 /// [`LIMITS_THROUGH`] while a row couldn't be checked (#1534).
 pub const LIMITS_THROUGH_UNCHECKED: &str = "What an app does through Hideout, such as your \
      keyboard and lights. Turning one off takes effect at once, except on rows that say “Not \
-     limited” or “Couldn't check”; a connection already open can stay open until the app stops.";
+     limited” or “Couldn't check”, where a connection already open can stay open until the app \
+     stops. A live stream already coming from an app may stay open until that app stops.";
 /// [`LIMITS_THROUGH`] on a page with no rows to point at.
 pub const LIMITS_THROUGH_EMPTY: &str = "What an app does through Hideout, such as your keyboard \
-     and lights. Turning one off takes effect at once; a connection already open can stay open \
-     until the app stops.";
+     and lights. Turning one off takes effect at once.";
 /// The card's second line while apps run as ordinary programs.
 pub const LIMITS_OWN: &str = "Not limited: what an app does on its own. Apps run as ordinary \
      programs on your PC, so an app can use the network, your files, devices and sound, and \
@@ -694,7 +696,7 @@ mod tests {
         let [through, own, _] = limits_lines(true, true, true);
         assert!(through.contains(
             "except on rows that say \u{201c}Not limited\u{201d} or \u{201c}Couldn't \
-             check\u{201d};"
+             check\u{201d}, where"
         ));
         assert!(own.ends_with(" Rows Hideout couldn't check say \u{201c}Couldn't check\u{201d}."));
         for contains in [false, true] {
@@ -707,6 +709,28 @@ mod tests {
             "Hideout couldn't check for apps left running before it restarted. Restart your PC \
              to end any."
         );
+    }
+
+    /// #1534: the card's first line in its three forms. Wherever rows can be turned off, it
+    /// says a live stream from an app may outlast the turn-off.
+    #[test]
+    fn the_first_line_says_what_can_outlast_a_turn_off() {
+        let start = "What an app does through Hideout, such as your keyboard and lights. Turning \
+                     one off takes effect at once";
+        let rows = "where a connection already open can stay open until the app stops. A live \
+                    stream already coming from an app may stay open until that app stops.";
+        assert_eq!(
+            limits_lines(false, true, false)[0],
+            format!("{start}, except on rows that say \u{201c}Not limited\u{201d}, {rows}")
+        );
+        assert_eq!(
+            limits_lines(false, true, true)[0],
+            format!(
+                "{start}, except on rows that say \u{201c}Not limited\u{201d} or \
+                 \u{201c}Couldn't check\u{201d}, {rows}"
+            )
+        );
+        assert_eq!(limits_lines(false, false, false)[0], format!("{start}."));
     }
 
     /// #1529: the card says which way apps run, points at rows only when there are some, and

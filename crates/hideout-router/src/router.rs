@@ -60,7 +60,7 @@ pub use asked::Asked;
 mod hub_queue;
 pub use hub_queue::{MAX_HUB_QUEUED, NOT_STARTED};
 mod services;
-pub use services::{all_methods as host_methods, ServiceCall, ServiceError};
+pub use services::{all_methods as host_methods, NetLost, ServiceCall, ServiceError};
 
 /// What a caller reads when the method exists but its module has not been allowed it (#1238).
 const NOT_ALLOWED_YET: &str = "Not allowed in Hideout yet. The user can allow it there.";
@@ -187,6 +187,10 @@ pub enum Out {
     /// A connection ended (v1.12): the hub's services end what it held (its network streams).
     /// Sent only while the hub serves a host service.
     ServiceGone(ConnId),
+    /// A connection holds less than it did (v1.27): the hub's services end what it may no
+    /// longer hold (its network streams, [`Router::net_lost`]). Sent only while the hub serves
+    /// a host service.
+    ServiceNarrowed(ConnId),
     /// The answer to [`Router::call_module`].
     HubResult {
         tag: u64,
@@ -1717,7 +1721,8 @@ impl Router {
     /// ([`Router::bind_module_grants`]); without a lookup (tests, lab) every connection.
     /// Channels already handed out are ended by [`Router::end_lost_channels`], which follows
     /// this. A call already under way or waiting is checked when it moves on (`take_lease`,
-    /// `mark_ready`).
+    /// `mark_ready`). What the host services hold for a connection that lost something is
+    /// theirs to end ([`Out::ServiceNarrowed`]).
     fn sync_conn_caps(&mut self, out: &mut Vec<Out>) {
         self.widened.clear();
         let verify = self.identity_lookup.is_some();
@@ -1764,7 +1769,11 @@ impl Router {
                         .collect(),
                 )
             };
-            if caps.strings() != have {
+            let now = caps.strings();
+            if now != have {
+                if !self.services.is_empty() && have.iter().any(|s| !now.contains(s)) {
+                    out.push(Out::ServiceNarrowed(*k));
+                }
                 c.caps = caps;
                 changed.push(*k);
             }
@@ -2613,7 +2622,9 @@ impl Router {
     /// nothing more. The provider of each channel it was handed is told to end it
     /// (`channel.closed`, §8.4), and no channel is handed out to or from any connection of the
     /// module, one being made included: those it has now, and those it makes until
-    /// [`Router::lift_revocation`] or [`Router::revocation_ends_at_start`] says otherwise. The
+    /// [`Router::lift_revocation`] or [`Router::revocation_ends_at_start`] says otherwise. Those
+    /// connections hold no network stream either: the host services end what they hold
+    /// ([`Out::ServiceNarrowed`]) and a `net.open` is refused (§8.10, v1.27). The
     /// hub fact `module.<id>.revoked` becomes `{version, reason}` with the catalog's reason
     /// (§7.8, v1.6) until another version of the module connects. Stopping the process stays
     /// with the supervisor.
@@ -2633,6 +2644,10 @@ impl Router {
         for k in &conns {
             if let Some(c) = self.conns.get_mut(k) {
                 c.revoked = true;
+                // A withdrawn version holds no network stream (§8.10, v1.27).
+                if !self.services.is_empty() {
+                    out.push(Out::ServiceNarrowed(*k));
+                }
             }
         }
         let mut held: Vec<(String, String)> = self

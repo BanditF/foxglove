@@ -1,5 +1,6 @@
 //! OpenRGB's Hideout tile and page (docs/hideout-plugin-modules-ux.md). A busy port is a state
-//! with Try again, not an exit (contract §7.7, S6).
+//! with Try again, not an exit (contract §7.7, S6). So is a port Hideout doesn't let the app
+//! listen on, which says how to allow it (#1534).
 
 use std::time::Duration;
 
@@ -20,6 +21,33 @@ pub enum Feed {
     PortBusy {
         port: u16,
     },
+    /// Hideout doesn't let this app listen on the port.
+    CantListen {
+        port: u16,
+    },
+}
+
+/// The log's line for [`Feed::CantListen`].
+pub fn cant_listen_log(port: u16) -> String {
+    format!(
+        "not allowed to receive on 127.0.0.1:{port}: allow \"Receive network messages from this PC \
+         on port {port}\" for OpenRGB in Hideout, then quit Hideout and open it again"
+    )
+}
+
+/// How to allow it. An Allow reaches the app only at its next start, so there is no Try again.
+fn allow_steps(port: u16) -> String {
+    format!(
+        "If you already allowed it, start at step 6.\n\
+         1. In Hideout, open Apps.\n\
+         2. Under “OpenRGB · Permissions”, press Change….\n\
+         3. Tick “Receive network messages from this PC on port {port}”.\n\
+         4. Tick “I understand” under it.\n\
+         5. Press the Allow button at the bottom.\n\
+         6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
+         This doesn't close OpenRGB.\n\
+         7. Open Hideout again."
+    )
 }
 
 pub fn tile(f: &Feed) -> Tile {
@@ -51,6 +79,13 @@ pub fn tile(f: &Feed) -> Tile {
             tone: "attention",
             sub: Some("Another app uses it".into()),
             button: Some(Button::new("Try again", Press::Event("retry"))),
+            ..Tile::default()
+        },
+        Feed::CantListen { port } => Tile {
+            value: "Can't listen for OpenRGB".into(),
+            tone: "attention",
+            sub: Some(format!("Allow it to receive on port {port} in Hideout")),
+            button: Some(Button::new("How to allow", Press::Opens("page#allow"))),
             ..Tile::default()
         },
     }
@@ -93,6 +128,13 @@ pub fn panels(f: &Feed) -> Vec<Value> {
                  3. Set IP to 127.0.0.1 and Universe to 1.\n\
                  4. Save, then click Rescan Devices.",
             )],
+        ));
+    }
+    if let Feed::CantListen { port } = f {
+        page.push(ui::section(
+            "allow",
+            "How to allow it",
+            vec![ui::markdown("allow-steps", &allow_steps(*port))],
         ));
     }
     page.push(ui::section(
@@ -154,6 +196,7 @@ mod tests {
                     }),
                 ),
                 ("Port busy", panels(&Feed::PortBusy { port: 5568 })),
+                ("Can't listen", panels(&Feed::CantListen { port: 5568 })),
             ],
         );
     }
@@ -167,11 +210,54 @@ mod tests {
                 ago: None,
             },
             Feed::PortBusy { port: 5568 },
+            Feed::CantListen { port: 5568 },
         ] {
             let text = serde_json::to_string(&panels(&f)).unwrap();
             let steps = text.find("connect-steps").map_or(0, |_| 1);
             assert_eq!(text.matches("E1.31").count(), steps, "{f:?}");
         }
+    }
+
+    #[test]
+    fn a_refused_listen_says_how_to_allow_it() {
+        let f = Feed::CantListen { port: 5568 };
+        let t = tile(&f);
+        assert_eq!(
+            (t.value.as_str(), t.tone, t.sub.as_deref()),
+            (
+                "Can't listen for OpenRGB",
+                "attention",
+                Some("Allow it to receive on port 5568 in Hideout")
+            )
+        );
+        assert!(t.sub.as_deref().is_some_and(|s| s.len() <= 64));
+        let shown = panels(&f);
+        let page = shown[1]["tree"]["children"].as_array().unwrap();
+        let ids: Vec<&str> = page.iter().filter_map(|n| n["id"].as_str()).collect();
+        assert_eq!(ids, ["now", "allow", "keyboard", "about"]);
+        assert_eq!(page[1]["props"]["title"], "How to allow it");
+        assert_eq!(
+            page[1]["children"][0]["props"]["text"],
+            "If you already allowed it, start at step 6.\n\
+             1. In Hideout, open Apps.\n\
+             2. Under “OpenRGB · Permissions”, press Change….\n\
+             3. Tick “Receive network messages from this PC on port 5568”.\n\
+             4. Tick “I understand” under it.\n\
+             5. Press the Allow button at the bottom.\n\
+             6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
+             again. This doesn't close OpenRGB.\n\
+             7. Open Hideout again."
+        );
+        let all = serde_json::to_string(&shown).unwrap();
+        assert!(
+            !all.contains("Try again") && !all.contains("is busy"),
+            "{all}"
+        );
+        assert_eq!(
+            cant_listen_log(5568),
+            "not allowed to receive on 127.0.0.1:5568: allow \"Receive network messages from this \
+             PC on port 5568\" for OpenRGB in Hideout, then quit Hideout and open it again"
+        );
     }
 
     #[test]

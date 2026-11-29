@@ -587,3 +587,97 @@ fn a_narrowed_apps_lease_ends_and_another_apps_stays() {
         assert!(sends(&r.disconnect(caller), c).is_empty());
     }
 }
+
+/// #1534 S7: a router that serves the host services says which connection lost something, so the
+/// broker can close what it holds. Nothing is said for a wider grant, another app's connection, or
+/// a router that serves nothing.
+#[test]
+fn the_services_are_told_only_of_a_connection_that_lost_something() {
+    const NET: &str = "net.connect:example.com:443";
+    for serving in [true, false] {
+        let now = Instant::now();
+        let mut r = router();
+        if serving {
+            r.serve(&hideout_router::host_methods());
+        }
+        r.add_module(entry("example.first", &["net"]));
+        r.add_module(entry("example.second", &["net", NET]));
+        let first = connect(&mut r, "example.first", now);
+        let _second = connect(&mut r, "example.second", now);
+        let told = |out: &[Out]| -> Vec<ConnId> {
+            out.iter()
+                .filter_map(|o| match o {
+                    Out::ServiceNarrowed(c) => Some(*c),
+                    _ => None,
+                })
+                .collect()
+        };
+        let out = r.set_module_grants("example.first", s(&["net", NET]));
+        assert!(told(&out).is_empty(), "{out:?}");
+        let out = r.drop_module_grants("example.first", None);
+        let expected = if serving { vec![first] } else { Vec::new() };
+        assert_eq!(told(&out), expected, "serving {serving}: {out:?}");
+        // Nothing is left to lose.
+        let out = r.drop_module_grants("example.first", None);
+        assert!(told(&out).is_empty(), "{out:?}");
+    }
+}
+
+/// #1534 S7: a withdrawn version holds no network stream. Revoking tells the services about
+/// that app's connections alone, and a `net.open` on one is refused with what to do next.
+#[test]
+fn a_revoked_app_is_told_to_the_services_and_opens_nothing() {
+    const NET: &str = "net.connect:example.com:443";
+    for serving in [true, false] {
+        let now = Instant::now();
+        let mut r = router();
+        if serving {
+            r.serve(&hideout_router::host_methods());
+        }
+        r.add_module(entry("example.first", &["net", NET]));
+        r.add_module(entry("example.second", &["net", NET]));
+        let first = connect(&mut r, "example.first", now);
+        let second = connect(&mut r, "example.second", now);
+        let out = r.revoke("example.first", "1.0.0", "withdrawn");
+        let told: Vec<ConnId> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::ServiceNarrowed(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        let expected = if serving { vec![first] } else { Vec::new() };
+        assert_eq!(told, expected, "serving {serving}: {out:?}");
+        if !serving {
+            continue;
+        }
+        let open = json!({"jsonrpc":"2.0","id":9,"method":"net.open",
+                          "params":{"kind":"tcp","host":"example.com","port":443}})
+        .to_string();
+        let out = r.receive(first, &open, now);
+        let said = sends(&out, first);
+        assert_eq!(said[0]["error"]["code"], 5, "{out:?}");
+        assert_eq!(said[0]["error"]["data"]["id"], "net.denied", "{out:?}");
+        let why = said[0]["error"]["data"]["reason"].as_str().unwrap();
+        assert!(
+            why.contains("can't use the network through Hideout because its publisher withdrew this version. Open "),
+            "{why}"
+        );
+        let target = hideout_contract::services::NetOpen {
+            kind: hideout_contract::services::NetKind::Tcp,
+            host: "example.com".into(),
+            port: 443,
+        };
+        let lost = r.net_lost(first, &target, false).expect("lost");
+        assert!(
+            lost.reason
+                .contains("withdrew this version, so Hideout closed this connection. Open "),
+            "{}",
+            lost.reason
+        );
+        // Another app keeps what it may do.
+        assert!(r.net_lost(second, &target, false).is_none());
+        let out = r.receive(second, &open, now);
+        assert!(out.iter().any(|o| matches!(o, Out::Service(_))), "{out:?}");
+    }
+}

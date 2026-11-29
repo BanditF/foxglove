@@ -259,19 +259,32 @@ pub fn handle(
             }
             // Every turn-off of the request is applied before anything waits for a restart.
             let mut off = None;
+            let mut live = false;
             if all_items || !items.is_empty() {
                 let which = if all_items {
                     None
                 } else {
                     Some(items.as_slice())
                 };
+                // Asked while it is still held (#1534).
+                live = hub.read(|r| r.module_grants(id)).iter().any(|g| {
+                    (g.starts_with("channel.open:") || g.starts_with("channel.offer:"))
+                        && which.is_none_or(|off| off.contains(g))
+                });
                 let r = match sup {
                     Some(sup) => sup.revoke_items(id, which),
                     None => hideout_supervisor::driver::revoke_items_in(home, hub, id, which),
                 };
                 match r {
                     Ok(o) => off = Some(o),
-                    Err(e) => return (exit_for(&e.why), not_turned_off_text(&e)),
+                    Err(e) => {
+                        let mut said = not_turned_off_text(&e);
+                        if live && !e.stopped {
+                            said.push_str(words::PIPE_LIVE_STREAM);
+                            said.push('\n');
+                        }
+                        return (exit_for(&e.why), said);
+                    }
                 }
             }
             if keyboard {
@@ -285,6 +298,10 @@ pub fn handle(
                     off,
                     hideout_supervisor::driver::APPLY_WAIT,
                 ));
+                if live {
+                    out.push_str(words::PIPE_LIVE_STREAM);
+                    out.push('\n');
+                }
             }
             if keyboard {
                 out.push_str("keyboard grant turned off\n");
@@ -935,6 +952,48 @@ mod tests {
              still do these on its own\n"
         );
         assert!(state(&f).0.is_empty());
+    }
+
+    /// #1534: a turn-off of a permission to open or offer a live stream says one may stay
+    /// open, whether or not it could be saved; any other turn-off doesn't.
+    #[test]
+    fn a_live_stream_turn_off_through_the_pipe_says_one_may_stay_open() {
+        const OFFER: &str = "channel.offer:previews";
+        let f = fx_asking("stream", &own(), true, &[OFFER, "hub.notify"]);
+        let said = format!("{}\n", words::PIPE_LIVE_STREAM);
+
+        grant_all(&f);
+        let (c, t) = ask(&f.pipe, &format!("revoke {} hub.notify", f.id));
+        assert_eq!((c, t.as_str()), (DONE, "turned off; still allowed: 1\n"));
+        let (c, t) = ask(&f.pipe, &format!("revoke {} {OFFER}", f.id));
+        assert_eq!(
+            (c, t),
+            (DONE, format!("turned off; still allowed: 0\n{said}"))
+        );
+        // Not held any more: no line.
+        let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
+        assert_eq!((c, t.as_str()), (DONE, "turned off; still allowed: 0\n"));
+
+        grant_all(&f);
+        let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
+        assert_eq!(
+            (c, t),
+            (DONE, format!("turned off; still allowed: 0\n{said}"))
+        );
+
+        // Not saved: another writer holds the list.
+        grant_all(&f);
+        let lock = f.paths.root.join("inventory.lock");
+        std::fs::write(&lock, "").unwrap();
+        let (c, t) = ask(&f.pipe, &format!("revoke {} hub.notify", f.id));
+        assert_ne!(c, DONE, "{t}");
+        assert!(t.starts_with(words::PIPE_NOT_SAVED), "{t}");
+        assert!(!t.contains(words::PIPE_LIVE_STREAM), "{t}");
+        let (c, t) = ask(&f.pipe, &format!("revoke {} {OFFER}", f.id));
+        assert_ne!(c, DONE, "{t}");
+        assert!(t.starts_with(words::PIPE_NOT_SAVED), "{t}");
+        assert!(t.ends_with(&said), "{t}");
+        std::fs::remove_file(&lock).unwrap();
     }
 
     /// #1534: a listing or a turn-off through the pipe claims no limit, and not that the app

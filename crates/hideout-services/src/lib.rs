@@ -3,7 +3,8 @@
 //! clean-room MIT: what the hub answers itself for modules, contained or not.
 //!
 //! - [`net::Broker`]: `net.open`, `net.send`, `net.close` and the events `net.data`,
-//!   `net.accepted`, `net.closed`; streams per connection, capped, ended with the connection.
+//!   `net.accepted`, `net.closed`; streams per connection, capped, ended with the connection,
+//!   or when it may no longer hold them (v1.27).
 //! - [`mic::MicService`]: the `mic.*` facts and `audio.inputs.set_mute`, from Core Audio's
 //!   callbacks on Windows. Only the installed hub in the user's own folder reaches the real
 //!   microphone ([`mic_reach`], #1526).
@@ -77,6 +78,12 @@ impl Services for HostServices {
     fn gone(&self, conn: ConnId) {
         if let Some(net) = &self.net {
             net.gone(conn);
+        }
+    }
+
+    fn narrowed(&self, conn: ConnId, sink: &Sink) {
+        if let Some(net) = &self.net {
+            net.narrowed(conn, sink);
         }
     }
 }

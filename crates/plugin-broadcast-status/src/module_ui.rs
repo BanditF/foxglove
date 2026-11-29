@@ -1,9 +1,9 @@
 //! OBS's Hideout tile and page (docs/hideout-plugin-modules-ux.md). It only listens, so the
 //! tile has no Start or Stop: only "How to" while OBS can't be reached, "Enter password", and
-//! "How to allow" while Hideout doesn't let it read the saved password (#1534). An Allow
-//! reaches the app when Hideout next starts it, so "How to allow it" ends with quitting
-//! Hideout and opening it again. "Try again", on the "Needs password" page only, reads the
-//! password again: it is never read on a timer.
+//! "How to allow" while Hideout doesn't let it connect to OBS or read the saved password
+//! (#1534). An Allow reaches the app when Hideout next starts it, so "How to allow it" ends
+//! with quitting Hideout and opening it again. "Try again", on the "Needs password" page only,
+//! reads the password again: it is never read on a timer.
 
 use foxglove_plugin::ui::{self, Button, Press, Tile};
 use serde_json::{json, Value};
@@ -31,6 +31,19 @@ const ALLOW_STEPS: &str = "If you already allowed it, start at step 6.\n\
     6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
     This doesn't close OBS or stop a stream or recording.\n\
     7. Open Hideout again.";
+/// The log's line for [`Link::CantConnect`].
+pub const CANT_CONNECT_LOG: &str =
+    "not allowed to connect to OBS: allow \"Connect to 127.0.0.1 port 4455\" for OBS in Hideout, \
+     then quit Hideout and open it again";
+const CONNECT_STEPS: &str = "If you already allowed it, start at step 6.\n\
+    1. In Hideout, open Apps.\n\
+    2. Under “OBS · Permissions”, press Change….\n\
+    3. Tick “Connect to 127.0.0.1 port 4455”.\n\
+    4. Tick “I understand” under it.\n\
+    5. Press the Allow button at the bottom.\n\
+    6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
+    This doesn't close OBS or stop a stream or recording.\n\
+    7. Open Hideout again.";
 
 /// Where the link to OBS stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +52,8 @@ pub enum Link {
     Closed,
     /// OBS is open but its WebSocket server didn't answer.
     Unreachable,
+    /// Hideout doesn't let this app connect to OBS.
+    CantConnect,
     /// OBS refused the password, or asks for one and none is set.
     NeedsPassword,
     /// OBS asks for a password and Hideout doesn't let this app read the saved one.
@@ -103,6 +118,13 @@ pub fn tile(link: &Link) -> Tile {
             button: Some(Button::new("How to", Press::Opens("page#connect"))),
             ..Tile::default()
         },
+        Link::CantConnect => Tile {
+            value: "Can't connect to OBS".into(),
+            tone: "attention",
+            sub: Some("Allow “Connect to 127.0.0.1 port 4455” in Hideout".into()),
+            button: Some(Button::new("How to allow", Press::Opens("page#allow"))),
+            ..Tile::default()
+        },
         Link::NeedsPassword => Tile {
             value: "Needs password".into(),
             tone: "attention",
@@ -157,12 +179,16 @@ pub fn panels(link: &Link) -> Vec<Value> {
     // Announced when it changes, and where focus goes after "Try again".
     now["children"][0]["props"]["live"] = json!(true);
     let mut page = vec![now];
-    match link {
-        Link::NotAllowed => page.push(ui::section(
+    let allow = |steps| {
+        ui::section(
             "allow",
             "How to allow it",
-            vec![ui::markdown("allow-steps", ALLOW_STEPS)],
-        )),
+            vec![ui::markdown("allow-steps", steps)],
+        )
+    };
+    match link {
+        Link::NotAllowed => page.push(allow(ALLOW_STEPS)),
+        Link::CantConnect => page.push(allow(CONNECT_STEPS)),
         Link::Unreachable => page.push(connect("\n\nHideout connects by itself.", None)),
         Link::NeedsPassword => page.push(connect(
             "\n5. Come back to this page and press Try again.",
@@ -256,6 +282,7 @@ mod tests {
                 ("Can't reach", panels(&Link::Unreachable)),
                 ("Needs password", panels(&Link::NeedsPassword)),
                 ("Not allowed", panels(&Link::NotAllowed)),
+                ("Can't connect", panels(&Link::CantConnect)),
                 ("Connecting", panels(&Link::Connecting)),
             ],
         );
@@ -339,10 +366,50 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_connection_says_how_to_allow_it() {
+        let t = tile(&Link::CantConnect);
+        assert_eq!(t.value, "Can't connect to OBS");
+        assert_eq!(t.tone, "attention");
+        // Whole on the tile, which cuts a longer line.
+        let sub = "Allow “Connect to 127.0.0.1 port 4455” in Hideout";
+        assert_eq!(
+            panels(&Link::CantConnect)[0]["tree"]["children"][1]["props"]["text"],
+            sub
+        );
+        assert_eq!(
+            t.button,
+            Some(Button::new("How to allow", Press::Opens("page#allow")))
+        );
+        let section = node(&Link::CantConnect, "allow").expect("page#allow names a node");
+        assert_eq!(section["props"]["title"], "How to allow it");
+        assert_eq!(
+            section["children"][0]["props"]["text"],
+            "If you already allowed it, start at step 6.\n\
+             1. In Hideout, open Apps.\n\
+             2. Under “OBS · Permissions”, press Change….\n\
+             3. Tick “Connect to 127.0.0.1 port 4455”.\n\
+             4. Tick “I understand” under it.\n\
+             5. Press the Allow button at the bottom.\n\
+             6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
+             again. This doesn't close OBS or stop a stream or recording.\n\
+             7. Open Hideout again."
+        );
+        assert_eq!(section["children"].as_array().unwrap().len(), 1);
+        assert!(node(&Link::CantConnect, RETRY).is_none());
+        assert!(node(&Link::CantConnect, "connect").is_none());
+        assert_eq!(
+            CANT_CONNECT_LOG,
+            "not allowed to connect to OBS: allow \"Connect to 127.0.0.1 port 4455\" for OBS in \
+             Hideout, then quit Hideout and open it again"
+        );
+    }
+
+    #[test]
     fn try_again_is_on_needs_password_only_and_moves_the_focus_to_the_outcome() {
         let all = [
             Link::Closed,
             Link::Unreachable,
+            Link::CantConnect,
             Link::NeedsPassword,
             Link::NotAllowed,
             Link::Connecting,
