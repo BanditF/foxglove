@@ -22,16 +22,16 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
-    JobObjectBasicUIRestrictions, JobObjectCpuRateControlInformation,
-    JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject,
-    SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_BASIC_UI_RESTRICTIONS,
-    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
-    JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions,
+    JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+    JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+    JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows_sys::Win32::System::Threading::{
@@ -730,6 +730,7 @@ pub fn image_of_pid(pid: u32) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
 
     fn job(tag: &str) -> Job {
         let name = Job::name_for("test", tag, std::process::id() as u64);
@@ -779,13 +780,78 @@ mod tests {
         assert_eq!(child.wait().unwrap().code(), Some(7));
     }
 
+    fn long_ping() -> Command {
+        let mut cmd = Command::new("ping");
+        cmd.args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    #[test]
+    fn a_job_keeps_its_name_while_a_process_of_it_runs() {
+        let old = job("keep");
+        let mut child = old.spawn(long_ping()).unwrap();
+        let started = child_started(&child).unwrap();
+        let name = old.name.clone();
+        // The hub goes: the process still holds the job, so it is found again (#1516).
+        drop(old);
+        let again = Job::open(&name).unwrap();
+        assert!(again.runs(child.id(), started));
+        assert!(!again.runs(child.id(), started + 1), "another start time");
+        assert!(!again.holds_this_process());
+        // A name in use is never shared with a new instance.
+        assert_eq!(
+            Job::create(&name, Caps::default()).err().map(|e| e.kind()),
+            Some(io::ErrorKind::AlreadyExists)
+        );
+        again.kill(6);
+        assert_eq!(child.wait().unwrap().code(), Some(6));
+        drop(again);
+        assert!(Job::open(&name).is_err(), "an empty job kept its name");
+    }
+
+    #[test]
+    fn the_handle_a_process_gets_on_its_job_allows_nothing() {
+        let j = job("nothing");
+        let mut child = j.spawn(long_ping()).unwrap();
+        let theirs = open(child.id(), PROCESS_DUP_HANDLE).unwrap();
+        let handed = j.hand_to(theirs.0).unwrap();
+        // Taken back with the rights it has there.
+        let mut back: HANDLE = std::ptr::null_mut();
+        // SAFETY: a process handle with the right to duplicate, and the handle just made in it.
+        let ok = unsafe {
+            DuplicateHandle(
+                theirs.0,
+                handed,
+                GetCurrentProcess(),
+                &mut back,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+        let weak = Job {
+            handle: Handle(back),
+            name: j.name.clone(),
+        };
+        assert!(weak.active_processes().is_err(), "it can ask about the job");
+        assert!(weak.set_caps(Caps::default()).is_err(), "it can set caps");
+        // SAFETY: an owned handle; refused for want of the right to end the job.
+        assert_eq!(unsafe { TerminateJobObject(weak.handle.0, 1) }, 0);
+        assert_eq!(j.active_processes().unwrap(), 1);
+        j.kill(1);
+        child.wait().unwrap();
+    }
+
     #[test]
     fn a_process_outlives_its_job_name_and_nests_into_a_fresh_job() {
         let old = job("nest-old");
-        let mut cmd = Command::new("ping");
-        cmd.args(["-n", "30", "127.0.0.1"])
-            .stdout(std::process::Stdio::null());
-        let mut child = old.spawn(cmd).unwrap();
+        // Assigned only, so the process holds nothing on the job.
+        let mut child = spawn(&mut long_ping()).unwrap();
+        let p = Process::open(child.id()).unwrap();
+        old.assign(&p).unwrap();
         let started = child_started(&child).unwrap();
         let name = old.name.clone();
         // The hub goes: its handle was the only one, so the name goes too (#986).
@@ -794,11 +860,15 @@ mod tests {
             Job::open(&name).is_err(),
             "the job name outlived its last handle"
         );
-        let p = Process::open(child.id()).unwrap();
         assert!(p.running());
         assert_eq!(p.started().unwrap(), started);
         let fresh = Job::create_nested(&format!("{name}-again"), Caps::default()).unwrap();
         fresh.assign(&p).unwrap();
+        // What is written down for a job hands it to its processes too.
+        assert_eq!(fresh.keep_members(), [(child.id(), started)]);
+        let name = fresh.name.clone();
+        drop(fresh);
+        let fresh = Job::open(&name).unwrap();
         fresh.kill(9);
         assert_eq!(p.wait().unwrap(), 9);
         assert!(!p.running());

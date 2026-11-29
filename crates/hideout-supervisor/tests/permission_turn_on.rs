@@ -6,15 +6,17 @@
 
 mod common;
 
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_router::{Router, Settings};
-use hideout_supervisor::instances::Instances;
+use hideout_supervisor::instances::{Instances, Listed, Member, Record};
 use hideout_supervisor::policy::Ev;
-use hideout_supervisor::win::Process;
+use hideout_supervisor::win::{Caps, Job, Process};
 
 const NOW: &str = "2026-11-13T00:00:00Z";
 
@@ -416,6 +418,16 @@ fn a_planned_exits_helper_stays_the_modules_and_a_stop_ends_it() {
         sup.process_in_module_job(&helper),
         "the helper is no longer recognised as the module's"
     );
+    // The listed job is written down for the next hub (#1516).
+    let written = || {
+        let jobs = Instances::load(&home).jobs;
+        jobs.iter()
+            .any(|l| l.id == id && l.members.iter().any(|m| m.pid == pid))
+    };
+    while !written() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(written(), "the helper's job was not written down");
     sup.turn_off(&id);
     assert!(
         ends_within(pid, 20),
@@ -535,6 +547,213 @@ fn a_planned_exit_with_no_restart_held_keeps_nothing_running() {
     assert!(sup.pid(&id).is_none(), "the module was started again");
     no_job_is_kept(&sup);
     drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// Ends the processes it holds when dropped, by handle.
+struct Ended(Vec<Process>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            p.kill(1);
+            let _ = p.wait();
+        }
+    }
+}
+
+/// An app that started a leftover and runs on, across a hub restart: the first hub has died
+/// and a second one has taken the app back. Answers the app's pid and the leftover's.
+fn taken_back(name: &str) -> (PathBuf, String, u32, u32, common::Reaped) {
+    let (home, id, pid_file, first) = leftover_module_after(name, 0, 90_000);
+    let leftover = leftover_pid(&pid_file);
+    let app = first.pid(&id).expect("the app is not running");
+    first.hub_dies();
+    let sup = common::start(&home, hub());
+    assert_eq!(sup.pid(&id), Some(app), "the app was not taken back");
+    let p = Process::open(leftover).expect("the leftover is gone");
+    assert!(p.running());
+    assert!(
+        sup.process_in_module_job(&p),
+        "what the app started before the restart is not recognised as the app's"
+    );
+    (home, id, app, leftover, sup)
+}
+
+/// #1516: after a hub restart, turning the app off ends what it started before the restart.
+#[test]
+fn a_turn_off_after_a_hub_restart_ends_what_the_app_started_before_it() {
+    let (home, id, app, leftover, sup) = taken_back("restartoff");
+    sup.turn_off(&id);
+    assert!(ends_within(app, 20), "the app runs on");
+    assert!(ends_within(leftover, 20), "what it started runs on");
+    no_job_is_kept(&sup);
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// #1516: so does Remove.
+#[test]
+fn a_remove_after_a_hub_restart_ends_what_the_app_started_before_it() {
+    let (home, id, app, leftover, sup) = taken_back("restartremove");
+    let _ = sup.remove(&id);
+    assert!(ends_within(app, 20), "the app runs on");
+    assert!(ends_within(leftover, 20), "what it started runs on");
+    no_job_is_kept(&sup);
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// #1516: an app found switched off at the start is ended with what it started.
+#[test]
+fn an_app_switched_off_while_hideout_was_away_ends_with_what_it_started() {
+    let (home, id, pid_file, first) = leftover_module_after("restartaway", 0, 90_000);
+    let leftover = leftover_pid(&pid_file);
+    let app = first.pid(&id).expect("the app is not running");
+    first.hub_dies();
+    Registry::open(&home, true)
+        .unwrap()
+        .set_enabled(&id, false)
+        .unwrap();
+    let sup = common::start(&home, hub());
+    assert!(ends_within(app, 20), "the app runs on");
+    assert!(ends_within(leftover, 20), "what it started runs on");
+    assert!(sup.pid(&id).is_none());
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// A windowless `ping.exe` in a job of its own that only it holds once this returns, as an
+/// ended instance of an earlier hub leaves one. Answers the job's name and the process.
+fn in_a_left_job(exe: &Path, id: &str) -> (String, Process) {
+    let name = Job::name_for("test-left", id, std::process::id() as u64);
+    let job = Job::create(&name, Caps::default()).unwrap();
+    let child = job.spawn(long_ping(exe)).unwrap();
+    (name, Process::open(child.id()).unwrap())
+}
+
+/// `exe` as a ping that runs for a minute, with no window.
+fn long_ping(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(["-n", "60", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
+
+/// `run\instances.json` listing that job for `id`, its member's start time off by `off`.
+fn list_left(home: &Path, id: &str, job: &str, p: &Process, off: u64) {
+    Instances {
+        jobs: vec![Listed {
+            id: id.into(),
+            job: job.into(),
+            members: vec![Member {
+                pid: p.pid(),
+                started: p.started().unwrap() + off,
+            }],
+        }],
+        ..Instances::default()
+    }
+    .save(home)
+    .unwrap();
+}
+
+/// #1516: a job still listed for an app is listed again by every later hub, and a Remove then
+/// ends it.
+#[test]
+fn a_listed_job_stays_listed_across_hub_restarts_and_is_ended_with_the_app() {
+    let (home, exe, id) = adopted_home("listed");
+    // On, with no OK yet: nothing of it starts.
+    Registry::open(&home, true)
+        .unwrap()
+        .set_enabled(&id, true)
+        .unwrap();
+    let (job, p) = in_a_left_job(&exe, &id);
+    let pid = p.pid();
+    list_left(&home, &id, &job, &p, 0);
+    let held = Ended(vec![p]);
+    for _ in 0..2 {
+        let sup = common::start(&home, hub());
+        assert_eq!(sup.retired_jobs(), 1, "the listed job was lost");
+        assert!(sup.process_in_module_job(&held.0[0]));
+        assert_eq!(Instances::load(&home).jobs[0].members[0].pid, pid);
+        sup.hub_dies();
+    }
+    let sup = common::start(&home, hub());
+    assert!(held.0[0].running(), "ended with the app still on");
+    let _ = sup.remove(&id);
+    assert!(ends_within(pid, 20), "Remove left what was listed running");
+    no_job_is_kept(&sup);
+    drop(sup);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// #1516: what is listed for an app that is off is ended at the start.
+#[test]
+fn a_listed_job_of_an_app_that_is_off_is_ended_at_the_start() {
+    let (home, exe, id) = adopted_home("listedoff");
+    let (job, p) = in_a_left_job(&exe, &id);
+    list_left(&home, &id, &job, &p, 0);
+    let held = Ended(vec![p]);
+    let sup = common::start(&home, hub());
+    assert!(ends_within(held.0[0].pid(), 20));
+    no_job_is_kept(&sup);
+    drop(sup);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// #1516: a listed job none of whose recorded processes is the one running is not taken for
+/// the app's: nothing in it is ended.
+#[test]
+fn a_listed_job_that_cant_be_identified_is_left_alone() {
+    let (home, exe, id) = adopted_home("listedother");
+    let (job, p) = in_a_left_job(&exe, &id);
+    list_left(&home, &id, &job, &p, 1);
+    let held = Ended(vec![p]);
+    let sup = common::start(&home, hub());
+    assert_eq!(sup.retired_jobs(), 0);
+    assert!(Instances::load(&home).jobs.is_empty());
+    sup.turn_off(&id);
+    assert!(held.0[0].running(), "an unidentified process was ended");
+    drop(sup);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// #1516: a record's job is the app's only when the recorded process runs in it. Ending that
+/// process ends nothing in a job it is not in.
+#[test]
+fn a_recorded_job_without_the_recorded_process_is_not_ended() {
+    let (home, exe, id) = adopted_home("otherjob");
+    let (job, other) = in_a_left_job(&exe, &id);
+    let child = long_ping(&exe).spawn().unwrap();
+    let app = Process::open(child.id()).unwrap();
+    let record = Record {
+        instance: 1,
+        pid: app.pid(),
+        started: Some(app.started().unwrap()),
+        token: "t".into(),
+        exe: exe.clone(),
+        sha256: hideout_supervisor::sha256_file(&exe).unwrap(),
+        job,
+        image: None,
+        earlier: None,
+    };
+    let mut records = Instances::default();
+    records.modules.insert(id.clone(), record);
+    records.save(&home).unwrap();
+    let held = Ended(vec![other, app]);
+    // The app is off, so the recorded process is ended.
+    let sup = common::start(&home, hub());
+    assert!(ends_within(held.0[1].pid(), 20), "the app runs on");
+    assert!(
+        held.0[0].running(),
+        "a process that isn't the app's was ended"
+    );
+    drop(sup);
+    drop(held);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
