@@ -5004,7 +5004,7 @@ appcontainer = true
                 while f.ui.finished_hand_over(true).is_some() {}
                 assert!(log.lock().unwrap().is_empty());
                 let lines: Vec<String> = f.ui.handover_notes.iter().map(|n| n.line()).collect();
-                assert_eq!(lines, [note.clone()], "late {late}");
+                assert_eq!(lines, std::slice::from_ref(&note), "late {late}");
             }
         }
     }
