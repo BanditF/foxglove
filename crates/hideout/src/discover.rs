@@ -88,6 +88,20 @@ pub mod words {
             (true, false) => format!("Updated {name}. It's off until you turn it on."),
         }
     }
+    /// Added to the update note of an app with a page, when secrets saved before won't be
+    /// used.
+    pub const SECRETS_BEFORE_PAGE: &str = " Hideout can't be sure it's the same app (for \
+        example, an update put it in a new folder), so it won't use secrets saved before. If \
+        you saved any: once it's on, choose Open on its row, then enter them again under \
+        Settings.";
+    /// The same for an app with no page of its own in Hideout.
+    pub fn secrets_before_no_page(name: &str) -> String {
+        format!(
+            " Hideout can't be sure it's the same app (for example, an update put it in a new \
+             folder), so it won't use secrets saved before. If you saved any, set them up again \
+             in {name}."
+        )
+    }
     /// The accessible name of a Found card's Update button.
     pub fn update_label(name: &str) -> String {
         format!("Update {name} in Hideout")
@@ -2162,6 +2176,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) const GADGET: &str = "vulpes.gadget";
+
+    /// Changes the text of the sibling's file, on disk and in the fake.
+    pub(crate) fn sib_edit(s: &mut Sib, edit: impl FnOnce(String) -> String) {
+        let at = s.folder.join("module.toml");
+        let text = edit(std::fs::read_to_string(&at).unwrap());
+        std::fs::write(&at, &text).unwrap();
+        s.f.files.insert(at, (String::new(), Some(text)));
+    }
 
     /// Adds the sibling (as the card's Add does) and allows `hub.notify` for it.
     pub(crate) fn sib_added_and_allowed(s: &Sib) {

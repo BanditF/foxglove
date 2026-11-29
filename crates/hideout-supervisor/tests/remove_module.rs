@@ -234,3 +234,65 @@ fn a_module_that_is_off_is_removed_at_once_and_a_second_remove_finds_nothing() {
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
+
+/// What must hold: finishing a removal deletes the secrets the failed Remove left, also while
+/// the rest still fails, and then the leftover copy.
+#[test]
+fn finishing_a_removal_forgets_the_secrets_and_the_leftover_copy() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let id = format!("example.lab.rm-finish-{}", std::process::id());
+    let home = home_with(&id, false);
+    let mut saved = Saved::default();
+    saved.set(&target(&id, "token"), Some("v")).unwrap();
+    let copy = home
+        .join("modules")
+        .join(&id)
+        .join("0.1.0")
+        .join("ping.exe");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&copy)
+        .expect("the installed copy");
+    // The record goes without anything deleting the secrets.
+    assert!(Registry::open(&home, true).unwrap().remove(&id).is_err());
+    drop(held);
+    let settings = home.join("hideout.toml");
+    let good = std::fs::read(&settings).unwrap();
+    let sup = Supervisor::start(&home, hub_with(&saved));
+    std::fs::write(&settings, "not = [settings").unwrap();
+    assert!(sup.finish_removal(&id, false).is_err());
+    assert!(saved.names().is_empty());
+    assert!(copy.is_file());
+    std::fs::write(&settings, good).unwrap();
+    sup.finish_removal(&id, false).unwrap();
+    assert!(!home.join("modules").join(&id).exists());
+    sup.finish_removal(&id, false).unwrap();
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: finishing a removal is refused for an app that runs or is still listed, and
+/// its secrets stay.
+#[test]
+fn finishing_a_removal_is_refused_for_a_running_or_listed_app() {
+    for (name, on) in [("on", true), ("off", false)] {
+        let id = format!("example.lab.rm-nofinish-{name}-{}", std::process::id());
+        let home = home_with(&id, on);
+        let mut saved = Saved::default();
+        saved.set(&target(&id, "token"), Some("v")).unwrap();
+        let sup = Supervisor::start(&home, hub_with(&saved));
+        assert_eq!(sup.pid(&id).is_some(), on);
+        assert!(sup.finish_removal(&id, false).is_err());
+        assert!(installed(&home, &id));
+        assert_eq!(saved.names(), [target(&id, "token")]);
+        assert!(home
+            .join("modules")
+            .join(&id)
+            .join("0.1.0")
+            .join("ping.exe")
+            .is_file());
+        drop(sup);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+}

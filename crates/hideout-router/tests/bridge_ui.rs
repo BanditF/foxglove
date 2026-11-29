@@ -403,13 +403,37 @@ fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
     let refused = ask(&mut router, 4, "secrets.get", pw.clone());
     let reason = refused["error"]["data"]["reason"].as_str().unwrap();
     for said in [
+        "no saved secret was read or changed",
         "install the latest Hideout",
         "you'll have to add every app again",
+        "enter its secrets again",
+        "forget which versions it has already seen",
         "choose Quit Hideout in the tray menu",
-        r"move inventory.json out of C:\test\hub folder, then open Hideout",
+        r"Then move inventory.json out of C:\test\hub folder. Then open Hideout",
     ] {
         assert!(reason.contains(said), "{refused}");
     }
+    // The form is told why up front, in the same words; nothing reads as "none saved".
+    assert!(matches!(
+        &router.secrets_status(ID, 9)[..],
+        [Out::HubResult { tag: 9, result: Err(e) }] if e["data"]["reason"] == reason
+    ));
+    assert!(router.secrets_before(ID, &[]).is_none());
+    *addition.lock().unwrap() = Err(NoAddition::NotListed);
+    assert!(matches!(
+        &router.secrets_status(ID, 10)[..],
+        [Out::HubResult { result: Err(e), .. }]
+            if e["data"]["reason"].as_str().unwrap().contains("Add the app again")
+    ));
+    // A value saved under an earlier addition is named for the form; one saved under the
+    // current addition is not.
+    *addition.lock().unwrap() = Ok(Some("a2".into()));
+    assert_eq!(router.secrets_before(ID, &[]).unwrap()(), ["pw"]);
+    assert!(router.secrets_before(ID, &["pw".to_string()]).is_none());
+    assert_eq!(router.secret_listing(ID)().unwrap().len(), 1);
+    *addition.lock().unwrap() = Ok(Some("a1".into()));
+    assert!(router.secrets_before(ID, &[]).unwrap()().is_empty());
+    *addition.lock().unwrap() = Err(NoAddition::ListNotRead("unreadable".into()));
     let set = json!({"name": "pw", "value": "x"});
     assert!(ask(&mut router, 5, "secrets.set", set)
         .get("error")

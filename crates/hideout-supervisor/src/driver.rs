@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hideout_registry::Registry;
+use hideout_registry::{NoAddition, Registry};
 use hideout_router::server::{user, Hub};
 use hideout_router::{ModuleEntry, Out};
 use serde_json::Value;
@@ -1347,6 +1347,36 @@ impl Supervisor {
         done?;
         self.forget(id);
         log::info!("supervisor: {id} removed from Hideout");
+        Ok(())
+    }
+
+    /// The question of every secret name saved for `id`: what removing it deletes. Run the
+    /// answer on another thread than the page's; no value is read.
+    pub fn secret_listing(&self, id: &str) -> hideout_router::secrets::Listing {
+        self.0.hub.read(|r| r.secret_listing(id))
+    }
+
+    /// "Finish removing": what is left of a Remove that failed after the app's record went
+    /// ([`Registry::finish_removal`]). Refused while an instance is live or the app is listed.
+    /// `adopted`: what the app was when the user confirmed the Remove.
+    pub fn finish_removal(&self, id: &str, adopted: bool) -> Result<(), String> {
+        if self.0.live.lock().unwrap().contains_key(id) {
+            return Err(format!("{id} is still running"));
+        }
+        self.end_retired(id);
+        // Remove skips the secrets when the registry can't be opened after it (an unreadable
+        // settings file), so they go first, on the saved list's word that the app is gone.
+        let home = &self.0.home;
+        if hideout_registry::listed_now(home, id) == Some(false)
+            && hideout_registry::secrets_addition(home, id) == Err(NoAddition::NotListed)
+        {
+            self.0.hub.act(|r| r.forget_secrets(id));
+        }
+        let mut reg = Registry::open_from_env(home).map_err(|e| format!("{e:?}"))?;
+        reg.finish_removal(id, adopted)
+            .map_err(|e| format!("{e:?}"))?;
+        self.forget(id);
+        log::info!("supervisor: {id}: its removal is finished");
         Ok(())
     }
 

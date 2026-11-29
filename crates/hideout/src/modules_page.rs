@@ -55,6 +55,73 @@ pub trait Actions {
     fn update_hideout_url(&self, _id: &str) -> Option<String> {
         None
     }
+    /// Asks, off the page's thread, whether any secret is saved for `id`. `answer` takes
+    /// `None` when that can't be told; it may never be called.
+    fn ask_saved_secrets(&self, _id: &str, _answer: Box<dyn FnOnce(Option<bool>) + Send>) {}
+    /// What became of `id` after a Remove or a Finish removing that did not work.
+    fn remove_failure(&self, _id: &str) -> hideout_shell::modules_list::RemoveFailure {
+        hideout_shell::modules_list::RemoveFailure::Kept
+    }
+    /// "Finish removing" for an app that was removed while the rest of its Remove failed.
+    /// `adopted`: what the app was when the user confirmed the Remove.
+    fn finish_removal(&self, _id: &str, _adopted: bool) -> Result<(), String> {
+        Err("no supervisor in this hub".into())
+    }
+}
+
+/// What became of `id` after a Remove that did not work, from two files of the hub folder
+/// `home`: the saved list of apps first (`inventory.json` alone), then the settings file.
+#[cfg(windows)]
+fn remove_failure_at(
+    home: &std::path::Path,
+    id: &str,
+) -> hideout_shell::modules_list::RemoveFailure {
+    use hideout_shell::modules_list::RemoveFailure;
+    let folder = home.display().to_string();
+    let Some(listed) = hideout_registry::listed_now(home, id) else {
+        return RemoveFailure::ListNotRead { folder };
+    };
+    let settings_unread = !matches!(
+        hideout_registry::hub_config::HubConfig::load(&home.join("hideout.toml")),
+        Ok(Ok(_))
+    );
+    if !listed {
+        RemoveFailure::Gone {
+            folder,
+            settings_unread,
+        }
+    } else if settings_unread {
+        RemoveFailure::SettingsNotRead { folder }
+    } else {
+        RemoveFailure::Kept
+    }
+}
+
+/// What the update note adds when `id` of the hub folder `home` was registered as another
+/// addition than `before` and its new file declares secrets. Nothing when either can't be told.
+#[cfg(windows)]
+fn secrets_note(
+    home: &std::path::Path,
+    before: Option<Option<String>>,
+    id: &str,
+    name: &str,
+) -> Option<String> {
+    use crate::discover::words;
+    let after = hideout_registry::secrets_addition(home, id).ok()?;
+    if before? == after {
+        return None;
+    }
+    let manifest = hideout_registry::Registry::open_from_env(home)
+        .ok()?
+        .manifest(id)?;
+    if manifest.secrets.is_empty() {
+        return None;
+    }
+    Some(if manifest.panels.is_empty() {
+        words::secrets_before_no_page(name)
+    } else {
+        words::SECRETS_BEFORE_PAGE.to_string()
+    })
 }
 
 #[cfg(windows)]
@@ -105,6 +172,28 @@ impl Actions for hideout_supervisor::driver::Supervisor {
         Some(hideout_supervisor::driver::Supervisor::update_hideout_url(
             self, id,
         ))
+    }
+    fn ask_saved_secrets(&self, id: &str, answer: Box<dyn FnOnce(Option<bool>) + Send>) {
+        let listing = hideout_supervisor::driver::Supervisor::secret_listing(self, id);
+        let asked = id.to_string();
+        // A listing that never answers keeps the confirm at its "any secrets" words.
+        let started = std::thread::Builder::new()
+            .name("secret-names".into())
+            .spawn(move || {
+                let found = listing().map_err(|why| {
+                    log::warn!("Modules page: {asked}: its saved secret names: {why}")
+                });
+                answer(found.ok().map(|names| !names.is_empty()));
+            });
+        if let Err(why) = started {
+            log::warn!("Modules page: {id}: its saved secret names: {why}");
+        }
+    }
+    fn remove_failure(&self, id: &str) -> hideout_shell::modules_list::RemoveFailure {
+        remove_failure_at(self.home(), id)
+    }
+    fn finish_removal(&self, id: &str, adopted: bool) -> Result<(), String> {
+        hideout_supervisor::driver::Supervisor::finish_removal(self, id, adopted)
     }
 }
 
@@ -163,6 +252,10 @@ struct FreshInner {
     tools: bool,
     /// The newest program whose file changed, so its record went.
     tool_voided: Option<String>,
+    /// Answers to "is a secret saved for this app" the page has not taken yet.
+    stored: Vec<(String, Option<bool>)>,
+    /// Asks for a frame after an answer arrived from another thread.
+    waker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[cfg(windows)]
@@ -200,6 +293,27 @@ impl Fresh {
     pub(crate) fn take_tools(&self) -> Option<Option<String>> {
         let mut f = self.0.lock().unwrap();
         std::mem::take(&mut f.tools).then(|| f.tool_voided.take())
+    }
+
+    /// How the page is woken for an answer put from a thread that has no way to.
+    pub fn set_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.0.lock().unwrap().waker = Some(std::sync::Arc::new(wake));
+    }
+
+    /// Whether a secret is saved for `id`, as far as that could be told; wakes the page.
+    pub(crate) fn put_stored(&self, id: &str, stored: Option<bool>) {
+        let wake = {
+            let mut f = self.0.lock().unwrap();
+            f.stored.push((id.into(), stored));
+            f.waker.clone()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn take_stored(&self) -> Vec<(String, Option<bool>)> {
+        std::mem::take(&mut self.0.lock().unwrap().stored)
     }
 
     pub(crate) fn take_failed(&self) -> Vec<String> {
@@ -249,7 +363,9 @@ impl ModulesPage {
             | Click::AskRemove(_)
             | Click::Remove(_)
             | Click::CancelRemove
-            | Click::DismissRemove(_) => None,
+            | Click::DismissRemove(_)
+            | Click::FinishRemove(_)
+            | Click::DismissLeftover(_) => None,
         };
         let a = self.actions.as_deref();
         let open = match click {
@@ -272,6 +388,21 @@ impl ModulesPage {
             Click::CopyDiagnostics => false,
             Click::AskRemove(id) => {
                 self.ask.ask(&id);
+                if let (Some(a), Some(fresh)) = (a, self.fresh.clone()) {
+                    let asked = id.clone();
+                    a.ask_saved_secrets(
+                        &id,
+                        Box::new(move |stored| fresh.put_stored(&asked, stored)),
+                    );
+                }
+                false
+            }
+            Click::FinishRemove(id) => {
+                self.finish_removal(&id);
+                false
+            }
+            Click::DismissLeftover(id) => {
+                self.ask.close_leftover(&id);
                 false
             }
             Click::CancelRemove => {
@@ -388,6 +519,10 @@ impl ModulesPage {
             log::warn!("Modules page: Remove {id} without its confirm; ignored");
             return;
         }
+        // The row may be gone by the time a failure is known.
+        if let Some(m) = self.installed.iter().find(|m| m.id == id) {
+            self.ask.capture(id, &m.name, m.adopted);
+        }
         let Some(a) = self.actions.as_deref() else {
             log::warn!("Modules page: Remove {id}: no supervisor in this hub");
             return;
@@ -398,18 +533,83 @@ impl ModulesPage {
                 // module that runs is only stopping): the page never says it is gone first.
                 self.ask
                     .set(id, hideout_shell::modules_list::Removal::Removing);
-                if let Some(g) = self.grant.as_mut() {
-                    g.refresh();
-                }
-                if let Some(p) = self.perm.as_mut() {
-                    p.refresh();
-                }
+                self.refresh_dialogs();
             }
             Err(why) => {
                 log::warn!("Modules page: {id} not removed ({why})");
-                self.ask
-                    .set(id, hideout_shell::modules_list::Removal::Failed);
+                self.remove_failed(id);
             }
+        }
+    }
+
+    /// A Remove that did not work: the page says what the saved files show became of the app.
+    fn remove_failed(&mut self, id: &str) {
+        let why = self
+            .actions
+            .as_deref()
+            .map_or(hideout_shell::modules_list::RemoveFailure::Kept, |a| {
+                a.remove_failure(id)
+            });
+        let row = self
+            .installed
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| (m.name.clone(), m.adopted));
+        self.ask.failed(id, row, why);
+    }
+
+    /// The card's **Finish removing**: only for an app whose card still waits for it.
+    fn finish_removal(&mut self, id: &str) {
+        use hideout_shell::modules_list::LeftoverState;
+        let waiting = self.ask.leftovers().get(id);
+        let Some(adopted) = waiting
+            .filter(|l| l.state != LeftoverState::Done)
+            .map(|l| l.adopted)
+        else {
+            log::warn!("Modules page: Finish removing {id} without its card; ignored");
+            return;
+        };
+        let Some(a) = self.actions.as_deref() else {
+            log::warn!("Modules page: Finish removing {id}: no supervisor in this hub");
+            return;
+        };
+        let outcome = a.finish_removal(id, adopted).map_err(|why| {
+            log::warn!("Modules page: {id}: its removal is not finished ({why})");
+            a.remove_failure(id)
+        });
+        let finished = outcome.is_ok();
+        self.ask.finished(id, outcome);
+        if finished {
+            self.refresh_dialogs();
+        }
+    }
+
+    /// The permission lines and the keyboard grant are read again.
+    fn refresh_dialogs(&mut self) {
+        if let Some(g) = self.grant.as_mut() {
+            g.refresh();
+        }
+        if let Some(p) = self.perm.as_mut() {
+            p.refresh();
+        }
+    }
+
+    /// The page took a new list: an app with a card that the list shows may have come back.
+    /// The saved list decides, so a list read before the Remove drops nothing.
+    fn check_leftovers(&mut self) {
+        let Some(a) = self.actions.as_deref() else {
+            return;
+        };
+        let shown: Vec<String> = self
+            .ask
+            .leftovers()
+            .keys()
+            .filter(|id| self.installed.iter().any(|m| &m.id == *id))
+            .cloned()
+            .collect();
+        for id in shown {
+            let now = a.remove_failure(&id);
+            self.ask.listed_again(&id, &now);
         }
     }
 
@@ -568,6 +768,11 @@ impl ModulesPage {
             self.set_enabled(id, false);
         }
         let ids: Vec<String> = self.installed.iter().map(|m| m.id.clone()).collect();
+        // Which addition of the app its saved secrets belong to, before it is registered again.
+        let home = self.discover.as_ref().map(|d| d.home.clone());
+        let before = home
+            .as_deref()
+            .and_then(|h| hideout_registry::secrets_addition(h, id).ok());
         let updated = self.discover.as_mut().and_then(|d| d.set_up(id, &ids));
         let Some(updated) = updated else {
             if was_running {
@@ -618,10 +823,14 @@ impl ModulesPage {
                 }
             }
         }
+        let secrets = home
+            .as_deref()
+            .and_then(|h| secrets_note(h, before, &updated, &name));
         if let Some(d) = self.discover.as_mut() {
-            d.state.note = Some(crate::discover::Note::info(
-                crate::discover::words::updated_after(&name, was_running && !restarted, waits),
-            ));
+            let mut said =
+                crate::discover::words::updated_after(&name, was_running && !restarted, waits);
+            said.push_str(secrets.as_deref().unwrap_or_default());
+            d.state.note = Some(crate::discover::Note::info(said));
         }
     }
 
@@ -639,7 +848,10 @@ impl ModulesPage {
     fn list_after_add(&mut self, id: &str) {
         if let Some(home) = self.discover.as_ref().map(|d| d.home.clone()) {
             match read_installed(&home) {
-                Ok(list) => self.installed = list,
+                Ok(list) => {
+                    self.installed = list;
+                    self.check_leftovers();
+                }
                 Err(why) => {
                     log::warn!("Modules page: the list after adding {id}: {why}");
                     if let Some(d) = self.discover.as_mut() {
@@ -744,6 +956,15 @@ impl ModulesPage {
                 // What a kept program may do is worded from the apps that are here.
                 p.reload_tools();
             }
+            self.check_leftovers();
+        }
+        for (id, stored) in self
+            .fresh
+            .as_ref()
+            .map(Fresh::take_stored)
+            .unwrap_or_default()
+        {
+            self.ask.set_stored(&id, stored);
         }
         // A Remove that had to wait for the module to stop and then did not work.
         for id in self
@@ -752,8 +973,7 @@ impl ModulesPage {
             .map(Fresh::take_failed)
             .unwrap_or_default()
         {
-            self.ask
-                .set(&id, hideout_shell::modules_list::Removal::Failed);
+            self.remove_failed(&id);
         }
         let none = |_: &str| None;
         let facts: &dyn Fn(&str) -> Option<serde_json::Value> = match &self.facts {
@@ -1028,6 +1248,8 @@ impl hideout_shell::Page for ModulesPage {
             remove: self.ask.pending(),
             // Without a supervisor (a second hub) there is nothing to stop it with.
             can_remove: self.actions.is_some(),
+            stored: self.ask.stored(),
+            leftovers: Some(self.ask.leftovers()),
         };
         let mut grant = self.grant.take();
         let mut perm = self.perm.take();
@@ -2493,5 +2715,276 @@ mod tests {
         let labels: Vec<&str> = nodes.iter().filter_map(|(_, n)| n.label()).collect();
         assert!(labels.contains(&"Update Gadget in Hideout"), "{labels:?}");
         assert!(!labels.contains(&"Update in Hideout"), "{labels:?}");
+    }
+
+    /// Writes the hub folder's saved list of apps with the ids `ids`.
+    fn save_list(home: &std::path::Path, ids: &[&str]) {
+        let apps: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    r#""{id}": {{"version": "1.0.0", "kind": "service", "family": "foxglove",
+                       "visibility": "public", "source": "sideload", "channel": "stable",
+                       "installed": "2026-11-10T00:00:00Z", "files": {{}}}}"#
+                )
+            })
+            .collect();
+        let text = format!(
+            r#"{{"format": "hideout-inventory-v1", "modules": {{{}}}}}"#,
+            apps.join(",")
+        );
+        std::fs::write(home.join("inventory.json"), text).unwrap();
+    }
+
+    fn empty_folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hideout-mp-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// What must hold: what became of an app after a failed Remove is read from the saved list
+    /// first, then the settings file.
+    #[test]
+    fn a_failed_remove_is_told_apart_by_the_saved_files() {
+        use hideout_shell::modules_list::RemoveFailure;
+        let home = empty_folder("remove-why");
+        let folder = home.display().to_string();
+        let settings = home.join("hideout.toml");
+        let why = || remove_failure_at(&home, "m.a");
+        let gone = |settings_unread| RemoveFailure::Gone {
+            folder: folder.clone(),
+            settings_unread,
+        };
+        save_list(&home, &["m.a"]);
+        assert_eq!(why(), RemoveFailure::Kept);
+        std::fs::write(&settings, "not = [settings").unwrap();
+        assert_eq!(
+            why(),
+            RemoveFailure::SettingsNotRead {
+                folder: folder.clone()
+            }
+        );
+        save_list(&home, &[]);
+        assert_eq!(why(), gone(true));
+        std::fs::remove_file(&settings).unwrap();
+        assert_eq!(why(), gone(false));
+        std::fs::write(&settings, "not = [settings").unwrap();
+        for list in ["not json", r#"{"format": "later", "modules": {}}"#] {
+            std::fs::write(home.join("inventory.json"), list).unwrap();
+            assert_eq!(
+                why(),
+                RemoveFailure::ListNotRead {
+                    folder: folder.clone()
+                }
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    type Answer = Box<dyn FnOnce(Option<bool>) + Send>;
+
+    /// A supervisor whose Remove takes the app out of the saved list and then fails.
+    #[derive(Clone)]
+    struct HalfRemover {
+        home: std::path::PathBuf,
+        log: CallLog,
+        asked: std::rc::Rc<std::cell::RefCell<Vec<Answer>>>,
+        held: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl Actions for HalfRemover {
+        fn start_normally(&self) {}
+        fn start_again(&self, _: &str) {}
+        fn start_with_defaults(&self, _: &str) {}
+        fn go_back(&self, _: &str) {}
+        fn turn_off(&self, _: &str) {}
+        fn turn_on(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn check_for_updates(&self, _: &str) {}
+        fn force_update(&self, _: &str) {}
+        fn ask_saved_secrets(&self, id: &str, answer: Answer) {
+            self.log.borrow_mut().push(format!("ask {id}"));
+            self.asked.borrow_mut().push(answer);
+        }
+        fn remove(&self, id: &str) -> Result<(), String> {
+            self.log.borrow_mut().push(format!("remove {id}"));
+            save_list(&self.home, &[]);
+            Err("a file is held".into())
+        }
+        fn remove_failure(&self, id: &str) -> hideout_shell::modules_list::RemoveFailure {
+            remove_failure_at(&self.home, id)
+        }
+        fn finish_removal(&self, id: &str, adopted: bool) -> Result<(), String> {
+            self.log.borrow_mut().push(format!("finish {id} {adopted}"));
+            if self.held.get() {
+                return Err("a file is held".into());
+            }
+            Ok(())
+        }
+    }
+
+    /// What must hold: the confirm asks once whether secrets are saved; a removed app whose
+    /// cleanup failed keeps its card without a row, also through a list read before the
+    /// removal, until the saved list holds it again; Finish removing works only from that card.
+    #[test]
+    fn a_removed_app_keeps_its_card_until_it_is_listed_again() {
+        use hideout_shell::modules_list::{Click, LeftoverState};
+        let home = empty_folder("remove-card");
+        save_list(&home, &["m.a"]);
+        let app = Installed {
+            adopted: false,
+            id: "m.a".into(),
+            name: "Art".into(),
+            version: "1.0.0".into(),
+            enabled: false,
+            dev: false,
+            dev_folder: None,
+        };
+        let fake = HalfRemover {
+            home: home.clone(),
+            log: Default::default(),
+            asked: Default::default(),
+            held: Default::default(),
+        };
+        let fresh = Fresh::default();
+        let woke = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = woke.clone();
+        fresh.set_waker(move || {
+            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut page = ModulesPage {
+            installed: vec![app.clone()],
+            facts: None,
+            actions: Some(Box::new(fake.clone())),
+            safe_by_closes: false,
+            finder: None,
+            fresh: Some(fresh.clone()),
+            grant: None,
+            perm: None,
+            discover: None,
+            restarts: Default::default(),
+            done: Default::default(),
+            ask: Default::default(),
+            told: Default::default(),
+        };
+        page.on_click(Click::AskRemove("m.a".into()));
+        let _ = page.rows();
+        let _ = page.rows();
+        assert_eq!(*fake.log.borrow(), ["ask m.a"]);
+        assert_eq!(page.ask.stored(), None);
+        let answer = fake.asked.borrow_mut().pop().unwrap();
+        answer(Some(false));
+        assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let _ = page.rows();
+        assert_eq!(page.ask.stored(), Some(false));
+
+        let state = |page: &ModulesPage| page.ask.leftovers().get("m.a").map(|l| l.state);
+        page.on_click(Click::Remove("m.a".into()));
+        assert_eq!(state(&page), Some(LeftoverState::Shown));
+        fresh.put(Vec::new());
+        assert!(page.rows().0.is_empty());
+        assert_eq!(state(&page), Some(LeftoverState::Shown));
+        // A list read before the removal.
+        fresh.put(vec![app.clone()]);
+        assert_eq!(page.rows().0.len(), 1);
+        assert_eq!(state(&page), Some(LeftoverState::Shown));
+
+        fake.held.set(true);
+        page.on_click(Click::FinishRemove("m.a".into()));
+        assert_eq!(state(&page), Some(LeftoverState::Again));
+        fake.held.set(false);
+        page.on_click(Click::FinishRemove("m.a".into()));
+        assert_eq!(state(&page), Some(LeftoverState::Done));
+        page.on_click(Click::FinishRemove("m.a".into()));
+        page.on_click(Click::FinishRemove("m.other".into()));
+        assert_eq!(
+            fake.log.borrow()[1..],
+            ["remove m.a", "finish m.a false", "finish m.a false"]
+        );
+
+        // Added again: the card goes with the list that shows it.
+        save_list(&home, &["m.a"]);
+        fresh.put(Vec::new());
+        let _ = page.rows();
+        fresh.put(vec![app]);
+        let _ = page.rows();
+        assert_eq!(state(&page), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// What must hold: the update note speaks of saved secrets only when the app was registered
+    /// as another addition and its new file declares secrets, in the words for an app with or
+    /// without a page.
+    #[test]
+    fn the_update_note_speaks_of_secrets_only_when_they_are_left_behind() {
+        use crate::discover::tests::{
+            sib, sib_added_and_allowed, sib_edit, sib_write, Pick, GADGET,
+        };
+        use crate::discover::{words, DiscoverUi};
+        use hideout_shell::modules_list::{Click, Does};
+        for (case, program, secrets, page_declared) in [
+            ("page", "svc2.exe", true, true),
+            ("nopage", "svc2.exe", true, false),
+            ("same", "svc.exe", true, true),
+            ("plain", "svc2.exe", false, true),
+        ] {
+            let mut s = sib(&format!("note-{case}"));
+            sib_added_and_allowed(&s);
+            sib_write(&mut s, "0.2.0", program, b"program v2");
+            sib_edit(&mut s, |mut text| {
+                if !page_declared {
+                    text.truncate(text.find("[[ui.panels]]").unwrap());
+                }
+                if secrets {
+                    text = text.replace(r#"["hub.notify"]"#, r#"["hub.notify", "secrets"]"#);
+                    text.push_str("\n[[secrets]]\nname = \"token\"\nlabel = \"Token\"\n");
+                }
+                text
+            });
+            let home = s.home.clone();
+            let mut d = DiscoverUi {
+                machine: Box::new(s.f),
+                picker: Box::new(Pick(None)),
+                home: home.clone(),
+                state: Default::default(),
+                quiet: false,
+                update_wanted: None,
+            };
+            let installed = read_installed(&home).unwrap();
+            let ids: Vec<String> = installed.iter().map(|m| m.id.clone()).collect();
+            d.state.scan(d.machine.as_ref(), &home, &ids, true);
+            let mut page = ModulesPage {
+                installed,
+                facts: None,
+                actions: None,
+                safe_by_closes: false,
+                finder: None,
+                fresh: None,
+                grant: None,
+                perm: None,
+                discover: Some(d),
+                restarts: Default::default(),
+                done: Default::default(),
+                ask: Default::default(),
+                told: Default::default(),
+            };
+            page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
+            let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+            assert_eq!(reg.inventory.modules[GADGET].version, "0.2.0", "{case}");
+            drop(reg);
+            let said = note_of(&page).unwrap_or_else(|| panic!("{case}: no note"));
+            assert!(said.starts_with("Updated Gadget"), "{case}: {said}");
+            let expected = match case {
+                "page" => Some(words::SECRETS_BEFORE_PAGE.to_string()),
+                "nopage" => Some(words::secrets_before_no_page("Gadget")),
+                _ => None,
+            };
+            match expected {
+                Some(end) => assert!(said.ends_with(&end), "{case}: {said}"),
+                None => assert!(!said.contains("secrets saved before"), "{case}: {said}"),
+            }
+        }
     }
 }

@@ -239,6 +239,10 @@ pub struct PanelHost {
     hub_calls: Vec<HubCall>,
     /// Which secrets each module has saved, once asked.
     secrets_saved: HashMap<String, BTreeSet<String>>,
+    /// Why a module's saved secrets can't be told, shown above its secret rows.
+    secrets_unread: HashMap<String, String>,
+    /// The secrets of each module with an earlier saved value the app doesn't use.
+    secrets_before: HashMap<String, BTreeSet<String>>,
     /// The system file picker, when the hub has one.
     pub picker: Option<Picker>,
     /// The live streams of the page panels (§5.4, H2.9).
@@ -370,6 +374,8 @@ impl PanelHost {
             settings_notice: HashMap::new(),
             hub_calls: Vec::new(),
             secrets_saved: HashMap::new(),
+            secrets_unread: HashMap::new(),
+            secrets_before: HashMap::new(),
             picker: None,
             streams: Default::default(),
             removed_out: Vec::new(),
@@ -393,17 +399,49 @@ impl PanelHost {
 
     /// The hub's answer: the module's saved secret names.
     pub fn secrets_result(&mut self, module: &str, saved: BTreeSet<String>) {
+        self.secrets_unread.remove(module);
+        self.secrets_before.remove(module);
         self.secrets_saved.insert(module.into(), saved);
+    }
+
+    /// The hub can't tell which secrets are saved: the form shows why until a later answer
+    /// can. Nothing is asked again from here.
+    pub fn secrets_unread(&mut self, module: &str, reason: String) {
+        self.secrets_before.remove(module);
+        self.secrets_saved.insert(module.into(), BTreeSet::new());
+        self.secrets_unread.insert(module.into(), reason);
+    }
+
+    /// Why the module's saved secrets can't be told, while they can't.
+    pub fn secrets_unread_reason(&self, module: &str) -> Option<&str> {
+        self.secrets_unread.get(module).map(String::as_str)
+    }
+
+    /// The hub's second answer: secrets with an earlier saved value the app doesn't use.
+    pub fn secrets_before(&mut self, module: &str, names: BTreeSet<String>) {
+        if !self.secrets_unread.contains_key(module) {
+            self.secrets_before.insert(module.into(), names);
+        }
+    }
+
+    /// Whether the form says under `name` that its earlier value isn't used: only while no
+    /// value is saved for it.
+    pub fn secret_used_before(&self, module: &str, name: &str) -> bool {
+        let holds = |all: &HashMap<String, BTreeSet<String>>| {
+            all.get(module).is_some_and(|names| names.contains(name))
+        };
+        holds(&self.secrets_before) && !holds(&self.secrets_saved)
     }
 
     /// The module's app was added anew: what the form showed as saved may not be its own. It
     /// is forgotten, so the next draw asks the hub again.
     pub fn secrets_stale(&mut self, module: &str) {
         self.secrets_saved.remove(module);
+        self.secrets_before.remove(module);
     }
 
     /// The user saved a secret in the form. Shown as saved at once; a refusal shows the reason
-    /// and asks again.
+    /// and asks again. While the saved secrets couldn't be told, saving also asks again.
     pub fn set_secret(&mut self, module: &str, name: &str, value: String) {
         self.settings_notice.remove(module);
         self.secrets_saved
@@ -415,6 +453,11 @@ impl PanelHost {
             name: name.into(),
             value: Some(value),
         });
+        if self.secrets_unread.contains_key(module) {
+            self.hub_calls.push(HubCall::SecretsStatus {
+                module: module.into(),
+            });
+        }
     }
 
     /// Saving a secret failed.
@@ -981,6 +1024,8 @@ impl PanelHost {
         self.settings_asked.remove(module);
         self.settings_notice.remove(module);
         self.secrets_saved.remove(module);
+        self.secrets_unread.remove(module);
+        self.secrets_before.remove(module);
         if self.breadcrumb.as_ref().is_some_and(|b| b.module == module) {
             self.breadcrumb = None;
         }

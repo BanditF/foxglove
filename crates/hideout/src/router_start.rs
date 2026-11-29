@@ -386,6 +386,11 @@ pub fn start(
         sup.set_refresh(crate::catalog_fetch::refresh(home, fetch.clone()));
         crate::catalog_fetch::fetch_at_start(home, sup.clone(), fetch);
     }
+    // An answer the Apps page waits for from another thread asks for a frame.
+    {
+        let side = side.clone();
+        fresh.set_waker(move || side.wake());
+    }
     // A Remove that waited for its module to stop and then failed: the page shows the error.
     {
         let (fresh, side) = (fresh.clone(), side.clone());
@@ -503,6 +508,8 @@ fn watch_inventory(
     let mut rebuilds = <crate::rebuild_start::Watches>::default();
     // Which addition of each app the last read held (`Installed::addition`).
     let mut additions = BTreeMap::new();
+    // The last read here failed: what a form was told meanwhile may be old.
+    let mut unread = false;
     if let Ok(reg) = hideout_registry::Registry::open_from_env(&at) {
         rebuilds.sync(&reg, &sup);
         additions = additions_of(&reg);
@@ -536,13 +543,16 @@ fn watch_inventory(
                         "Modules page: the installed modules couldn't be read ({e}); the last list stays"
                     );
                     waiting.extend(change.added.iter().cloned());
+                    unread = true;
                     return;
                 }
             };
-            // An app added anew has none of the earlier saved secrets: its form asks again.
+            // An app added anew has none of the earlier saved secrets: its form asks again. So
+            // does every app's after a failed read.
             let now = additions_of(&reg);
+            let all = std::mem::take(&mut unread);
             for (id, addition) in &now {
-                if additions.get(id) != Some(addition) {
+                if all || additions.get(id) != Some(addition) {
                     side.secrets_stale(id);
                 }
             }
@@ -860,6 +870,90 @@ mod tests {
             shows(&mut host, &mut feed, false),
             "the form still says saved"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1496, window-free: after the watch could not read the hub's files, the next good read
+    /// has every app's settings form ask about its secrets again. The two removals are the
+    /// events that show the failed read is over: the second is seen only after the first's
+    /// read. Stop event: the feed's wake; 10 s is the fallback only.
+    #[cfg(windows)]
+    #[test]
+    fn a_form_asks_about_secrets_again_after_a_failed_read() {
+        use hideout_shell::hideout_panels::{Inbound, PanelFeed};
+        let base = std::env::temp_dir().join(format!("hideout-rs-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        add_vault(&home, &base.join("app"), "0.1.0");
+        let inventory = home.join("inventory.json");
+        let replace = |path: &Path, bytes: &[u8]| {
+            let temp = path.with_extension("tmp");
+            std::fs::write(&temp, bytes).unwrap();
+            std::fs::rename(&temp, path).unwrap();
+        };
+        let change_apps = |change: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+            let mut list: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&inventory).unwrap()).unwrap();
+            change(list["modules"].as_object_mut().unwrap());
+            replace(&inventory, &serde_json::to_vec(&list).unwrap());
+        };
+        change_apps(&|apps| {
+            for id in ["a.art", "b.beat"] {
+                apps.insert(
+                    id.into(),
+                    serde_json::json!({"version": "1.0.0", "kind": "service",
+                        "family": "foxglove", "visibility": "public", "source": "sideload",
+                        "channel": "stable", "installed": "2026-11-10T00:00:00Z", "files": {}}),
+                );
+            }
+        });
+        let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        let mut router = Router::new(Settings::default(), approver(false));
+        router.load_registry(&reg);
+        let (events, _rx) = mpsc::channel();
+        let hub = Hub::new(router, events);
+        hub.set_folder_suffix(&hideout_router::server::folder_suffix(&home));
+        let (side, mut feed) = panel_feed::feed(hub.clone());
+        let (woke, wakes) = mpsc::channel::<()>();
+        let woke = std::sync::Mutex::new(woke);
+        feed.set_waker(Box::new(move || {
+            let _ = woke.lock().unwrap().send(());
+        }));
+        let sup = Supervisor::start(&home, hub.clone());
+        watch_inventory(
+            &home,
+            side,
+            hub.clone(),
+            sup,
+            Default::default(),
+            no_apps(&home),
+        );
+        let mut seen = Vec::new();
+        let mut until_seen = |want: Inbound, seen: &mut Vec<Inbound>| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !seen.contains(&want) {
+                assert!(std::time::Instant::now() < until, "{want:?}: {seen:?}");
+                let _ = wakes.recv_timeout(std::time::Duration::from_millis(200));
+                seen.extend(feed.drain());
+            }
+        };
+
+        let settings = home.join("hideout.toml");
+        let good = std::fs::read(&settings).unwrap_or_default();
+        replace(&settings, b"not = [settings");
+        assert!(hideout_registry::Registry::open_from_env(&home).is_err());
+        for id in ["a.art", "b.beat"] {
+            change_apps(&|apps| {
+                apps.remove(id);
+            });
+            until_seen(Inbound::ModuleRemoved { module: id.into() }, &mut seen);
+        }
+        let stale = Inbound::SecretsStale {
+            module: VAULT.into(),
+        };
+        assert!(!seen.contains(&stale), "{seen:?}");
+        replace(&settings, &good);
+        until_seen(stale, &mut seen);
         let _ = std::fs::remove_dir_all(&base);
     }
 

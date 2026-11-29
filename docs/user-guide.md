@@ -671,6 +671,18 @@ Windows' **Settings > System > Sound > Volume mixer > Reset** puts every app bac
 2. Paste it into the issue or message.
 3. The full log is in `%APPDATA%\Foxglove\logs\foxglove.log` (**App → Troubleshooting → Open log folder**, or the tray menu's **Open log folder**). If that folder couldn't be opened at start, the log goes to `%LOCALAPPDATA%\Foxglove\logs\` instead, and Keyboard health says so.
 
+## Hideout: an app's saved secrets
+
+Hideout keeps the secrets you enter for an app. If an update puts the app in a new folder, or
+Hideout otherwise can't be sure it is the same app, it won't use the secrets saved before. To
+enter them again:
+
+1. Turn the app on.
+2. Choose **Open** on its row.
+3. Under **Settings**, type each secret and choose **Save**.
+
+Removing the app from Hideout deletes its saved secrets.
+
 ## Where things are kept
 
 | what | where |

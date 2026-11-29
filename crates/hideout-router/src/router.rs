@@ -291,18 +291,37 @@ const SECRETS_NOT_LISTED: &str = "This app is no longer in Hideout's list of app
     secret was read or changed. Add the app again, then enter its secrets again.";
 
 /// Told when the list of apps can't be read, so the hub can't tell which saved secrets are an
-/// app's. A newer hub's list may only need the newer hub. A missing `inventory.json` is an empty
-/// list, so the last step always ends it, at the cost it names. `folder` is the hub's.
+/// app's.
 fn secrets_list_not_read(folder: &std::path::Path) -> String {
     format!(
-        "Hideout couldn't read its list of apps, so no saved secret was read or changed. Try \
-         again, or install the latest Hideout. If it still happens, you can start a new list, \
-         but you'll have to add every app again, allow what it asks for and enter its secrets \
-         again: choose Quit Hideout in the tray menu, move inventory.json out of {}, then open \
-         Hideout and add your apps.",
+        "Hideout couldn't read its list of apps, so no saved secret was read or changed. {}",
+        start_new_list(folder)
+    )
+}
+
+/// What to do when the list of apps can't be read. A newer hub's list may only need the newer
+/// hub. A missing `inventory.json` is an empty list, so the last step always ends it, at the
+/// cost it names. `folder` is the hub's.
+pub fn start_new_list(folder: &std::path::Path) -> String {
+    format!(
+        "Try again, or install the latest Hideout. If it still happens, you can start a new \
+         list, but you'll lose what the old one held: you'll have to add every app again, allow \
+         what it asks for and enter its secrets again, and Hideout will forget which versions it \
+         has already seen, so it could accept an older one again. To start a new list, choose \
+         Quit Hideout in the tray menu. Then move inventory.json out of {}. Then open Hideout and \
+         add your apps.",
         folder.display()
     )
 }
+
+/// The refusal the hub's secrets form is answered with: `reason` is what the user reads.
+fn form_refusal(reason: String) -> Value {
+    json!({"code": code::INVALID_PARAMS, "message": "invalid params",
+        "data": {"reason": reason}})
+}
+
+/// The question [`Router::secrets_before`] hands out; the answer is the names it found.
+pub type EarlierNames = Box<dyn FnOnce() -> Vec<String> + Send>;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Who {
@@ -818,21 +837,61 @@ impl Router {
         self.secret_additions = Some(additions);
     }
 
-    /// The names `module`'s secrets are kept under now, as a function of the secret's name; an
-    /// error (logged) when it can't be told which saved secrets are this app's.
-    fn secret_names(&self, module: &str) -> Result<impl Fn(&str) -> String, String> {
-        let addition = match &self.secret_additions {
-            Some(of) => of(module).map_err(|e| {
-                log::warn!("router: {module}: its saved secrets are not read or written: {e}");
-                match e {
-                    NoAddition::NotListed => SECRETS_NOT_LISTED.to_string(),
-                    NoAddition::ListNotRead(_) => secrets_list_not_read(&self.secret_folder),
-                }
-            })?,
-            None => None,
+    /// Which addition of `module` the list of apps holds now; an error (logged) when it can't
+    /// be told which saved secrets are this app's.
+    fn secret_addition(&self, module: &str) -> Result<Option<String>, String> {
+        let Some(of) = &self.secret_additions else {
+            return Ok(None);
         };
+        of(module).map_err(|e| {
+            log::warn!("router: {module}: its saved secrets are not read or written: {e}");
+            match e {
+                NoAddition::NotListed => SECRETS_NOT_LISTED.to_string(),
+                NoAddition::ListNotRead(_) => secrets_list_not_read(&self.secret_folder),
+            }
+        })
+    }
+
+    /// The names `module`'s secrets are kept under now, as a function of the secret's name.
+    fn secret_names(&self, module: &str) -> Result<impl Fn(&str) -> String, String> {
+        let addition = self.secret_addition(module)?;
         let (root, module) = (self.secret_root.clone(), module.to_string());
         Ok(move |name: &str| crate::secrets::target(&root, &module, addition.as_deref(), name))
+    }
+
+    /// The question of every name saved for `module`, also of earlier additions: what removing
+    /// it deletes. Run the answer without the router's lock; no value is read.
+    pub fn secret_listing(&self, module: &str) -> crate::secrets::Listing {
+        self.secret_store.names(&self.secret_root, module)
+    }
+
+    /// For the hub's form: which declared secrets not in `saved` have a value saved that this
+    /// addition of the app does not use. None when there is nothing to ask. Run the answer
+    /// without the router's lock; it names nothing when that can't be told.
+    pub fn secrets_before(&self, module: &str, saved: &[String]) -> Option<EarlierNames> {
+        let unsaved: Vec<String> = self
+            .secrets_decl
+            .get(module)?
+            .iter()
+            .filter(|n| !saved.contains(n))
+            .cloned()
+            .collect();
+        if unsaved.is_empty() {
+            return None;
+        }
+        let addition = self.secret_addition(module).ok()?;
+        let listing = self.secret_listing(module);
+        let (root, module) = (self.secret_root.clone(), module.to_string());
+        Some(Box::new(move || {
+            let Ok(listed) = listing() else {
+                return Vec::new();
+            };
+            let current = addition.as_deref();
+            unsaved
+                .into_iter()
+                .filter(|n| crate::secrets::saved_earlier(&listed, &root, &module, current, n))
+                .collect()
+        }))
     }
 
     fn secret_declared(&self, module: &str, name: &str) -> bool {
@@ -844,25 +903,29 @@ impl Router {
     /// The module's declared secrets that have a value saved. The value itself never leaves
     /// the router except to its own module.
     pub fn secrets_saved(&self, module: &str) -> Vec<String> {
+        self.saved_now(module).unwrap_or_default()
+    }
+
+    fn saved_now(&self, module: &str) -> Result<Vec<String>, String> {
         let Some(declared) = self.secrets_decl.get(module).filter(|d| !d.is_empty()) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let Ok(target) = self.secret_names(module) else {
-            return Vec::new();
-        };
-        declared
+        let target = self.secret_names(module)?;
+        Ok(declared
             .iter()
             .filter(|n| self.secret_store.get(&target(n)).is_some())
             .cloned()
-            .collect()
+            .collect())
     }
 
-    /// The hub's form asks which secrets are saved: [`Out::HubResult`] `{saved: [names]}`.
+    /// The hub's form asks which secrets are saved: [`Out::HubResult`] `{saved: [names]}`, or
+    /// the refusal saying why that can't be told.
     pub fn secrets_status(&mut self, module: &str, tag: u64) -> Vec<Out> {
-        vec![Out::HubResult {
-            tag,
-            result: Ok(json!({ "saved": self.secrets_saved(module) })),
-        }]
+        let result = match self.saved_now(module) {
+            Ok(saved) => Ok(json!({ "saved": saved })),
+            Err(reason) => Err(form_refusal(reason)),
+        };
+        vec![Out::HubResult { tag, result }]
     }
 
     /// The user typed a secret in the hub's form (`None` clears it). Only a declared name, at
@@ -878,10 +941,7 @@ impl Router {
         let result = self.store_secret(module, name, value.as_deref());
         vec![Out::HubResult {
             tag,
-            result: result.map(|_| json!({})).map_err(|r| {
-                json!({"code": code::INVALID_PARAMS, "message": "invalid params",
-                    "data": {"reason": r}})
-            }),
+            result: result.map(|_| json!({})).map_err(form_refusal),
         }]
     }
 
