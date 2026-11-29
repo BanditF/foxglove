@@ -626,7 +626,11 @@ mod tests {
 
     /// The saved section of `apps`, as records.
     fn saved(apps: &Apps) -> Vec<Record> {
-        apps.section.load::<Saved>().unwrap().unwrap_or_default().app
+        apps.section
+            .load::<Saved>()
+            .unwrap()
+            .unwrap_or_default()
+            .app
     }
 
     /// Makes `apps`'s section one that can't be read.
@@ -710,10 +714,7 @@ mod tests {
         assert_eq!(row.name, "Example");
         assert_eq!(row.file, APP);
         // The risky one first; the free one isn't asked about.
-        assert_eq!(
-            row.items,
-            perms(&["audio.inputs.mute", "lighting.write"])
-        );
+        assert_eq!(row.items, perms(&["audio.inputs.mute", "lighting.write"]));
         assert!(!row.script);
         assert!(saved(&apps).is_empty(), "nothing is saved before the yes");
 
@@ -827,7 +828,9 @@ mod tests {
         let python = r"C:\Python\python.exe";
         let by_hand = record(python, &["art.write"]);
         apps.section
-            .save(&Saved { app: vec![by_hand.clone()] })
+            .save(&Saved {
+                app: vec![by_hand.clone()],
+            })
             .unwrap();
         let peer = app(python, "aa");
         let asked = perms(&["art.write"]);

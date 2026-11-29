@@ -22,18 +22,19 @@ const LEAD: &str = "Apps on this PC can read your keyboard's state. To change an
 const EMPTY: &str = "No app is waiting. When one asks, it shows up here.";
 const WANTS: &str = "It wants to:";
 const OTHERS_TOO: &str = "Other apps that start this one can use what you allow too.";
-const SCRIPT: &str =
-    "This app runs scripts, so you can allow it only until Foxglove closes.";
+const SCRIPT: &str = "This app runs scripts, so you can allow it only until Foxglove closes.";
 const NOT_NOW: &str = "Not now";
 const ALLOW: &str = "Allow";
 const ALLOW_SCRIPT: &str = "Allow until Foxglove closes";
 const FORGET: &str = "Forget";
 const ALLOWED: &str = "Allowed. Run the app again.";
 const FORGOTTEN: &str = "Forgotten.";
-const NOT_SAVED: &str = "Foxglove couldn't save this. Check that its settings file can be written, \
+const NOT_SAVED: &str =
+    "Foxglove couldn't save this. Check that its settings file can be written, \
                          then try again.";
 const FULL: &str = "The list is full. Forget one, then try again.";
-const UNREADABLE: &str = "Foxglove couldn't read what you allowed. Check that its settings file can \
+const UNREADABLE: &str =
+    "Foxglove couldn't read what you allowed. Check that its settings file can \
                           be read, then try again.";
 
 /// How long a waiting row is drawn in place before it can be allowed, in seconds.
@@ -231,7 +232,8 @@ fn armed(ui: &mut egui::Ui, place: u64) -> bool {
     ui.data_mut(|d| d.insert_temp(id, Armed { place, since, pass }));
     let left = ARM_S - (now - since);
     if left > 0.0 {
-        ui.ctx().request_repaint_after(Duration::from_secs_f64(left));
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(left));
     }
     left <= 0.0
 }
@@ -503,8 +505,20 @@ mod tests {
     #[test]
     fn the_words_are_plain() {
         let mut all: Vec<String> = [
-            LEAD, EMPTY, WANTS, OTHERS_TOO, SCRIPT, NOT_NOW, ALLOW, ALLOW_SCRIPT, FORGET, ALLOWED,
-            FORGOTTEN, NOT_SAVED, FULL, UNREADABLE,
+            LEAD,
+            EMPTY,
+            WANTS,
+            OTHERS_TOO,
+            SCRIPT,
+            NOT_NOW,
+            ALLOW,
+            ALLOW_SCRIPT,
+            FORGET,
+            ALLOWED,
+            FORGOTTEN,
+            NOT_SAVED,
+            FULL,
+            UNREADABLE,
         ]
         .map(String::from)
         .to_vec();

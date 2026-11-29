@@ -357,13 +357,16 @@ mod tests {
             let text = String::from(p.clone());
             let ask = !FREE.contains(&text.as_str()) && !NEVER.contains(&text.as_str());
             assert_eq!(class(p) == ToolClass::Ask, ask, "{text}");
-            assert_eq!(class(p) == ToolClass::Never, NEVER.contains(&text.as_str()), "{text}");
+            assert_eq!(
+                class(p) == ToolClass::Never,
+                NEVER.contains(&text.as_str()),
+                "{text}"
+            );
             if ask {
                 let one = std::slice::from_ref(p);
                 assert!(grant(PipeRun::Normal, one, &[]).is_empty(), "{text}");
                 assert_eq!(grant(PipeRun::Normal, one, one), one, "{text}");
-                let others: Vec<Permission> =
-                    asked.iter().filter(|o| *o != p).cloned().collect();
+                let others: Vec<Permission> = asked.iter().filter(|o| *o != p).cloned().collect();
                 assert!(grant(PipeRun::Normal, one, &others).is_empty(), "{text}");
             }
         }

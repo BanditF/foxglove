@@ -504,7 +504,11 @@ fn dispatch(
             let p: methods::KeyParams = params(request.params)?;
             if !s.grant.can_read_fact(&p.key) {
                 let need = Permission::FactsRead(p.key.clone());
-                return Err(refused(ctx, &need, format!("facts.read covering {}", p.key)));
+                return Err(refused(
+                    ctx,
+                    &need,
+                    format!("facts.read covering {}", p.key),
+                ));
             }
             Ok(json!(methods::FactResult {
                 value: ctx.facts.get(&p.key).map(to_fact)

@@ -77,8 +77,8 @@ fn status<S: BufRead, W: Write>(
     init: &InitializeResult,
 ) -> Result<String, String> {
     let mut out = format!("Foxglove {} (API {})\n", init.app, init.api);
-    let devices: Devices = serde_json::from_value(api.call("devices.list", json!({}))?)
-        .map_err(|e| e.to_string())?;
+    let devices: Devices =
+        serde_json::from_value(api.call("devices.list", json!({}))?).map_err(|e| e.to_string())?;
     if devices.devices.is_empty() {
         out.push_str("No keyboard with Foxglove's host link yet.\n");
     }
