@@ -452,6 +452,138 @@
         }
       ],
       "state": "Port busy"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "tile",
+          "slot": "tile",
+          "title": "OpenRGB",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "attention",
+                  "value": "Can't listen for OpenRGB"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Allow it to receive on port 5568 in Hideout"
+                },
+                "type": "label"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "label": "How to allow",
+                  "opens": "page#allow"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "page",
+          "slot": "page",
+          "title": "OpenRGB",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "attention",
+                      "value": "Can't listen for OpenRGB"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Allow it to receive on port 5568 in Hideout"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "label": "How to allow",
+                      "opens": "page#allow"
+                    },
+                    "type": "button"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "allow-steps",
+                    "props": {
+                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OpenRGB · Permissions”, press Change….\n3. Tick “Receive network messages from this PC on port 5568”.\n4. Tick “I understand” under it.\n5. Press the Allow button at the bottom.\n6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This doesn't close OpenRGB.\n7. Open Hideout again."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "allow",
+                "props": {
+                  "title": "How to allow it"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "keyboard-lights",
+                    "props": {
+                      "text": "Lights: OpenRGB's colour while it sends; your own lighting otherwise"
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "keyboard",
+                "props": {
+                  "title": "On your keyboard"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Lets OpenRGB colour your keyboard's lights. Listens on this PC only; nothing leaves your PC."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Can't listen"
     }
   ]
 }

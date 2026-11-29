@@ -9,12 +9,16 @@
 //!   `--max-hz` times a second.
 //! - When the sender stops (stream terminated, or 2.5 s without data, E1.31's loss timeout),
 //!   or the plugin stops, the leases end and Foxglove gives the lights back as they were.
+//! - When Hideout doesn't let it listen, at start or after it stopped listening for the app,
+//!   the lights go back and the tile and page say how to allow it. The app stays running (#1534).
 //!
 //! Options (in `plugin.toml`'s `run`): `--universe N` (1), `--start-channel N` (1), `--leds N`
 //! (every LED sent), `--max-hz N` (10). `--send-test R G B [--seq N] [--stop]` sends one frame
 //! to the plugin and exits, for testing without OpenRGB.
 
 mod e131;
+#[cfg(test)]
+mod host_test;
 mod module_ui;
 
 use std::net::{Ipv4Addr, UdpSocket};
@@ -22,7 +26,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use foxglove_plugin::ui::{Panels, UiIn};
-use foxglove_plugin::{Hsb, Lease, LeasePriority, NetEvent, Plugin};
+use foxglove_plugin::{Hsb, Lease, LeasePriority, NetEvent, Plugin, PluginError};
+use foxglove_plugin_api::rpc::code::DENIED;
 
 /// E1.31 6.7.1: a stream is lost after 2.5 s without data.
 const LOSS_TIMEOUT: Duration = Duration::from_millis(2500);
@@ -148,6 +153,22 @@ fn wakes(
     rx
 }
 
+/// Whether Hideout refused `e`'s listen: this app isn't allowed to.
+fn refused(e: &PluginError) -> bool {
+    matches!(e, PluginError::Api(e) if e.code == DENIED)
+}
+
+/// Hideout doesn't let this app listen: logs how to allow it, and answers the panels' messages
+/// until Hideout goes away. An Allow reaches the app only at its next start.
+fn cant_listen(plugin: &Plugin, port: u16, messages: impl Iterator<Item = UiIn>) {
+    eprintln!("openrgb-e131: {}", module_ui::cant_listen_log(port));
+    for m in messages {
+        if let Some(id) = &m.id {
+            let _ = plugin.reply(id, Ok(()));
+        }
+    }
+}
+
 fn send_test(args: &[String], universe: u16, port: u16) -> std::io::Result<()> {
     let at = args.iter().position(|a| a == "--send-test").unwrap_or(0);
     let v: Vec<u8> = args[at + 1..]
@@ -204,6 +225,14 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if !run(plugin, &opts) {
+        std::process::exit(1);
+    }
+}
+
+/// The app, until the host goes away or stops listening for it. False when it never listened
+/// and the host has no panels to say why.
+fn run(plugin: Arc<Plugin>, opts: &Options) -> bool {
     // Localhost only: other machines can't drive the lights. Foxglove does the listening.
     // Hideout's tile and page (Foxglove refuses them once and they stay off).
     let mut panels = Panels::new(plugin.clone());
@@ -212,18 +241,26 @@ fn main() {
         match plugin.listen_udp(opts.port) {
             Ok(rx) => break rx,
             Err(e) => {
-                eprintln!("openrgb-e131: can't listen on 127.0.0.1:{}: {e}", opts.port);
-                panels.show(module_ui::panels(&module_ui::Feed::PortBusy {
-                    port: opts.port,
+                let denied = refused(&e);
+                let port = opts.port;
+                panels.show(module_ui::panels(&match denied {
+                    true => module_ui::Feed::CantListen { port },
+                    false => module_ui::Feed::PortBusy { port },
                 }));
-                // A busy port is an outside problem, not a crash (contract §7.7): Hideout shows
-                // it with Try again and the plugin waits for that press. Foxglove has no panel
-                // for it, so there the plugin stops as before.
+                // Neither is a crash (contract §7.7): Hideout shows it and the plugin waits,
+                // for a busy port until Try again. Foxglove has no panel for it, so there the
+                // plugin stops as before.
                 let (true, Some(ui)) = (panels.on(), &ui) else {
-                    std::process::exit(1);
+                    eprintln!("openrgb-e131: can't listen on 127.0.0.1:{port}: {e}");
+                    return false;
                 };
+                if denied {
+                    cant_listen(&plugin, port, ui.iter());
+                    return true;
+                }
+                eprintln!("openrgb-e131: can't listen on 127.0.0.1:{port}: {e}");
                 loop {
-                    let Ok(m) = ui.recv() else { return };
+                    let Ok(m) = ui.recv() else { return true };
                     if let Some(id) = &m.id {
                         let _ = plugin.reply(id, Ok(()));
                         if m.node() == "retry" {
@@ -257,7 +294,7 @@ fn main() {
     loop {
         // Foxglove gone (stopped, or killed): don't linger.
         if plugin.is_closed() {
-            return;
+            return true;
         }
         let mut stop = false;
         // Idle: block until a frame or a panel message comes (#281). Showing: wake also when
@@ -285,10 +322,29 @@ fn main() {
             Ok(Wake::Net(NetEvent::Data(bytes, from))) => Some((bytes, from.unwrap_or_default())),
             // Foxglove stopped listening, or went away.
             Ok(Wake::Net(NetEvent::Closed(why))) => {
+                // The lights go back before anything else.
+                drop(leases.take());
+                // Hideout stops listening for an app that may no longer listen, so one more
+                // listen says whether that is why (#1534).
+                if panels.on() && plugin.listen_udp(opts.port).is_err_and(|e| refused(&e)) {
+                    let port = opts.port;
+                    panels.show(module_ui::panels(&module_ui::Feed::CantListen { port }));
+                    cant_listen(
+                        &plugin,
+                        port,
+                        wake.iter().filter_map(|w| match w {
+                            Wake::Ui(m) => Some(m),
+                            _ => None,
+                        }),
+                    );
+                    return true;
+                }
                 eprintln!("openrgb-e131: Foxglove stopped listening: {why}");
-                return;
+                return true;
             }
-            Ok(Wake::NetGone) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            Ok(Wake::NetGone) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return true
+            }
             Ok(Wake::Ui(m)) => {
                 if let Some(v) = m.visible() {
                     visible.insert(m.panel().to_string(), v);
