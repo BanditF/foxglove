@@ -28,9 +28,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   is checked after `net.open` too (§8.10). When what a connection may do narrows, the hub ends
   every stream that `net.open` would no longer allow, a listener together with the connections it
   accepted, with one `net.closed` each, and answers an open still connecting with error 5
-  `net.denied`. Streams still covered stay open. Nothing is sent when a grant widens. A
-  connection a module made by itself, not through the hub, is not one the hub can end (§7.7). No
-  new message, field or manifest key; `hub` stays 1.5.
+  `net.denied`. Streams still covered stay open. Nothing is sent when a grant widens. While an
+  app's running version is revoked (§12.4), none of its connections may hold such a stream:
+  they end the same way and `net.open` answers error 5 `net.denied`. A connection a module made
+  by itself, not through the hub, is not one the hub can end (§7.7). No new message, field or
+  manifest key; `hub` stays 1.5.
 - **1.26, clarification** (#1534, a revoked version gets no new channel): while an app's version
   is revoked (§12.4), no connection of the app gets a new channel, whether it was made before or
   after the revocation (§8.4). Of two reads of what an app asks for, an older one never replaces
@@ -3080,7 +3082,10 @@ an outside tool); the grant decides.
   connection may do narrows: the hub then ends every stream that `net.open` would no longer allow
   (a listener together with the connections it accepted), with one `net.closed` each, and answers
   an open still connecting with error 5 `net.denied`. Streams still covered stay open. Nothing is
-  sent when a grant widens.
+  sent when a grant widens. A revocation of the running version (§12.4) narrows too: while it
+  lasts (as for channels, §8.4), none of the app's connections may hold a stream, whatever it was
+  granted. The hub ends those it holds as above and answers `net.open` with error 5 `net.denied`,
+  its `data.reason` saying the version was withdrawn and to check for updates.
 - **No polling.** Each stream waits on the OS (a blocking read, accept or receive, woken by its
   data or by its close); nothing runs on a timer. The connect and write timeouts are fallbacks
   only.

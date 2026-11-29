@@ -2622,7 +2622,9 @@ impl Router {
     /// nothing more. The provider of each channel it was handed is told to end it
     /// (`channel.closed`, §8.4), and no channel is handed out to or from any connection of the
     /// module, one being made included: those it has now, and those it makes until
-    /// [`Router::lift_revocation`] or [`Router::revocation_ends_at_start`] says otherwise. The
+    /// [`Router::lift_revocation`] or [`Router::revocation_ends_at_start`] says otherwise. Those
+    /// connections hold no network stream either: the host services end what they hold
+    /// ([`Out::ServiceNarrowed`]) and a `net.open` is refused (§8.10, v1.27). The
     /// hub fact `module.<id>.revoked` becomes `{version, reason}` with the catalog's reason
     /// (§7.8, v1.6) until another version of the module connects. Stopping the process stays
     /// with the supervisor.
@@ -2642,6 +2644,10 @@ impl Router {
         for k in &conns {
             if let Some(c) = self.conns.get_mut(k) {
                 c.revoked = true;
+                // A withdrawn version holds no network stream (§8.10, v1.27).
+                if !self.services.is_empty() {
+                    out.push(Out::ServiceNarrowed(*k));
+                }
             }
         }
         let mut held: Vec<(String, String)> = self

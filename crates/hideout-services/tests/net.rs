@@ -1192,6 +1192,62 @@ fn a_connection_taken_before_the_broker_hears_of_a_loss_is_never_announced() {
     assert_eq!(broker.open_streams(), 0);
 }
 
+/// The hub's revocation ends the streams itself: nothing here ends the app.
+#[test]
+fn revoking_an_app_closes_its_streams_and_refuses_new_ones() {
+    const ID: &str = "example.status";
+    let (port, ended) = echo_server();
+    let listen = free_port();
+    let granted = vec![
+        format!("net.connect:127.0.0.1:{port}"),
+        format!("net.listen:tcp:127.0.0.1:{listen}"),
+    ];
+    let (hub, broker, _rx) = hub(&[(ID, granted)], Caps::default());
+    let mut m = Raw::attach(&hub, ID);
+    assert_eq!(
+        open(&mut m, 1, "tcp", "127.0.0.1", port)["result"],
+        json!({"stream": 1})
+    );
+    assert_eq!(
+        open(&mut m, 2, "tcp-listen", "127.0.0.1", listen)["result"],
+        json!({"stream": 2})
+    );
+    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, listen)).unwrap();
+    assert_eq!(m.event("net.accepted")["params"]["stream"], 3);
+
+    hub.act(|r| r.revoke(ID, "1", "withdrawn"));
+    let why = |ended: &str| {
+        format!(
+            "{ID} can't use the network because its maker withdrew this version, so Hideout {ended}. Check for updates for {ID} in Hideout."
+        )
+    };
+    assert_eq!(
+        closed_so_far(&mut m),
+        [
+            (1, why("closed this connection")),
+            (2, why("stopped listening")),
+            (3, why("closed this connection")),
+        ]
+    );
+    ended.recv_timeout(WAIT).expect("the connection was shut");
+    assert_shut(&mut client);
+    assert_released(|| TcpListener::bind((Ipv4Addr::LOCALHOST, listen)).is_ok());
+    assert_eq!(broker.open_streams(), 0);
+    let r = open(&mut m, 3, "tcp", "127.0.0.1", port);
+    assert_eq!(data_id(&r), (5, "net.denied"), "{r}");
+    assert_eq!(broker.open_streams(), 0);
+
+    // Once the revocation is lifted, a new connection of the app opens as usual.
+    hub.act(|r| {
+        r.lift_revocation(ID);
+        Vec::new()
+    });
+    m.hang_up();
+    let mut next = Raw::attach(&hub, ID);
+    let r = open(&mut next, 1, "tcp", "127.0.0.1", port);
+    assert!(r["result"]["stream"].is_u64(), "{r}");
+}
+
 /// Whatever the timing, a module hears of a stream before it hears that it closed, and every
 /// stream it heard of is closed.
 #[test]

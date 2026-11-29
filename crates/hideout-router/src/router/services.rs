@@ -120,24 +120,45 @@ fn net_does(p: &NetOpen) -> String {
     }
 }
 
-/// Refuses a `net.open` of `p` that `caps` don't cover: `tool`'s words for a program outside
-/// Hideout, else the app's ([`net_needs_words`]).
+/// Refuses a `net.open` of `p` from a connection of a withdrawn version (`revoked`, §12.4), or
+/// one that `caps` don't cover: `tool`'s words for a program outside Hideout, else the app's
+/// ([`net_needs_words`]).
 fn net_check(
     caps: &super::Caps,
+    revoked: bool,
     caller: &str,
     tool: &dyn Fn(&Capability, &str) -> Option<String>,
     p: &NetOpen,
 ) -> Result<(), ServiceError> {
-    if net_allowed(&caps.kept(), p) {
+    let reason = if revoked {
+        format!("{caller} {WITHDRAWN}. {}", update_words(caller))
+    } else if net_allowed(&caps.kept(), p) {
         return Ok(());
-    }
-    let reason = tool(&Capability::Kept(Permission::Net), &net_does(p))
-        .unwrap_or_else(|| net_needs_words(caller, p));
+    } else {
+        tool(&Capability::Kept(Permission::Net), &net_does(p))
+            .unwrap_or_else(|| net_needs_words(caller, p))
+    };
     Err(ServiceError::new(
         code::DENIED,
         error_id::NET_DENIED,
         reason,
     ))
+}
+
+/// What a withdrawn version of an app is told about the network, and what to do next.
+const WITHDRAWN: &str = "can't use the network because its maker withdrew this version";
+
+fn update_words(caller: &str) -> String {
+    format!("Check for updates for {caller} in Hideout.")
+}
+
+/// What happens to an open stream its holder loses: a connection, or the listener itself.
+fn net_ended(p: &NetOpen, accepted: bool) -> &'static str {
+    if accepted || p.kind == NetKind::Tcp {
+        "closed this connection"
+    } else {
+        "stopped listening"
+    }
 }
 
 /// A network stream its holder may no longer have (§8.10, v1.27).
@@ -162,11 +183,7 @@ fn net_lost_words(caller: &str, p: &NetOpen, accepted: bool) -> String {
         NetKind::TcpListen => Permission::NetListenTcp(p.port),
     }
     .describe();
-    let ended = if accepted || p.kind == NetKind::Tcp {
-        "closed this connection"
-    } else {
-        "stopped listening"
-    };
+    let ended = net_ended(p, accepted);
     format!(
         "{caller} is no longer allowed to {does}, so Hideout {ended}. Allow it in Hideout's permissions for {caller}."
     )
@@ -175,8 +192,10 @@ fn net_lost_words(caller: &str, p: &NetOpen, accepted: bool) -> String {
 /// Checks a host-service call's params and the caller's grant (§8.10, §8.11). `tool` gives
 /// the refusal words for a program outside Hideout (S1: the permission it lacks and what it
 /// wanted to do, in words); `None` from it means the caller is an app, named by `caller`.
+/// `revoked`: the connection is a withdrawn version's, which opens no network stream.
 fn check(
     caps: &super::Caps,
+    revoked: bool,
     caller: &str,
     tool: &dyn Fn(&Capability, &str) -> Option<String>,
     method: &str,
@@ -199,7 +218,7 @@ fn check(
                     format!("net.open: a udp or tcp-listen stream is on {LOOPBACK} only"),
                 ));
             }
-            net_check(caps, caller, tool, &p)
+            net_check(caps, revoked, caller, tool, &p)
         }
         "net.send" => serde_json::from_value::<NetSend>(params.clone())
             .map(|_| ())
@@ -272,7 +291,8 @@ impl Router {
         };
         let shown = self.shown_name(who);
         let tool = |cap: &Capability, does: &str| self.tool_service_words(conn, who, cap, does);
-        if let Err(e) = check(caps, &shown, &tool, method, &params) {
+        let revoked = self.conns.get(&conn).is_some_and(|c| c.revoked);
+        if let Err(e) = check(caps, revoked, &shown, &tool, method, &params) {
             out.push(Out::Send(conn, refusal(&id, &e)));
             return;
         }
@@ -332,11 +352,17 @@ impl Router {
         let c = self.conns.get(&conn)?;
         let shown = self.shown_name(&c.who);
         let tool = |cap: &Capability, does: &str| self.tool_service_words(conn, &c.who, cap, does);
-        let refusal = net_check(&c.caps, &shown, &tool, p).err()?;
-        Some(NetLost {
-            refusal,
-            reason: net_lost_words(&shown, p, accepted),
-        })
+        let refusal = net_check(&c.caps, c.revoked, &shown, &tool, p).err()?;
+        let reason = if c.revoked {
+            let ended = net_ended(p, accepted);
+            format!(
+                "{shown} {WITHDRAWN}, so Hideout {ended}. {}",
+                update_words(&shown)
+            )
+        } else {
+            net_lost_words(&shown, p, accepted)
+        };
+        Some(NetLost { refusal, reason })
     }
 
     /// A host service's answer to an [`Out::Service`]: the result, or its refusal with the §15
