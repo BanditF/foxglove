@@ -75,6 +75,12 @@ pub trait Standalone: Send + Sync {
     /// clients (CLI and SDK tools on `foxglove-<user>`), as it does when it starts with the name
     /// free. Nothing for a fake.
     fn freed(&self, _id: &str) {}
+    /// Whether this hub runs as administrator and the open copy is known not to, so the copy
+    /// won't close for it. False when either can't be read. It picks the words shown; it
+    /// decides nothing.
+    fn cannot_close(&self, _id: &str) -> bool {
+        false
+    }
     /// How long a copy that did **not answer in time** may still be on its way out. Once a copy
     /// has said yes its quit cannot be taken back, so a wait that ran out is looked at again for
     /// this long before the app is called stuck. A plain refusal is not waited on. Zero (a fake)
@@ -82,6 +88,17 @@ pub trait Standalone: Send + Sync {
     fn grace(&self) -> Duration {
         Duration::ZERO
     }
+}
+
+/// The lowest integrity level of a process that runs as administrator (High; a plain process
+/// of the signed-in user is Medium).
+const ADMIN_RID: u32 = 0x3000;
+
+/// True only when this hub is known to run as administrator and the copy is known not to
+/// (integrity levels; `None`: not read). Both running that way, neither, or either one unread
+/// is false: "can't close it" is said only when it is known.
+pub fn admin_blocks(own: Option<u32>, copy: Option<u32>) -> bool {
+    matches!((own, copy), (Some(own), Some(copy)) if own >= ADMIN_RID && copy < ADMIN_RID)
 }
 
 /// How long the copy's own quit may take after the hub stopped waiting (its budget is 5 s).
@@ -155,6 +172,10 @@ pub trait Open: Send + Sync + 'static {
     fn open(&self) -> Option<Ends>;
     /// The copy has gone: see [`Standalone::freed`].
     fn freed(&self) {}
+    /// See [`Standalone::cannot_close`].
+    fn cannot_close(&self) -> bool {
+        false
+    }
 }
 
 fn request(id: i64, method: &str, params: Value) -> String {
@@ -318,6 +339,10 @@ impl<O: Open> Standalone for Wire<O> {
     fn grace(&self) -> Duration {
         self.grace
     }
+
+    fn cannot_close(&self, id: &str) -> bool {
+        id == self.id && self.open.cannot_close()
+    }
 }
 
 /// The real pipe of a standalone app (Windows): who is on `pipe` is checked against the app's
@@ -394,6 +419,22 @@ impl Open for PipeOpen {
                 log::info!("hand-over: alias {alias} not served: {e}")
             }
         }
+    }
+
+    fn cannot_close(&self) -> bool {
+        use foxglove_plugin::owner::{probe_with, Probe, TIMEOUT};
+        let level = |p: std::io::Result<hideout_acl::Peer>| p.ok().map(|p| p.integrity);
+        let own = level(hideout_acl::own_peer());
+        // A hub that doesn't run as administrator needs no second look at the pipe.
+        if own.is_none_or(|own| own < ADMIN_RID) {
+            return false;
+        }
+        // The copy's process is the verified server of its pipe.
+        let Probe::Verified { pid, .. } = probe_with(&self.pipe, self.exe, TIMEOUT, &self.peers())
+        else {
+            return false;
+        };
+        admin_blocks(own, level(hideout_acl::peer(pid)))
     }
 
     fn open(&self) -> Option<Ends> {
@@ -555,6 +596,51 @@ mod tests {
             hand_over(&f, "app");
             assert_eq!(*f.freed.lock().unwrap(), 0, "{seen:?} {quits}");
         }
+    }
+
+    /// "Can't close it" needs both readings: this hub as administrator, the copy not.
+    #[test]
+    fn only_an_administrator_hub_and_a_plain_copy_cannot_close() {
+        let (medium, high, system) = (Some(0x2000), Some(0x3000), Some(0x4000));
+        assert!(admin_blocks(high, medium));
+        assert!(admin_blocks(system, medium));
+        assert!(admin_blocks(high, Some(0x2100)));
+        for (own, copy) in [
+            (high, high),
+            (high, system),
+            (medium, medium),
+            (medium, high),
+            (None, medium),
+            (high, None),
+            (None, None),
+        ] {
+            assert!(!admin_blocks(own, copy), "{own:?} {copy:?}");
+        }
+    }
+
+    /// The wire asks its own app's pipe only.
+    #[test]
+    fn only_the_wires_own_app_is_asked_whether_it_cannot_be_closed() {
+        struct Blocked;
+        impl Open for Blocked {
+            fn probe(&self) -> Seen {
+                Seen::Standalone
+            }
+            fn open(&self) -> Option<Ends> {
+                None
+            }
+            fn cannot_close(&self) -> bool {
+                true
+            }
+        }
+        let w = Wire {
+            id: "app".into(),
+            open: Arc::new(Blocked),
+            limit: Duration::from_millis(50),
+            grace: Duration::ZERO,
+        };
+        assert!(w.cannot_close("app"));
+        assert!(!w.cannot_close("other"));
     }
 
     #[test]

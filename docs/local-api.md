@@ -37,8 +37,10 @@ In a normal run:
   that row lists; the app gets it the next time it connects. Other apps that start an allowed app
   can use what you allowed it too.
 - **An app is its file.** Foxglove reads the program file of the process on the other end of the
-  connection and its fingerprint. A changed file (an update, a new build) asks again. Where the
-  file can't be checked (a network folder, for one), the app gets the free reads only.
+  connection and its fingerprint. A changed file (an update, a new build) asks again. An app
+  whose file Foxglove can't confirm gets the free reads only, even if you allowed it before, and
+  isn't listed as waiting. Examples: an app running as administrator while Foxglove isn't, a
+  protected app, most packaged apps, and an app on a network folder.
 - **Apps that run scripts** (`python.exe` and the like), and any program inside the Windows folder,
   can be allowed only until Foxglove closes; nothing is saved for them.
 - **Forget** removes what an app was allowed and closes its open connections.
@@ -49,7 +51,9 @@ In a normal run:
   to do next. A call needing a permission the app didn't ask for answers `not permitted: needs …`:
   ask for it in `initialize`.
 - Hideout, checked by its process, may ask a standalone Foxglove to quit for a hand-over
-  (`app.windows`) with no step of yours; it gets nothing else that way.
+  (`app.windows`) with no step of yours; it gets nothing else that way. A Hideout running as
+  administrator is refused by a Foxglove that isn't: quit Foxglove from its tray icon, then
+  press **Start again** in Hideout.
 
 ### Lab runs
 
@@ -612,3 +616,5 @@ this. The app then serves no `foxglove-<user>` pipe; the hub serves that alias a
   closed, the hub serves the `foxglove-<user>` alias itself (a probe first), so CLI and SDK tools
   on the alias keep working without a hub restart. Only Foxglove is wired for this so far; the
   pipe name and image should later come from the manifest.
+  A hub running as administrator can't hand over a copy that isn't: it leaves the app unstarted
+  and shows a note to quit the app from its tray icon, then press **Start again**.

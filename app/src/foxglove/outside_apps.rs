@@ -119,7 +119,7 @@ pub enum Why {
     /// It is in the waiting list; or the user just said **Not now** to its file, and it can be
     /// listed again once the page has been opened anew.
     Waiting,
-    /// The app's file couldn't be checked.
+    /// The app couldn't be confirmed (its file, or a way to end its connection).
     Unknown,
     /// The waiting list is full.
     Full,
@@ -599,8 +599,8 @@ pub fn words(refusal: Option<&Refusal>, need: &Permission) -> Option<String> {
              apps on this PC, then run the app again."
         ),
         Why::Unknown => format!(
-            "Foxglove couldn't check this app's file, so it didn't let it {does}. Run it from a \
-             folder on this PC, then try again."
+            "Foxglove couldn't confirm this app, so it didn't let it {does}, even if you allowed \
+             it before. There is nothing to allow."
         ),
         Why::Full => format!(
             "Foxglove didn't let this app {does}. Open Foxglove, Settings, Other apps on this \
@@ -1106,8 +1106,8 @@ mod tests {
         );
         assert_eq!(
             say(Why::Unknown, &lights).unwrap(),
-            "Foxglove couldn't check this app's file, so it didn't let it change your keyboards' \
-             and PC's lights. Run it from a folder on this PC, then try again."
+            "Foxglove couldn't confirm this app, so it didn't let it change your keyboards' and \
+             PC's lights, even if you allowed it before. There is nothing to allow."
         );
         assert_eq!(
             say(Why::Full, &lights).unwrap(),

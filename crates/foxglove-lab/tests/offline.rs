@@ -2252,8 +2252,8 @@ fn art_select_goes_through_the_app_while_it_runs() {
     assert_eq!(result.status, Status::Blocked, "{}", result.message);
     assert!(
         result.message.contains(
-            "Allow foxglove-lab in Foxglove, Settings, Other apps on this PC, then run the step \
-             again."
+            "Foxglove didn't let foxglove-lab do this. If it's waiting in Foxglove, Settings, \
+             Other apps on this PC, allow it, then run the step again."
         ),
         "{}",
         result.message

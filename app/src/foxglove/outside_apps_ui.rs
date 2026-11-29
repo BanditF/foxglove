@@ -18,8 +18,9 @@ use foxglove_plugin_api::permission::Permission;
 
 const LEAD: &str = "Apps on this PC can read basic state, like whether your keyboard is \
                     connected. To see more or change anything, you allow each app here. Foxglove \
-                    knows each app by its file, and asks again if the file changes.";
-const EMPTY: &str = "No app is waiting. When one asks, it shows up here.";
+                    knows each app by its file, and asks again if the file changes. An app \
+                    Foxglove can't confirm can only read basic state, even if it's listed below.";
+const EMPTY: &str = "No app is waiting. An app that asks shows up here if Foxglove can confirm it.";
 const WANTS: &str = "It wants to:";
 const OTHERS_TOO: &str = "Other apps that start this one can use what you allow too.";
 const SCRIPT: &str = "This app runs scripts, so you can allow it only until Foxglove closes.";

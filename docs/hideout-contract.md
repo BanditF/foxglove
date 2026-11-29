@@ -1697,10 +1697,10 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 - (S1) **Words for a refused tool call.** R3 (ask-class, not yet reviewed): "Hideout hasn't let
   “{name}” {does} yet. Open Hideout, go to Apps and press Review… on its line. If there
   is no line, close this program and start it again, then try again." With no name it reads
-  "Hideout hasn't let this program {does} yet. …" R4 (program not known): "Hideout couldn't check which program this is, so it may only
-  read. Starting it again the usual way, not as administrator and not in a sandbox, may help.
-  If it doesn't, nothing else will: this program can only read." (one set of words for every
-  cause: no process, no program file the hub can read and confirm, a contained program). R2 (never-class): "Hideout
+  "Hideout hasn't let this program {does} yet. …" R4 (program not known): "Hideout can't confirm this program, so it may only read,
+  even if you allowed it before. There is nothing to allow." (one set of words for every
+  cause: no process, no program file the hub can read and confirm, a contained program; no
+  step is suggested, since none works for all of them). R2 (never-class): "Hideout
   never lets a program outside Hideout {does}. Only an app you allowed in Hideout can."
   A write to a device's own status (`device.*`), which no permission covers, reads "Hideout
   never lets a program outside Hideout {does}. Only the app that runs your devices sets this,

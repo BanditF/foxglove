@@ -285,10 +285,20 @@ pub fn date_words(at: &str) -> String {
 /// Permissions, and nothing is recorded for it, so it is asked later, not declined now).
 /// An app safe mode holds (`held`, #1517) is neither started nor taken over from its own copy,
 /// so the button doesn't say "start" and an open copy gets the line that says it is left alone.
-fn present_first_run(d: &mut PermDialog, how: Opener, standalone: bool, starts: bool, held: bool) {
+/// `cannot_close`: this hub runs as administrator and that copy is known not to, so the
+/// hand-over line says so (words only; Allow does the same).
+fn present_first_run(
+    d: &mut PermDialog,
+    how: Opener,
+    standalone: bool,
+    cannot_close: bool,
+    starts: bool,
+    held: bool,
+) {
     if how.then() == Then::TurnOn {
         d.view.starts = starts && !held;
         d.view.handover = standalone && !held;
+        d.view.cannot_close = standalone && !held && cannot_close;
         d.view.held_copy_open = standalone && held;
         d.keyboard = None;
         if d.reason.is_none() && d.sensitive_count() > 0 && d.items.iter().all(|i| !i.before) {
@@ -780,6 +790,9 @@ pub struct PermUi {
 #[derive(Debug)]
 pub struct Handed {
     pub went: bool,
+    /// The copy stays and this hub, running as administrator, can't close it (see
+    /// [`crate::handover::Standalone::cannot_close`]).
+    pub cannot_close: bool,
     pub started: Option<Result<(), String>>,
 }
 
@@ -849,6 +862,11 @@ impl PermUi {
             .is_some_and(|s| s.seen(id) == crate::handover::Seen::Standalone)
     }
 
+    /// See [`crate::handover::Standalone::cannot_close`]; false with no standalone support.
+    fn cannot_close(&self, id: &str) -> bool {
+        self.standalone.as_ref().is_some_and(|s| s.cannot_close(id))
+    }
+
     /// Starts closing the standalone copy of `id` on a worker (the wait can take seconds, so the
     /// window never blocks on it). True: a hand-over is under way (or already was) and the page
     /// starts the app only when [`PermUi::finished_hand_over`] says yes. False: nothing to hand
@@ -890,7 +908,12 @@ impl PermUi {
             .spawn(move || {
                 let went = work(s.as_ref(), &app);
                 let started = if went { starter.map(|f| f(&app)) } else { None };
-                let _ = tx.send(Handed { went, started });
+                let cannot_close = !went && s.cannot_close(&app);
+                let _ = tx.send(Handed {
+                    went,
+                    cannot_close,
+                    started,
+                });
                 // The hub runs a frame at once, even with its window hidden in the tray, so
                 // `background` settles the result (an event, no timer).
                 if let Some(c) = ctx {
@@ -901,24 +924,30 @@ impl PermUi {
         if spawned {
             self.handing.push((id.to_string(), rx));
         } else {
-            self.stays(id);
+            self.stays(id, false);
         }
         true
     }
 
     /// The copy stays: a note with Start again, nothing started.
-    pub(crate) fn stays(&mut self, id: &str) {
+    pub(crate) fn stays(&mut self, id: &str, cannot_close: bool) {
         let name = self
             .entries
             .iter()
             .find(|e| e.id == id)
             .map(|e| e.view.listing.name.clone())
             .unwrap_or_else(|| id.to_string());
-        log::warn!("hand-over: {id}: the standalone copy stays open; not starting");
+        let why = if cannot_close {
+            " (this hub runs as administrator, the copy doesn't)"
+        } else {
+            ""
+        };
+        log::warn!("hand-over: {id}: the standalone copy stays open{why}; not starting");
         self.handover_notes.retain(|n| n.id != id);
         self.handover_notes.push(hideout_shell::handover::Note {
             id: id.to_string(),
             name,
+            cannot_close,
         });
     }
 
@@ -929,6 +958,7 @@ impl PermUi {
         use std::sync::mpsc::TryRecvError;
         let gone = || Handed {
             went: false,
+            cannot_close: false,
             started: None,
         };
         let (id, handed) = if wait {
@@ -956,7 +986,7 @@ impl PermUi {
             (self.handing.remove(i).0, v)
         };
         if !handed.went {
-            self.stays(&id);
+            self.stays(&id, handed.cannot_close);
         }
         Some((id, handed))
     }
@@ -1099,8 +1129,9 @@ impl PermUi {
                     d.mark_changes(p);
                 }
                 let copy = how.then() == Then::TurnOn && self.copy_open(id);
+                let cannot_close = copy && self.cannot_close(id);
                 let starts = self.starts_at_enable(id);
-                present_first_run(&mut d, how, copy, starts, self.held(id));
+                present_first_run(&mut d, how, copy, cannot_close, starts, self.held(id));
                 let asked = d.items.iter().filter(|i| i.allowable).count();
                 log::info!(
                     "permissions: {id}: dialog shown, list {}, {asked} asked, {} can't be allowed",
@@ -1240,9 +1271,10 @@ impl PermUi {
             .filter_map(|id| build_dialog(&self.home, id, None).ok())
             .map(|mut d| {
                 let copy = self.copy_open(&d.id);
+                let cannot_close = copy && self.cannot_close(&d.id);
                 let starts = self.starts_at_enable(&d.id);
                 let held = self.held(&d.id);
-                present_first_run(&mut d, Opener::Header, copy, starts, held);
+                present_first_run(&mut d, Opener::Header, copy, cannot_close, starts, held);
                 d
             })
             .collect();
@@ -3141,7 +3173,7 @@ on = [\"open\", \"call\"]
         f.ui = f.ui.with_held(std::sync::Arc::new(move |id: &str| {
             id == ID && read.load(std::sync::atomic::Ordering::SeqCst)
         }));
-        f.ui.stays(ID);
+        f.ui.stays(ID, false);
         let again = hideout_shell::handover::start_again_label("Vulpes");
         for hold in [true, false] {
             held.store(hold, std::sync::atomic::Ordering::SeqCst);
@@ -4927,6 +4959,54 @@ appcontainer = true
             std::thread::yield_now();
         }
         assert_eq!(log.lock().unwrap().as_slice(), ["app-a"]);
+    }
+
+    /// A copy this hub can't close (it runs as administrator, the copy is known not to): the
+    /// dialog's line and the note say so, after a hand-over and after the late check. Else,
+    /// the ordinary words.
+    #[test]
+    fn a_copy_that_cannot_be_closed_gets_the_administrator_words() {
+        struct Copy(bool);
+        impl crate::handover::Standalone for Copy {
+            fn seen(&self, _: &str) -> crate::handover::Seen {
+                crate::handover::Seen::Standalone
+            }
+            fn ask_to_quit(&self, _: &str) -> bool {
+                false
+            }
+            fn cannot_close(&self, _: &str) -> bool {
+                self.0
+            }
+        }
+        use hideout_shell::handover as words;
+        for admin in [true, false] {
+            let mut f = fx(&format!("admin-{admin}"), &["ui.window"]);
+            f.ui = f.ui.with_standalone(std::sync::Arc::new(Copy(admin)));
+            f.ui.open(ID, Opener::TurnOn);
+            let d = f.ui.dialog.clone().unwrap();
+            assert_eq!((d.view.handover, d.view.cannot_close), (true, admin));
+            let (line, note) = if admin {
+                (
+                    words::admin_dialog_line("Vulpes"),
+                    words::admin_refusal_line("Vulpes"),
+                )
+            } else {
+                (words::dialog_line("Vulpes"), words::refusal_line("Vulpes"))
+            };
+            assert_eq!(d.handover_line(), Some(line));
+            for late in [false, true] {
+                let (st, log) = starter_log();
+                if late {
+                    assert!(f.ui.start_late_check(ID, Some(st)));
+                } else {
+                    assert!(f.ui.start_hand_over(ID, Some(st)));
+                }
+                while f.ui.finished_hand_over(true).is_some() {}
+                assert!(log.lock().unwrap().is_empty());
+                let lines: Vec<String> = f.ui.handover_notes.iter().map(|n| n.line()).collect();
+                assert_eq!(lines, [note.clone()], "late {late}");
+            }
+        }
     }
 
     /// A copy that stays gives one note per app: two apps that waited show two notes.

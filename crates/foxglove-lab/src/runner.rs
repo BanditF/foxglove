@@ -46,8 +46,8 @@ pub fn is_right(pos: u8) -> bool {
 }
 
 /// What a step the app refused for want of the user's yes needs (#1449).
-const NOT_ALLOWED: &str =
-    "Allow foxglove-lab in Foxglove, Settings, Other apps on this PC, then run the step again.";
+const NOT_ALLOWED: &str = "Foxglove didn't let foxglove-lab do this. If it's waiting in Foxglove, \
+     Settings, Other apps on this PC, allow it, then run the step again.";
 
 /// An app API error, BLOCKED when the running app doesn't speak the lab's API (a lab/app pair
 /// from different trees, #669's gate) or doesn't let the lab make the call, else as it came.

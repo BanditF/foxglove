@@ -773,6 +773,9 @@ pub struct View {
     /// Safe mode holds the app and its own copy is open (#1517): the dialog says that copy is
     /// left alone. Set only without [`View::starts`] and [`View::handover`].
     pub held_copy_open: bool,
+    /// Read with [`View::handover`]: this Hideout runs as administrator and the open copy is
+    /// known not to, so the line says Hideout can't close it. Words only: Allow does the same.
+    pub cannot_close: bool,
 }
 
 /// What Allow sends back.
@@ -1320,9 +1323,13 @@ impl PermDialog {
         if self.view.held_copy_open {
             return Some(hideout_supervisor::words::held_copy_open(&self.name));
         }
-        self.view
-            .handover
-            .then(|| crate::handover::dialog_line(&self.name))
+        self.view.handover.then(|| {
+            if self.view.cannot_close {
+                crate::handover::admin_dialog_line(&self.name)
+            } else {
+                crate::handover::dialog_line(&self.name)
+            }
+        })
     }
 
     /// The line under the sensitive group.
@@ -2259,6 +2266,33 @@ mod tests {
             )
         );
         assert!(!d.allow_label().contains("start"), "{}", d.allow_label());
+    }
+
+    /// The administrator flag changes the hand-over line's words and nothing else; safe mode's
+    /// line still wins, and without an open copy there is no line.
+    #[test]
+    fn a_copy_that_cannot_be_closed_has_the_administrator_line() {
+        let mut d = dialog();
+        d.view.cannot_close = true;
+        assert_eq!(d.handover_line(), None);
+        d.view.cannot_close = false;
+        d.view.handover = true;
+        let label = d.allow_label();
+        assert_eq!(
+            d.handover_line(),
+            Some(crate::handover::dialog_line("Foxglove"))
+        );
+        d.view.cannot_close = true;
+        assert_eq!(
+            d.handover_line(),
+            Some(crate::handover::admin_dialog_line("Foxglove"))
+        );
+        assert_eq!(d.allow_label(), label);
+        d.view.held_copy_open = true;
+        assert_eq!(
+            d.handover_line(),
+            Some(hideout_supervisor::words::held_copy_open("Foxglove"))
+        );
     }
 
     /// One item is "1 thing" and "it"; a list with nothing ticked still says "Allow none".
