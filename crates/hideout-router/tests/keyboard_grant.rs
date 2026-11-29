@@ -858,3 +858,31 @@ fn a_dev_move_from_outside_the_folder_or_a_network_file_is_refused() {
             .is_empty());
     }
 }
+
+/// #1534: a narrowing of `inventory.json` that takes the keyboard grant away ends the leases
+/// held at the keyboard's routes.
+#[test]
+fn a_file_narrowing_of_the_keyboard_grant_ends_its_leases() {
+    let now = Instant::now();
+    let id = identity(PATH, HASH);
+    let mut r = rig(&id);
+    r.set_keyboard_grants(grants(Some(grant(GrantState::On))));
+    let (f, c) = connect_both(&mut r, now);
+    assert!(register(&mut r, f, &strs(&areas()), now).is_empty());
+    let out = call(&mut r, c, 9201, "lighting.lease", now);
+    let asked = sends(&out, f);
+    assert_eq!(asked.len(), 1, "{out:?}");
+    let ans = json!({"jsonrpc":"2.0","id":asked[0]["id"],"result":{"lease":"K1"}});
+    r.receive(f, &ans.to_string(), now);
+    let out = r.narrow_keyboard_grants(&grants(None));
+    let closed: Vec<Value> = sends(&out, f)
+        .iter()
+        .filter(|m| m["method"] == "lease.closed")
+        .map(|m| m["params"].clone())
+        .collect();
+    assert_eq!(
+        closed,
+        [json!({"lease": "K1", "reason": "revoked"})],
+        "{out:?}"
+    );
+}
