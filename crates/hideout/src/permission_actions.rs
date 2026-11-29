@@ -1480,11 +1480,13 @@ impl PermUi {
                 log::warn!("permissions: {id}: turn off not saved ({e})");
                 // Stopped so it doesn't keep running as it was allowed before: said with it.
                 let note = if e.stopped {
-                    hideout_supervisor::words::NOT_SAVED_STOPPED
+                    hideout_supervisor::words::NOT_SAVED_STOPPED.to_string()
+                } else if live_stream {
+                    hideout_supervisor::words::not_saved_live_stream()
                 } else {
-                    hideout_supervisor::words::NOT_SAVED
+                    hideout_supervisor::words::NOT_SAVED.to_string()
                 };
-                self.note(id, note.to_string());
+                self.note(id, note);
             }
         }
     }
@@ -2996,6 +2998,22 @@ mod tests {
         assert_eq!(note(&f).as_deref(), Some(SAID));
         f.ui.turn_all_off(ID);
         assert_eq!(note(&f), None);
+
+        // Not saved (another writer holds the list): the same sentence follows that note.
+        again(&mut f);
+        let lock = f.home.join("inventory.lock");
+        std::fs::write(&lock, "").unwrap();
+        f.ui.turn_off(ID, "hub.notify");
+        assert_eq!(
+            note(&f).as_deref(),
+            Some(hideout_supervisor::words::NOT_SAVED)
+        );
+        f.ui.turn_off(ID, OPEN);
+        assert_eq!(
+            note(&f),
+            Some(hideout_supervisor::words::not_saved_live_stream())
+        );
+        std::fs::remove_file(&lock).unwrap();
 
         let config = f.home.join("hideout.toml");
         let mut text = std::fs::read_to_string(&config).unwrap_or_default();
