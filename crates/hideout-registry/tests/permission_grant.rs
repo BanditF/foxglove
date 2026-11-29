@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hideout_registry::permission::{describe, Group, ItemState};
+use hideout_registry::permission::{describe, held_on_change, Group, ItemState};
 use hideout_registry::{Failure, Registry};
 
 const NOW: &str = "2026-11-13T12:00:00Z";
@@ -833,4 +833,95 @@ fn a_fact_permission_is_listed_in_plain_words_not_as_a_raw_key() {
     );
     // A pattern that does not parse is never allowable; it keeps its raw text.
     assert_eq!(describe("facts.read:a b").1, "facts.read:a b");
+}
+
+#[test]
+fn a_network_permission_says_what_it_allows_and_stays_sensitive() {
+    // A host as long as a name can be is shown whole: a cut line could say less than allowed.
+    let long = format!("{}.example.com", ["a"; 120].join("."));
+    let long_raw = format!("net.connect:{long}:443");
+    let long_line = format!("Connect to {long} port 443");
+    let cases = [
+        (
+            "net.connect:127.0.0.1:4000",
+            "Connect to 127.0.0.1 port 4000",
+        ),
+        (
+            "net.connect:example.com:443",
+            "Connect to example.com port 443",
+        ),
+        ("net.connect:example.com:*", "Connect to example.com"),
+        (
+            "net.connect:*.example.com:443",
+            "Connect to *.example.com port 443",
+        ),
+        ("net.connect:*.example.com:*", "Connect to *.example.com"),
+        (
+            "net.listen:udp:127.0.0.1:4001",
+            "Receive network messages from this PC on port 4001",
+        ),
+        (
+            "net.listen:tcp:127.0.0.1:4002",
+            "Accept connections from this PC on port 4002",
+        ),
+        (long_raw.as_str(), long_line.as_str()),
+    ];
+    for (raw, want) in cases {
+        assert_eq!(
+            describe(raw),
+            (Group::Sensitive, want.to_string(), true),
+            "{raw}"
+        );
+        assert!(held_on_change(raw), "{raw}");
+    }
+    // What does not parse is not put into words: it stays "Unknown", and sensitive.
+    for raw in [
+        "net.connect",
+        "net.connect:",
+        "net.connect:example.com",
+        "net.connect:*:443",
+        "net.connect:*.0.0.1:443",
+        "net.connect:example.com:65536",
+        "net.connect:example.com:443 and no other",
+        "net.connect:two words:443",
+        "net.connect:exa\u{202e}mple.com:443",
+        "net.connect:example.com\n:443",
+        "net.listen:udp:0.0.0.0:4001",
+        "net.listen:tcp:127.0.0.1:0",
+        "net.listen:tcp:127.0.0.1:*",
+        "net.listen:sctp:127.0.0.1:4001",
+        "net.open",
+    ] {
+        assert_eq!(
+            describe(raw),
+            (Group::Sensitive, format!("Unknown: {raw}"), true),
+            "{raw:?}"
+        );
+    }
+}
+
+#[test]
+fn the_list_and_the_allowed_rows_carry_the_network_lines() {
+    let mut f = fx(
+        "net-lines",
+        &[
+            "net.connect:example.com:443",
+            "net.listen:udp:127.0.0.1:4001",
+        ],
+    );
+    let want = [
+        "Connect to example.com port 443",
+        "Receive network messages from this PC on port 4001",
+    ];
+    let list = f.reg.permission_list(ID).unwrap();
+    assert!(list
+        .items
+        .iter()
+        .all(|i| i.state == ItemState::Asked && i.sensitive));
+    let lines: Vec<&str> = list.items.iter().map(|i| i.line.as_str()).collect();
+    assert_eq!(lines, want);
+    allow_all(&mut f);
+    let view = f.reg.permission_view(ID).unwrap();
+    let lines: Vec<&str> = view.granted.iter().map(|i| i.line.as_str()).collect();
+    assert_eq!(lines, want);
 }
