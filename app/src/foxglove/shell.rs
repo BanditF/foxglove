@@ -61,7 +61,7 @@ impl Page {
 
 /// Every settings section by title, and the page it lives on (#385). A new section goes in
 /// here too; the `every_section_has_a_page` test finds the ones that don't.
-pub const SECTIONS: [(&str, Page); 21] = [
+pub const SECTIONS: [(&str, Page); 22] = [
     ("Connection", Page::Keyboard),
     ("Keyboard", Page::Keyboard),
     // The layer overlay's card (#534): KeyPeek's appearance grid, its layer colours, then the
@@ -88,6 +88,8 @@ pub const SECTIONS: [(&str, Page); 21] = [
     ("Troubleshooting", Page::Settings),
     // What each part of the keyboard reported about itself (#705).
     ("Keyboard health", Page::Settings),
+    // The apps outside Foxglove waiting to be allowed, and those allowed (#1449).
+    ("Other apps on this PC", Page::Settings),
     // The links, credits and version at the end of the window.
     ("About", Page::Settings),
 ];

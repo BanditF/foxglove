@@ -117,6 +117,7 @@ pub fn start(id: &str, port: u16, keyboard: Arc<Keyboard>) -> Plugin {
         ]),
         app_version: "test".into(),
         limits: Limits::default(),
+        denial: None,
     };
     let runner = Runner::start(spec, Config::default(), context, |_| {});
     Plugin {

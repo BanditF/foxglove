@@ -780,6 +780,7 @@ mod tests {
             )),
             app_version: "0.3.0".into(),
             limits: Default::default(),
+            denial: None,
         };
         let reader = BufReader::new(ChanR {
             rx: from_hub,

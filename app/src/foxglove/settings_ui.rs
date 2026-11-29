@@ -147,6 +147,7 @@ fn style(title: &str) -> Style {
         | "Live wallpaper"
         | "Troubleshooting"
         | "Keyboard health"
+        | "Other apps on this PC"
         | "Other keyboards (VIA)" => Style::Card,
         "Overlay Appearance" => Style::CardTop,
         "Theme" if keymap_source_shown() => Style::CardMiddle,

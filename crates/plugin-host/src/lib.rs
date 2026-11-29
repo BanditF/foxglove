@@ -20,6 +20,7 @@ use foxglove_plugin_api::methods::{
 use foxglove_plugin_api::permission::{Grant, Permission};
 use foxglove_plugin_api::rpc::{code, Error, Id, Request, Response, MAX_LINE};
 use foxglove_plugin_api::{Version, API_VERSION};
+pub use hideout_tool_id::{PeerHold, ToolId};
 use serde_json::{json, Value};
 
 /// Device methods, provided by the app (through the device layer). `method` has already passed the
@@ -76,6 +77,78 @@ pub fn set_peer_pid(pid: Option<u32>) {
     PEER_PID.with(|p| p.set(pid));
 }
 
+thread_local! {
+    static PEER_HOLD: std::cell::RefCell<Option<Box<dyn PeerHold>>> =
+        const { std::cell::RefCell::new(None) };
+    static CLOSER: std::cell::RefCell<Option<Closer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Which app file is on the other end of the connection this thread serves: its path and that
+/// file's SHA-256, read through the process handle opened when the connection was accepted.
+/// Nothing the client says is part of it. `None` when there is no handle, file or hash, or the
+/// connection is not a pipe. Each call reads the file (bounded, `hideout_tool_id`), so ask only
+/// when the answer decides something.
+pub fn peer_identity() -> Option<ToolId> {
+    PEER_HOLD.with(|p| p.borrow_mut().as_mut().and_then(|h| h.identity()))
+}
+
+/// Records what was opened on the client's process for the connection this thread is about to
+/// serve.
+pub fn set_peer_hold(hold: Option<Box<dyn PeerHold>>) {
+    PEER_HOLD.with(|p| *p.borrow_mut() = hold);
+}
+
+/// Ends one connection from outside it: what the app does when the user takes back what that
+/// app was allowed. No call that arrives after [`Closer::close`] is answered, and what the
+/// connection held (leases) ends as when the client leaves.
+#[derive(Clone)]
+pub struct Closer(Arc<CloserState>);
+
+struct CloserState {
+    asked: AtomicBool,
+    ended: AtomicBool,
+    /// Unblocks the connection's pending read and write.
+    shut: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Closer {
+    /// `shut` must make the transport's pending and later reads and writes fail.
+    pub fn new(shut: impl Fn() + Send + Sync + 'static) -> Closer {
+        Closer(Arc::new(CloserState {
+            asked: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            shut: Box::new(shut),
+        }))
+    }
+
+    /// Ends the connection. Does nothing to one that is already over.
+    pub fn close(&self) {
+        self.0.asked.store(true, Ordering::SeqCst);
+        if !self.ended() {
+            (self.0.shut)();
+        }
+    }
+
+    /// Whether the connection is over, however it ended.
+    pub fn ended(&self) -> bool {
+        self.0.ended.load(Ordering::SeqCst)
+    }
+
+    fn closing(&self) -> bool {
+        self.0.asked.load(Ordering::SeqCst)
+    }
+}
+
+/// The way to end the connection this thread serves; `None` when its transport has none.
+pub fn closer() -> Option<Closer> {
+    CLOSER.with(|c| c.borrow().clone())
+}
+
+/// Records how to end the connection this thread is about to serve.
+pub fn set_closer(closer: Option<Closer>) {
+    CLOSER.with(|c| *c.borrow_mut() = closer);
+}
+
 /// Which plugin each open connection is, by connection number (tools aren't listed).
 static CONN_PLUGINS: Mutex<std::collections::BTreeMap<u64, String>> =
     Mutex::new(std::collections::BTreeMap::new());
@@ -105,9 +178,13 @@ pub enum Client {
     /// A Plugin: permissions from its manifest, approved at install.
     Plugin(Vec<Permission>),
     /// An outside tool: `approve` decides which of the requested permissions it gets (the
-    /// app asks the user once per tool and remembers).
+    /// app asks the user once per app file and remembers).
     Tool(Approve),
 }
+
+/// The app's own words for a call refused for want of a permission, given the permission the
+/// call needs. `None` keeps the host's words (`not permitted: needs ...`).
+pub type Denial = Arc<dyn Fn(&Permission) -> Option<String> + Send + Sync>;
 
 pub struct Context {
     pub facts: Facts,
@@ -116,6 +193,8 @@ pub struct Context {
     /// The app's own version, reported by `initialize`.
     pub app_version: String,
     pub limits: Limits,
+    /// Words for refusals; `None` for plugin connections, which keep the host's.
+    pub denial: Option<Denial>,
 }
 
 /// Calls per second a connection may make; past the burst, calls get "rate limited".
@@ -144,6 +223,14 @@ fn error(code: i32, message: impl Into<String>) -> Error {
 
 fn denied(what: impl std::fmt::Display) -> Error {
     error(code::DENIED, format!("not permitted: needs {what}"))
+}
+
+/// The refusal of a call that needs `need`: the app's words when it has some, else the host's.
+fn refused(ctx: &Context, need: &Permission, what: impl std::fmt::Display) -> Error {
+    match ctx.denial.as_ref().and_then(|words| words(need)) {
+        Some(words) => error(code::DENIED, words),
+        None => denied(what),
+    }
 }
 
 fn to_fact(v: DeviceValue) -> Fact {
@@ -221,11 +308,14 @@ pub(crate) fn serve_with(
     let (out, rx) = mpsc::channel::<String>();
     ready(out.clone());
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+    let closer = closer();
+    let closing = || closer.as_ref().is_some_and(Closer::closing);
     // Whatever way this function ends (a read error, a panic in a handler), the app hears the
     // connection is over and ends what it held (leases).
     let mut on_close = Some(CloseGuard {
         devices: ctx.devices.clone(),
         conn,
+        closer: closer.clone(),
     });
     let closed = Arc::new(AtomicBool::new(false));
     let writer_closed = closed.clone();
@@ -257,7 +347,7 @@ pub(crate) fn serve_with(
     };
     let mut lines = reader.lines();
     let mut read_error = None;
-    while !closed.load(Ordering::Relaxed) {
+    while !closed.load(Ordering::Relaxed) && !closing() {
         let Some(line) = lines.next() else { break };
         let line = match line {
             Ok(line) => line,
@@ -267,6 +357,10 @@ pub(crate) fn serve_with(
                 break;
             }
         };
+        // Lines already read ahead are not answered once the app has ended the connection.
+        if closing() {
+            break;
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -324,10 +418,14 @@ pub(crate) fn serve_with(
 struct CloseGuard {
     devices: Arc<dyn Devices>,
     conn: u64,
+    closer: Option<Closer>,
 }
 
 impl Drop for CloseGuard {
     fn drop(&mut self) {
+        if let Some(c) = &self.closer {
+            c.0.ended.store(true, Ordering::SeqCst);
+        }
         self.devices.closed(self.conn);
     }
 }
@@ -397,7 +495,7 @@ fn dispatch(
     if let Some(p) = method.permission {
         let p = Permission::try_from(p.to_string()).expect("the method table's permissions parse");
         if !s.grant.has(&p) {
-            return Err(denied(String::from(p)));
+            return Err(refused(ctx, &p, String::from(p.clone())));
         }
     }
     match method.name {
@@ -405,7 +503,8 @@ fn dispatch(
         "facts.get" => {
             let p: methods::KeyParams = params(request.params)?;
             if !s.grant.can_read_fact(&p.key) {
-                return Err(denied(format!("facts.read covering {}", p.key)));
+                let need = Permission::FactsRead(p.key.clone());
+                return Err(refused(ctx, &need, format!("facts.read covering {}", p.key)));
             }
             Ok(json!(methods::FactResult {
                 value: ctx.facts.get(&p.key).map(to_fact)
@@ -414,7 +513,9 @@ fn dispatch(
         "facts.list" => {
             let p: methods::SubscribeParams = params(request.params)?;
             if !s.grant.can_subscribe(&p.pattern) {
-                return Err(denied(format!("facts.read covering {}", p.pattern)));
+                let need = Permission::FactsRead(p.pattern.clone());
+                let what = format!("facts.read covering {}", p.pattern);
+                return Err(refused(ctx, &need, what));
             }
             let facts = ctx
                 .facts
@@ -430,7 +531,9 @@ fn dispatch(
         "facts.set" => {
             let p: methods::SetFactParams = params(request.params)?;
             if !s.grant.can_write_fact(&p.key) {
-                return Err(denied(format!("facts.write covering {}", p.key)));
+                let need = Permission::FactsWrite(p.key.clone());
+                let what = format!("facts.write covering {}", p.key);
+                return Err(refused(ctx, &need, what));
             }
             match p.value {
                 Some(v) => ctx.facts.set(p.key, from_fact(v)?),
@@ -443,7 +546,9 @@ fn dispatch(
         "facts.subscribe" => {
             let p: methods::SubscribeParams = params(request.params)?;
             if !s.grant.can_subscribe(&p.pattern) {
-                return Err(denied(format!("facts.read covering {}", p.pattern)));
+                let need = Permission::FactsRead(p.pattern.clone());
+                let what = format!("facts.read covering {}", p.pattern);
+                return Err(refused(ctx, &need, what));
             }
             s.next_subscription += 1;
             let id = s.next_subscription;
@@ -507,11 +612,19 @@ fn dispatch(
             let p: methods::NetOpenParams = params(request.params)?;
             if !net::allowed(&s.grant, &p) {
                 let need = match p.kind {
+                    methods::NetKind::Tcp => Permission::NetConnect {
+                        host: p.host.clone(),
+                        port: Some(p.port),
+                    },
+                    methods::NetKind::Udp => Permission::NetListenUdp(p.port),
+                    methods::NetKind::TcpListen => Permission::NetListenTcp(p.port),
+                };
+                let what = match p.kind {
                     methods::NetKind::Tcp => format!("net.connect:{}:{}", p.host, p.port),
                     methods::NetKind::Udp => format!("net.listen:udp:127.0.0.1:{}", p.port),
                     methods::NetKind::TcpListen => format!("net.listen:tcp:127.0.0.1:{}", p.port),
                 };
-                return Err(denied(need));
+                return Err(refused(ctx, &need, what));
             }
             Ok(json!(methods::NetStream {
                 stream: s.net.open(&p, out.clone())?

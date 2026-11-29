@@ -64,6 +64,7 @@ fn a_bound_key_pauses_the_timer() {
         .unwrap()]),
         app_version: "test".into(),
         limits: Limits::default(),
+        denial: None,
     };
     let states = Arc::new(Mutex::new(Vec::new()));
     let seen = states.clone();

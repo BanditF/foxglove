@@ -200,8 +200,9 @@ impl fmt::Display for Capability {
     }
 }
 
-/// What a program outside Hideout may do with a permission (S1). The hub grants `Free` itself,
-/// refuses `Never`, and says so for `Ask` (nothing can allow it yet).
+/// What a program outside the host may do with a permission (S1). A host grants `Free` itself
+/// and refuses `Never`; an `Ask` one is given only where the user allowed that app file (a host
+/// with no way to ask says so).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolClass {
     Free,

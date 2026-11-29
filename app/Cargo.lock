@@ -1999,6 +1999,7 @@ dependencies = [
  "base64",
  "foxglove-devices",
  "foxglove-plugin-api",
+ "hideout-tool-id",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

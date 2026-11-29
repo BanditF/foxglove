@@ -10,6 +10,7 @@
 use std::io::{self, BufReader, Read, Write};
 use std::sync::Arc;
 
+use hideout_tool_id::{PeerLookup, SystemLookup};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
     ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
@@ -20,11 +21,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::CreateEventW;
-use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// The pipe's name for the current user. `FOXGLOVE_PIPE` may name a lab copy's own pipe, the
 /// default name plus a folder suffix (`foxglove-<user>.<hex>`, G2): anything else is ignored, so
@@ -235,18 +237,38 @@ fn listen_on(
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
             Err(_) => continue,
         }
+        let mut pid = 0u32;
+        // SAFETY: a connected pipe instance owned by `pipe`.
+        let known = unsafe { GetNamedPipeClientProcessId(pipe.0, &mut pid) } != 0;
+        // The client's process is opened now, as the connection is accepted: what is read about
+        // it later is read through this handle.
+        let hold = known.then(|| SystemLookup.open(pid));
         let conn = Conn(Arc::new(pipe));
         let ctx = context();
         let _ = std::thread::Builder::new()
             .name("plugin-host-client".into())
             .spawn(move || {
-                let mut pid = 0u32;
-                // SAFETY: a connected pipe instance owned by `conn`.
-                let known = unsafe { GetNamedPipeClientProcessId(conn.0 .0, &mut pid) } != 0;
                 crate::set_peer_pid(known.then_some(pid));
+                crate::set_peer_hold(hold);
+                crate::set_closer(Some(closer_for(&conn.0)));
                 let _ = crate::serve(BufReader::new(conn.clone()), conn, ctx);
             });
     }
+}
+
+/// Ends one connection: the client is disconnected and the pending read and write fail. Holds
+/// the pipe weakly, so a [`crate::Closer`] kept by the app doesn't keep the pipe open.
+fn closer_for(pipe: &Arc<Handle>) -> crate::Closer {
+    let pipe = Arc::downgrade(pipe);
+    crate::Closer::new(move || {
+        if let Some(h) = pipe.upgrade() {
+            // SAFETY: the pipe handle stays open while `h` is held.
+            unsafe {
+                DisconnectNamedPipe(h.0);
+                CancelIoEx(h.0, std::ptr::null());
+            }
+        }
+    })
 }
 
 /// Opens the pipe as a client (foxglove-cli, tests). Plain synchronous I/O is enough for
@@ -307,6 +329,7 @@ mod tests {
                 client: crate::Client::Plugin(vec![]),
                 app_version: "test".into(),
                 limits: crate::Limits::default(),
+                denial: None,
             });
             panic!("listen ended: {r:?}");
         });
@@ -336,6 +359,75 @@ mod tests {
             listen_on(&name, || unreachable!()).is_err(),
             "a squatted name is refused"
         );
+    }
+
+    /// The approver is told the app file of the process that connected (this test program), and
+    /// can end that connection while the host waits to read from it.
+    #[test]
+    fn the_approver_gets_the_app_file_and_can_end_the_connection() {
+        let name = format!(r"\\.\pipe\foxglove-test-id-{}", std::process::id());
+        let listen_name = name.clone();
+        let (seen, got) = std::sync::mpsc::channel();
+        let seen = std::sync::Mutex::new(seen);
+        let approve: crate::Approve = Arc::new(move |_, _| {
+            let id = crate::peer_identity();
+            let closer = crate::closer();
+            seen.lock().unwrap().send((id, closer)).unwrap();
+            vec![]
+        });
+        std::thread::spawn(move || {
+            let r = listen_on(&listen_name, move || crate::Context {
+                facts: foxglove_devices::facts::Facts::default(),
+                devices: Arc::new(crate::NoDevices),
+                client: crate::Client::Tool(approve.clone()),
+                app_version: "test".into(),
+                limits: crate::Limits::default(),
+                denial: None,
+            });
+            panic!("listen ended: {r:?}");
+        });
+        let mut client = None;
+        for _ in 0..200 {
+            if let Ok(c) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&name)
+            {
+                client = Some(c);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut client = client.expect("the pipe comes up");
+        writeln!(client, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"api":"1.0","client":{{"name":"t","version":"1"}}}}}}"#).unwrap();
+        let (id, closer) = got
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the approver ran");
+        let id = id.expect("this program's file is told");
+        let own = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let own = own.to_string_lossy();
+        assert!(
+            id.image_path
+                .eq_ignore_ascii_case(own.trim_start_matches(r"\\?\")),
+            "{} is not {own}",
+            id.image_path
+        );
+        assert_eq!(id.image_sha256.len(), 64);
+        let mut lines = io::BufReader::new(client.try_clone().unwrap()).lines();
+        assert!(lines.next().unwrap().unwrap().contains("\"id\":1"));
+        let closer = closer.expect("a pipe connection can be ended");
+        assert!(!closer.ended());
+        closer.close();
+        // The client's end is over: nothing more is read, and a call is not answered.
+        let _ = writeln!(client, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#);
+        assert!(!matches!(lines.next(), Some(Ok(_))));
+        for _ in 0..500 {
+            if closer.ended() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(closer.ended(), "the host's side ended too");
     }
 
     /// Opens `name` read/write as this thread, impersonating this process's own token lowered to

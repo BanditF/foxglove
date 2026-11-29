@@ -125,6 +125,8 @@ pub mod notifications_ui;
 mod notify_windows;
 pub mod one_owner;
 pub mod other_keyboards;
+pub mod outside_apps;
+pub mod outside_apps_ui;
 pub mod overlay_grab;
 pub mod overlay_opacity;
 pub mod overlay_place;

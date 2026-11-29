@@ -11,8 +11,11 @@
 //! - It comes only from how this process was started: the lab's launch marker
 //!   (`FOXGLOVE_APP_OK=1`, [`super::away::LAB_ENV`], which labkit's `App` runs every test app
 //!   under) together with a `FOXGLOVE_CONFIG_DIR` outside the user's Foxglove settings folder
-//!   ([`in_settings_tree`]). It is read once at start. Nothing a pipe client sends (its name,
-//!   its `initialize`, any call) is looked at, so a client can't turn it on.
+//!   ([`in_settings_tree`]) and not on a network drive ([`on_network`]). It is read once at
+//!   start. Nothing a pipe client sends (its name, its `initialize`, any call) is looked at, so
+//!   a client can't turn it on.
+//! - It is a test convenience, not a protection: anyone who can start a lab build can have a
+//!   lab run.
 //! - It is off by default: a normal install has neither variable, and the marker alone (or on
 //!   a folder in the user's settings) is refused and said in the log.
 //! - It is said once in the log at start, without a path, a name or a secret.
@@ -26,13 +29,18 @@
 //!   together.
 //! - It never grants a sensitive permission (`Permission::sensitive`) or `secrets`.
 //!
-//! The normal rule grants everything not sensitive (#1142). The two are apart so it can move to
-//! the free / ask / never classes without the lab scripts losing what they ask for.
+//! The normal rule goes by the class of each permission
+//! (`hideout_contract::capability::tool_class`):
+//!
+//! - a free permission is given;
+//! - an ask permission is given only when the user allowed it to that app file in Settings
+//!   ([`super::outside_apps`]);
+//! - a never permission (key events, raw HID, any network, files, `secrets`, writes to a
+//!   device's own facts) is never given, whatever any list says.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path};
 
-#[cfg(feature = "lab-hooks")]
 use foxglove_plugin_api::hideout::capability::{tool_class, Capability, ToolClass};
 use foxglove_plugin_api::permission::Permission;
 
@@ -106,8 +114,40 @@ fn comparable(path: &Path) -> Option<Vec<String>> {
         .collect()
 }
 
+/// `dir` is on a network drive, in any spelling: a share's path, or a mapped drive or link that
+/// leads to one. Such a folder can't be compared with the user's own, so what must hold (#1449)
+/// is that it makes no lab run for the pipe or the auto-install hook. A share's path is
+/// refused by its spelling, without asking the network.
+pub fn on_network(dir: &Path) -> bool {
+    // Anything that starts like a share or a device path, but a long-form drive letter.
+    let shared = |p: &Path| {
+        let text = p.to_string_lossy().replace('/', r"\");
+        if text.starts_with(r"\??\") {
+            return true;
+        }
+        text.strip_prefix(r"\\").is_some_and(|rest| {
+            let drive = rest.strip_prefix(r"?\").map(str::as_bytes);
+            !drive.is_some_and(|d| d.len() >= 2 && d[0].is_ascii_alphabetic() && d[1] == b':')
+        })
+    };
+    if shared(dir) {
+        return true;
+    }
+    let Ok(absolute) = std::path::absolute(dir) else {
+        return false;
+    };
+    shared(&absolute)
+        || absolute
+            .ancestors()
+            .find_map(|part| std::fs::canonicalize(part).ok())
+            .is_some_and(|found| shared(&found))
+}
+
 /// Why a folder in the user's own settings makes no lab run.
 const IN_SETTINGS: &str = "FOXGLOVE_CONFIG_DIR is in your Foxglove settings folder";
+
+/// Why a folder on a network drive makes no lab run.
+const ON_NETWORK: &str = "FOXGLOVE_CONFIG_DIR is on a network drive";
 
 /// The run, given the lab marker, `FOXGLOVE_CONFIG_DIR` and the user's real settings folder.
 /// Anything short of all three reading as a lab run is a normal run.
@@ -121,6 +161,10 @@ pub fn decide(marker: Option<&OsStr>, config_dir: Option<&Path>, real: Option<&P
     let Some(real) = real else {
         return Decided::Refused("the real settings folder isn't known");
     };
+    // Before any comparison, which would ask the network about the folder.
+    if on_network(dir) {
+        return Decided::Refused(ON_NETWORK);
+    }
     if in_settings_tree(dir, real) {
         return Decided::Refused(IN_SETTINGS);
     }
@@ -164,25 +208,36 @@ pub fn start_line(decided: Decided) -> Option<String> {
     }
 }
 
-/// What a tool that asked for `asked` is granted in `run`. The one place that decides it.
-pub fn grant(run: PipeRun, asked: &[Permission]) -> Vec<Permission> {
-    let allows: fn(&Permission) -> bool = match run {
-        PipeRun::Normal => normal_allows,
-        #[cfg(feature = "lab-hooks")]
-        PipeRun::Lab => lab_allows,
-        // No lab rule in this build.
-        #[cfg(not(feature = "lab-hooks"))]
-        PipeRun::Lab => normal_allows,
-    };
-    asked.iter().filter(|p| allows(p)).cloned().collect()
+/// The class of a permission for an app outside Foxglove.
+pub fn class(p: &Permission) -> ToolClass {
+    tool_class(&Capability::Kept(p.clone()), None)
 }
 
-/// The normal rule. No prompt yet (#1142): a tool is granted what it asks for when it connects,
-/// except the sensitive permissions (key events, raw HID, any network), which stay off until a
-/// per-tool permission dialog (contract §6.4) asks. The pipe admits this user only, not remote
-/// clients and not their low-integrity (sandboxed) processes (`plugin-host` pipe tests).
-fn normal_allows(p: &Permission) -> bool {
-    !p.sensitive()
+/// What an app that asked for `asked` is granted in `run`, where `allowed` is what the user
+/// allowed to its file ([`super::outside_apps`]; the lab rule doesn't look at it). The one place
+/// that decides it.
+pub fn grant(run: PipeRun, asked: &[Permission], allowed: &[Permission]) -> Vec<Permission> {
+    asked
+        .iter()
+        .filter(|p| match run {
+            PipeRun::Normal => normal_allows(p, allowed),
+            #[cfg(feature = "lab-hooks")]
+            PipeRun::Lab => lab_allows(p),
+            // No lab rule in this build.
+            #[cfg(not(feature = "lab-hooks"))]
+            PipeRun::Lab => normal_allows(p, allowed),
+        })
+        .cloned()
+        .collect()
+}
+
+/// The normal rule (see the module's words).
+fn normal_allows(p: &Permission, allowed: &[Permission]) -> bool {
+    match class(p) {
+        ToolClass::Free => true,
+        ToolClass::Ask => allowed.contains(p),
+        ToolClass::Never => false,
+    }
 }
 
 /// What the lab scripts ask for beyond the free permissions, as the contract spells them. Each
@@ -205,7 +260,7 @@ const LAB_PERMISSIONS: &[&str] = &[
 #[cfg(feature = "lab-hooks")]
 fn lab_allows(p: &Permission) -> bool {
     !p.sensitive()
-        && (tool_class(&Capability::Kept(p.clone()), None) == ToolClass::Free
+        && (class(p) == ToolClass::Free
             || LAB_PERMISSIONS.contains(&String::from(p.clone()).as_str()))
 }
 
@@ -253,18 +308,67 @@ mod tests {
 
     const SENSITIVE: &[&str] = &["key.events", "hid.raw", "net"];
 
-    /// Today's rule for a normal run, pinned (#1449): everything asked for but the sensitive
-    /// ones, in the order asked. The change to the hub's classes edits this test on purpose.
+    /// The free permissions among [`EVERY`] and a few more: given whatever the user allowed.
+    const FREE: &[&str] = &[
+        "devices.read",
+        "facts.read:keyboard.connected",
+        "facts.read:keyboard.lighting.*",
+        "facts.read:volume.*",
+        "facts.read:mic.state",
+    ];
+
+    /// What is never given, whatever a list says.
+    const NEVER: &[&str] = &[
+        "key.events",
+        "hid.raw",
+        "net",
+        "net.connect:example.com:443",
+        "net.listen:udp:127.0.0.1:9000",
+        "net.listen:tcp:127.0.0.1:9000",
+        "files",
+        "secrets",
+    ];
+
+    /// The normal rule over every kind of permission (#1449): a free one is given, an ask one
+    /// only when the user allowed that very permission, a never one not even then. The order
+    /// asked is kept.
     #[test]
-    fn a_normal_run_grants_everything_not_sensitive() {
-        let granted = texts(&grant(PipeRun::Normal, &perms(EVERY)));
-        let want: Vec<String> = EVERY
-            .iter()
-            .filter(|t| !SENSITIVE.contains(t))
-            .map(|t| t.to_string())
+    fn a_normal_run_gives_the_free_ones_the_allowed_asks_and_never_the_rest() {
+        let mut asked = perms(EVERY);
+        for p in perms(FREE) {
+            if !asked.contains(&p) {
+                asked.push(p);
+            }
+        }
+        let free: Vec<String> = texts(&asked)
+            .into_iter()
+            .filter(|t| FREE.contains(&t.as_str()))
             .collect();
-        assert_eq!(granted, want);
-        assert!(grant(PipeRun::Normal, &[]).is_empty());
+        // Nothing allowed: the free ones alone.
+        assert_eq!(texts(&grant(PipeRun::Normal, &asked, &[])), free);
+        // Everything "allowed", never ones included: all but the never ones.
+        let want: Vec<String> = texts(&asked)
+            .into_iter()
+            .filter(|t| !NEVER.contains(&t.as_str()))
+            .collect();
+        assert_eq!(texts(&grant(PipeRun::Normal, &asked, &asked)), want);
+        // Each ask one is given by its own permission and by no other.
+        for p in &asked {
+            let text = String::from(p.clone());
+            let ask = !FREE.contains(&text.as_str()) && !NEVER.contains(&text.as_str());
+            assert_eq!(class(p) == ToolClass::Ask, ask, "{text}");
+            assert_eq!(class(p) == ToolClass::Never, NEVER.contains(&text.as_str()), "{text}");
+            if ask {
+                let one = std::slice::from_ref(p);
+                assert!(grant(PipeRun::Normal, one, &[]).is_empty(), "{text}");
+                assert_eq!(grant(PipeRun::Normal, one, one), one, "{text}");
+                let others: Vec<Permission> =
+                    asked.iter().filter(|o| *o != p).cloned().collect();
+                assert!(grant(PipeRun::Normal, one, &others).is_empty(), "{text}");
+            }
+        }
+        // Allowing what wasn't asked gives nothing more.
+        assert!(grant(PipeRun::Normal, &[], &asked).is_empty());
     }
 
     /// A build without the `lab-hooks` feature (every release) has no lab rule (#1449): whatever
@@ -276,14 +380,19 @@ mod tests {
         let every = perms(EVERY);
         for p in &every {
             let one = std::slice::from_ref(p);
-            assert_eq!(
-                grant(PipeRun::Lab, one),
-                grant(PipeRun::Normal, one),
-                "{}",
-                String::from(p.clone())
-            );
+            for allowed in [&[][..], one] {
+                assert_eq!(
+                    grant(PipeRun::Lab, one, allowed),
+                    grant(PipeRun::Normal, one, allowed),
+                    "{}",
+                    String::from(p.clone())
+                );
+            }
         }
-        assert_eq!(grant(PipeRun::Lab, &every), grant(PipeRun::Normal, &every));
+        assert_eq!(
+            grant(PipeRun::Lab, &every, &[]),
+            grant(PipeRun::Normal, &every, &[])
+        );
         assert!(crate::foxglove::build_mark::BUILD_MARK.ends_with("lab=off"));
         let line = start_line(Decided::Lab).unwrap();
         assert!(line.contains("this build has no lab rule"), "{line}");
@@ -306,7 +415,7 @@ mod tests {
         ];
         let asked: Vec<&str> = EVERY.iter().chain(&more).copied().collect();
         assert_eq!(
-            texts(&grant(PipeRun::Lab, &perms(&asked))),
+            texts(&grant(PipeRun::Lab, &perms(&asked), &[])),
             [
                 "facts.read:*",
                 "facts.read:mic.*",
@@ -326,8 +435,9 @@ mod tests {
             .iter()
             .chain(SENSITIVE)
         {
-            let granted = grant(PipeRun::Lab, &perms(&[refused]));
-            assert!(granted.is_empty(), "{refused}");
+            // Not even one the user had allowed: the lab rule is its list.
+            let one = perms(&[refused]);
+            assert!(grant(PipeRun::Lab, &one, &one).is_empty(), "{refused}");
         }
         // Every entry of the list is a permission, and none of them is sensitive.
         assert!(perms(LAB_PERMISSIONS).iter().all(|p| !p.sensitive()));
@@ -345,26 +455,29 @@ mod tests {
         let real = Path::new("C:/Users/someone/AppData/Roaming/Foxglove/config");
         let own = Path::new("C:/Temp/foxglove-lab-x");
         let every = perms(EVERY);
-        let normal = grant(PipeRun::Normal, &every);
+        let normal = grant(PipeRun::Normal, &every, &[]);
         for decided in [
             decide(None, None, Some(real)),
             decide(None, Some(own), Some(real)),
             decide(one, None, Some(real)),
             decide(one, Some(real), Some(real)),
+            decide(one, Some(Path::new(r"\\server\share\lab")), Some(real)),
         ] {
-            assert_eq!(grant(decided.run(), &every), normal, "{decided:?}");
+            assert_eq!(grant(decided.run(), &every, &[]), normal, "{decided:?}");
         }
         // With both, the lab rule: not what the normal rule gives.
         let lab = decide(one, Some(own), Some(real));
-        assert_ne!(grant(lab.run(), &every), normal);
+        assert_ne!(grant(lab.run(), &every, &[]), normal);
     }
 
     /// No run grants a sensitive permission, a lab run included, whatever else is asked with it.
     #[test]
     fn no_run_grants_a_sensitive_permission() {
         for run in [PipeRun::Normal, PipeRun::Lab] {
-            assert!(grant(run, &perms(SENSITIVE)).is_empty(), "{run:?}");
-            let granted = grant(run, &perms(EVERY));
+            let sensitive = perms(SENSITIVE);
+            assert!(grant(run, &sensitive, &sensitive).is_empty(), "{run:?}");
+            let every = perms(EVERY);
+            let granted = grant(run, &every, &every);
             assert!(granted.iter().all(|p| !p.sensitive()), "{run:?}");
         }
         // The list above is the whole sensitive set.
@@ -543,6 +656,34 @@ mod tests {
         assert_eq!(found, [true, true, true]);
     }
 
+    /// A folder on a network drive makes no lab run (#1449), however the share is written; a
+    /// drive letter's long form is no share.
+    #[test]
+    fn a_folder_on_a_network_drive_is_never_a_lab_run() {
+        let real = Path::new("C:/Users/someone/AppData/Roaming/Foxglove/config");
+        for dir in [
+            r"\\server\share\lab",
+            r"\\localhost\C$\Users\someone\AppData\Roaming\Foxglove\config",
+            r"\\127.0.0.1\c$\lab",
+            "//server/share/lab",
+            r"\/server\share",
+            r"\\?\UNC\server\share\lab",
+            r"\??\UNC\server\share\lab",
+            r"\\.\UNC\server\share\lab",
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\lab",
+        ] {
+            let dir = Path::new(dir);
+            assert!(on_network(dir), "{dir:?}");
+            let d = decide(Some(OsStr::new("1")), Some(dir), Some(real));
+            assert_eq!(d, Decided::Refused(ON_NETWORK), "{dir:?}");
+            assert_eq!(d.run(), PipeRun::Normal);
+        }
+        for dir in [r"C:\Temp\lab", r"\\?\C:\Temp\lab", "relative/lab"] {
+            assert!(!on_network(Path::new(dir)), "{dir:?}");
+        }
+        assert!(!on_network(&std::env::temp_dir()));
+    }
+
     /// A normal run says nothing; a lab run and a refused marker say one line each, and no line
     /// carries a path.
     #[test]
@@ -553,7 +694,8 @@ mod tests {
         let refused = start_line(Decided::Refused("FOXGLOVE_CONFIG_DIR isn't set")).unwrap();
         assert!(refused.contains("isn't a lab run") && refused.contains("normal rule"));
         let inside = start_line(Decided::Refused(IN_SETTINGS)).unwrap();
-        for line in [lab, refused, inside] {
+        let shared = start_line(Decided::Refused(ON_NETWORK)).unwrap();
+        for line in [lab, refused, inside, shared] {
             assert!(!line.contains('\\') && !line.contains(":/"), "{line}");
             assert_eq!(line.lines().count(), 1);
         }
