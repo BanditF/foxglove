@@ -594,6 +594,41 @@ def art_reapply_lines(cfg, trigger):
     return [l for l in log_lines(cfg, ART_REAPPLY) if is_art_reapply(l, trigger)]
 
 
+# The app acts on a display change once the displays stayed as they are this long
+# (display_settle::SETTLE), and for this long after that it counts the overlay becoming minimized
+# as part of the change and restores it itself (overlay_restore::SETTLE).
+DISPLAY_SETTLE_S = 2.5
+RESTORE_SETTLE_S = 10
+
+
+def api_restore_case(check, win, hwnd, cfg, window, restore, posted_at, clock=time.monotonic, sleep=time.sleep):
+    """overlay.restore (`restore()`) must bring back an overlay the lab minimized, and say so with
+    its own "restored to ... (api)" line. First both settles of the display change posted at
+    `posted_at` (on `clock`) are waited out, with 1 s to spare: a minimize inside them is restored
+    by the app, and overlay.restore then finds nothing to do (#1542). `window()` reads
+    overlay.window. BLOCKED when a display change restored the overlay all the same (Windows sent
+    one of its own, #678)."""
+    left = posted_at + DISPLAY_SETTLE_S + RESTORE_SETTLE_S + 1 - clock()
+    if left > 0:
+        sleep(left)  # bounded: one wait, at most the two settles
+    own = len(log_lines(cfg, '(display change)'))
+    before = len(log_lines(cfg, '(api)'))
+    win.minimize(hwnd)
+    minimized, _ = wait(window, lambda o: o and o['iconic'], 5)
+    o = restore()
+    # The app answers overlay.restore after its check logged, so the line is there by now.
+    lines = [l for l in log_lines(cfg, '(api)')[before:] if 'restored to' in l]
+    other = [l for l in log_lines(cfg, '(display change)')[own:] if 'restored to' in l]
+    if other and not lines:
+        why = f'a display change restored the overlay before overlay.restore, as designed: {other[-1]}'
+        check('overlay.restore: back on screen', False, why, blocked=True)
+        check('overlay.restore: its log line', False, why, blocked=True)
+        return
+    check('overlay.restore: back on screen', bool(lines and o and o['on_screen'] and not o['iconic']),
+          {'minimized first': minimized, 'overlay': o})
+    check('overlay.restore: its log line', bool(lines), lines[-1:] or log_lines(cfg, '(api)')[before:][-1:])
+
+
 def centre(box):
     return ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
 
