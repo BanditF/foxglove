@@ -6,12 +6,15 @@
 //! one-time pipe, none of the router's threads runs a single CPU cycle (the window-free half of
 //! the H4.3 CPU-trace lab case). The pipe takes one consumer only, and a consumer without the
 //! grant is refused before the provider hears of it.
+//!
+//! Then, on a mock router (no pipe): the hub tells a provider to end a channel it handed out
+//! once the channel may no longer be held (`channel.closed`, #1534).
 #![cfg(windows)]
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use foxglove_plugin::channel::{self, read_frame, ChannelConn};
 use foxglove_plugin::hideout::{
@@ -21,7 +24,7 @@ use foxglove_plugin::hideout::{
 use hideout_contract::capability::Holder;
 use hideout_contract::frame::{decode_payload, encode, Frame};
 use hideout_router::server::Hub;
-use hideout_router::{ModuleEntry, Router, Settings};
+use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
 use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -272,4 +275,250 @@ fn frames_flow_between_two_modules_while_the_router_stays_idle() {
         matches!(&err, SessionError::Rpc(e) if e.code == 5),
         "{err:?}"
     );
+}
+
+const OTHER: &str = "foxglove.example-other";
+const OFFER: &str = "channel.offer:previews";
+const OPEN: &str = "channel.open:foxglove.example-art/previews";
+
+fn sends(out: &[Out], to: ConnId) -> Vec<Value> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Send(c, v) if *c == to => Some(v.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn request(r: &mut Router, c: ConnId, id: i64, method: &str, params: Value) -> Vec<Out> {
+    let msg = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+    r.receive(c, &msg.to_string(), Instant::now())
+}
+
+/// The `channel.closed` notices `p` is sent.
+fn closed(out: &[Out], p: ConnId) -> Vec<Value> {
+    sends(out, p)
+        .into_iter()
+        .filter(|m| m["method"] == "channel.closed")
+        .map(|m| m["params"].clone())
+        .collect()
+}
+
+fn revoked(pid: u32) -> Value {
+    json!({"channel": "previews", "consumer_pid": pid, "reason": "revoked"})
+}
+
+/// A known mock app, connected as process `pid` and brought to ready.
+fn connected(r: &mut Router, id: &str, channels: &[&str], pid: u32) -> ConnId {
+    r.set_token(id, "tok");
+    let c = r.connect(Origin::Pipe);
+    r.set_peer_pid(c, pid);
+    let init = json!({"id": id, "version": "0.1.0", "instance": "i", "token": "tok",
+        "hub": "1.3", "api": {}});
+    let out = request(r, c, 0, "initialize", init);
+    assert!(sends(&out, c)[0].get("result").is_some(), "{out:?}");
+    let reg = json!({"methods": [], "facts": [], "channels": channels, "apis": {}});
+    let out = request(r, c, 1, "module.register", reg);
+    assert_eq!(
+        sends(&out, c)[0]["result"]["rejected"],
+        json!([]),
+        "{out:?}"
+    );
+    let ready = r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#;
+    r.receive(c, ready, Instant::now());
+    c
+}
+
+/// A new mock app allowed `granted`, connected as process `pid`.
+fn app(r: &mut Router, id: &str, granted: &[&str], channels: &[&str], pid: u32) -> ConnId {
+    r.add_module(entry(id, id, granted, channels));
+    connected(r, id, channels, pid)
+}
+
+/// A mock router with the provider ready.
+fn mock() -> (Router, ConnId) {
+    let mut r = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
+    let p = app(&mut r, ART, &[OFFER], &["previews"], 1000);
+    (r, p)
+}
+
+fn ask_to_open(r: &mut Router, c: ConnId) -> Vec<Out> {
+    let params = json!({"module": ART, "channel": "previews"});
+    request(r, c, 7, "channel.open", params)
+}
+
+/// `c` asks for the channel: the `channel.create` the provider gets.
+fn ask(r: &mut Router, c: ConnId, p: ConnId) -> Value {
+    let out = ask_to_open(r, c);
+    let create = sends(&out, p).remove(0);
+    assert_eq!(create["method"], "channel.create", "{out:?}");
+    create
+}
+
+fn answer(r: &mut Router, p: ConnId, create: &Value) -> Vec<Out> {
+    let a = json!({"jsonrpc": "2.0", "id": create["id"],
+        "result": {"pipe": r"\\.\pipe\hideout-ch-1-0-a-b"}});
+    r.receive(p, &a.to_string(), Instant::now())
+}
+
+/// `c` opens the channel and gets the grant.
+fn open(r: &mut Router, c: ConnId, p: ConnId) -> Vec<Out> {
+    let create = ask(r, c, p);
+    let out = answer(r, p, &create);
+    assert!(sends(&out, c)[0]["result"]["nonce"].is_string(), "{out:?}");
+    out
+}
+
+/// The error code `c` was answered with, and no grant.
+fn refused(out: &[Out], c: ConnId) -> i64 {
+    let reply = sends(out, c).remove(0);
+    assert!(reply.get("result").is_none(), "{reply}");
+    assert!(!reply.to_string().contains("nonce"), "{reply}");
+    reply["error"]["code"].as_i64().expect("an error")
+}
+
+/// An app no longer allowed to open a channel has the one it holds ended at the provider,
+/// also when it has closed its connection to the hub and kept the stream. Another app's stays.
+#[test]
+fn an_app_no_longer_allowed_to_open_has_its_channel_ended() {
+    for hub_conn_open in [true, false] {
+        let (mut r, p) = mock();
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        let other = app(&mut r, OTHER, &[OPEN], &[], 3000);
+        open(&mut r, c, p);
+        open(&mut r, other, p);
+        if !hub_conn_open {
+            let out = r.disconnect(c);
+            assert!(closed(&out, p).is_empty(), "{out:?}");
+        }
+        let out = r.drop_module_grants(VIEWER, Some(&[OPEN.to_string()]));
+        assert_eq!(
+            closed(&out, p),
+            [revoked(2000)],
+            "open={hub_conn_open} {out:?}"
+        );
+        // Once.
+        let out = r.set_module_grants(VIEWER, Vec::new());
+        assert!(closed(&out, p).is_empty(), "{out:?}");
+        if hub_conn_open {
+            let out = ask_to_open(&mut r, c);
+            assert!(sends(&out, p).is_empty(), "{out:?}");
+            assert_eq!(refused(&out, c), 5);
+        }
+    }
+}
+
+/// A channel being made when the app stops being allowed to open it is not handed out, and
+/// the provider is told to drop the pipe it made.
+#[test]
+fn narrowing_during_channel_create_hands_out_nothing() {
+    let (mut r, p) = mock();
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    let create = ask(&mut r, c, p);
+    assert_eq!(create["params"]["consumer_pid"], 2000);
+    let out = r.set_module_grants(VIEWER, Vec::new());
+    assert!(closed(&out, p).is_empty(), "nothing made yet: {out:?}");
+    let out = answer(&mut r, p, &create);
+    assert_eq!(refused(&out, c), 5);
+    assert_eq!(closed(&out, p), [revoked(2000)], "{out:?}");
+}
+
+/// A provider that may no longer offer a channel is told to end what was handed out of it,
+/// and a new open finds no such channel.
+#[test]
+fn a_channel_that_may_no_longer_be_offered_is_ended() {
+    let (mut r, p) = mock();
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    open(&mut r, c, p);
+    let out = r.set_module_grants(ART, Vec::new());
+    assert_eq!(closed(&out, p), [revoked(2000)], "{out:?}");
+    let out = ask_to_open(&mut r, c);
+    assert!(sends(&out, p).is_empty(), "{out:?}");
+    assert_eq!(refused(&out, c), -32601);
+}
+
+#[test]
+fn an_offer_lost_during_channel_create_hands_out_nothing() {
+    let (mut r, p) = mock();
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    let create = ask(&mut r, c, p);
+    let out = r.set_module_grants(ART, Vec::new());
+    assert!(closed(&out, p).is_empty(), "nothing made yet: {out:?}");
+    let out = answer(&mut r, p, &create);
+    assert_eq!(refused(&out, c), -32601);
+    assert_eq!(closed(&out, p), [revoked(2000)], "{out:?}");
+}
+
+/// An app that opens very many channels pushes out only its own.
+#[test]
+fn one_app_that_opens_many_channels_ends_only_its_own() {
+    let (mut r, p) = mock();
+    let quiet = app(&mut r, OTHER, &[OPEN], &[], 3000);
+    open(&mut r, quiet, p);
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    let mut ended = Vec::new();
+    for n in 0..20 {
+        // Each one for another process of the app.
+        r.set_peer_pid(c, 5000 + n);
+        let out = open(&mut r, c, p);
+        ended.extend(closed(&out, p));
+    }
+    // 16 are kept for one app: its four oldest were ended.
+    assert_eq!(ended, (5000..5004).map(revoked).collect::<Vec<_>>());
+    let out = r.set_module_grants(OTHER, Vec::new());
+    assert_eq!(closed(&out, p), [revoked(3000)], "{out:?}");
+    let out = r.set_module_grants(VIEWER, Vec::new());
+    assert_eq!(closed(&out, p).len(), 16, "{out:?}");
+}
+
+/// A provider's pipes go with its connection: nothing is left to end, and no later notice
+/// names a process of a pipe that no longer exists.
+#[test]
+fn a_gone_providers_channels_are_forgotten() {
+    let (mut r, p) = mock();
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    open(&mut r, c, p);
+    r.disconnect(p);
+    let p = connected(&mut r, ART, &["previews"], 1001);
+    let out = r.set_module_grants(VIEWER, Vec::new());
+    assert!(closed(&out, p).is_empty(), "{out:?}");
+}
+
+/// An app whose version was revoked, or that left the computer, has its channels ended.
+#[test]
+fn a_revoked_or_removed_app_has_its_channels_ended() {
+    let (mut r, p) = mock();
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    open(&mut r, c, p);
+    let out = r.revoke(VIEWER, "0.1.0", "withdrawn");
+    assert_eq!(closed(&out, p), [revoked(2000)], "{out:?}");
+
+    let c = app(&mut r, OTHER, &[OPEN], &[], 3000);
+    open(&mut r, c, p);
+    r.disconnect(c);
+    let out = r.forget_module(OTHER);
+    assert_eq!(closed(&out, p), [revoked(3000)], "{out:?}");
+}
+
+/// A revocation holds for a channel being made and for one asked for afterwards, whether the
+/// revoked app is the one opening or the one providing. Nothing of it is handed out or kept.
+#[test]
+fn no_channel_is_handed_out_to_or_from_a_revoked_app() {
+    for (who, code) in [(VIEWER, 5), (ART, -32601)] {
+        let (mut r, p) = mock();
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        let create = ask(&mut r, c, p);
+        let out = r.revoke(who, "0.1.0", "withdrawn");
+        assert!(closed(&out, p).is_empty(), "nothing made yet: {out:?}");
+        let out = answer(&mut r, p, &create);
+        assert_eq!(refused(&out, c), code, "{who}");
+        assert_eq!(closed(&out, p), [revoked(2000)], "{who}: {out:?}");
+
+        let out = ask_to_open(&mut r, c);
+        assert!(sends(&out, p).is_empty(), "{who}: {out:?}");
+        assert_eq!(refused(&out, c), code, "{who}");
+        // Nothing was kept to be ended later.
+        let out = r.set_module_grants(VIEWER, Vec::new());
+        assert!(closed(&out, p).is_empty(), "{who}: {out:?}");
+    }
 }

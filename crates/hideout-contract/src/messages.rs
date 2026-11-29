@@ -463,8 +463,9 @@ pub const CHANNEL_CLOSED: &str = "channel.closed";
 /// named may no longer hold `channel`. The provider closes every pipe of that channel it made
 /// for that consumer, connected or still waiting, and makes no new one from the same
 /// `channel.create`. Frames never pass through the hub, so only the provider can end the
-/// stream. Sent when the user forgets a program outside Hideout that was handed the channel.
-/// A provider with no such pipe ignores it. It grants nothing.
+/// stream. Sent when a handed-out channel may no longer be held: the consumer may no longer
+/// open it, or (v1.25) the provider may no longer offer it. A provider with no such pipe
+/// ignores it. It grants nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChannelClosed {
     pub channel: String,

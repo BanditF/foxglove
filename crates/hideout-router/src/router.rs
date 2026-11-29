@@ -12,6 +12,7 @@ use hideout_registry::keyboard::GRANT_AREAS;
 use hideout_registry::{NoAddition, Registry};
 use serde_json::{json, Map, Value};
 
+use crate::channels::{Consumer, Handed, HandedOut};
 use crate::checks::HUB_OWNED;
 use crate::checks::LEGACY_FOXGLOVE_ID;
 use crate::checks::{
@@ -377,6 +378,9 @@ struct Conn {
     /// (`initialize`); `None` when that couldn't be told. Its secret calls are served only
     /// while the list still holds that one.
     addition: Option<Option<String>>,
+    /// An app's connection that was open when its running version was revoked
+    /// ([`Router::revoke`]): no channel is handed out to it or from it any more.
+    revoked: bool,
 }
 
 /// Who waits for an answer.
@@ -445,24 +449,6 @@ struct HostCall {
     deadline: Instant,
 }
 
-/// A channel the hub handed to a program outside Hideout (§8.4): the frames flow on the
-/// provider's pipe, not through the hub, so Forget has to tell the provider to end it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ToolChannel {
-    /// The program file it was handed to.
-    image_path: String,
-    module: String,
-    channel: String,
-    /// The program's process, as `channel.create` named it.
-    pid: Option<u32>,
-}
-
-/// The most handed-out channels the hub keeps track of for Forget. One more ends the oldest.
-const TOOL_CHANNELS_MAX: usize = 256;
-/// The most of them for one program file. One more ends that file's oldest, so a program that
-/// opens many only ever pushes out its own.
-const TOOL_CHANNELS_PER_FILE: usize = 16;
-
 /// A lease a provider handed out (§8.5): who holds it.
 struct Lease {
     holder: ConnId,
@@ -495,8 +481,8 @@ pub struct Router {
     approved: HashMap<crate::ToolId, Vec<Capability>>,
     /// The order programs were allowed, oldest first: the order `tools.json` drops them in.
     approved_order: Vec<crate::ToolId>,
-    /// The channels handed to programs outside Hideout, oldest first (#1470).
-    tool_channels: Vec<ToolChannel>,
+    /// The channels handed out that the hub may still have to end (#1470, #1534).
+    handed: HandedOut,
     /// Outside tools waiting for the user (S1): in memory, at most `QUEUE_MAX`.
     tool_queue: crate::tool_queue::ToolQueue,
     modules: BTreeMap<String, ModuleEntry>,
@@ -704,7 +690,7 @@ impl Router {
             approve,
             approved: HashMap::new(),
             approved_order: Vec::new(),
-            tool_channels: Vec::new(),
+            handed: HandedOut::default(),
             tool_queue: Default::default(),
             modules: BTreeMap::new(),
             tokens: HashMap::new(),
@@ -1254,6 +1240,7 @@ impl Router {
                 tool_asked: Vec::new(),
                 forgotten: false,
                 addition: None,
+                revoked: false,
             },
         );
         id
@@ -1475,23 +1462,17 @@ impl Router {
         self.approved.retain(|k, _| !same(k));
         self.approved_order.retain(|k| !same(k));
         // The channels it was handed under an answer: only their providers can end them.
-        let (gone, kept): (Vec<ToolChannel>, Vec<ToolChannel>) =
-            std::mem::take(&mut self.tool_channels)
-                .into_iter()
-                .partition(|t| {
-                    let cap = Capability::ChannelOpen {
-                        module: t.module.clone(),
-                        channel: t.channel.clone(),
-                    };
-                    t.image_path.eq_ignore_ascii_case(image_path)
-                        && tool_class(&cap, self.channel_risk(&cap)) != ToolClass::Free
-                });
-        self.tool_channels = kept;
-        for t in gone {
-            if let Some(p) = self.ready_conn(&t.module) {
-                channel_closed_to(p, &t.channel, t.pid, &mut out);
-            }
-        }
+        self.end_channels(
+            |r, h| {
+                let cap = Capability::ChannelOpen {
+                    module: h.module.clone(),
+                    channel: h.channel.clone(),
+                };
+                matches!(&h.consumer, Consumer::Tool(p) if p.eq_ignore_ascii_case(image_path))
+                    && tool_class(&cap, r.channel_risk(&cap)) != ToolClass::Free
+            },
+            &mut out,
+        );
         let mut live: Vec<ConnId> = self
             .conns
             .iter()
@@ -1702,8 +1683,9 @@ impl Router {
     /// {ended}`).
     /// Wider only for a connection whose verified image is the one the Allow was bound to
     /// ([`Router::bind_module_grants`]); without a lookup (tests, lab) every connection.
-    /// Channels it has open are not touched here. A call already under way or waiting is
-    /// checked when it moves on (`take_lease`, `mark_ready`).
+    /// Channels already handed out are ended by [`Router::end_lost_channels`], which follows
+    /// this. A call already under way or waiting is checked when it moves on (`take_lease`,
+    /// `mark_ready`).
     fn sync_conn_caps(&mut self, out: &mut Vec<Out>) {
         self.widened.clear();
         let verify = self.identity_lookup.is_some();
@@ -1783,6 +1765,36 @@ impl Router {
             self.lease_closed(&k.0, &k.1, "revoked", out);
         }
         self.sync_lease_holders(out);
+    }
+
+    /// Ends the handed-out channels that may no longer be held, after what apps are allowed
+    /// narrowed (§8.4): an app's whose `channel.open` is no longer allowed, whether or not it
+    /// still has a connection to the hub, and any whose provider may no longer offer it. A
+    /// program outside Hideout loses what it may open at Forget ([`Router::forget_tool`]).
+    fn end_lost_channels(&mut self, out: &mut Vec<Out>) {
+        self.end_channels(
+            |r, h| {
+                let may_open = match &h.consumer {
+                    Consumer::App(id) => r
+                        .modules
+                        .get(id)
+                        .is_some_and(|m| Caps::parse(&m.granted).opens(&h.module, &h.channel)),
+                    Consumer::Tool(_) | Consumer::Panels => true,
+                };
+                !may_open || !r.still_offers(h.provider, &h.module, &h.channel)
+            },
+            out,
+        );
+    }
+
+    /// Takes the handed-out channels `gone` picks off the list and tells each one's provider
+    /// (`channel.closed`, §8.4).
+    fn end_channels(&mut self, gone: impl Fn(&Self, &Handed) -> bool, out: &mut Vec<Out>) {
+        let mut handed = std::mem::take(&mut self.handed);
+        for h in handed.take(|h| gone(self, h)) {
+            channel_closed_to(h.provider, &h.channel, h.pid, out);
+        }
+        self.handed = handed;
     }
 
     /// Ends the fact subscriptions and app watches the connections in `changed` no longer hold
@@ -1964,13 +1976,14 @@ impl Router {
             .unwrap_or_default()
     }
 
-    /// Routes, fact ownership and leases follow the grants now in memory.
+    /// Routes, fact ownership, leases and channels follow the grants now in memory.
     fn revalidate_module_grants(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
         let before = self.route_set();
         self.drop_disallowed_routes();
         // Before routes come back: it settles which instances an Allow widens.
         self.sync_conn_caps(&mut out);
+        self.end_lost_channels(&mut out);
         self.restore_wanted();
         self.publish_changed_provides(&before, &mut out);
         self.end_unrouted_leases(
@@ -2452,6 +2465,9 @@ impl Router {
         }
         self.queue.retain(|q| q.caller != conn);
         self.host_calls.retain(|_, h| h.caller != conn);
+        // The pipes it made are gone with it: nothing is left to end, and a later notice must
+        // not name a process id Windows may have given to another program.
+        self.handed.provider_gone(conn);
         // Calls this connection was answering fail with error 2; its own calls are dropped.
         let keys: Vec<(ConnId, i64)> = self.pending.keys().copied().collect();
         for k in keys {
@@ -2471,11 +2487,6 @@ impl Router {
             }
         }
         if let Who::Module { id, .. } = c.who {
-            // The pipes it made are gone with it: nothing is left to end, and a later Forget
-            // must not name a process id Windows may have given to another program.
-            if self.ready_conn(&id).is_none() {
-                self.tool_channels.retain(|k| k.module != id);
-            }
             // The lists this connection reported go with it, even when a swap's new instance
             // already holds the module (it names its own).
             if self.local_holders_by.get(&id).map(|b| b.0) == Some(conn) {
@@ -2562,9 +2573,11 @@ impl Router {
     /// The hub ended `module`'s run because an accepted catalog revoked its `version` (§12.4;
     /// the registry's `revoked()` names them). Every lease the module holds ends now, and each
     /// provider gets `lease.closed {reason: "revoked"}` once (§8.5); the later disconnect sends
-    /// nothing more. The hub fact `module.<id>.revoked` becomes `{version, reason}` with the
-    /// catalog's reason (§7.8, v1.6) until another version of the module connects. Stopping
-    /// the process stays with the supervisor.
+    /// nothing more. The provider of each channel it was handed is told to end it
+    /// (`channel.closed`, §8.4), and no channel is handed out to or from the connections it has
+    /// now, one being made included. The hub fact `module.<id>.revoked` becomes
+    /// `{version, reason}` with the catalog's reason (§7.8, v1.6) until another version of the
+    /// module connects. Stopping the process stays with the supervisor.
     pub fn revoke(&mut self, module: &str, version: &str, reason: &str) -> Vec<Out> {
         let mut out = Vec::new();
         let conns: Vec<ConnId> = self
@@ -2573,6 +2586,11 @@ impl Router {
             .filter(|(_, c)| matches!(&c.who, Who::Module { id, .. } if id == module))
             .map(|(k, _)| *k)
             .collect();
+        for k in &conns {
+            if let Some(c) = self.conns.get_mut(k) {
+                c.revoked = true;
+            }
+        }
         let mut held: Vec<(String, String)> = self
             .leases
             .iter()
@@ -2584,6 +2602,10 @@ impl Router {
             self.leases.remove(&k);
             self.lease_closed(&k.0, &k.1, "revoked", &mut out);
         }
+        self.end_channels(
+            |_, h| matches!(&h.consumer, Consumer::App(id) if id == module),
+            &mut out,
+        );
         self.set_fact(
             &format!("module.{module}.revoked"),
             json!({"version": version, "reason": reason}),
@@ -2606,6 +2628,10 @@ impl Router {
             log::warn!("router: {id} left the inventory but is still connected; kept");
             return out;
         }
+        self.end_channels(
+            |_, h| matches!(&h.consumer, Consumer::App(a) if a == id),
+            &mut out,
+        );
         self.modules.remove(id);
         self.early_grants.remove(id);
         self.grant_seq.remove(id);
@@ -4149,9 +4175,9 @@ impl Router {
         params: &Value,
         out: &mut Vec<Out>,
     ) -> Value {
-        let Some(entry) = self.modules.get(module).cloned() else {
+        if !self.modules.contains_key(module) {
             return denied(id, None);
-        };
+        }
         let list = |k: &str| -> Vec<String> {
             params
                 .get(k)
@@ -4218,16 +4244,7 @@ impl Router {
         }
         let mut channels = Vec::new();
         for ch in list("channels") {
-            let catalog_ok =
-                entry.catalog_provide.is_none() || entry.channel_risk.contains_key(&ch);
-            // The manifest's `provides = ["channel:<name>"]` offers it as the grant
-            // `channel.offer:<name>` does (§8.4): a channel is always under the module's own id,
-            // and the catalog still decides for a module that has an entry (§6.2).
-            let declared = self
-                .channels_decl
-                .get(module)
-                .is_some_and(|d| d.contains(&ch));
-            if (caps.offers(&ch) || declared) && catalog_ok {
+            if self.may_offer(module, caps, &ch) {
                 channels.push(ch);
             } else {
                 reject(&ch, "permission.provider");
@@ -4472,7 +4489,7 @@ impl Router {
                 if self
                     .conns
                     .get(&caller)
-                    .is_some_and(|c| !c.caps.opens(&module, &channel))
+                    .is_some_and(|c| c.revoked || !c.caps.opens(&module, &channel))
                 {
                     if result.is_ok() {
                         channel_closed_to(conn, &channel, pid, out);
@@ -4481,9 +4498,31 @@ impl Router {
                     out.push(Out::Send(caller, denied(&id, Some(&reason))));
                     return;
                 }
+                // The same for what the provider may offer.
+                if !self.still_offers(conn, &module, &channel) {
+                    if result.is_ok() {
+                        channel_closed_to(conn, &channel, pid, out);
+                    }
+                    let waiter = Waiter::Channel {
+                        caller,
+                        id,
+                        nonce,
+                        module: module.clone(),
+                        channel: channel.clone(),
+                    };
+                    self.no_channel(waiter, &module, &channel, out);
+                    return;
+                }
                 let r = crate::channels::grant(result, &nonce, &self.provider(conn));
-                if r.is_ok() {
-                    self.keep_tool_channel(caller, &module, &channel, pid, out);
+                if let (true, Some(consumer)) = (r.is_ok(), self.consumer_of(caller)) {
+                    let handed = Handed {
+                        consumer,
+                        provider: conn,
+                        module,
+                        channel,
+                        pid,
+                    };
+                    self.keep_channel(handed, out);
                 }
                 out.push(Out::Send(caller, envelope(&id, r)));
             }
@@ -4491,11 +4530,38 @@ impl Router {
                 module,
                 channel,
                 nonce,
-            } => out.push(Out::HostChannel {
-                module,
-                channel,
-                result: crate::channels::grant(result, &nonce, &self.provider(conn)),
-            }),
+            } => {
+                // `channel.create` named this process as the consumer.
+                let pid = Some(std::process::id());
+                if !self.still_offers(conn, &module, &channel) {
+                    if result.is_ok() {
+                        channel_closed_to(conn, &channel, pid, out);
+                    }
+                    let waiter = Waiter::Host {
+                        module: module.clone(),
+                        channel: channel.clone(),
+                        nonce,
+                    };
+                    self.no_channel(waiter, &module, &channel, out);
+                    return;
+                }
+                let r = crate::channels::grant(result, &nonce, &self.provider(conn));
+                if r.is_ok() {
+                    let handed = Handed {
+                        consumer: Consumer::Panels,
+                        provider: conn,
+                        module: module.clone(),
+                        channel: channel.clone(),
+                        pid,
+                    };
+                    self.keep_channel(handed, out);
+                }
+                out.push(Out::HostChannel {
+                    module,
+                    channel,
+                    result: r,
+                });
+            }
             Waiter::Hub(tag) => out.push(Out::HubResult { tag, result }),
             Waiter::Gone => {
                 // The caller left while the provider handed out a lease: nobody holds it, so
@@ -5150,7 +5216,8 @@ impl Router {
             let reason = "Hideout never lets a program outside Hideout open this. Only an app you allowed in Hideout can.";
             return out.push(Out::Send(conn, denied(&id, Some(reason))));
         }
-        if !caps.opens(&module, &channel) {
+        let revoked = self.conns.get(&conn).is_some_and(|c| c.revoked);
+        if revoked || !caps.opens(&module, &channel) {
             let reason = self.channel_refusal(conn, &module, &channel);
             return out.push(Out::Send(conn, denied(&id, Some(&reason))));
         }
@@ -5176,12 +5243,12 @@ impl Router {
         now: Instant,
         out: &mut Vec<Out>,
     ) {
-        let offered = self
+        let registered = self
             .channels
             .get(module)
             .is_some_and(|c| c.iter().any(|c| c == channel));
         match self.ready_conn(module) {
-            Some(p) if offered => {
+            Some(p) if registered && self.still_offers(p, module, channel) => {
                 let mut params = json!({"channel": channel, "consumer": consumer, "nonce": nonce});
                 // Who the pipe is for (v1.10, #1092): the provider admits that process only,
                 // and lets its AppContainer in when it runs in one.
@@ -5202,19 +5269,7 @@ impl Router {
                 let deadline = now + self.settings.call_timeout;
                 self.forward(p, waiter, "channel.create", params, deadline, out);
             }
-            Some(_) => {
-                let name = self.modules.get(module).map_or(module, |m| m.name.as_str());
-                let reason = format!(
-                    "{name} has no channel called {channel}. Check the channel name, or update {name}."
-                );
-                self.fail(
-                    waiter,
-                    code::METHOD_NOT_FOUND,
-                    "method not found",
-                    Some(&reason),
-                    out,
-                )
-            }
+            Some(_) => self.no_channel(waiter, module, channel, out),
             None => {
                 let name = self.modules.get(module).map_or(module, |m| m.name.as_str());
                 let reason = format!("Waiting for {name}");
@@ -5229,52 +5284,63 @@ impl Router {
         }
     }
 
-    /// Notes a channel handed to a program outside Hideout, so that Forget can end it. Kept by
-    /// the program's file, not by its connection: the stream outlives the connection.
-    fn keep_tool_channel(
-        &mut self,
-        caller: ConnId,
-        module: &str,
-        channel: &str,
-        pid: Option<u32>,
-        out: &mut Vec<Out>,
-    ) {
-        if !matches!(
-            self.conns.get(&caller).map(|c| &c.who),
-            Some(Who::Tool { .. })
-        ) {
-            return;
+    /// Whether app `module`, holding `caps`, may offer `channel` (§8.4). The manifest's
+    /// `provides = ["channel:<name>"]` offers it as the grant `channel.offer:<name>` does: a
+    /// channel is always under the app's own id, and the catalog still decides for an app that
+    /// has an entry (§6.2). Asked at registration and again at every use.
+    fn may_offer(&self, module: &str, caps: &Caps, channel: &str) -> bool {
+        let Some(entry) = self.modules.get(module) else {
+            return false;
+        };
+        let catalog_ok =
+            entry.catalog_provide.is_none() || entry.channel_risk.contains_key(channel);
+        let declared = self
+            .channels_decl
+            .get(module)
+            .is_some_and(|d| d.iter().any(|d| d == channel));
+        (caps.offers(channel) || declared) && catalog_ok
+    }
+
+    /// [`Router::may_offer`] for what the provider connection `conn` holds now. A revoked one
+    /// offers nothing.
+    fn still_offers(&self, conn: ConnId, module: &str, channel: &str) -> bool {
+        self.conns
+            .get(&conn)
+            .is_some_and(|c| !c.revoked && self.may_offer(module, &c.caps, channel))
+    }
+
+    /// Refuses a channel open the provider can't serve.
+    fn no_channel(&mut self, waiter: Waiter, module: &str, channel: &str, out: &mut Vec<Out>) {
+        let name = self.modules.get(module).map_or(module, |m| m.name.as_str());
+        let reason = format!(
+            "{name} has no channel called {channel}. Check the channel name, or update {name}."
+        );
+        self.fail(
+            waiter,
+            code::METHOD_NOT_FOUND,
+            "method not found",
+            Some(&reason),
+            out,
+        )
+    }
+
+    /// Who a channel handed to the connection `caller` is kept under. `None` for a program the
+    /// hub can't identify: it is never allowed more than any program may open without asking.
+    fn consumer_of(&self, caller: ConnId) -> Option<Consumer> {
+        match &self.conns.get(&caller)?.who {
+            Who::Module { id, .. } => Some(Consumer::App(id.clone())),
+            Who::Tool { .. } => self
+                .tool_identity(caller)
+                .map(|i| Consumer::Tool(i.image_path)),
+            Who::New => None,
         }
-        let Some(id) = self.tool_identity(caller) else {
-            return;
-        };
-        let t = ToolChannel {
-            image_path: id.image_path,
-            module: module.to_string(),
-            channel: channel.to_string(),
-            pid,
-        };
-        self.tool_channels.retain(|k| k != &t);
-        let file = t.image_path.clone();
-        self.tool_channels.push(t);
-        // Over a limit the oldest one ends, so none is ever left that Forget can't reach:
-        // first this program file's own oldest, and only then the oldest of all.
-        loop {
-            let of_file = |k: &ToolChannel| k.image_path.eq_ignore_ascii_case(&file);
-            let at = if self.tool_channels.iter().filter(|k| of_file(k)).count()
-                > TOOL_CHANNELS_PER_FILE
-            {
-                self.tool_channels.iter().position(of_file)
-            } else if self.tool_channels.len() > TOOL_CHANNELS_MAX {
-                Some(0)
-            } else {
-                None
-            };
-            let Some(at) = at else { break };
-            let old = self.tool_channels.remove(at);
-            if let Some(p) = self.ready_conn(&old.module) {
-                channel_closed_to(p, &old.channel, old.pid, out);
-            }
+    }
+
+    /// Notes a channel handed out, so that it can be ended later. One past a limit ends at
+    /// its provider now.
+    fn keep_channel(&mut self, handed: Handed, out: &mut Vec<Out>) {
+        for old in self.handed.keep(handed) {
+            channel_closed_to(old.provider, &old.channel, old.pid, out);
         }
     }
 

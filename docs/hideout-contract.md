@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.24** (v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
+Status: spec, contract version **1.25** (v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
 and the user's Resume that ends them, #1142; v1.16 was v1.15 plus the tray menu's quick actions: an `action`
 panel is a tray menu item, a press on a cold module starts it and is delivered, and `tray` is a
 user source, #1234; v1.15 was v1.14 plus a cap on the leases one caller holds at one
@@ -18,12 +18,19 @@ and the page caps in the schema; v1.7 was v1.6 plus the routed `ui.asset.put` an
 watch's `apps.running.<name>`, #991; additive, no breaking change; every v1.1 addition is marked
 "(v1.1)", every v1.2 one "(v1.2)", every v1.3 one "(v1.3)", every v1.4 one "(v1.4)", every v1.5
 one "(v1.5)", every v1.6 one "(v1.6)", every v1.7 one "(v1.7)", every v1.8 one "(v1.8)", every
-v1.9 one "(v1.9)", every v1.10 one "(v1.10)", every v1.11 one "(v1.11)", every v1.12 one "(v1.12)", every v1.13 one "(v1.13)", every v1.14 one "(v1.14)", every v1.15 one "(v1.15)", every v1.16 one "(v1.16)", every v1.17 one "(v1.17)", every v1.18 one "(v1.18)", every v1.19 one "(v1.19)", every v1.20 one "(v1.20)", every v1.21 one "(v1.21)", every v1.22 one "(v1.22)", every v1.23 one "(v1.23)", every v1.24 one "(v1.24)"; v1.1 was v1.0 plus the decisions of #918), originally **1.0** (#905), hub-first design (re-scoped 11/09). Nothing in it
+v1.9 one "(v1.9)", every v1.10 one "(v1.10)", every v1.11 one "(v1.11)", every v1.12 one "(v1.12)", every v1.13 one "(v1.13)", every v1.14 one "(v1.14)", every v1.15 one "(v1.15)", every v1.16 one "(v1.16)", every v1.17 one "(v1.17)", every v1.18 one "(v1.18)", every v1.19 one "(v1.19)", every v1.20 one "(v1.20)", every v1.21 one "(v1.21)", every v1.22 one "(v1.22)", every v1.23 one "(v1.23)", every v1.24 one "(v1.24)", every v1.25 one "(v1.25)"; v1.1 was v1.0 plus the decisions of #918), originally **1.0** (#905), hub-first design (re-scoped 11/09). Nothing in it
 is built yet beyond what Foxglove's plugin system already does. Rationale lives in the Hideout
 design, `review/hideout-modular-design.md` ("the design"); this spec links to it by section and
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.25** (#1534, app channels end): the hub also sends `channel.closed` (§8.4) when an app may
+  no longer open a channel it was handed, and when a provider may no longer offer one, the
+  panel host's streams included. A channel being made at that moment is not handed out, a
+  revocation of either app's running version included. Past the bound on all handed-out
+  channels, whoever holds the most gives way first. No new message or field, and `reason` stays
+  `"revoked"`. A provider older than v1.24 ignores the notification, so its stream stays open
+  until either side closes it.
 - **1.24, clarification** (#1534, saved secrets need the permission): `secrets.get` and
   `secrets.set` are served only while the app holds `secrets`, as every other gated method is
   (§6.3). Otherwise they answer 5, "Not allowed in Hideout yet. The user can allow it there.",
@@ -1605,12 +1612,12 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   first, then the record is written, as an app's Turn off. Every answer kept for that path
   goes. Every connection of that program file that is open now keeps only the free set, at
   once; the fact subscriptions and app watches that needed more end, and so do the leases it
-  holds under what it lost (`lease.closed`, reason `revoked`) and the channels that file was
-  handed under it (`channel.closed` to the provider, §8.4, whether or not the program still
-  has a connection to the hub). A v2 connection is told with `module.grants {added: [],
-  ended}`; a v1 connection is not told. Calls already under way finish, but what they return
-  is checked against what the connection holds then: no lease and no channel reaches a
-  connection under what it lost. The program is asked about again the next time it connects,
+  holds under what it lost (`lease.closed`, reason `revoked`). For each channel that file was
+  handed under it, the provider is told to end it (`channel.closed`, §8.4), whether or not the
+  program still has a connection to the hub. A v2 connection is told with `module.grants
+  {added: [], ended}`; a v1 connection is not told. Calls already under way finish, but what
+  they return is checked against what the connection holds then: no lease and no channel
+  reaches a connection under what it lost. The program is asked about again the next time it connects,
   and an Allow then gives the open connections their items back. An ask that waits for the
   user stays. **The record never says more than the router.** `tools.json` is written from
   what the router holds, read while the record's lock is held, for an Allow, a voided file
@@ -2483,26 +2490,42 @@ Rules:
 - The hub returns `{pipe, nonce}` to the consumer and steps out.
 - The consumer connects and sends the nonce first. Then frames flow directly:
   `u32 little-endian length` + payload. Either side closing ends the channel.
-- **A channel taken away (v1.24, #1470).** The frames never pass through the hub, so only the
-  provider can end a stream. When the user forgets a program outside Hideout, the hub sends
-  the provider of every channel that program file was handed under what it lost
+- **A channel taken away (v1.24, #1470; more cases v1.25, #1534).** The frames never pass
+  through the hub, so only the provider can end a stream. The hub tells it to with
   `channel.closed {channel, consumer_pid?, reason: "revoked"}`, where `consumer_pid` is the
   one `channel.create` carried. The provider MUST close every pipe of that channel it made
   for that consumer, connected or still waiting for it, and MUST NOT send it another frame;
   a pipe it made with no consumer process is closed whatever `consumer_pid` says. A provider
-  with no such pipe ignores the message. It grants nothing and has no answer. The hub checks
-  again when the provider answers `channel.create`: a consumer that lost the grant meanwhile
-  is refused and the provider is told `channel.closed` for the pipe it just made. The hub
-  keeps track of a bounded number of handed-out channels, per program file and in all; past
-  a bound the oldest is ended the same way, a program file's own before any other's. When a
+  with no such pipe ignores the message. It grants nothing and has no answer. The hub sends
+  it for a channel it handed out:
+  - when the user forgets a program outside Hideout: every channel that program file was
+    handed under what it lost;
+  - (v1.25) when an app may no longer open it (its `channel.open:<module>/<channel>` was
+    taken away, its running version was revoked, or the app was removed), whether or not the
+    app still has a connection to the hub;
+  - (v1.25) when the provider may no longer offer it (neither a `channel.offer:<channel>` it
+    holds nor its declared `channel:<name>` offers it, §4.5), for every consumer, the panel
+    host included.
+  The hub checks again when the provider answers `channel.create`: a consumer that may no
+  longer open the channel is refused (error 5), a channel the provider may no longer offer is
+  answered as one it doesn't have (−32601), and in both cases the provider is told
+  `channel.closed` for the pipe it just made. (v1.25) The connections an app has when its
+  running version is revoked (§12.4) count from then on as ones that may neither open nor
+  offer a channel. The hub keeps track of a bounded number of handed-out channels: 16 for one
+  app or one program file and 256 in all (the panel host counts toward the total only). Past
+  16, that consumer's oldest is ended the same way. Past 256, the oldest of whoever holds the
+  most is ended, the panel host counted separately for each app that provides to it. When a
   provider's connection ends, the hub forgets the channels that provider made: its pipes are
-  gone with it. **Only Forget ends a handed-out channel.** A channel handed out before the
-  hub restarted, before the program's file changed, or before a 65th Allow dropped the
-  oldest answer is not ended by the hub: the answer is gone and the program is asked again,
-  but a stream that is open lasts until either side closes it (the same holds for a lease).
-  Both SDKs close the pipes their `serve` helpers made by themselves; a provider
-  that makes its pipes another way does it in its notification handler. A provider older
-  than v1.24 ignores the notification: its stream then ends when either side closes it.
+  gone with it.
+- **What the hub does not end.** A channel handed out before the hub restarted is not on its
+  list. A program file that changed, or a 65th Allow that dropped the oldest answer, ends
+  none of that program's channels: the answer is gone and the program is asked again, but a
+  stream that is open lasts until either side closes it (the same holds for a lease). Both
+  SDKs close the pipes their `serve` helpers made by themselves; a provider that makes its
+  pipes another way does it in its notification handler. A provider older than v1.24 ignores
+  the notification: its stream stays open until either side closes it. The notification has
+  no answer, so the hub does not learn that a stream ended, and nothing may report one as
+  closed for a provider older than v1.24.
 - **The channel's wire (v1.4, #977).** Written down from the first SDKs; no new message.
   - **Pipe name.** A provider answers `channel.create` with `\\.\pipe\hideout-ch-<rest>`:
     exactly that prefix (the local machine, lower-case `pipe`), then one or more ASCII letters,
@@ -2587,7 +2610,8 @@ Rules:
 ### 8.5 Connections, leases and liveness
 
 - Anything a connection holds ends when it ends: lighting leases, Info screen holds, GPU tenancy,
-  subscriptions, app watches, channels.
+  subscriptions, app watches, channels (a provider's: the pipes it made go with it; a stream a
+  consumer holds open does not end with the consumer's hub connection, §8.4).
 - Liveness is the connection, not a heartbeat.
 - **Leases (v1.3).** A lease is an id (`lease`) a provider hands out in a call's result, for
   example `lighting.lease {...}` answering `{lease}`. The hub records the connection that made
@@ -2803,7 +2827,7 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `facts.demand` (v1.20) | H → M | notification | `{pattern, subscribers}` (`pattern` one the module registered; `subscribers` = live subscriptions overlapping it, the module's own excluded) | — | sent only to the owner, on the 0 ↔ non-zero edges and once after its register result if already non-zero |
 | `channel.open` | C → H | call | `{module, channel}` | `{pipe, nonce}` | `channel.open:<module>/<channel>` |
 | `channel.create` | H → M | call | `{channel, consumer, nonce}` | `{pipe}` | the provider offers it |
-| `channel.closed` (v1.24) | H → M | notification | `{channel, consumer_pid?, reason}` (the consumer may no longer hold the channel: the provider closes its pipes for it; `reason` is `"revoked"`) | — | the provider made the pipe |
+| `channel.closed` (v1.24) | H → M | notification | `{channel, consumer_pid?, reason}` (the consumer may no longer hold the channel, or (v1.25) the provider may no longer offer it: the provider closes its pipes of it for that consumer; `reason` is `"revoked"`) | — | the provider made the pipe |
 
 **Host services (v1.12)**
 

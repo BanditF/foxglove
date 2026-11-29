@@ -5,6 +5,9 @@
 //! is visible, draws 20 to 30 frames a second, and the router's threads run no CPU cycle while
 //! frames flow (#988's thread-cycle check). Minimising closes the channel: the panel host's
 //! reader and the module's writer both end. The window-free half of the H2.9 CPU-trace lab case.
+//!
+//! Then, on a mock router (no pipe): the hub ends a stream it opened for the panel host once
+//! the channel may no longer be offered (`channel.closed`, #1534).
 #![cfg(windows)]
 
 use std::collections::BTreeMap;
@@ -19,7 +22,8 @@ use hideout_panels::streams::{StreamCommand, StreamKey};
 use hideout_panels::{PanelHost, PanelKey};
 use hideout_room_map::{panels, registration, RoomMap, CHANNEL, ID};
 use hideout_router::server::Hub;
-use hideout_router::{ModuleEntry, Out, Router, Settings};
+use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
+use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -268,4 +272,125 @@ fn the_room_map_streams_to_the_panel_host_while_the_router_stays_idle() {
     let s = host.streams.get(&rooms).unwrap();
     assert_eq!(s.picture_seq, frozen);
     assert!(s.picture.is_some());
+}
+
+fn sends(out: &[Out], to: ConnId) -> Vec<Value> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Send(c, v) if *c == to => Some(v.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `channel.closed` notices `p` is sent.
+fn closed(out: &[Out], p: ConnId) -> Vec<Value> {
+    sends(out, p)
+        .into_iter()
+        .filter(|m| m["method"] == "channel.closed")
+        .map(|m| m["params"].clone())
+        .collect()
+}
+
+/// What `channel.closed` says for the panel host, which is this process.
+fn revoked(channel: &str) -> Value {
+    json!({"channel": channel, "consumer_pid": std::process::id(), "reason": "revoked"})
+}
+
+/// A mock router with the streaming app ready, offering `channels`.
+fn mock(channels: &[String]) -> (Router, ConnId) {
+    let mut r = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
+    let mut e = entry();
+    e.granted = channels
+        .iter()
+        .map(|c| format!("channel.offer:{c}"))
+        .collect();
+    e.channel_risk = channels
+        .iter()
+        .map(|c| (c.clone(), "normal".to_string()))
+        .collect();
+    r.add_module(e);
+    r.set_token(ID, "tok");
+    let p = r.connect(Origin::Pipe);
+    let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {"id": ID, "version": "0.1.0", "instance": "i", "token": "tok",
+            "hub": "1.3", "api": {}}});
+    let out = r.receive(p, &init.to_string(), Instant::now());
+    assert!(sends(&out, p)[0].get("result").is_some(), "{out:?}");
+    let reg = json!({"jsonrpc": "2.0", "id": 1, "method": "module.register",
+        "params": {"methods": [], "facts": [], "channels": channels, "apis": {}}});
+    let out = r.receive(p, &reg.to_string(), Instant::now());
+    assert_eq!(
+        sends(&out, p)[0]["result"]["rejected"],
+        json!([]),
+        "{out:?}"
+    );
+    let ready = r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#;
+    r.receive(p, ready, Instant::now());
+    (r, p)
+}
+
+/// The panel host asks for `channel`: the `channel.create` the app gets.
+fn host_ask(r: &mut Router, p: ConnId, channel: &str) -> Value {
+    let out = r.open_host_channel(ID, channel, Instant::now());
+    let create = sends(&out, p).remove(0);
+    assert_eq!(create["method"], "channel.create", "{out:?}");
+    assert_eq!(create["params"]["consumer_pid"], std::process::id());
+    create
+}
+
+fn answer(r: &mut Router, p: ConnId, create: &Value) -> Vec<Out> {
+    let a = json!({"jsonrpc": "2.0", "id": create["id"],
+        "result": {"pipe": r"\\.\pipe\hideout-ch-1-0-a-b"}});
+    r.receive(p, &a.to_string(), Instant::now())
+}
+
+fn host_result(out: &[Out]) -> Result<Value, Value> {
+    out.iter()
+        .find_map(|o| match o {
+            Out::HostChannel { result, .. } => Some(result.clone()),
+            _ => None,
+        })
+        .expect("an answer for the panel host")
+}
+
+#[test]
+fn a_panel_stream_ends_when_its_channel_may_no_longer_be_offered() {
+    let (mut r, p) = mock(&[CHANNEL.to_string()]);
+    let create = host_ask(&mut r, p, CHANNEL);
+    let out = answer(&mut r, p, &create);
+    assert!(host_result(&out).is_ok(), "{out:?}");
+    let out = r.set_module_grants(ID, Vec::new());
+    assert_eq!(closed(&out, p), [revoked(CHANNEL)], "{out:?}");
+    // Opening it again finds no such channel.
+    let out = r.open_host_channel(ID, CHANNEL, Instant::now());
+    assert!(sends(&out, p).is_empty(), "{out:?}");
+    assert_eq!(host_result(&out).unwrap_err()["code"], -32601);
+}
+
+#[test]
+fn a_panel_stream_being_made_when_the_offer_is_lost_gets_no_pipe() {
+    let (mut r, p) = mock(&[CHANNEL.to_string()]);
+    let create = host_ask(&mut r, p, CHANNEL);
+    let out = r.set_module_grants(ID, Vec::new());
+    assert!(closed(&out, p).is_empty(), "nothing made yet: {out:?}");
+    let out = answer(&mut r, p, &create);
+    assert_eq!(host_result(&out).unwrap_err()["code"], -32601);
+    assert_eq!(closed(&out, p), [revoked(CHANNEL)], "{out:?}");
+}
+
+/// The panel host reads every stream of the pages shown: the limit for one app does not apply
+/// to it.
+#[test]
+fn the_panel_host_is_not_held_to_one_apps_limit() {
+    let channels: Vec<String> = (0..20).map(|n| format!("c{n}")).collect();
+    let (mut r, p) = mock(&channels);
+    for c in &channels {
+        let create = host_ask(&mut r, p, c);
+        let out = answer(&mut r, p, &create);
+        assert!(host_result(&out).is_ok(), "{out:?}");
+        assert!(closed(&out, p).is_empty(), "{out:?}");
+    }
+    let out = r.set_module_grants(ID, Vec::new());
+    assert_eq!(closed(&out, p).len(), channels.len(), "{out:?}");
 }
