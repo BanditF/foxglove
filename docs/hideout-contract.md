@@ -1912,7 +1912,10 @@ started with it redirected has its own names. Windows works the installed folder
 `USERPROFILE`, so a hub started with one that doesn't name the user's own profile folder uses
 `Hideout<suffix>` too, as does a hub that gets no answer from Windows. The hub reads
 `addition` from `inventory.json` each time it uses a secret, so an app added again reads nothing
-an earlier addition left behind. When it can't tell which addition an app has, `secrets.get` and
+an earlier addition left behind. It also notes the `addition` the list holds when an app connects
+(`initialize`) and serves that connection's `secrets.get` and `secrets.set` only while the list
+still holds the same one: an app connected before another took its id neither reads nor writes
+the other's values, and is told to turn off and on again. When it can't tell which addition an app has, `secrets.get` and
 `secrets.set` are refused with what to do next, and nothing is read or changed: an app that is
 no longer in the list is added again; for a list that can't be read the user tries again or
 installs the latest Hideout (a newer hub may have written it). If it still fails, the user can
@@ -1920,8 +1923,9 @@ start a new list: choose Quit Hideout in the tray menu, move `inventory.json` ou
 folder (the refusal names it), open Hideout and add the apps. A new list costs what the old one
 held: each app is added again, its permissions allowed again and its secrets entered again, and
 the list forgets which versions were already seen (`seen`, the rollback memory, §7.3). An open
-settings form asks again which secrets are saved when its app gets a new `addition`. A lab app (in memory only) has no `addition`: its names are its lab folder's own
-and stay while that folder does.
+settings form asks again which secrets are saved when its app gets a new `addition`, and after
+each try of the running hub to set that app's secrets aside, failed or not. A lab app (in memory
+only) has no `addition`: its names are its lab folder's own and stay while that folder does.
 
 **Retired names (#1541).** Setting an app's secrets aside moves every credential under
 `<root>/<id>/`, except those of the `addition` being given, to
@@ -1932,7 +1936,10 @@ overwritten: a name that is taken gets another `<tag>`, and an identical copy al
 used. An original is removed only after its copy was read back byte for byte. When any step
 fails, or the names can't be listed, the registration is refused, for an app that declares no
 secrets too; values already moved stay under their retired names, so the earlier app may need
-some entered again. A hub moves names under its own `<root>` only. Remove and Finish removing
+some entered again. The names are set aside twice: before and after the record already under the
+id, if there is one, is saved with the new `addition`. When the list can't be saved there, the
+registration is refused as well, values may have moved by then, and the refusal says to try
+again and to enter them again. A hub moves names under its own `<root>` only. Remove and Finish removing
 delete the retired names as well, and report secrets kept when that fails. Not reached:
 
 - a change of app registered by an earlier hub, and later updates of that same app;
@@ -1940,8 +1947,10 @@ delete the retired names as well, and report secrets kept when that fails. Not r
   hub's Remove leaves behind;
 - the names under `Hideout/<id>/` that hubs from before #1496 share between hub folders, for a
   hub whose `<root>` is another;
-- a secret saved by a running hub while `--adopt` registers the same id beside it, which can land
-  under an earlier name;
+- while `--adopt` registers another app under an id beside a running hub: an instance of the
+  earlier app that connects after the record got the new `addition` is served the new names, and
+  a call already under way, or a value saved in the settings form, lands under the `addition`
+  read for it, the earlier or the new one;
 - `--adopt` run in an environment that gives another `<suffix>`: it moves that root's names, not
   the hub's;
 - lab apps held in memory, which are never registered this way;
