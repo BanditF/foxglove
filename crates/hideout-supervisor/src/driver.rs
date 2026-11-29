@@ -2734,6 +2734,9 @@ impl Supervisor {
                 if let Err(e) = j.set_caps(caps) {
                     log::warn!("supervisor: {id}: caps not set again on its job: {e}");
                 }
+                // Handed again to what runs in it: the next hub opens it only while one of
+                // them holds it.
+                j.keep_members();
                 Some(Arc::new(j))
             }
             None => {

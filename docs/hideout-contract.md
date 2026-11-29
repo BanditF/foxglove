@@ -2438,9 +2438,11 @@ Rules:
     (Medium; High for an elevated hub) with no read, write or execute from below. A process in an
     AppContainer or at Low integrity gets no right on the job: it can do no more than keep it. An
     app outside a container runs as the user, and this does not keep it out.
-  - A restarted hub takes a survivor back with the job it was started in, its caps set again, and
-    ending a module ends everything in that job: a later stop, turn-off or Remove ends all the
-    module started, before the restart too.
+  - The job can be opened again only while a process in it still holds such a handle: a module
+    may close it, and what it starts without handle inheritance holds none.
+  - A restarted hub takes a survivor back with the job it was started in, its caps set again and
+    the handle given again to what runs in it. Ending a module ends everything in that job: a
+    later stop, turn-off or Remove ends all the module started, before the restart too.
   - The jobs that ended instances left with processes in them are written to
     `run\instances.json`, each with those processes' pids and start times, and stay listed across
     restarts. A starting hub ends the listed jobs of a module that may not run; the others a later
@@ -2451,8 +2453,8 @@ Rules:
   - A job is the module's only while the positively identified process of its record, or for a
     listed job one of the processes written down for it, runs in it. A job the hub itself runs in
     is never used. A new instance never takes a job name still in use.
-  - A survivor whose job can't be opened (for one, it was started by an earlier Hideout) goes into
-    a fresh job, nested in the old one (Windows 8 and later), and is ended through that; what it
+  - A survivor whose job can't be opened (it was started by an earlier Hideout, or no process in
+    the job held the handle any longer) goes into a fresh job, nested in the old one (Windows 8 and later), and is ended through that; what it
     started before stays only in the old job. If Windows refuses the fresh job, the hub tracks the
     process by its handle and logs that it has no job.
   - Limits: the hub can't identify, so doesn't end, what a survivor with such a job started

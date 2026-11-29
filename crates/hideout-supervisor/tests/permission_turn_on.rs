@@ -762,6 +762,53 @@ fn a_recorded_job_without_the_recorded_process_is_not_ended() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
+/// #1516: a hub that takes an app back with its job hands the job again to what runs in it, so
+/// the next hub opens it though whatever held it before has gone.
+#[test]
+// Both processes are ended by handle ([`Ended`]).
+#[allow(clippy::zombie_processes)]
+fn a_job_taken_back_is_handed_again_to_what_runs_in_it() {
+    let (home, exe, id) = adopted_home("handedagain");
+    Registry::open(&home, true)
+        .unwrap()
+        .set_enabled(&id, true)
+        .unwrap();
+    let name = Job::name_for(&user(), &id, 1);
+    let job = Job::create(&name, Caps::default()).unwrap();
+    // One process holds the job; the app runs in it and holds nothing.
+    let holder = job.spawn(long_ping(&exe)).unwrap();
+    let holder = Process::open(holder.id()).unwrap();
+    let child = long_ping(&exe).spawn().unwrap();
+    let app = Process::open(child.id()).unwrap();
+    job.assign(&app).unwrap();
+    let record = Record {
+        instance: 1,
+        pid: app.pid(),
+        started: Some(app.started().unwrap()),
+        token: "t".into(),
+        exe: exe.clone(),
+        sha256: hideout_supervisor::sha256_file(&exe).unwrap(),
+        job: name.clone(),
+        image: None,
+        earlier: None,
+    };
+    let mut records = Instances::default();
+    records.modules.insert(id.clone(), record);
+    records.save(&home).unwrap();
+    let held = Ended(vec![holder, app]);
+    let sup = common::start(&home, hub());
+    assert_eq!(sup.pid(&id), Some(held.0[1].pid()), "not taken back");
+    drop(job);
+    held.0[0].kill(1);
+    assert!(ends_within(held.0[0].pid(), 20));
+    sup.hub_dies();
+    let again = Job::open(&name).expect("the job lost its name with the hub");
+    assert!(again.holds(&held.0[1]).unwrap());
+    drop(again);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
 /// #1516: a job is opened for an app only under a name the hub gives that app's jobs. Another
 /// app's name, recorded or listed for it, is not used: only the recorded process is ended.
 #[test]
