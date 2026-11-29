@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Every app this repository ships, loaded from its own manifest with everything it asks for
-//! allowed, writes every status and offers every channel it does without the rule "asked and
-//! not allowed is off" (contract §6.4, v1.26). Window-free.
+//! Every app this repository ships, found in the tree and loaded from its own manifest with
+//! everything it asks for allowed, writes every status and offers every channel it does without
+//! the rule "asked and not allowed is off" (contract §6.4, v1.26). Window-free.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use hideout_contract::capability::{Capability, Holder, Source};
@@ -11,82 +12,38 @@ use hideout_contract::module::{Context, Module};
 use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
 use serde_json::{json, Value};
 
-/// One shipped app: its folder, its manifest, who the hub takes it for, and what the manifest
-/// says it writes (one key per pattern) and offers.
-struct Shipped {
-    folder: &'static str,
-    manifest: &'static str,
-    holder: Holder,
-    writes: &'static [&'static str],
-    channels: &'static [&'static str],
+/// The folders apps ship from, and whether the hub takes an app there for its own.
+const ROOTS: &[(&str, bool)] = &[("app", false), ("crates", true), ("examples", false)];
+
+/// Folders under [`ROOTS`] that hold no shipped app: builds, copied sources and test fixtures.
+const NOT_SHIPPED: &[&str] = &["node_modules", "target", "tests", "vendor"];
+
+/// The least the tree ships. Fewer means an app or a declaration is no longer looked at.
+const APPS_AT_LEAST: usize = 8;
+const STATUSES_AT_LEAST: usize = 4;
+const CHANNELS_AT_LEAST: usize = 1;
+
+/// Every `module.toml` under `dir`, outside [`NOT_SHIPPED`].
+fn manifests(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("folder") {
+        let entry = entry.expect("entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type().expect("file type").is_dir() {
+            if !name.starts_with('.') && !NOT_SHIPPED.contains(&name.as_str()) {
+                manifests(&entry.path(), found);
+            }
+        } else if name == "module.toml" {
+            found.push(entry.path());
+        }
+    }
 }
 
-const ADOPTED: Holder = Holder::ThirdParty(Source::Sideload);
-
-const APPS: &[Shipped] = &[
-    Shipped {
-        folder: "app/src/foxglove/hub_link",
-        manifest: include_str!("../../../app/src/foxglove/hub_link/module.toml"),
-        holder: ADOPTED,
-        writes: &["keyboard.x"],
-        channels: &[],
-    },
-    Shipped {
-        folder: "plugin-broadcast-status",
-        manifest: include_str!("../../plugin-broadcast-status/module.toml"),
-        holder: Holder::FirstParty,
-        writes: &["broadcast.x"],
-        channels: &[],
-    },
-    Shipped {
-        folder: "plugin-focus-timer",
-        manifest: include_str!("../../plugin-focus-timer/module.toml"),
-        holder: Holder::FirstParty,
-        writes: &["focus.x"],
-        channels: &[],
-    },
-    Shipped {
-        folder: "plugin-icue-mirror",
-        manifest: include_str!("../../plugin-icue-mirror/module.toml"),
-        holder: Holder::FirstParty,
-        writes: &[],
-        channels: &[],
-    },
-    Shipped {
-        folder: "plugin-mic-mute",
-        manifest: include_str!("../../plugin-mic-mute/module.toml"),
-        holder: Holder::FirstParty,
-        writes: &[],
-        channels: &[],
-    },
-    Shipped {
-        folder: "plugin-openrgb-e131",
-        manifest: include_str!("../../plugin-openrgb-e131/module.toml"),
-        holder: Holder::FirstParty,
-        writes: &[],
-        channels: &[],
-    },
-    Shipped {
-        folder: "sensors",
-        manifest: include_str!("../../sensors/module.toml"),
-        holder: Holder::FirstParty,
-        writes: &["sensor.x"],
-        channels: &[],
-    },
-    Shipped {
-        folder: "examples/hideout-room-map",
-        manifest: include_str!("../../../examples/hideout-room-map/module.toml"),
-        holder: ADOPTED,
-        writes: &[],
-        channels: &["map"],
-    },
-];
-
-fn parse(text: &str) -> Module {
-    let text = text
+fn parse(path: &Path) -> Module {
+    let text = std::fs::read_to_string(path)
+        .expect("manifest file")
         .replace("@VERSION@", "0.1.0")
-        .replace("@EXE@", "C:/x/foxglove.exe");
-    Module::parse(&text, &Context::default()).expect("manifest")
+        .replace("@EXE@", "C:/x/app.exe");
+    Module::parse(&text, &Context::default()).unwrap_or_else(|e| panic!("{path:?}: {e:?}"))
 }
 
 fn sends(out: &[Out], to: ConnId) -> Vec<Value> {
@@ -113,9 +70,26 @@ fn keys(patterns: impl Iterator<Item = String>) -> Vec<String> {
 
 #[test]
 fn every_shipped_app_writes_and_offers_what_it_declares_when_all_it_asks_is_allowed() {
-    for app in APPS {
-        let m = parse(app.manifest);
-        let at = app.folder;
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut apps = Vec::new();
+    for (root, own) in ROOTS {
+        let mut found = Vec::new();
+        manifests(&repo.join(root), &mut found);
+        assert!(!found.is_empty(), "no app found under {root}");
+        apps.extend(found.into_iter().map(|path| (path, *own)));
+    }
+    assert!(apps.len() >= APPS_AT_LEAST, "{apps:?}");
+
+    let mut statuses = BTreeSet::new();
+    let mut offered = 0;
+    for (path, own) in apps {
+        let m = parse(&path);
+        let at = path.display();
+        let holder = if own {
+            Holder::FirstParty
+        } else {
+            Holder::ThirdParty(Source::Sideload)
+        };
         let provided = |prefix: &str| -> Vec<String> {
             m.provides
                 .iter()
@@ -129,21 +103,18 @@ fn every_shipped_app_writes_and_offers_what_it_declares_when_all_it_asks_is_allo
             .iter()
             .filter_map(|p| p.strip_prefix("facts.write:"))
             .map(String::from);
-        assert_eq!(
-            keys(facts.clone().into_iter().chain(written)),
-            app.writes,
-            "{at}"
-        );
+        let writes = keys(facts.clone().into_iter().chain(written));
         let channels = provided("channel:");
-        assert_eq!(channels, app.channels, "{at}");
+        statuses.extend(writes.iter().cloned());
+        offered += channels.len();
 
         let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
         r.add_module(ModuleEntry {
             id: m.id.clone(),
             name: m.name.clone(),
-            holder: app.holder,
+            holder,
             granted: asked,
-            catalog_provide: matches!(app.holder, Holder::FirstParty).then(Vec::new),
+            catalog_provide: own.then(Vec::new),
             channel_risk: BTreeMap::new(),
             activate_on_call: false,
             panels: None,
@@ -164,26 +135,12 @@ fn every_shipped_app_writes_and_offers_what_it_declares_when_all_it_asks_is_allo
         let ready = r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#;
         r.receive(c, ready, Instant::now());
 
-        for key in app.writes {
+        for key in &writes {
             let set = json!({"key": key, "value": true});
             let out = request(&mut r, c, 2, "facts.set", set);
             assert!(out.get("result").is_some(), "{at} {key}: {out}");
         }
     }
-}
-
-/// A shipped app added under `crates/` is added to the list above.
-#[test]
-fn the_list_names_every_manifest_under_crates() {
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap();
-    for entry in std::fs::read_dir(crates).unwrap() {
-        let dir = entry.unwrap().path();
-        if !dir.join("module.toml").is_file() {
-            continue;
-        }
-        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(APPS.iter().any(|a| a.folder == name), "{name}");
-    }
+    assert!(statuses.len() >= STATUSES_AT_LEAST, "{statuses:?}");
+    assert!(offered >= CHANNELS_AT_LEAST, "{offered} channels");
 }
