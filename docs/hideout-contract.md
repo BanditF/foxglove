@@ -1914,8 +1914,8 @@ started with it redirected has its own names. Windows works the installed folder
 `addition` from `inventory.json` each time it uses a secret, so an app added again reads nothing
 an earlier addition left behind. It also notes the `addition` the list holds when an app connects
 (`initialize`) and serves that connection's `secrets.get` and `secrets.set` only while the list
-still holds the same one: an app connected before another took its id neither reads nor writes
-the other's values, and is told to turn off and on again. When it can't tell which addition an app has, `secrets.get` and
+still holds the same one: a connection opened before another took the id neither reads nor
+writes the other's values, and is told to turn off and on again. When it can't tell which addition an app has, `secrets.get` and
 `secrets.set` are refused with what to do next, and nothing is read or changed: an app that is
 no longer in the list is added again; for a list that can't be read the user tries again or
 installs the latest Hideout (a newer hub may have written it). If it still fails, the user can
@@ -1947,10 +1947,11 @@ delete the retired names as well, and report secrets kept when that fails. Not r
   hub's Remove leaves behind;
 - the names under `Hideout/<id>/` that hubs from before #1496 share between hub folders, for a
   hub whose `<root>` is another;
-- while `--adopt` registers another app under an id beside a running hub: an instance of the
-  earlier app that connects after the record got the new `addition` is served the new names, and
-  a call already under way, or a value saved in the settings form, lands under the `addition`
-  read for it, the earlier or the new one;
+- an instance of the earlier app that is still running after `--adopt` registered another app
+  under its id: any connection it opens afterwards, including one a later hub takes back, is
+  served the new names until that instance ends; and a call already under way, or a value saved
+  in the settings form meanwhile, lands under the `addition` read for it, the earlier or the new
+  one;
 - `--adopt` run in an environment that gives another `<suffix>`: it moves that root's names, not
   the hub's;
 - lab apps held in memory, which are never registered this way;
@@ -1980,7 +1981,7 @@ LSP-style: capabilities and versions are exchanged once.
 1. **Launch.** The hub shallow-verifies, then starts the exe in a Job Object (§7.7) with:
    - `HIDEOUT_PIPE`: the router pipe name, the one this hub serves (§8.2: a hub on another
      folder than the default serves a name of its own);
-   - `HIDEOUT_TOKEN`: a one-time launch token;
+   - `HIDEOUT_TOKEN`: a launch token;
    - `HIDEOUT_INSTANCE`: the instance id;
    - (v1.10, #983) `HIDEOUT_HUB_PID`: the hub's process id. Before it sends anything (the token
      least of all), a module checks that the pipe's server is that process
