@@ -1072,6 +1072,126 @@ fn a_permission_lost_before_the_broker_has_the_open_refuses_it() {
     assert_eq!(closed_so_far(&mut m), []);
 }
 
+/// A broker that hears of a narrowing late: [`Services::narrowed`] says it was reached, then
+/// waits to be told to go on.
+struct ToldLate {
+    inner: HostServices,
+    reached: Mutex<mpsc::Sender<()>>,
+    go: Mutex<Receiver<()>>,
+}
+
+impl Services for ToldLate {
+    fn methods(&self) -> Vec<&'static str> {
+        self.inner.methods()
+    }
+    fn call(&self, call: ServiceCall, sink: &Sink) {
+        self.inner.call(call, sink);
+    }
+    fn gone(&self, conn: ConnId) {
+        self.inner.gone(conn);
+    }
+    fn narrowed(&self, conn: ConnId, sink: &Sink) {
+        self.reached.lock().unwrap().send(()).unwrap();
+        self.go.lock().unwrap().recv_timeout(WAIT).expect("go");
+        self.inner.narrowed(conn, sink);
+    }
+}
+
+/// Puts `broker` behind a [`ToldLate`] on `hub`: hears when a narrowing waits, and lets it on.
+fn tell_late(hub: &Hub, broker: &Broker) -> (Receiver<()>, mpsc::Sender<()>) {
+    let (reached_tx, reached) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel();
+    hub.set_services(Arc::new(ToldLate {
+        inner: HostServices {
+            net: Some(broker.clone()),
+            mic: None,
+        },
+        reached: Mutex::new(reached_tx),
+        go: Mutex::new(go_rx),
+    }));
+    (reached, go)
+}
+
+#[test]
+fn an_open_that_connects_before_the_broker_hears_of_a_loss_is_refused() {
+    const ID: &str = "example.status";
+    let (port, ended) = echo_server();
+    let to = format!("net.connect:127.0.0.1:{port}");
+    let (looking_tx, looking) = mpsc::channel::<()>();
+    let (release_tx, release) = mpsc::channel::<()>();
+    let held = Mutex::new((looking_tx, release));
+    let broker = Broker::with_resolver(
+        Caps::default(),
+        Arc::new(move |_, _| {
+            let held = held.lock().unwrap();
+            held.0.send(()).unwrap();
+            held.1.recv_timeout(WAIT).unwrap();
+            Ok(vec![std::net::SocketAddr::from((
+                Ipv4Addr::LOCALHOST,
+                port,
+            ))])
+        }),
+    );
+    let hub = hub_with(
+        &[(ID, vec![to.clone()])],
+        Settings::default(),
+        broker.clone(),
+    );
+    let (reached, go) = tell_late(&hub, &broker);
+    let mut m = Raw::attach(&hub, ID);
+    m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "net.open",
+        "params": {"kind": "tcp", "host": "127.0.0.1", "port": port}}));
+    looking.recv_timeout(WAIT).expect("the open is under way");
+    let off = {
+        let (hub, to) = (hub.clone(), to.clone());
+        std::thread::spawn(move || turn_off(&hub, ID, &[&to]))
+    };
+    // The router has taken the permission; the broker doesn't know yet, and the connect ends.
+    reached.recv_timeout(WAIT).expect("the narrowing waits");
+    release_tx.send(()).unwrap();
+    let refused = m.rx.recv_timeout(WAIT).expect("an answer");
+    assert_eq!(refused["id"], 1, "{refused}");
+    assert_eq!(data_id(&refused), (5, "net.denied"), "{refused}");
+    ended.recv_timeout(WAIT).expect("the connection was shut");
+    assert_eq!(broker.open_streams(), 0);
+    go.send(()).unwrap();
+    off.join().unwrap();
+    assert_eq!(closed_so_far(&mut m), []);
+    assert!(m.events.is_empty(), "{:?}", m.events);
+}
+
+#[test]
+fn a_connection_taken_before_the_broker_hears_of_a_loss_is_never_announced() {
+    const ID: &str = "example.status";
+    let listen = free_port();
+    let on = format!("net.listen:tcp:127.0.0.1:{listen}");
+    let (hub, broker, _rx) = hub(&[(ID, vec![on.clone()])], Caps::default());
+    let (reached, go) = tell_late(&hub, &broker);
+    let mut m = Raw::attach(&hub, ID);
+    assert_eq!(
+        open(&mut m, 1, "tcp-listen", "127.0.0.1", listen)["result"],
+        json!({"stream": 1})
+    );
+    let off = {
+        let (hub, on) = (hub.clone(), on.clone());
+        std::thread::spawn(move || turn_off(&hub, ID, &[&on]))
+    };
+    reached.recv_timeout(WAIT).expect("the narrowing waits");
+    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, listen)).unwrap();
+    // Shut while the broker still doesn't know; the listener is all it holds.
+    assert_shut(&mut client);
+    assert_eq!(broker.open_streams(), 1);
+    go.send(()).unwrap();
+    off.join().unwrap();
+    let does = format!("accept connections from this PC on port {listen}");
+    assert_eq!(
+        closed_so_far(&mut m),
+        [(1, no_longer(ID, &does, "stopped listening"))]
+    );
+    assert!(m.events.is_empty(), "{:?}", m.events);
+    assert_eq!(broker.open_streams(), 0);
+}
+
 /// Whatever the timing, a module hears of a stream before it hears that it closed, and every
 /// stream it heard of is closed.
 #[test]

@@ -116,6 +116,17 @@ pub trait Services: Send + Sync {
 #[derive(Clone)]
 pub struct Sink(Weak<Shared>);
 
+/// What became of the answer to a `net.open` ([`Sink::answer_open`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenAnswer {
+    /// The caller got the result.
+    Given,
+    /// The caller may no longer hold the stream and got the refusal.
+    Refused,
+    /// Nobody waited for it any more.
+    Nobody,
+}
+
 /// What became of an event a host service sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -140,6 +151,55 @@ impl Sink {
             r.service_answer(call, result)
         });
         waited
+    }
+
+    /// [`Sink::answer`] for a `net.open` of `p` by connection `conn`: asked
+    /// [`Router::net_lost`] and answered in one step on the router, so a narrowing comes before
+    /// both or after both. A `conn` that may no longer hold the stream is answered the refusal
+    /// instead of `result`.
+    pub fn answer_open(
+        &self,
+        conn: ConnId,
+        call: u64,
+        p: &NetOpen,
+        result: Result<Value, ServiceError>,
+    ) -> OpenAnswer {
+        let Some(shared) = self.0.upgrade() else {
+            return OpenAnswer::Nobody;
+        };
+        let mut answered = OpenAnswer::Nobody;
+        Hub(shared).act(|r| {
+            let lost = r.net_lost(conn, p, false);
+            if r.waits_for(call) {
+                answered = match lost {
+                    Some(_) => OpenAnswer::Refused,
+                    None => OpenAnswer::Given,
+                };
+            }
+            r.service_answer(call, lost.map_or(result, |l| Err(l.refusal)))
+        });
+        answered
+    }
+
+    /// Sends `net.accepted` (`params`) for a connection taken by the listener a `net.open` of
+    /// `p` gave `conn`, as [`Sink::event`] does; `None`, with nothing sent, once `conn` may no
+    /// longer hold it. Asked and queued under one lock of the router (which takes the
+    /// writers' lock inside it, never the other way round).
+    pub fn accepted(
+        &self,
+        conn: ConnId,
+        p: &NetOpen,
+        params: Value,
+        backlog: usize,
+    ) -> Option<Delivery> {
+        let Some(shared) = self.0.upgrade() else {
+            return Some(Delivery::Gone);
+        };
+        let router = shared.router.lock().unwrap();
+        if router.net_lost(conn, p, true).is_some() {
+            return None;
+        }
+        Some(self.event(conn, "net.accepted", params, backlog))
     }
 
     /// Sends notification `method` to connection `conn` alone, unless more than `backlog`

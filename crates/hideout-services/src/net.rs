@@ -34,7 +34,7 @@ use hideout_contract::services::{
     NET_BACKLOG_BYTES, NET_DATAGRAM, NET_OPEN_DEADLINE_S, NET_READ_CHUNK,
     NET_STREAMS_PER_CONNECTION, NET_STREAMS_PER_HUB, NET_TIMEOUT_S,
 };
-use hideout_router::server::{Delivery, Sink};
+use hideout_router::server::{Delivery, OpenAnswer, Sink};
 use hideout_router::{ConnId, NetLost, ServiceCall, ServiceError};
 use serde_json::{json, Value};
 
@@ -193,6 +193,31 @@ fn wake(handle: Handle) {
     }
 }
 
+/// [`wake`] for stopped streams without holding up the caller, which may have another
+/// connection's streams to stop next: sockets at once (that never blocks), listeners on a
+/// thread of their own.
+fn wake_apart(conn: ConnId, handles: Vec<Handle>) {
+    let mut listeners = Vec::new();
+    for handle in handles {
+        match handle {
+            Handle::Listener(local) => listeners.push(local),
+            h => wake(h),
+        }
+    }
+    if listeners.is_empty() {
+        return;
+    }
+    let wake_all = |all: Vec<SocketAddr>| all.into_iter().map(Handle::Listener).for_each(wake);
+    let theirs = listeners.clone();
+    let spawned = std::thread::Builder::new()
+        .name(format!("hideout-net-wake-{conn}"))
+        .spawn(move || wake_all(theirs));
+    if let Err(e) = spawned {
+        log::warn!("net: no thread to end a listener: {e}");
+        wake_all(listeners);
+    }
+}
+
 /// Ends a removed stream with nothing said (its holder closed it, or is gone).
 fn close_slot(slot: Slot) {
     if let SlotState::Open { handle, live, .. } = slot.state {
@@ -327,10 +352,12 @@ impl Broker {
     /// would no longer give it ends, a listener together with the connections it accepted.
     /// Each open one gets one `net.closed`; an open still connecting is answered with the
     /// refusal. Streams still allowed stay as they are.
+    ///
+    /// An open or an accept that this look doesn't find asks the router again in the step that
+    /// answers it or sends `net.accepted` ([`Sink::answer_open`], [`Sink::accepted`]), so
+    /// neither succeeds once the router has taken the permission.
     pub fn narrowed(&self, conn: ConnId, sink: &Sink) {
         let mut ended: Vec<(u64, Slot, NetLost)> = {
-            // One lock for the whole look: an open or an accept either has its slot here, or
-            // asks the router after this narrowing.
             let mut st = self.lock();
             let Some(streams) = st.conns.get(&conn) else {
                 return;
@@ -357,6 +384,8 @@ impl Broker {
             );
         }
         ended.sort_by_key(|(id, ..)| *id);
+        // First everything lost stops carrying data; waking a listener can block, so after.
+        let mut handles = Vec::new();
         for (id, slot, why) in ended {
             match slot.state {
                 SlotState::Opening { call, .. } => {
@@ -364,10 +393,11 @@ impl Broker {
                 }
                 SlotState::Open { handle, live, .. } => {
                     tell_closed(conn, id, sink, &live, &why.reason);
-                    wake(handle);
+                    handles.push(handle);
                 }
             }
         }
+        wake_apart(conn, handles);
     }
 
     fn open(&self, conn: ConnId, call: u64, p: NetOpen, sink: Sink) {
@@ -401,7 +431,7 @@ impl Broker {
             .name(format!("hideout-net-open-{conn}-{id}"))
             .spawn(move || {
                 let opened = connect(&p, &broker.resolve, broker.caps.open_deadline);
-                broker.opened(conn, id, call, &refused, opened, sink);
+                broker.opened(conn, id, call, &p, &refused, opened, sink);
             });
         if let Err(e) = spawned {
             self.lock().remove(conn, id);
@@ -410,11 +440,13 @@ impl Broker {
     }
 
     /// An open finished: the stream goes live (and is answered) or its slot is freed.
+    #[allow(clippy::too_many_arguments)]
     fn opened(
         &self,
         conn: ConnId,
         id: u64,
         call: u64,
+        p: &NetOpen,
         refused: &AtomicBool,
         opened: Result<Opened, ServiceError>,
         sink: Sink,
@@ -424,7 +456,7 @@ impl Broker {
             Err(e) => {
                 self.lock().remove(conn, id);
                 if !refused.load(Ordering::SeqCst) {
-                    sink.answer(call, Err(e));
+                    sink.answer_open(conn, call, p, Err(e));
                 }
                 return;
             }
@@ -476,12 +508,20 @@ impl Broker {
                 }
             }
         }
-        // The answer goes first, then what arrives (a client keeps early events anyway).
-        if !sink.answer(call, Ok(json!(NetStream { stream: id }))) {
-            // Its caller stopped waiting (the call timed out): nobody knows this stream's id, so
-            // it closes at once and nothing is sent for it (§8.10).
+        // The answer goes first, then what arrives (a client keeps early events anyway). The
+        // permission is asked again in the step that answers.
+        let answered = sink.answer_open(conn, call, p, Ok(json!(NetStream { stream: id })));
+        if answered != OpenAnswer::Given {
+            // The caller doesn't have this stream: refused, or it stopped waiting (the call
+            // timed out). It closes at once and nothing is sent for it (§8.10). Stopped
+            // before `said` goes, so a `narrowed` that took the slot says nothing either.
             live.stop.store(true, Ordering::SeqCst);
-            log::info!("net: connection {conn}: stream {id} opened after its call ended; closed");
+            drop(said);
+            if answered == OpenAnswer::Nobody {
+                log::info!(
+                    "net: connection {conn}: stream {id} opened after its call ended; closed"
+                );
+            }
             self.close(conn, id);
             return;
         }
@@ -627,11 +667,15 @@ impl Broker {
                             live: live.clone(),
                             accepted: true,
                         };
-                        st.reserve(conn, &self.caps, Slot { target, state })
+                        let slot = Slot {
+                            target: target.clone(),
+                            state,
+                        };
+                        st.reserve(conn, &self.caps, slot).map(|id| (id, target))
                     })
             };
-            let id = match reserved {
-                Some(Ok(id)) => id,
+            let (id, target) = match reserved {
+                Some(Ok(taken)) => taken,
                 refused => {
                     if let Some(Err(e)) = refused {
                         log::info!(
@@ -648,7 +692,16 @@ impl Broker {
                 stream: id,
                 from
             });
-            let delivery = sink.event(conn, "net.accepted", accepted, self.caps.backlog_bytes);
+            // The permission is asked again in the step that sends it.
+            let sent = sink.accepted(conn, &target, accepted, self.caps.backlog_bytes);
+            let Some(delivery) = sent else {
+                // Lost: nothing is said, here or by a `narrowed` that took the slot.
+                live.stop.store(true, Ordering::SeqCst);
+                drop(said);
+                self.lock().remove(conn, id);
+                let _ = s.shutdown(Shutdown::Both);
+                continue;
+            };
             drop(said);
             if !self.delivered(conn, id, &sink, delivery) {
                 let _ = s.shutdown(Shutdown::Both);
