@@ -1,0 +1,236 @@
+"""The soak's health-count judgement (#1542, scripts/lab/soak_health.py): only counts that didn't
+change during the run are ignored. A fake API and made-up rows: no app, keyboard or window."""
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts' / 'lab'))
+
+import soak_health as h  # noqa: E402
+
+ERROR = re.compile(r"panick|\berror\b|\bfailed\b|can't|cannot", re.I)  # soak.py's
+RELAY, REPORTS, SPLIT = 'Relay to the right half', 'Reports to the PC', 'Link between the halves'
+
+
+def row(subsystem, item, detail, level='warn'):
+    return {'subsystem': subsystem, 'item': item, 'level': level, 'detail': detail}
+
+
+def half(side, up='2 h 4 min'):
+    return row('firmware', f'{side} half', f'firmware 0.1.0 (dev) c068bcc, up {up}, last reset: power on', 'ok')
+
+
+def counts(failed=7, left=5, right=4):
+    """The rows of the line #1542 reports."""
+    return [row('relay', RELAY, '3 requests timed out'),
+            row('relay', RELAY, 'the link was dropped 1 time to free a stuck request'),
+            row('relay', RELAY, f'{failed} requests failed'),
+            row('raw_hid', REPORTS, '6 replies dropped (the reply queue was full)'),
+            row('split', SPLIT, f'Left half saw it drop {left} times'),
+            row('split', SPLIT, f'Right half saw it drop {right} times')]
+
+
+def start(rows=None, up='2 h 4 min'):
+    return h.reading([half('Left', up), half('Right', up)] + (counts() if rows is None else rows), 100, 101)
+
+
+def end(rows=None, up='2 h 34 min'):
+    return h.reading([half('Left', up), half('Right', up)] + (counts() if rows is None else rows), 1900, 1901)
+
+
+def line(rows=None, worst='warning', level='warning'):
+    body = '; '.join(f"{r['item']}: {r['detail']} [{level}]" for r in (counts() if rows is None else rows))
+    return f'2026-11-28 10:00:00Z Foxglove: on connect, keyboard health {worst}: {body}'
+
+
+class Counter(unittest.TestCase):
+
+    def test_every_count_row_health_rs_writes_is_known(self):
+        known = [
+            ('Left screen', '1 art push failed (busy)'),
+            ('Right screen', "2 art pushes failed (the PC's data didn't match its CRC)"),
+            ('Right screen', '1 art push failed (bad CRC)'),
+            ('Left screen', '1 screen snapshot failed'), ('Right screen', '3 screen snapshots failed'),
+            (RELAY, '1 request timed out'), (RELAY, 'the link was dropped 12 times to free a stuck request'),
+            (RELAY, '1 request failed'), ("Right half's relay", '5 ops refused'),
+            (REPORTS, '1 reply dropped (the reply queue was full)'),
+            (REPORTS, '2 reports dropped (the USB queue was full, or USB reset)'),
+            (REPORTS, '3 reports refused: 1 by USB, 2 by Bluetooth'),
+            (REPORTS, "3 reports refused: 1 by USB, 2 by Bluetooth; USB's last: -5 EIO, I/O error; "
+                      "Bluetooth's last: -71"),
+            (REPORTS, '1 report refused by USB or Bluetooth'),
+            ('Right lights', '3 updates to the right half failed'),
+            ('Right lights', 'showed another colour than the left sent 1 time'),
+            (SPLIT, 'Left half saw it drop 3 times'),
+        ]
+        for item, detail in known:
+            self.assertIsNotNone(h.counter_of(item, detail), detail)
+
+    def test_anything_else_is_not_a_count(self):
+        for item, detail in [
+                (RELAY, '0 requests failed'), (RELAY, '1 requests failed'), (RELAY, '2 request failed'),
+                (RELAY, '7 requests failed, and the app crashed'), (RELAY, 'error: 7 requests failed'),
+                (RELAY, 'stuck: both request slots are held by unanswered requests'),
+                (REPORTS, '7 requests failed'), ('Left screen', '1 art push failed (bad CRC)'),
+                (REPORTS, "3 reports refused: 1 by USB, 2 by Bluetooth; USB's last: panicked"),
+                ('Right half', "couldn't read its health: no relay link to the right half")]:
+            self.assertIsNone(h.counter_of(item, detail), detail)
+
+    def test_the_words_are_still_health_rs_words(self):
+        source = (ROOT / 'crates' / 'foxglove-link' / 'src' / 'health.rs').read_text(encoding='utf-8')
+        for words in ['art push failed', 'art pushes failed', 'screen snapshots failed', 'requests timed out',
+                      'the link was dropped {} to free a stuck request', 'requests failed', 'ops refused',
+                      '(the reply queue was full)', '(the USB queue was full, or USB reset)',
+                      '{}: {} by USB, {} by Bluetooth', "{by}'s last: {}", 'reports refused by USB or Bluetooth',
+                      'updates to the right half failed', 'showed another colour than the left sent {}',
+                      '{side} half saw it drop {}', 'keyboard health {}: {}', '{} [{}]',
+                      'firmware {} {}, up {}, last reset: {}', '{d} d {h} h', '{h} h {m} min']:
+            self.assertIn(words, source)
+        app = (ROOT / 'app' / 'src' / 'foxglove' / 'health.rs').read_text(encoding='utf-8')
+        self.assertIn('Foxglove: on connect, {}', app)
+
+    def test_uptime_words(self):
+        self.assertEqual(h.uptime('45 s'), (45, 1))
+        self.assertEqual(h.uptime('3 min'), (180, 60))
+        self.assertEqual(h.uptime('2 h 4 min'), (7440, 60))
+        self.assertEqual(h.uptime('1 d 2 h'), (93600, 3600))
+        self.assertIsNone(h.uptime('a while'))
+
+
+class Excuse(unittest.TestCase):
+
+    def test_a_warning_with_unchanged_counts_is_ignored(self):
+        self.assertTrue(ERROR.search(line()))
+        self.assertEqual(h.excuse(line(), start(), end()), (True, []))
+        self.assertEqual(h.compare(start(), end()), ('PASS', []))
+
+    def test_one_grown_count_fails_the_line_and_is_named(self):
+        ok, why = h.excuse(line(), start(), end(counts(failed=8)))
+        self.assertFalse(ok)
+        self.assertEqual(len(why), 1, why)
+        self.assertIn('relay_refused', why[0])
+        self.assertIn('8 requests failed', why[0])
+        status, why = h.compare(start(), end(counts(failed=8)))
+        self.assertEqual((status, len(why)), ('FAIL', 1))
+        self.assertIn('relay_refused', why[0])
+
+    def test_one_half_s_split_drops_are_named(self):
+        _, why = h.excuse(line(), start(), end(counts(right=5)))
+        self.assertEqual(len(why), 1, why)
+        self.assertIn('split_drops (Right half)', why[0])
+
+    def test_growth_before_the_start_reading_counts_too(self):
+        ok, why = h.excuse(line(counts(failed=6)), start(), end())
+        self.assertFalse(ok)
+        self.assertIn('relay_refused', why[0])
+
+    def test_a_count_that_went_down_hides_nothing(self):
+        status, why = h.compare(start(), end(counts(failed=5)))
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('relay_refused', why[0])
+        status, _ = h.compare(start(), end([]))
+        self.assertEqual(status, 'FAIL')
+        self.assertFalse(h.excuse(line(), start(), end([]))[0])
+
+    def test_a_new_count_fails(self):
+        new = counts() + [row('lighting', 'Right lights', '3 updates to the right half failed')]
+        status, why = h.compare(start(), end(new))
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('light_sync_fails', why[0])
+        self.assertIn('start no row', why[0])
+
+    def test_a_restart_ignores_nothing_even_with_equal_counts(self):
+        again = end(up='20 min')
+        ok, why = h.excuse(line(), start(), again)
+        self.assertFalse(ok)
+        self.assertIn('restarted', why[0])
+        status, why = h.compare(start(), again)
+        self.assertEqual(status, 'FAIL')
+        self.assertEqual(len(why), 2, why)  # both halves
+
+    def test_a_young_keyboard_s_restart_is_seen(self):
+        self.assertEqual(h.restarted(start(up='3 min'), end(up='33 min')), [])
+        self.assertEqual(h.restarted(start(up='3 min'), end(up='25 min')), ['Left', 'Right'])
+        self.assertEqual(h.restarted(start(up='1 d 2 h'), end(up='1 d 2 h')), [])
+        self.assertEqual(h.restarted(start(up='1 d 2 h'), end(up='5 min')), ['Left', 'Right'])
+
+    def test_a_missing_start_reading_ignores_nothing_and_never_passes(self):
+        none = h.Reading(missing=['health not read: gone'])
+        ok, why = h.excuse(line(), none, end())
+        self.assertFalse(ok)
+        self.assertIn('gone', why[0])
+        status, why = h.compare(none, end())
+        self.assertEqual(status, 'BLOCKED', why)
+
+    def test_a_half_not_read_is_not_zero(self):
+        left = h.reading([half('Left')] + counts()[:5], 100, 101)
+        self.assertFalse(left.complete())
+        self.assertFalse(h.excuse(line(), left, end())[0])
+        self.assertEqual(h.compare(left, end())[0], 'BLOCKED')
+        # A change among what both readings did see still fails.
+        self.assertEqual(h.compare(left, end(counts(failed=9)))[0], 'FAIL')
+
+    def test_a_health_row_that_is_no_count_fails(self):
+        stuck = row('relay', RELAY, 'stuck: both request slots are held by unanswered requests', 'fail')
+        self.assertEqual(h.compare(start(), end(counts() + [stuck]))[0], 'FAIL')
+        self.assertFalse(h.excuse(line(counts() + [stuck]), start(), end())[0])
+
+    def test_text_that_does_not_parse_stays_an_error(self):
+        good = line()
+        for bad in [good + ' panicked', good.replace(' [warning]', '', 1), 'x ' + good,
+                    good.replace('on connect, ', ''), line(worst='failed'), line(level='failed'),
+                    '2026-11-28 10:00:00Z Foxglove: keyboard health failed: Relay to the right half: 7 requests failed',
+                    '2026-11-28 10:00:00Z Foxglove: keyboard health: nothing failed now',
+                    '2026-11-28 10:00:00Z Foxglove: health notice: Relay to the right half failed']:
+            self.assertFalse(h.excuse(bad, start(), end())[0], bad)
+
+
+class Lines(unittest.TestCase):
+
+    def test_split_keeps_other_errors_and_honours_allow(self):
+        lines = ['2026-11-28 10:00:00Z Foxglove: started', line(),
+                 '2026-11-28 10:00:01Z Foxglove: error: no', '2026-11-28 10:00:02Z Foxglove: known failed thing']
+        errors, excused = h.split_errors(lines, ERROR, [re.compile('known')], start(), end())
+        self.assertEqual(errors, [(lines[2], [])])
+        self.assertEqual(excused, [lines[1]])
+
+
+class FakeApi:
+    def __init__(self, devices, rows):
+        self.devices, self.rows = devices, rows
+
+    def call(self, method, params):
+        if method == 'devices.list':
+            return {'devices': self.devices}
+        got = self.rows[params['device']]
+        if isinstance(got, Exception):
+            raise got
+        return {'rows': got}
+
+
+class Take(unittest.TestCase):
+
+    def test_reads_the_keyboard_that_answers(self):
+        api = FakeApi([{'id': 'lamp', 'connected': True}, {'id': 'kb', 'connected': True}],
+                      {'lamp': RuntimeError('no keyboard'), 'kb': [half('Left'), half('Right')] + counts()})
+        r = h.take(api, clock=lambda: 5.0)
+        self.assertTrue(r.complete())
+        self.assertEqual((r.began, r.done), (5.0, 5.0))
+        self.assertEqual(sum(len(v) for v in r.counts.values()), 6)
+
+    def test_every_failure_is_a_missing_reading(self):
+        for api in [FakeApi([], {}), FakeApi([{'id': 'kb', 'connected': False}], {}),
+                    FakeApi([{'id': 'kb', 'connected': True}], {'kb': RuntimeError('pipe closed')}),
+                    FakeApi([{'id': 'kb', 'connected': True}], {'kb': OSError('broken')}),
+                    FakeApi([{'id': 'kb', 'connected': True}], {'kb': [{'item': 'x'}]}),
+                    FakeApi([{'id': 'kb', 'connected': True}], {'kb': []})]:
+            r = h.take(api)
+            self.assertFalse(r.complete())
+            self.assertTrue(r.missing)
+
+
+if __name__ == '__main__':
+    unittest.main()
