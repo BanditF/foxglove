@@ -126,6 +126,11 @@ impl Hideout {
 
     /// Waits for the app's panels, registered or patched, to say `words`.
     fn shows(&self, words: &str) -> String {
+        self.goes_to(words, &[])
+    }
+
+    /// As [`Hideout::shows`]; nothing the panels say on the way holds any of `never`.
+    fn goes_to(&self, words: &str, never: &[&str]) -> String {
         let until = Instant::now() + WAIT;
         loop {
             let said = match self.next(words, until) {
@@ -133,6 +138,9 @@ impl Hideout {
                 Out::Patch { params, .. } => params.to_string(),
                 _ => continue,
             };
+            for n in never {
+                assert!(!said.contains(n), "said {n:?} on the way: {said}");
+            }
             if said.contains(words) {
                 return said;
             }
@@ -195,8 +203,8 @@ struct Fixture {
     all: Vec<String>,
 }
 
-/// `allowed`: whether the app has "Keep its own secrets" from the start.
-fn fixture(allowed: bool) -> Fixture {
+/// `left_out`: how the permissions the app doesn't have from the start begin.
+fn fixture(left_out: &[&str]) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     stand_in_obs(listener);
@@ -214,7 +222,7 @@ fn fixture(allowed: bool) -> Fixture {
     .to_vec();
     let granted = all
         .iter()
-        .filter(|p| allowed || *p != "secrets")
+        .filter(|p| !left_out.iter().any(|l| p.starts_with(l)))
         .cloned()
         .collect();
 
@@ -264,7 +272,7 @@ fn an_allow_reaches_the_app_when_it_is_started_again() {
         hub,
         port,
         all,
-    } = fixture(false);
+    } = fixture(&["secrets"]);
     // The user saved the password.
     hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
 
@@ -299,7 +307,7 @@ fn try_again_connects_once_the_password_is_saved() {
         hub,
         port,
         ..
-    } = fixture(true);
+    } = fixture(&[]);
     start_app(&hub, port);
 
     // The panels are sent before the loop has gone idle; a press during a try counts too.
@@ -309,4 +317,46 @@ fn try_again_connects_once_the_password_is_saved() {
     hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
     assert_eq!(hideout.press(), Ok(json!({})));
     hideout.shows("Off air");
+}
+
+/// The states a refused connection must never be taken for.
+const NOT_THE_REASON: [&str; 2] = ["Can't reach OBS", "Needs password"];
+
+/// What must hold (#1534): an app that isn't allowed to connect says so, with how to allow it.
+#[test]
+fn an_app_not_allowed_to_connect_says_how_to_allow_it() {
+    let Fixture {
+        hideout, hub, port, ..
+    } = fixture(&["net.connect:"]);
+    start_app(&hub, port);
+
+    let page = hideout.goes_to("Can't connect to OBS", &NOT_THE_REASON);
+    assert!(page.contains("How to allow it"), "{page}");
+    assert!(page.contains("choose Quit Hideout"), "{page}");
+    assert!(!page.contains("Try again"), "{page}");
+}
+
+/// What must hold (#1534): when a connected app loses the permission, it goes straight to saying
+/// how to allow it.
+#[test]
+fn a_connection_that_is_no_longer_allowed_says_how_to_allow_it() {
+    let Fixture {
+        hideout,
+        hub,
+        port,
+        all,
+    } = fixture(&[]);
+    hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
+    start_app(&hub, port);
+    hideout.shows("Off air");
+
+    let without = all
+        .into_iter()
+        .filter(|p| !p.starts_with("net.connect:"))
+        .collect();
+    hub.act(|r| r.set_module_grants(ID, without));
+
+    let page = hideout.goes_to("Can't connect to OBS", &NOT_THE_REASON);
+    assert!(page.contains("How to allow it"), "{page}");
+    assert!(page.contains("start at step 6"), "{page}");
 }
