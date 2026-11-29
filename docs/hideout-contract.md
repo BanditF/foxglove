@@ -24,6 +24,11 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.24, clarification** (#1534, saved secrets need the permission): `secrets.get` and
+  `secrets.set` are served only while the app holds `secrets`, as every other gated method is
+  (§6.3). Otherwise they answer 5, "Not allowed in Hideout yet. The user can allow it there.",
+  and nothing is read or changed. Saved values are kept. No message, no manifest key, no new
+  version.
 - **1.24, clarification** (#1517, safe mode's buttons): the hub fact `module.<id>.held` (§7.8,
   §7.10) says safe mode holds a module back, so Hideout hides the buttons that cannot start it
   and says why. Additive: a hub fact, no message, no manifest key, no new version.
@@ -1491,6 +1496,16 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   it again, a module that is connected and ready gets the route back without registering again
   (an instance that is not the program the Allow is for gets it at its next start). A provider
   that registers again without a method, and may still provide it, keeps its leases.
+- (#1534) **Saved secrets need `secrets`.** The hub answers an app's `secrets.get` and
+  `secrets.set` only while the app holds `secrets`: not while it waits for the user's Allow,
+  after Not now, after Turn off, or once the install record no longer lists it. Otherwise both
+  answer 5, "Not allowed in Hideout yet. The user can allow it there.", before the name is
+  looked at, and nothing is read, written or removed. Saved values are kept, and the user's own
+  Save and Remove in the app's settings work either way; the settings say that the app can't
+  read what is saved. A value an app read earlier stays with that running instance. An Allow
+  reaches a running instance under the rule for a wider grant (v1.22): an instance whose
+  program the hub has not checked against the one the Allow is for, which today includes a
+  bridged one (§8.2), reads from its next start.
 
 ### 6.4 Approval
 
@@ -2090,8 +2105,8 @@ Design §3.1.
       never opens the router pipe, so its SID is not a guest there and the pipe keeps its
       Medium label for it.
     - **`secrets`.** The hub keeps a module's secrets in Credential Manager and answers
-      `secrets.get` and `secrets.set` (§4.7); the module never touches the store, which a
-      container would block (rightly) if it tried.
+      `secrets.get` and `secrets.set` (§4.7) while the module holds `secrets` (§6.3); the module
+      never touches the store, which a container would block (rightly) if it tried.
     - **Direct channels** (`channel.open:`, `channel.offer:`, a declared `channel:`), by the
       rules in §8.4: a contained provider makes its pipe in its own namespace, and a contained
       consumer's SID is let into the provider's pipe.

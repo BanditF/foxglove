@@ -243,6 +243,8 @@ pub struct PanelHost {
     secrets_unread: HashMap<String, String>,
     /// The secrets of each module with an earlier saved value the app doesn't use.
     secrets_before: HashMap<String, BTreeSet<String>>,
+    /// The modules the hub said may not read their saved secrets.
+    secrets_not_allowed: HashSet<String>,
     /// The system file picker, when the hub has one.
     pub picker: Option<Picker>,
     /// The live streams of the page panels (§5.4, H2.9).
@@ -376,6 +378,7 @@ impl PanelHost {
             secrets_saved: HashMap::new(),
             secrets_unread: HashMap::new(),
             secrets_before: HashMap::new(),
+            secrets_not_allowed: HashSet::new(),
             picker: None,
             streams: Default::default(),
             removed_out: Vec::new(),
@@ -438,6 +441,22 @@ impl PanelHost {
     pub fn secrets_stale(&mut self, module: &str) {
         self.secrets_saved.remove(module);
         self.secrets_before.remove(module);
+        self.secrets_not_allowed.remove(module);
+    }
+
+    /// The hub's word on whether the app may read its saved secrets.
+    pub fn secrets_access(&mut self, module: &str, allowed: bool) {
+        if allowed {
+            self.secrets_not_allowed.remove(module);
+        } else {
+            self.secrets_not_allowed.insert(module.into());
+        }
+    }
+
+    /// Whether the hub said the app may not read its saved secrets. False while the hub has
+    /// said nothing: the form then claims neither.
+    pub fn secrets_not_allowed(&self, module: &str) -> bool {
+        self.secrets_not_allowed.contains(module)
     }
 
     /// The user saved a secret in the form. Shown as saved at once; a refusal shows the reason
@@ -1026,6 +1045,7 @@ impl PanelHost {
         self.secrets_saved.remove(module);
         self.secrets_unread.remove(module);
         self.secrets_before.remove(module);
+        self.secrets_not_allowed.remove(module);
         if self.breadcrumb.as_ref().is_some_and(|b| b.module == module) {
             self.breadcrumb = None;
         }

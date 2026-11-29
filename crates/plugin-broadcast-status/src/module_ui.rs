@@ -1,10 +1,29 @@
 //! OBS's Hideout tile and page (docs/hideout-plugin-modules-ux.md). It only listens, so the
-//! tile has no Start or Stop: only "How to" while OBS can't be reached and "Enter password".
+//! tile has no Start or Stop: only "How to" while OBS can't be reached, "Enter password", and
+//! "How to allow" while Hideout doesn't let it read the saved password (#1534). The page's
+//! "Try again" reads the password again, since the app isn't told when the user allows it.
 
 use foxglove_plugin::ui::{self, Button, Press, Tile};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::obs::Status;
+
+/// The node of the page's "Try again" button.
+pub const RETRY: &str = "retry";
+/// "Try again" while the password still can't be read.
+const STILL_NOT_ALLOWED: &str =
+    "Still not allowed. Allow “Keep its own secrets” for OBS on the Apps page.";
+/// "Try again" when reading the password failed for another reason.
+const NOT_READ: &str = "Couldn't read the password. Press Try again.";
+/// The log's line for [`Link::NotAllowed`].
+pub const NOT_ALLOWED_LOG: &str =
+    "not allowed to read the password: allow \"Keep its own secrets\" for OBS in Hideout";
+const ALLOW_STEPS: &str = "1. In Hideout, open Apps.\n\
+    2. Under “OBS · Permissions”, press Change….\n\
+    3. If you don't see “Keep its own secrets”, press Show.\n\
+    4. Tick “Keep its own secrets” if it isn't ticked.\n\
+    5. Press the Allow button at the bottom.\n\
+    6. Come back to this page and press Try again.";
 
 /// Where the link to OBS stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,7 +34,51 @@ pub enum Link {
     Unreachable,
     /// OBS refused the password, or asks for one and none is set.
     NeedsPassword,
+    /// OBS asks for a password and Hideout doesn't let this app read the saved one.
+    NotAllowed,
+    /// "Try again" read the password; the connection attempt follows.
+    Connecting,
     On(Status),
+}
+
+impl Link {
+    /// Whether the page has the "Try again" button.
+    pub fn offers_retry(&self) -> bool {
+        matches!(self, Link::NotAllowed | Link::NeedsPassword)
+    }
+}
+
+/// What reading the saved password again came to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Read {
+    /// Read, whether or not one is saved.
+    Allowed,
+    /// Hideout refused it: not allowed.
+    Denied,
+    Failed,
+}
+
+/// Where the link stands once a connection got OBS's status, or ended for `why` before another
+/// try. `denied`: Hideout refused this connection's read of the password.
+pub fn link_after(ended: Result<&Status, &str>, denied: bool) -> Link {
+    match ended {
+        Ok(status) => Link::On(status.clone()),
+        // Both of OBS's password answers say "password" (obs.rs).
+        Err(why) if why.contains("password") && denied => Link::NotAllowed,
+        Err(why) if why.contains("password") => Link::NeedsPassword,
+        Err(_) => Link::Unreachable,
+    }
+}
+
+/// The answer to "Try again": what to show next, or the refusal Hideout shows with the page
+/// unchanged. `obs_open`: whether OBS has a window open, if the app watch can say.
+pub fn retry(read: Read, obs_open: Option<bool>) -> Result<Link, &'static str> {
+    match read {
+        Read::Denied => Err(STILL_NOT_ALLOWED),
+        Read::Failed => Err(NOT_READ),
+        Read::Allowed if obs_open == Some(false) => Ok(Link::Closed),
+        Read::Allowed => Ok(Link::Connecting),
+    }
 }
 
 pub fn tile(link: &Link) -> Tile {
@@ -38,6 +101,18 @@ pub fn tile(link: &Link) -> Tile {
             tone: "attention",
             sub: Some("OBS asks for one".into()),
             button: Some(Button::new("Enter password", Press::Opens("settings"))),
+            ..Tile::default()
+        },
+        Link::NotAllowed => Tile {
+            value: "Can't read the password".into(),
+            tone: "attention",
+            sub: Some("Allow “Keep its own secrets” for OBS in Hideout".into()),
+            button: Some(Button::new("How to allow", Press::Opens("page#allow"))),
+            ..Tile::default()
+        },
+        Link::Connecting => Tile {
+            value: "Connecting…".into(),
+            tone: "neutral",
             ..Tile::default()
         },
         Link::On(s) => {
@@ -71,21 +146,22 @@ pub fn panels(link: &Link) -> Vec<Value> {
             sub.push('…');
         }
     }
-    let mut page = vec![ui::now_section(&t, vec![])];
-    if matches!(link, Link::Unreachable | Link::NeedsPassword) {
-        page.push(ui::section(
-            "connect",
-            "How to connect",
-            vec![ui::markdown(
-                "connect-steps",
-                "1. In OBS, open Tools > WebSocket Server Settings.\n\
-                 2. Tick Enable WebSocket server.\n\
-                 3. Leave Server Port at 4455.\n\
-                 4. If Enable Authentication is ticked, copy the password, then enter it in \
-                 Settings below.\n\n\
-                 Hideout connects by itself.",
-            )],
-        ));
+    let mut now = ui::now_section(&t, vec![]);
+    // Announced when it changes, and where focus goes after "Try again".
+    now["children"][0]["props"]["live"] = json!(true);
+    let mut page = vec![now];
+    match link {
+        Link::NotAllowed => page.push(ui::section(
+            "allow",
+            "How to allow it",
+            vec![ui::markdown("allow-steps", ALLOW_STEPS), try_again()],
+        )),
+        Link::Unreachable => page.push(connect("\n\nHideout connects by itself.", None)),
+        Link::NeedsPassword => page.push(connect(
+            "\n5. Come back to this page and press Try again.",
+            Some(try_again()),
+        )),
+        Link::Closed | Link::Connecting | Link::On(_) => {}
     }
     page.push(ui::section(
         "keyboard",
@@ -109,24 +185,57 @@ pub fn panels(link: &Link) -> Vec<Value> {
     ]
 }
 
+/// "How to connect", with its last line and, while a password is missing, "Try again".
+fn connect(last: &str, button: Option<Value>) -> Value {
+    let steps = format!(
+        "1. In OBS, open Tools > WebSocket Server Settings.\n\
+         2. Tick Enable WebSocket server.\n\
+         3. Leave Server Port at 4455.\n\
+         4. If Enable Authentication is ticked, copy the password, then enter it in \
+         Settings below.{last}"
+    );
+    let mut children = vec![ui::markdown("connect-steps", &steps)];
+    children.extend(button);
+    ui::section("connect", "How to connect", children)
+}
+
+fn try_again() -> Value {
+    let mut button = ui::event_button(RETRY, "Try again");
+    button["props"]["focus_after"] = json!("now-value");
+    button
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hideout_contract::module::{Context, Module};
+
+    fn status(streaming: bool, recording: bool, paused: bool) -> Status {
+        Status {
+            streaming,
+            recording,
+            paused,
+            scene: Some("Gameplay".into()),
+        }
+    }
+
+    /// The node `id` of `link`'s page.
+    fn node(link: &Link, id: &str) -> Option<Value> {
+        fn find<'a>(n: &'a Value, id: &str) -> Option<&'a Value> {
+            if n["id"] == id {
+                return Some(n);
+            }
+            n["children"].as_array()?.iter().find_map(|c| find(c, id))
+        }
+        find(&panels(link)[1]["tree"], id).cloned()
+    }
 
     #[test]
     fn the_panels_match_the_hub_vectors() {
         let m = Module::parse(include_str!("../module.toml"), &Context::default()).unwrap();
         let declared: Vec<String> = m.panels.iter().map(|p| p.id.clone()).collect();
         let actions: Vec<String> = m.actions.iter().map(|a| a.decl.id.clone()).collect();
-        let on = |streaming, recording, paused| {
-            Link::On(Status {
-                streaming,
-                recording,
-                paused,
-                scene: Some("Gameplay".into()),
-            })
-        };
+        let on = |s, r, p| Link::On(status(s, r, p));
         foxglove_plugin::ui::check_vectors(
             "broadcast-status.json",
             (&m.id, &m.name, &declared, &actions),
@@ -139,7 +248,111 @@ mod tests {
                 ("OBS closed", panels(&Link::Closed)),
                 ("Can't reach", panels(&Link::Unreachable)),
                 ("Needs password", panels(&Link::NeedsPassword)),
+                ("Not allowed", panels(&Link::NotAllowed)),
+                ("Connecting", panels(&Link::Connecting)),
             ],
         );
+    }
+
+    #[test]
+    fn a_refused_read_is_not_allowed_only_when_obs_asks_for_the_password() {
+        let password = "OBS asks for a password: set the OBS WebSocket password in the Plugins tab";
+        let other = "the connection closed: refused";
+        assert_eq!(link_after(Err(password), true), Link::NotAllowed);
+        assert_eq!(link_after(Err(password), false), Link::NeedsPassword);
+        assert_eq!(link_after(Err(other), true), Link::Unreachable);
+        assert_eq!(link_after(Err(other), false), Link::Unreachable);
+        // Authentication off: OBS connects and nothing is said about the password.
+        let s = status(false, false, false);
+        assert_eq!(link_after(Ok(&s), true), Link::On(s.clone()));
+    }
+
+    #[test]
+    fn try_again_answers_each_way_the_read_can_go() {
+        for open in [Some(true), Some(false), None] {
+            assert_eq!(
+                retry(Read::Denied, open),
+                Err("Still not allowed. Allow “Keep its own secrets” for OBS on the Apps page.")
+            );
+            assert_eq!(
+                retry(Read::Failed, open),
+                Err("Couldn't read the password. Press Try again.")
+            );
+        }
+        assert_eq!(retry(Read::Allowed, Some(true)), Ok(Link::Connecting));
+        assert_eq!(retry(Read::Allowed, None), Ok(Link::Connecting));
+        assert_eq!(retry(Read::Allowed, Some(false)), Ok(Link::Closed));
+    }
+
+    #[test]
+    fn not_allowed_says_how_to_allow_it() {
+        let t = tile(&Link::NotAllowed);
+        assert_eq!(t.value, "Can't read the password");
+        let sub = "Allow “Keep its own secrets” for OBS in Hideout";
+        assert_eq!(
+            panels(&Link::NotAllowed)[0]["tree"]["children"][1]["props"]["text"],
+            sub
+        );
+        assert_eq!(t.tone, "attention");
+        assert_eq!(
+            t.button,
+            Some(Button::new("How to allow", Press::Opens("page#allow")))
+        );
+        let section = node(&Link::NotAllowed, "allow").expect("page#allow names a node");
+        assert_eq!(section["props"]["title"], "How to allow it");
+        assert_eq!(
+            section["children"][0]["props"]["text"],
+            "1. In Hideout, open Apps.\n\
+             2. Under “OBS · Permissions”, press Change….\n\
+             3. If you don't see “Keep its own secrets”, press Show.\n\
+             4. Tick “Keep its own secrets” if it isn't ticked.\n\
+             5. Press the Allow button at the bottom.\n\
+             6. Come back to this page and press Try again."
+        );
+        assert_eq!(section["children"][1]["id"], RETRY);
+        assert!(node(&Link::NotAllowed, "connect").is_none());
+        let t = tile(&Link::Connecting);
+        assert_eq!(
+            (t.value.as_str(), t.tone, t.sub, t.button),
+            ("Connecting…", "neutral", None, None)
+        );
+    }
+
+    #[test]
+    fn try_again_is_on_the_pages_that_need_it_and_keeps_the_focus_on_the_outcome() {
+        let all = [
+            Link::Closed,
+            Link::Unreachable,
+            Link::NeedsPassword,
+            Link::NotAllowed,
+            Link::Connecting,
+            Link::On(status(true, false, false)),
+        ];
+        for link in all {
+            assert_eq!(
+                node(&link, RETRY).is_some(),
+                link.offers_retry(),
+                "{link:?}"
+            );
+            assert_eq!(node(&link, "now-value").unwrap()["props"]["live"], true);
+            let Some(button) = node(&link, RETRY) else {
+                continue;
+            };
+            assert_eq!(
+                button["props"],
+                json!({"label": "Try again", "focus_after": "now-value"})
+            );
+        }
+        let steps = |link: &Link| node(link, "connect-steps").unwrap()["props"]["text"].clone();
+        let needs = steps(&Link::NeedsPassword);
+        assert!(needs
+            .as_str()
+            .unwrap()
+            .ends_with("Settings below.\n5. Come back to this page and press Try again."));
+        let unreachable = steps(&Link::Unreachable);
+        assert!(unreachable
+            .as_str()
+            .unwrap()
+            .ends_with("Settings below.\n\nHideout connects by itself."));
     }
 }

@@ -582,18 +582,14 @@ mod tests {
                     "device.hid:keyboard",
                     "files",
                     "net",
-                    "net.connect:1.2.3.4:5",
-                    "secrets"
+                    "net.connect:1.2.3.4:5"
                 ]
             );
         }
         for held in [Held::Contained, Held::Unsaid] {
-            assert_eq!(marked(held), ["secrets"], "{held:?}");
+            assert_eq!(marked(held), [""; 0], "{held:?}");
         }
-        assert_eq!(
-            marked(Held::ContainedDevices),
-            ["device.hid:keyboard", "secrets"]
-        );
+        assert_eq!(marked(Held::ContainedDevices), ["device.hid:keyboard"]);
         let mut s = section("m.a", "Alpha", &items);
         s.held = Held::Off;
         let g = group(&[s]);

@@ -925,7 +925,8 @@ mod tests {
         assert!(state(&f).0.is_empty());
     }
 
-    /// #1529: one line per reason, the app's own first, then devices, then what is served.
+    /// #1529: one line per reason, the app's own first, then devices. Saved secrets get none:
+    /// the hub checks them (#1534).
     #[test]
     fn the_pipe_says_each_reason_on_its_own_line() {
         let items = ["secrets", "device.hid:keyboard", "net", "ui.window"];
@@ -939,7 +940,6 @@ mod tests {
             [
                 words::pipe_not_limited_listed(Open::Own, "ui.window"),
                 words::pipe_not_limited_listed(Open::Devices, "device.hid:keyboard"),
-                words::pipe_not_limited_listed(Open::Served, "secrets"),
             ]
         );
         assert!(open_lines(
@@ -961,6 +961,7 @@ mod tests {
                     left: vec!["hub.notify".into()],
                     not_limited: Vec::new(),
                     applies,
+                    keeps_read: false,
                 },
                 brief,
             )

@@ -71,6 +71,9 @@ pub enum Inbound {
     SecretsBefore { module: String, names: Vec<String> },
     /// The module's app was added anew: which secrets it has saved is to be asked again.
     SecretsStale { module: String },
+    /// Whether the app may read its saved secrets: with the answer to `SecretsStatus`, and
+    /// again when the permission changes (#1534).
+    SecretsAccess { module: String, allowed: bool },
     /// Saving a secret failed, with the reason.
     SecretRefused { module: String, reason: String },
     /// A module's manifest (§4.7): its tiles with `when`, actions and settings.
@@ -225,6 +228,10 @@ impl PanelHost {
                 }
                 Inbound::SecretsStale { module } => {
                     self.secrets_stale(&module);
+                    changed = true;
+                }
+                Inbound::SecretsAccess { module, allowed } => {
+                    self.secrets_access(&module, allowed);
                     changed = true;
                 }
                 Inbound::SecretRefused { module, reason } => {

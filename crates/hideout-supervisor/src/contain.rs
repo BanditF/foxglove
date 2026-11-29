@@ -14,9 +14,9 @@
 //! - **stdio modules**: their stdin and stdout are anonymous pipes the hub makes and hands over
 //!   in an explicit handle list ([`crate::sandbox::Container::spawn_stdio`]). Nothing else to
 //!   admit: they never open the router pipe.
-//! - **`secrets`**: the hub keeps them in Credential Manager and answers `secrets.get`; the
-//!   module never touches the store (a module that tried would be refused inside, which is
-//!   right).
+//! - **`secrets`**: the hub keeps them in Credential Manager and answers `secrets.get` while
+//!   `secrets` is allowed; the module never touches the store (a module that tried would be
+//!   refused inside, which is right).
 //! - **channels**: a contained provider makes its pipe in its own namespace, and a contained
 //!   consumer is let into the provider's pipe by its SID (§8.4).
 
@@ -131,8 +131,6 @@ pub enum Open {
     Own,
     /// A contained app with any device allowed: Windows has one capability for all devices.
     Devices,
-    /// The hub serves it to an app that declares it, whatever is allowed here.
-    Served,
 }
 
 /// How far an app's switches reach, as the hub's pages and dialogs may say it (#1529): from the
@@ -198,11 +196,10 @@ impl Held {
     }
 
     /// Why the switch of `raw` doesn't limit it, or `None` when nothing says it doesn't.
-    /// `secrets` and `ui.window` are open in every state: the hub has no check that turning them
-    /// off would change.
+    /// `ui.window` is open in every state: the hub has no check that turning it off would
+    /// change.
     pub fn open(self, raw: &str) -> Option<Open> {
         match raw {
-            "secrets" => Some(Open::Served),
             "ui.window" => Some(Open::Own),
             _ if self.ordinary() && direct(raw) => Some(Open::Own),
             _ if self == Held::ContainedDevices && (device(raw) || raw == "hid.raw") => {
@@ -408,7 +405,8 @@ mod tests {
             Held::Contained,
             Held::ContainedDevices,
         ] {
-            assert_eq!(h.open("secrets"), Some(Open::Served), "{h:?}");
+            // #1534: the hub checks `secrets`, so its switch is never marked.
+            assert_eq!(h.open("secrets"), None, "{h:?}");
             assert_eq!(h.open("ui.window"), Some(Open::Own), "{h:?}");
         }
     }

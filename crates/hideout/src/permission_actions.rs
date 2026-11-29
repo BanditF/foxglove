@@ -1122,6 +1122,10 @@ impl PermUi {
         );
         match r {
             Ok(_) => {
+                // A line left by an earlier turn-off no longer describes the app.
+                if let Some(e) = self.entries.iter_mut().find(|e| e.id == d.id) {
+                    e.note = None;
+                }
                 if d.keyboard.is_some() {
                     self.keyboard(&d.id, keyboard);
                 }
@@ -1430,15 +1434,27 @@ impl PermUi {
         }
         self.refresh();
         // The router already closed it: the section says Off whatever the file says.
-        if let Err(e) = r {
-            log::warn!("permissions: {id}: turn off not saved ({e})");
-            // Stopped so it doesn't keep running as it was allowed before: said with it.
-            let note = if e.stopped {
-                hideout_supervisor::words::NOT_SAVED_STOPPED
-            } else {
-                hideout_supervisor::words::NOT_SAVED
-            };
-            self.note(id, note.to_string());
+        match r {
+            Ok(off) if off.keeps_read => {
+                let name = self
+                    .entries
+                    .iter()
+                    .find(|e| e.id == id)
+                    .map(|e| e.view.listing.name.clone())
+                    .unwrap_or_else(|| id.to_string());
+                self.note(id, hideout_supervisor::words::turned_off_keeps_read(&name));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("permissions: {id}: turn off not saved ({e})");
+                // Stopped so it doesn't keep running as it was allowed before: said with it.
+                let note = if e.stopped {
+                    hideout_supervisor::words::NOT_SAVED_STOPPED
+                } else {
+                    hideout_supervisor::words::NOT_SAVED
+                };
+                self.note(id, note.to_string());
+            }
         }
     }
 
@@ -2775,6 +2791,48 @@ mod tests {
         assert_eq!(view(&f).granted.len(), 1);
         f.ui.turn_all_off(ID);
         assert!(view(&f).granted.is_empty());
+    }
+
+    /// #1534: turning saved secrets off while the app runs says it keeps what it already read;
+    /// the next Allow takes the line away. A stopped app gets no line.
+    #[test]
+    fn turning_saved_secrets_off_while_the_app_runs_says_what_it_keeps() {
+        let mut f = fx("keeps-read", &["secrets", "hub.notify"]);
+        let state = |f: &Fx, word: &str| {
+            let word = serde_json::Value::from(word);
+            f.ui.hub
+                .act(|r| r.publish(&format!("module.{ID}.state"), word));
+        };
+        let note = |f: &Fx| {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            entry.note.clone()
+        };
+        let allowed = |f: &Fx| view(f).granted.iter().any(|i| i.raw == "secrets");
+        allow_all(&mut f, Opener::TurnOn).unwrap();
+        assert!(allowed(&f));
+        state(&f, "running");
+        f.ui.turn_off(ID, "secrets");
+        assert!(!allowed(&f));
+        assert_eq!(
+            note(&f).as_deref(),
+            Some("Turned off. Vulpes keeps anything it already read until it stops.")
+        );
+
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.as_mut().unwrap();
+        d.set_checked("secrets", true);
+        for i in &mut d.items {
+            i.confirmed = i.checked;
+        }
+        let a = d.allowed();
+        f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        assert!(allowed(&f));
+        assert_eq!(note(&f), None);
+
+        state(&f, "off");
+        f.ui.turn_off(ID, "secrets");
+        assert!(!allowed(&f));
+        assert_eq!(note(&f), None);
     }
 
     /// An app that only starts on demand goes Idle after Allow, so its button is plain "Allow".

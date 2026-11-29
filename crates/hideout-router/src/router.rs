@@ -171,6 +171,9 @@ pub enum Out {
     /// Secrets saved for this app may have moved or changed, other than through the hub's
     /// form: the panel host asks again which are saved.
     SecretsStale(String),
+    /// Whether this app may read its saved secrets changed since the panel host last learnt it
+    /// ([`Router::secrets_status`]): the settings form says so, or stops saying so (#1534).
+    SecretsAccess { module: String, allowed: bool },
     /// A host-service call (§8.10, §8.11, v1.12), already checked, for the hub's services: they
     /// answer it with [`Router::service_answer`].
     Service(ServiceCall),
@@ -581,6 +584,9 @@ pub struct Router {
     /// (module, method) pairs already logged as asked while the user's OK was missing (#1238):
     /// one log line per pair per run.
     asked_ungranted: HashSet<(String, String)>,
+    /// What the panel host was last told, per app it asked about: whether the app may read its
+    /// saved secrets (`None`: the router knew no grant to say it from).
+    secrets_told: HashMap<String, Option<bool>>,
     /// What the user's Allow granted a module this router has no entry for yet (an app adopted
     /// into the running hub whose inventory change the watch hasn't learnt, #1375). Held until
     /// [`Router::add_module`] gives the module its entry, so the Allow is never lost.
@@ -737,6 +743,7 @@ impl Router {
             channels_decl: HashMap::new(),
             methods_decl: HashMap::new(),
             asked_ungranted: HashSet::new(),
+            secrets_told: HashMap::new(),
             early_grants: HashMap::new(),
             allow_seq: 0,
             grant_seq: HashMap::new(),
@@ -958,6 +965,28 @@ impl Router {
         }))
     }
 
+    /// Whether the grants of `module` in memory let it read its saved secrets.
+    fn secrets_allowed(&self, module: &str) -> Option<bool> {
+        let granted = &self.modules.get(module)?.granted;
+        Some(may_call(&Caps::parse(granted), "secrets.get", &Value::Null))
+    }
+
+    /// Tells the panel host of every app it asked about whose answer changed.
+    fn sync_secrets_access(&mut self, out: &mut Vec<Out>) {
+        let changed: BTreeMap<String, bool> = self
+            .secrets_told
+            .iter()
+            .filter_map(|(m, told)| {
+                let now = self.secrets_allowed(m)?;
+                (*told != Some(now)).then(|| (m.clone(), now))
+            })
+            .collect();
+        for (module, allowed) in changed {
+            self.secrets_told.insert(module.clone(), Some(allowed));
+            out.push(Out::SecretsAccess { module, allowed });
+        }
+    }
+
     fn secret_declared(&self, module: &str, name: &str) -> bool {
         self.secrets_decl
             .get(module)
@@ -982,11 +1011,21 @@ impl Router {
             .collect())
     }
 
-    /// The hub's form asks which secrets are saved: [`Out::HubResult`] `{saved: [names]}`, or
-    /// the refusal saying why that can't be told.
+    /// The hub's form asks which secrets are saved: [`Out::HubResult`] `{saved: [names],
+    /// allowed}`, or the refusal saying why that can't be told. `allowed` is whether the app may
+    /// read them now (left out when the router knows no grant of it); a later change of it
+    /// comes as [`Out::SecretsAccess`].
     pub fn secrets_status(&mut self, module: &str, tag: u64) -> Vec<Out> {
+        let allowed = self.secrets_allowed(module);
         let result = match self.saved_now(module) {
-            Ok(saved) => Ok(json!({ "saved": saved })),
+            Ok(saved) => {
+                let mut answer = json!({ "saved": saved });
+                if let Some(allowed) = allowed {
+                    answer["allowed"] = allowed.into();
+                }
+                self.secrets_told.insert(module.into(), allowed);
+                Ok(answer)
+            }
             Err(reason) => Err(form_refusal(reason)),
         };
         vec![Out::HubResult { tag, result }]
@@ -1924,6 +1963,7 @@ impl Router {
             &mut out,
         );
         self.sync_lease_holders(&mut out);
+        self.sync_secrets_access(&mut out);
         out
     }
 
@@ -2554,6 +2594,7 @@ impl Router {
         self.actions.remove(id);
         self.settings_decl.remove(id);
         self.secrets_decl.remove(id);
+        self.secrets_told.remove(id);
         self.channels_decl.remove(id);
         self.methods_decl.remove(id);
         self.facts_decl.remove(id);
@@ -3055,14 +3096,23 @@ impl Router {
                 let values = self.kept_settings(module.as_deref().unwrap_or_default());
                 out.push(answer(ok(&id, json!({ "values": values }))));
             }
-            // A module's own `[[secrets]]` (Foxglove API 1.2), kept by the hub.
+            // A module's own `[[secrets]]` (Foxglove API 1.2), kept by the hub. Read or written
+            // only while the connection holds the `secrets` permission (#1534), which is looked
+            // at before the name.
             "secrets.get" | "secrets.set" if module.is_some() => {
                 let m = module.as_deref().unwrap_or_default();
                 let name = params
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let reply = if !self.secret_declared(m, name) {
+                let reply = if !may_call(&caps, method, &params) {
+                    if self.asked_ungranted.len() < MAX_ASKED_UNGRANTED
+                        && self.asked_ungranted.insert((m.into(), method.into()))
+                    {
+                        log::info!("permissions: {m}: {method} refused, not allowed in Hideout");
+                    }
+                    denied(&id, Some(NOT_ALLOWED_YET))
+                } else if !self.secret_declared(m, name) {
                     denied(&id, Some("not one of this module's secrets"))
                 } else if method == "secrets.get" {
                     match self.connected_target(conn, m, name) {

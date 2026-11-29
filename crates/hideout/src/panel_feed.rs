@@ -311,6 +311,10 @@ impl RouterSide {
             Out::SecretsStale(module) => Inbound::SecretsStale {
                 module: module.clone(),
             },
+            Out::SecretsAccess { module, allowed } => Inbound::SecretsAccess {
+                module: module.clone(),
+                allowed: *allowed,
+            },
             // `hub.show` (v1.19): a verified same-user peer asked for this module's page.
             Out::Show { module } => {
                 hideout_shell::open_module(module);
@@ -353,18 +357,26 @@ impl RouterSide {
                         reason: reason(e),
                     },
                     (Tag::SettingsSet(_), Ok(_)) => return,
-                    (Tag::SecretsStatus(module), Ok(v)) => Inbound::SecretsSaved {
-                        module,
-                        names: v
-                            .get("saved")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|n| n.as_str().map(String::from))
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    },
+                    (Tag::SecretsStatus(module), Ok(v)) => {
+                        if let Some(allowed) = v.get("allowed").and_then(Value::as_bool) {
+                            self.0.push(Inbound::SecretsAccess {
+                                module: module.clone(),
+                                allowed,
+                            });
+                        }
+                        Inbound::SecretsSaved {
+                            module,
+                            names: v
+                                .get("saved")
+                                .and_then(Value::as_array)
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|n| n.as_str().map(String::from))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        }
+                    }
                     (Tag::SecretsStatus(module), Err(e)) => Inbound::SecretsUnread {
                         module,
                         reason: reason(e),

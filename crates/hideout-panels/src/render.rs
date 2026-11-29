@@ -368,7 +368,14 @@ fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
         }
     }
     if let Some(n) = &panel.notice {
-        ui.label(RichText::new(n).color(ui.visuals().error_fg_color));
+        let r = ui.label(RichText::new(n).color(ui.visuals().error_fg_color));
+        // A refusal says why: polite, heard without taking the focus (#1534). The words are the
+        // node's name: a live node with no name is not announced.
+        ui.ctx().accesskit_node_builder(r.id, |a| {
+            a.set_role(egui::accesskit::Role::Status);
+            a.set_live(egui::accesskit::Live::Polite);
+            a.set_label(n.as_str());
+        });
     }
     // Broken and quarantined panels draw nothing more: drawing is what failed.
     if matches!(panel.state, PanelState::Broken | PanelState::Quarantined) {
@@ -502,6 +509,8 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                     ui.ctx().accesskit_node_builder(r.id, |a| {
                         a.set_role(egui::accesskit::Role::Status);
                         a.set_live(egui::accesskit::Live::Polite);
+                        // The name is what Windows announces (#1534).
+                        a.set_label(words.as_str());
                         a.set_value(words);
                     });
                     if d.view.refocus.as_deref() == Some(n.id.as_str()) {
@@ -1264,6 +1273,46 @@ mod tests {
         assert!(named("Processor, 23 percent busy"));
     }
 
+    /// #1534: why a press was refused is a polite status line with its words as its name.
+    #[test]
+    fn a_refused_press_shows_its_reason_as_a_polite_status() {
+        let Some(fonts) = crate::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        let mut host = PanelHost::default();
+        let tree = json!({"type": "column", "id": "c", "children": [
+            {"type": "button", "id": "retry", "props": {"label": "Try again"}}]});
+        let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+            {"id": "p", "slot": "page", "title": "P", "icon": "x", "tree": tree}]}))
+        .unwrap();
+        assert!(host.register("m", "Example", None, &params).is_empty());
+        let key = PanelKey::new("m", "p");
+        host.emit(Interaction {
+            key: key.clone(),
+            node: "retry".into(),
+            kind: "click".into(),
+            value: serde_json::Value::Null,
+            optimistic: false,
+        });
+        let seq = host.take_events()[0].seq;
+        host.event_result(seq, Err("Still not allowed.".into()));
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts);
+        ctx.enable_accesskit();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel_ui(&mut host, ui, &key);
+            });
+        });
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes
+            .iter()
+            .any(|(_, n)| n.role() == egui::accesskit::Role::Status
+                && n.live() == Some(egui::accesskit::Live::Polite)
+                && n.label() == Some("Still not allowed.")));
+    }
+
     /// #1142: a `live` value is a polite status node; a button's `focus_after` sends the focus
     /// to it once pressed.
     #[test]
@@ -1296,6 +1345,7 @@ mod tests {
             .iter()
             .any(|(_, n)| n.role() == egui::accesskit::Role::Status
                 && n.live() == Some(egui::accesskit::Live::Polite)
+                && n.label() == Some("Wallpapers paused by Arete")
                 && n.value() == Some("Wallpapers paused by Arete")));
         assert!(nodes
             .iter()

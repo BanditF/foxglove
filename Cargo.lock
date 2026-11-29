@@ -3351,6 +3351,8 @@ dependencies = [
  "foxglove-plugin-api",
  "foxglove-plugin-host",
  "hideout-contract",
+ "hideout-router",
+ "hideout-services",
  "serde",
  "serde_json",
  "sha2",

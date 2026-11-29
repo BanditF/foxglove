@@ -378,6 +378,7 @@ description = "Puts the temperature on the left screen."
     - They stop when it connects or OBS's last window closes, and after 10 tries 2 s apart at most.
     - There's no timer while OBS is away.
   - **OBS gone:** NOT CONNECTED for 3 s when a connection is lost (not while OBS simply isn't running). A missing or wrong password is logged.
+  - **In Hideout (#1534):** the password is read only while the app is allowed "Keep its own secrets". Without that, when OBS asks for a password, the tile reads "Can't read the password", the page says how to allow it, and **Try again** reads the password again. It is never read on a timer.
   - **Scene:** its name goes on the panel under the symbol, up to 15 characters.
   - **Facts:** `broadcast.connected`, `broadcast.streaming`, `broadcast.recording`, `broadcast.paused`, `broadcast.scene`.
 - **Sensors (`crates/sensors` is the engine, `crates/sensors-host` builds `sensors.exe`; read-only):**

@@ -277,6 +277,23 @@ pub const SECRET_USED_BEFORE: &str = "Hideout can't be sure this is the same app
      an update put it in a new folder), so it doesn't use the value saved before. Enter it again. \
      If you go back to the earlier one, you'll need to enter it there again too.";
 
+/// Under a secret field of an app the hub knows is not allowed to read it (#1534).
+pub fn secret_not_allowed(name: &str) -> String {
+    format!("{name} can't read this. Allow “Keep its own secrets” for it on the Apps page.")
+}
+
+/// Gives the widget `id` its accessible description.
+fn describe(ui: &Ui, id: egui::Id, words: String) {
+    ui.ctx().accesskit_node_builder(id, |n| {
+        n.set_description(words);
+    });
+}
+
+/// The not-allowed line, in the attention colour; the words carry the meaning.
+fn not_allowed_label(ui: &mut Ui, line: String) {
+    ui.label(RichText::new(line).color(ui.visuals().warn_fg_color));
+}
+
 /// One `[[secrets]]` row: a masked field, never filled with the stored value. Once saved it
 /// reads "Saved" with **Change**; then **Cancel** goes back to "Saved". The typed text is sent
 /// on Enter or **Save**.
@@ -293,14 +310,24 @@ fn secret_row(
     let changing = ui
         .data(|d| d.get_temp::<bool>(changing_id))
         .unwrap_or(false);
+    let not_allowed = host
+        .secrets_not_allowed(module)
+        .then(|| secret_not_allowed(&host.module_name(module)));
     ui.label(label);
     if saved && !changing {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Saved").weak());
-            if ui.button("Change").clicked() {
-                ui.data_mut(|d| d.insert_temp(changing_id, true));
-            }
-        });
+        let change = ui
+            .horizontal(|ui| {
+                ui.label(RichText::new("Saved").weak());
+                ui.button("Change")
+            })
+            .inner;
+        if change.clicked() {
+            ui.data_mut(|d| d.insert_temp(changing_id, true));
+        }
+        if let Some(line) = not_allowed {
+            describe(ui, change.id, line.clone());
+            not_allowed_label(ui, line);
+        }
         return None;
     }
     let mut text = ui
@@ -322,11 +349,22 @@ fn secret_row(
             (r, save, cancel)
         })
         .inner;
-    if host.secret_used_before(module, name) {
-        ui.ctx().accesskit_node_builder(r.id, |n| {
-            n.set_description(SECRET_USED_BEFORE);
-        });
+    let used_before = host.secret_used_before(module, name);
+    let said: Vec<&str> = [
+        used_before.then_some(SECRET_USED_BEFORE),
+        not_allowed.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !said.is_empty() {
+        describe(ui, r.id, said.join(" "));
+    }
+    if used_before {
         ui.label(RichText::new(SECRET_USED_BEFORE).weak());
+    }
+    if let Some(line) = not_allowed {
+        not_allowed_label(ui, line);
     }
     if cancel {
         ui.data_mut(|d| {

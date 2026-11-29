@@ -285,6 +285,14 @@ fn the_hub_keeps_a_v1_plugins_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// [`entry`], allowed to keep its own secrets (`secrets_permission.rs` has the refusals).
+fn keeper() -> ModuleEntry {
+    ModuleEntry {
+        granted: vec!["secrets".into()],
+        ..entry()
+    }
+}
+
 /// `[[secrets]]` live in the hub (Credential Manager; memory here): the form saves one and
 /// learns only that it is saved; the module reads its own declared secret, nothing else.
 #[test]
@@ -292,7 +300,7 @@ fn secrets_are_kept_by_the_hub_and_read_by_their_module_only() {
     use hideout_router::secrets::MemorySecrets;
     let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
     router.set_secret_store(Box::new(MemorySecrets::default()));
-    router.add_module(entry());
+    router.add_module(keeper());
     let text = format!(
         "{}\n[[secrets]]\nname = \"pw\"\nlabel = \"Password\"\n",
         MANIFEST.replace(
@@ -319,7 +327,7 @@ fn secrets_are_kept_by_the_hub_and_read_by_their_module_only() {
         router.secrets_status(ID, 1),
         [Out::HubResult {
             tag: 1,
-            result: Ok(json!({"saved": []}))
+            result: Ok(json!({"saved": [], "allowed": true}))
         }]
     );
     let out = router.set_secret(ID, "pw", Some("hunter2".into()), 2);
@@ -358,7 +366,7 @@ fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
         "",
         Box::new(move |_| now_added.lock().unwrap().clone()),
     );
-    router.add_module(entry());
+    router.add_module(keeper());
     let text = format!(
         "{}\n[[secrets]]\nname = \"pw\"\nlabel = \"Password\"\n",
         MANIFEST.replace(
@@ -485,7 +493,7 @@ fn an_app_connected_before_another_took_its_id_is_refused_its_secrets() {
         "",
         Box::new(move |_| now_added.lock().unwrap().clone()),
     );
-    router.add_module(entry());
+    router.add_module(keeper());
     let text = format!(
         "{}\n[[secrets]]\nname = \"pw\"\nlabel = \"Password\"\n",
         MANIFEST.replace(

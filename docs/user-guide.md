@@ -673,7 +673,13 @@ Windows' **Settings > System > Sound > Volume mixer > Reset** puts every app bac
 
 ## Hideout: an app's saved secrets
 
-Hideout keeps the secrets you enter for an app. If an update puts the app in a new folder, or
+Hideout keeps the secrets you enter for an app. The app can read, replace or remove them only
+while it is allowed **Keep its own secrets**. Without that, you can still save and remove them,
+the app's settings say it can't read them, and the saved values are kept. To change it, open
+**Apps** and press **Change…** under the app's permissions. Turning it off doesn't take back
+what a running app has already read: it keeps that until it stops.
+
+If an update puts the app in a new folder, or
 Hideout otherwise can't be sure it is the same app, it won't use the secrets saved before. To
 enter them again:
 

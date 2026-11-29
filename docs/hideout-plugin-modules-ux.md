@@ -156,13 +156,28 @@ themselves." No setup, so no empty state: it works on first start. No microphone
 | OBS closed | "OBS isn't open" (off) | "Shows here when you open it" | none |
 | Can't reach | "Can't reach OBS" (attention) | "Turn on its WebSocket server" | How to (opens How to connect) |
 | Needs password | "Needs password" (attention) | "OBS asks for one" | **Enter password** (opens Settings) |
+| Not allowed (#1534) | "Can't read the password" (attention) | "Allow “Keep its own secrets” for OBS in Hideout" | **How to allow** (opens How to allow it) |
+| Connecting (#1534) | "Connecting…" (neutral) | none | none |
 
 - It only listens: no Start, Stop or scene buttons anywhere. About says: "Hideout only listens to
   OBS. It never starts, stops or switches anything."
 - How to connect: 1. "In OBS, open Tools > WebSocket Server Settings." 2. "Tick Enable WebSocket
   server." 3. "Leave Server Port at 4455." 4. "If Enable Authentication is ticked, copy the
-  password, then click Enter password below." Then "Hideout connects by itself." (it reconnects on
-  the `apps.watch` event, no polling).
+  password, then enter it in Settings below." Then, while OBS can't be reached, "Hideout connects
+  by itself." (it reconnects on the `apps.watch` event, no polling). While a password is needed,
+  step 5 "Come back to this page and press Try again." and the **Try again** button instead.
+- Not allowed (#1534): OBS asks for a password and Hideout doesn't let the app read the saved
+  one. The page's section "How to allow it": 1. "In Hideout, open Apps." 2. "Under “OBS ·
+  Permissions”, press Change…." 3. "If you don't see “Keep its own secrets”, press Show."
+  4. "Tick “Keep its own secrets” if it isn't ticked." 5. "Press the Allow button at the
+  bottom." 6. "Come back to this page and press Try again." Then **Try again**. With OBS's
+  authentication off the app connects as usual and says nothing about the password.
+- **Try again** reads the password again, once per press. Read: "Connecting…" and the app
+  connects ("OBS isn't open" if OBS is closed). Still refused: "Still not allowed. Allow “Keep
+  its own secrets” for OBS on the Apps page." Failed otherwise: "Couldn't read the password.
+  Press Try again." The Now value is announced politely when it changes, and the focus goes to
+  it. An Allow reaches a running OBS app only at its next start while the hub can't check that
+  the running program is the allowed one (contract §6.3).
 - "OBS closed" is the empty state too: nothing to set up until OBS opens.
 - The module must tell "OBS closed" (app watch) from "Can't reach" (open, connect refused) from
   "Needs password" (auth refused); today all three are one "disconnected" frame.
