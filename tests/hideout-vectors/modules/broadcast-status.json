@@ -48,6 +48,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "neutral",
                       "value": "Off air"
                     },
@@ -155,6 +156,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "live",
                       "value": "Recording"
                     },
@@ -262,6 +264,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "attention",
                       "value": "Recording paused"
                     },
@@ -369,6 +372,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "live",
                       "value": "Live"
                     },
@@ -476,6 +480,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "live",
                       "value": "Live · Recording"
                     },
@@ -583,6 +588,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "off",
                       "value": "OBS isn't open"
                     },
@@ -698,6 +704,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "attention",
                       "value": "Can't reach OBS"
                     },
@@ -837,6 +844,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "attention",
                       "value": "Needs password"
                     },
@@ -869,9 +877,17 @@
                   {
                     "id": "connect-steps",
                     "props": {
-                      "text": "1. In OBS, open Tools > WebSocket Server Settings.\n2. Tick Enable WebSocket server.\n3. Leave Server Port at 4455.\n4. If Enable Authentication is ticked, copy the password, then enter it in Settings below.\n\nHideout connects by itself."
+                      "text": "1. In OBS, open Tools > WebSocket Server Settings.\n2. Tick Enable WebSocket server.\n3. Leave Server Port at 4455.\n4. If Enable Authentication is ticked, copy the password, then enter it in Settings below.\n5. Come back to this page and press Try again."
                     },
                     "type": "markdown"
+                  },
+                  {
+                    "id": "retry",
+                    "props": {
+                      "focus_after": "now-value",
+                      "label": "Try again"
+                    },
+                    "type": "button"
                   }
                 ],
                 "id": "connect",
@@ -926,6 +942,240 @@
         }
       ],
       "state": "Needs password"
+    },
+    {
+      "panels": [
+        {
+          "icon": "video",
+          "id": "tile",
+          "slot": "tile",
+          "title": "OBS",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "attention",
+                  "value": "Can't read the password"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Allow “Keep its own secrets” for OBS in Hideout"
+                },
+                "type": "label"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "label": "How to allow",
+                  "opens": "page#allow"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "video",
+          "id": "page",
+          "slot": "page",
+          "title": "OBS",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "live": true,
+                      "tone": "attention",
+                      "value": "Can't read the password"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Allow “Keep its own secrets” for OBS in Hideout"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "label": "How to allow",
+                      "opens": "page#allow"
+                    },
+                    "type": "button"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "allow-steps",
+                    "props": {
+                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OBS · Permissions”, press Change….\n3. If you don't see “Keep its own secrets”, press Show.\n4. Tick “Keep its own secrets” if it isn't ticked.\n5. Press the Allow button at the bottom.\n6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This doesn't close OBS or stop a stream or recording.\n7. Open Hideout again."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "allow",
+                "props": {
+                  "title": "How to allow it"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "keyboard-screen",
+                    "props": {
+                      "text": "Info screen: REC or LIVE and the scene"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "keyboard-lights",
+                    "props": {
+                      "text": "Lights: red while recording or live"
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "keyboard",
+                "props": {
+                  "title": "On your keyboard"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Hideout only listens to OBS. It never starts, stops or switches anything."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Not allowed"
+    },
+    {
+      "panels": [
+        {
+          "icon": "video",
+          "id": "tile",
+          "slot": "tile",
+          "title": "OBS",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "neutral",
+                  "value": "Connecting…"
+                },
+                "type": "value"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "video",
+          "id": "page",
+          "slot": "page",
+          "title": "OBS",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "live": true,
+                      "tone": "neutral",
+                      "value": "Connecting…"
+                    },
+                    "type": "value"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "keyboard-screen",
+                    "props": {
+                      "text": "Info screen: REC or LIVE and the scene"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "keyboard-lights",
+                    "props": {
+                      "text": "Lights: red while recording or live"
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "keyboard",
+                "props": {
+                  "title": "On your keyboard"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Hideout only listens to OBS. It never starts, stops or switches anything."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Connecting"
     }
   ]
 }

@@ -587,13 +587,10 @@ mod tests {
                 ]
             );
         }
-        for held in [Held::Contained, Held::Unsaid] {
-            assert_eq!(marked(held), ["secrets"], "{held:?}");
-        }
-        assert_eq!(
-            marked(Held::ContainedDevices),
-            ["device.hid:keyboard", "secrets"]
-        );
+        // #1534: not knowing how an app runs claims nothing about its saved secrets.
+        assert_eq!(marked(Held::Unsaid), ["secrets"]);
+        assert_eq!(marked(Held::Contained), [""; 0]);
+        assert_eq!(marked(Held::ContainedDevices), ["device.hid:keyboard"]);
         let mut s = section("m.a", "Alpha", &items);
         s.held = Held::Off;
         let g = group(&[s]);

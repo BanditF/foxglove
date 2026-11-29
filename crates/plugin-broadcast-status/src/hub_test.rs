@@ -1,0 +1,312 @@
+//! The app over a real hub, in memory (#1534): the router's permission checks with the program
+//! check installed as Hideout installs it, its saved-secret store (the in-memory one), its
+//! network broker and its button presses as Hideout sends them, with a stand-in for OBS on a
+//! loopback port. The app's own loop runs on a thread: no program is started and no window is
+//! made.
+
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use foxglove_plugin::Plugin;
+use hideout_contract::capability::{Holder, SecretsAccess};
+use hideout_contract::module::{Context, Module};
+use hideout_router::server::Hub;
+use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
+use hideout_services::{net::Broker, HostServices};
+use serde_json::{json, Value};
+
+const ID: &str = "org.foxglove.broadcast-status";
+const WAIT: Duration = Duration::from_secs(30);
+
+/// A stand-in for OBS with a password set: it greets each connection, and answers the
+/// snapshot of one that identifies.
+fn stand_in_obs(listener: TcpListener) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            // Ends in an error when the app gives the connection up.
+            std::thread::spawn(move || serve(stream));
+        }
+    });
+}
+
+fn serve(mut s: TcpStream) -> io::Result<()> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut b = [0u8];
+        s.read_exact(&mut b)?;
+        head.push(b[0]);
+    }
+    s.write_all(
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+    )?;
+    send(
+        &mut s,
+        &json!({"op": 0, "d": {"rpcVersion": 1,
+            "authentication": {"challenge": "ch", "salt": "sa"}}}),
+    )?;
+    let identify = recv(&mut s)?;
+    assert_eq!(
+        identify["d"]["authentication"],
+        json!(crate::obs::auth("test-password", "sa", "ch"))
+    );
+    send(&mut s, &json!({"op": 2, "d": {"negotiatedRpcVersion": 1}}))?;
+    for _ in 0..3 {
+        let ask = recv(&mut s)?;
+        let data = json!({"outputActive": false, "currentProgramSceneName": "Gameplay"});
+        send(
+            &mut s,
+            &json!({"op": 7, "d": {"requestType": ask["d"]["requestType"],
+                "requestId": ask["d"]["requestId"],
+                "requestStatus": {"result": true, "code": 100}, "responseData": data}}),
+        )?;
+    }
+    // Held open until the app or the test goes away.
+    while recv(&mut s).is_ok() {}
+    Ok(())
+}
+
+/// A short, unmasked text frame.
+fn send(s: &mut TcpStream, message: &Value) -> io::Result<()> {
+    let text = message.to_string();
+    let mut frame = vec![0x81];
+    if text.len() < 126 {
+        frame.push(text.len() as u8);
+    } else {
+        frame.push(126);
+        frame.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    }
+    frame.extend_from_slice(text.as_bytes());
+    s.write_all(&frame)
+}
+
+/// One masked text frame.
+fn recv(s: &mut TcpStream) -> io::Result<Value> {
+    let mut head = [0u8; 2];
+    s.read_exact(&mut head)?;
+    if head[0] != 0x81 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let len = match head[1] & 0x7F {
+        126 => {
+            let mut l = [0u8; 2];
+            s.read_exact(&mut l)?;
+            u16::from_be_bytes(l) as usize
+        }
+        n => n as usize,
+    };
+    let mut mask = [0u8; 4];
+    s.read_exact(&mut mask)?;
+    let mut body = vec![0u8; len];
+    s.read_exact(&mut body)?;
+    body.iter_mut()
+        .enumerate()
+        .for_each(|(i, b)| *b ^= mask[i % 4]);
+    serde_json::from_slice(&body).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+/// The hub's side: what it hears from the app, and what it asks of it.
+struct Hideout {
+    hub: Hub,
+    events: Receiver<Out>,
+    tag: u64,
+}
+
+impl Hideout {
+    fn next(&self, what: &str, until: Instant) -> Out {
+        let left = until.saturating_duration_since(Instant::now());
+        self.events
+            .recv_timeout(left)
+            .unwrap_or_else(|_| panic!("never saw {what}"))
+    }
+
+    /// Waits for the app's panels, registered or patched, to say `words`.
+    fn shows(&self, words: &str) -> String {
+        let until = Instant::now() + WAIT;
+        loop {
+            let said = match self.next(words, until) {
+                Out::Panels { panels, .. } => panels.to_string(),
+                Out::Patch { params, .. } => params.to_string(),
+                _ => continue,
+            };
+            if said.contains(words) {
+                return said;
+            }
+        }
+    }
+
+    /// Waits for the next word on whether the app is served its saved secrets.
+    fn access(&self) -> SecretsAccess {
+        let until = Instant::now() + WAIT;
+        loop {
+            if let Out::SecretsAccess { access, .. } = self.next("the access", until) {
+                return access;
+            }
+        }
+    }
+
+    /// Sends the "Try again" press and waits for the app's answer.
+    fn press(&mut self) -> Result<Value, Value> {
+        self.tag += 1;
+        let tag = self.tag;
+        self.hub.act(|r| {
+            r.call_module(
+                ID,
+                "ui.event",
+                json!({"panel": "page", "node": "retry", "kind": "click", "value": null}),
+                tag,
+                Instant::now(),
+            )
+        });
+        let until = Instant::now() + WAIT;
+        loop {
+            match self.next("the answer to the press", until) {
+                Out::HubResult { tag: t, result } if t == tag => return result,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Starts a copy of the app on a new connection, as Hideout does when it starts it.
+fn start_app(hub: &Hub, port: u16) -> ConnId {
+    let (from_hub, to_app) = io::pipe().unwrap();
+    let (from_app, to_hub) = io::pipe().unwrap();
+    let conn = hub.attach(Origin::Bridged(ID.into()), from_app, to_app);
+    std::thread::spawn(move || {
+        let plugin = Plugin::connect_over(from_hub, to_hub, "broadcast-status", "1.0.0")
+            .expect("the app connects");
+        crate::run(plugin, port, false, None);
+    });
+    conn
+}
+
+/// A hub with the app added and OBS open.
+struct Fixture {
+    hideout: Hideout,
+    hub: Hub,
+    /// Where the stand-in for OBS listens.
+    port: u16,
+    /// Everything the app asks for.
+    all: Vec<String>,
+}
+
+/// `allowed`: whether the app has "Keep its own secrets" from the start.
+fn fixture(allowed: bool) -> Fixture {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    stand_in_obs(listener);
+
+    // The app's manifest, with OBS on that port.
+    let manifest = include_str!("../module.toml").replace("4455", &port.to_string());
+    let manifest = Module::parse(&manifest, &Context::default()).unwrap();
+    let all: Vec<String> = [
+        &format!("net.connect:127.0.0.1:{port}"),
+        "apps.watch:obs64.exe",
+        "facts.write:broadcast.*",
+        "secrets",
+    ]
+    .map(String::from)
+    .to_vec();
+    let granted = all
+        .iter()
+        .filter(|p| allowed || *p != "secrets")
+        .cloned()
+        .collect();
+
+    let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
+    // As Hideout installs it: no image is recorded for an app on a stdio connection.
+    router.set_identity_lookup(Box::new(|_, _| None));
+    router.add_module(ModuleEntry {
+        id: ID.into(),
+        name: "OBS".into(),
+        holder: Holder::FirstParty,
+        granted,
+        catalog_provide: Some(vec![]),
+        channel_risk: BTreeMap::new(),
+        activate_on_call: false,
+        panels: None,
+        settings_dir: String::new(),
+        data_dir: String::new(),
+        registered_version: None,
+    });
+    router.apply_manifest(&manifest);
+    let (events, rx) = mpsc::channel();
+    let hub = Hub::new(router, events);
+    hub.set_services(Arc::new(HostServices {
+        net: Some(Broker::default()),
+        mic: None,
+    }));
+    hub.act(|r| r.publish("apps.running.obs64", json!(true)));
+    let hideout = Hideout {
+        hub: hub.clone(),
+        events: rx,
+        tag: 1,
+    };
+    Fixture {
+        hideout,
+        hub,
+        port,
+        all,
+    }
+}
+
+/// What must hold: allowing it doesn't reach the copy of the app that is running; the copy
+/// started when Hideout is opened again reads the saved password and connects.
+#[test]
+fn an_allow_reaches_the_app_when_it_is_started_again() {
+    let Fixture {
+        mut hideout,
+        hub,
+        port,
+        all,
+    } = fixture(false);
+    // The user saved the password.
+    hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
+
+    let running = start_app(&hub, port);
+
+    let page = hideout.shows("Can't read the password");
+    assert!(page.contains("How to allow it"), "{page}");
+    assert!(page.contains("choose Quit Hideout"), "{page}");
+    assert!(!page.contains("Try again"), "{page}");
+
+    // The user allows it. The running copy is still refused: a press it may still get from an
+    // older page changes nothing.
+    hub.act(|r| r.set_module_grants(ID, all));
+    assert_eq!(hideout.press(), Ok(json!({})));
+    hub.act(|r| r.secrets_status(ID, 100));
+    assert_eq!(hideout.access(), SecretsAccess::NotYet);
+
+    // Its connection ends, as when Hideout is quit; the copy started next reads the password
+    // and connects.
+    hub.act(|_| vec![Out::Close(running)]);
+    assert_eq!(hideout.access(), SecretsAccess::Allowed);
+    start_app(&hub, port);
+    hideout.shows("Off air");
+}
+
+/// What must hold: with the permission and no password saved, "Try again" after saving it is
+/// what brings the next connection.
+#[test]
+fn try_again_connects_once_the_password_is_saved() {
+    let Fixture {
+        mut hideout,
+        hub,
+        port,
+        ..
+    } = fixture(true);
+    start_app(&hub, port);
+
+    // The panels are sent before the loop has gone idle; a press during a try counts too.
+    let page = hideout.shows("Needs password");
+    assert!(page.contains("Try again"), "{page}");
+
+    hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
+    assert_eq!(hideout.press(), Ok(json!({})));
+    hideout.shows("Off air");
+}

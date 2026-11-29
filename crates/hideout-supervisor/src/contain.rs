@@ -14,9 +14,10 @@
 //! - **stdio modules**: their stdin and stdout are anonymous pipes the hub makes and hands over
 //!   in an explicit handle list ([`crate::sandbox::Container::spawn_stdio`]). Nothing else to
 //!   admit: they never open the router pipe.
-//! - **`secrets`**: the hub keeps them in Credential Manager and answers `secrets.get`; the
-//!   module never touches the store (a module that tried would be refused inside, which is
-//!   right).
+//! - **`secrets`**: the hub keeps them in Credential Manager and answers `secrets.get` while
+//!   `secrets` is allowed, so a contained module needs nothing from Windows for them. What a
+//!   module that runs as an ordinary program does with the store itself is not the hub's to
+//!   decide: its switch is then marked ([`Held::open`]).
 //! - **channels**: a contained provider makes its pipe in its own namespace, and a contained
 //!   consumer is let into the provider's pipe by its SID (§8.4).
 
@@ -106,8 +107,8 @@ fn device(raw: &str) -> bool {
 
 /// Whether `raw` is something an ordinary program can do without the hub: any network or one
 /// address or port, the user's files, a device ([`CAPABILITIES`]) or raw device data, audio,
-/// seeing which programs run, keys, and a secret kept elsewhere on the PC. The hub checks these
-/// only for work it is asked to do, or has no check for them at all.
+/// seeing which programs run, keys, its saved secrets, and a secret kept elsewhere on the PC.
+/// The hub checks these only for work it is asked to do, or has no check for them at all.
 pub fn direct(raw: &str) -> bool {
     const FAMILIES: &[&str] = &[
         "net.connect:",
@@ -119,7 +120,7 @@ pub fn direct(raw: &str) -> bool {
     matches!(
         Capability::parse(raw),
         Ok(Capability::Kept(Permission::Net | Permission::Files))
-    ) || matches!(raw, "key.events" | "hid.raw")
+    ) || matches!(raw, "secrets" | "key.events" | "hid.raw")
         || FAMILIES.iter().any(|f| raw.starts_with(f))
         || device(raw)
 }
@@ -131,8 +132,6 @@ pub enum Open {
     Own,
     /// A contained app with any device allowed: Windows has one capability for all devices.
     Devices,
-    /// The hub serves it to an app that declares it, whatever is allowed here.
-    Served,
 }
 
 /// How far an app's switches reach, as the hub's pages and dialogs may say it (#1529): from the
@@ -140,7 +139,7 @@ pub enum Open {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Held {
     /// Not known (nothing was read, or the app would not start): nothing is claimed either way,
-    /// apart from what holds in every state ([`Held::open`]).
+    /// apart from what [`Held::open`] marks unless the app is known to be contained.
     #[default]
     Unsaid,
     /// The setting is off: the app runs as an ordinary program.
@@ -198,12 +197,13 @@ impl Held {
     }
 
     /// Why the switch of `raw` doesn't limit it, or `None` when nothing says it doesn't.
-    /// `secrets` and `ui.window` are open in every state: the hub has no check that turning them
-    /// off would change.
+    /// `ui.window` is open in every state: the hub has no check that turning it off would
+    /// change. `secrets` counts as limited only for an app known to run contained (#1534): not
+    /// knowing how an app runs claims nothing about its saved secrets.
     pub fn open(self, raw: &str) -> Option<Open> {
         match raw {
-            "secrets" => Some(Open::Served),
             "ui.window" => Some(Open::Own),
+            "secrets" if !self.contained() => Some(Open::Own),
             _ if self.ordinary() && direct(raw) => Some(Open::Own),
             _ if self == Held::ContainedDevices && (device(raw) || raw == "hid.raw") => {
                 Some(Open::Devices)
@@ -305,6 +305,7 @@ mod tests {
             "audio.inputs.read",
             "audio.inputs.mute",
             "apps.watch:obs64.exe",
+            "secrets",
             "secrets.ref:vault/item",
             "key.events",
             "hid.raw",
@@ -318,7 +319,6 @@ mod tests {
             "facts.read:clock.*",
             "lighting.write",
             "provide:a.set",
-            "secrets",
             "ui.window",
             "device.hid",
             "device.hidden:x",
@@ -408,8 +408,14 @@ mod tests {
             Held::Contained,
             Held::ContainedDevices,
         ] {
-            assert_eq!(h.open("secrets"), Some(Open::Served), "{h:?}");
             assert_eq!(h.open("ui.window"), Some(Open::Own), "{h:?}");
+        }
+        // #1534: saved secrets are claimed as limited only for an app known to be contained.
+        for h in [Held::Unsaid, Held::Off, Held::Outside] {
+            assert_eq!(h.open("secrets"), Some(Open::Own), "{h:?}");
+        }
+        for h in [Held::Contained, Held::ContainedDevices] {
+            assert_eq!(h.open("secrets"), None, "{h:?}");
         }
     }
 

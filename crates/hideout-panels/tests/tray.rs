@@ -426,14 +426,14 @@ fn apply(host: &mut PanelHost, items: Vec<hideout_panels::Inbound>) {
     let _ = host.pump(&mut Once(items), Instant::now());
 }
 
-/// What must hold: the reason and the earlier-value line are drawn as they read, and the line
-/// is also the empty field's description.
-#[test]
-fn the_drawn_secret_form_reads_its_lines_as_shown() {
-    use hideout_panels::sections::SECRET_USED_BEFORE;
+/// What a draw of the secret form says, and the accessible descriptions it gives.
+type Drawn = (Vec<String>, Vec<String>);
+
+/// The page of an app with one saved secret, drawn without a window. `None` with no system font.
+fn secret_form() -> Option<(PanelHost, impl Fn(&mut PanelHost) -> Drawn)> {
     let Some(fonts) = hideout_panels::render::test_fonts() else {
         eprintln!("no system font; render test skipped");
-        return;
+        return None;
     };
     let text = r#"
 id = "m.six"
@@ -454,7 +454,7 @@ label = "Password"
     let ctx = egui::Context::default();
     ctx.set_fonts(fonts);
     ctx.enable_accesskit();
-    let draw = |host: &mut PanelHost| {
+    let draw = move |host: &mut PanelHost| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -485,6 +485,17 @@ label = "Password"
             .collect();
         (said, described)
     };
+    Some((host, draw))
+}
+
+/// What must hold: the reason and the earlier-value line are drawn as they read, and the line
+/// is also the empty field's description.
+#[test]
+fn the_drawn_secret_form_reads_its_lines_as_shown() {
+    use hideout_panels::sections::SECRET_USED_BEFORE;
+    let Some((mut host, draw)) = secret_form() else {
+        return;
+    };
     host.secrets_before("m.six", ["pw".to_string()].into());
     let (said, described) = draw(&mut host);
     assert!(said.iter().any(|s| s == SECRET_USED_BEFORE), "{said:?}");
@@ -497,4 +508,54 @@ label = "Password"
     assert_eq!(times.count(), 1, "{said:?}");
     assert!(!said.iter().any(|s| s == SECRET_USED_BEFORE), "{said:?}");
     assert!(described.is_empty(), "{described:?}");
+}
+
+/// What must hold (#1534): while Hideout knows it doesn't hand the app its saved secrets, the
+/// form says so and what to do, and the line describes the field and "Change". With the app
+/// served them, or nothing known, the form says neither.
+#[test]
+fn the_drawn_secret_form_says_when_the_app_isnt_given_what_is_saved() {
+    use hideout_contract::capability::SecretsAccess;
+    use hideout_panels::sections::SECRET_USED_BEFORE;
+    use hideout_panels::Inbound;
+    const LINE: &str = "Hideout doesn't give this to Six. Allow \u{201c}Keep its own \
+                        secrets\u{201d} for it on the Apps page.";
+    const NOT_YET: &str = "Hideout doesn't give this to Six yet. Quit Hideout from the tray \
+                           menu, then open Hideout again. Hideout's apps stop while it's \
+                           closed.";
+    let Some((mut host, draw)) = secret_form() else {
+        return;
+    };
+    let access = |access| Inbound::SecretsAccess {
+        module: "m.six".into(),
+        access,
+    };
+    let shows = |said: &[String]| said.iter().any(|s| s.starts_with("Hideout doesn't give"));
+    // Nothing known.
+    host.secrets_result("m.six", Default::default());
+    let (said, described) = draw(&mut host);
+    assert!(!shows(&said) && described.is_empty(), "{said:?}");
+    // Waiting, declined and turned off all arrive as "not allowed".
+    apply(&mut host, vec![access(SecretsAccess::NotAllowed)]);
+    let (said, described) = draw(&mut host);
+    assert!(said.iter().any(|s| s == LINE), "{said:?}");
+    assert_eq!(described, [LINE]);
+    host.secrets_before("m.six", ["pw".to_string()].into());
+    let (_, described) = draw(&mut host);
+    assert_eq!(described, [format!("{SECRET_USED_BEFORE} {LINE}")]);
+    // Saved: the line stays, and describes "Change".
+    host.secrets_result("m.six", ["pw".to_string()].into());
+    let (said, described) = draw(&mut host);
+    assert!(said.iter().any(|s| s == "Change"), "{said:?}");
+    assert!(said.iter().any(|s| s == LINE), "{said:?}");
+    assert_eq!(described, [LINE]);
+    // Allowed, with a running copy that connected without it: what to do next.
+    apply(&mut host, vec![access(SecretsAccess::NotYet)]);
+    let (said, described) = draw(&mut host);
+    assert!(said.iter().any(|s| s == NOT_YET), "{said:?}");
+    assert!(!said.iter().any(|s| s == LINE), "{said:?}");
+    assert_eq!(described, [NOT_YET]);
+    apply(&mut host, vec![access(SecretsAccess::Allowed)]);
+    let (said, described) = draw(&mut host);
+    assert!(!shows(&said) && described.is_empty(), "{said:?}");
 }

@@ -18,6 +18,7 @@ use hideout_router::server::Hub;
 use hideout_shell::access_view::{self, AccessAsk, ThingGroup};
 use hideout_shell::permission_dialog::Section;
 use hideout_supervisor::contain::Open;
+use hideout_supervisor::driver::TurnedOff;
 use hideout_supervisor::instances::runs_ordinary;
 
 /// Counts the Apps page's re-reads of the permissions (a grant, a turn-off, a module's start).
@@ -47,17 +48,21 @@ enum After {
     Unreached,
     /// Turning it off doesn't limit it (#1529): why.
     Still(Open),
+    /// Saved secrets turned off while the app runs: it keeps what it read (#1534).
+    KeepsRead,
 }
 
 /// What the turn-off's reply says it meant. What stays not limited comes first: nothing about
-/// a restart changes that. `not_limited`: what was turned off and stays open, each with why.
-fn after_of(not_limited: &[(String, Open)], raw: &str, restarts: bool, unreached: bool) -> After {
-    if let Some((_, why)) = not_limited.iter().find(|(r, _)| r == raw) {
+/// a restart changes that.
+fn after_of(off: &TurnedOff, raw: &str) -> After {
+    if let Some((_, why)) = off.not_limited.iter().find(|(r, _)| r == raw) {
         After::Still(*why)
-    } else if restarts {
+    } else if off.applies.restarts() {
         After::Restarts
-    } else if unreached {
+    } else if off.applies.unreached() {
         After::Unreached
+    } else if off.keeps_read {
+        After::KeepsRead
     } else {
         After::Nothing
     }
@@ -74,8 +79,8 @@ fn turned_off_said(note: Option<&str>, name: Option<&str>, after: After) -> Stri
         (None, Some(name), After::Still(why)) => match why {
             Open::Own => words::turned_off_still_can(name),
             Open::Devices => words::turned_off_still_devices(name),
-            Open::Served => words::turned_off_still_served(name),
         },
+        (None, Some(name), After::KeepsRead) => words::turned_off_keeps_read(name),
         _ => "Turned off".to_string(),
     }
 }
@@ -169,10 +174,8 @@ impl AccessPage {
         self.note = None;
         // The app restarts when the turn-off changes how it is contained (#1451): said with
         // the turn-off. How the restart ended is the Apps page's row to say.
-        let restarts = matches!(&r, Ok(off) if off.applies.restarts());
-        let unreached = matches!(&r, Ok(off) if off.applies.unreached());
         let after = match &r {
-            Ok(off) => after_of(&off.not_limited, raw, restarts, unreached),
+            Ok(off) => after_of(off, raw),
             Err(_) => After::Nothing,
         };
         let name = self
@@ -276,31 +279,58 @@ mod tests {
     /// restart would say; a failed save still says it wasn't saved.
     #[test]
     fn a_turn_off_says_what_the_app_can_still_do() {
-        let open = [
-            ("net".to_string(), Open::Own),
-            ("device.hid:keyboard".to_string(), Open::Devices),
-            ("secrets".to_string(), Open::Served),
-        ];
-        let said = |raw| turned_off_said(None, Some("Art"), after_of(&open, raw, true, false));
+        let open = off(
+            &[("net", Open::Own), ("device.hid:keyboard", Open::Devices)],
+            true,
+        );
+        let said = |raw| turned_off_said(None, Some("Art"), after_of(&open, raw));
         assert_eq!(said("net"), "Turned off. Art can still do this on its own.");
         assert_eq!(
             said("device.hid:keyboard"),
             "Turned off. Art can still do this while any device permission is allowed: Windows \
              treats them as one."
         );
-        assert_eq!(
-            said("secrets"),
-            "Turned off. Hideout serves these to Art whatever is set here."
-        );
-        let still = after_of(&open, "net", true, false);
+        let still = after_of(&open, "net");
         assert_eq!(
             turned_off_said(Some(NOT_SAVED), Some("Art"), still),
             NOT_SAVED
         );
         // Another item's reason says nothing about this one.
         assert_eq!(said("files"), "Turned off. Art restarts to apply.");
-        let through = after_of(&open, "lighting.write", false, false);
+        let through = after_of(&off(&[], false), "lighting.write");
         assert_eq!(turned_off_said(None, Some("Art"), through), "Turned off");
+    }
+
+    fn off(open: &[(&str, Open)], restarts: bool) -> TurnedOff {
+        use hideout_supervisor::driver::Applies;
+        TurnedOff {
+            left: Vec::new(),
+            not_limited: open.iter().map(|(r, w)| (r.to_string(), *w)).collect(),
+            applies: if restarts {
+                Applies::Restarting(std::sync::mpsc::channel().1)
+            } else {
+                Applies::Unchanged
+            },
+            keeps_read: false,
+        }
+    }
+
+    /// #1534: saved secrets turned off while the app runs say what it keeps; when it doesn't
+    /// run, the usual words.
+    #[test]
+    fn a_turn_off_of_saved_secrets_says_what_the_running_app_keeps() {
+        let mut o = off(&[], false);
+        let said = |o: &TurnedOff| turned_off_said(None, Some("Art"), after_of(o, "secrets"));
+        assert_eq!(said(&o), "Turned off");
+        o.keeps_read = true;
+        assert_eq!(
+            said(&o),
+            "Turned off. Art keeps anything it already read until it stops."
+        );
+        assert_eq!(
+            turned_off_said(Some(NOT_SAVED), Some("Art"), after_of(&o, "secrets")),
+            NOT_SAVED
+        );
     }
 
     /// #1529: a registry that can't be read picks no card.

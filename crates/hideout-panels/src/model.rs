@@ -5,6 +5,7 @@
 use crate::assets::Assets;
 use crate::tree;
 use crate::view::ViewState;
+use hideout_contract::capability::SecretsAccess;
 use hideout_contract::error::{Error, ErrorId};
 use hideout_contract::messages::{
     Badge, PatchOp, UiBadge, UiEvent, UiPatch, UiVisibility, Visibility,
@@ -243,6 +244,8 @@ pub struct PanelHost {
     secrets_unread: HashMap<String, String>,
     /// The secrets of each module with an earlier saved value the app doesn't use.
     secrets_before: HashMap<String, BTreeSet<String>>,
+    /// The modules the hub said are not served their saved secrets, and why.
+    secrets_withheld: HashMap<String, SecretsAccess>,
     /// The system file picker, when the hub has one.
     pub picker: Option<Picker>,
     /// The live streams of the page panels (§5.4, H2.9).
@@ -376,6 +379,7 @@ impl PanelHost {
             secrets_saved: HashMap::new(),
             secrets_unread: HashMap::new(),
             secrets_before: HashMap::new(),
+            secrets_withheld: HashMap::new(),
             picker: None,
             streams: Default::default(),
             removed_out: Vec::new(),
@@ -438,6 +442,22 @@ impl PanelHost {
     pub fn secrets_stale(&mut self, module: &str) {
         self.secrets_saved.remove(module);
         self.secrets_before.remove(module);
+        self.secrets_withheld.remove(module);
+    }
+
+    /// The hub's word on whether the app is served its saved secrets.
+    pub fn secrets_access(&mut self, module: &str, access: SecretsAccess) {
+        if access == SecretsAccess::Allowed {
+            self.secrets_withheld.remove(module);
+        } else {
+            self.secrets_withheld.insert(module.into(), access);
+        }
+    }
+
+    /// Why the app is not served its saved secrets, as the hub said. `None` when it is, and
+    /// while the hub has said nothing: the form then claims neither.
+    pub fn secrets_withheld(&self, module: &str) -> Option<SecretsAccess> {
+        self.secrets_withheld.get(module).copied()
     }
 
     /// The user saved a secret in the form. Shown as saved at once; a refusal shows the reason
@@ -1026,6 +1046,7 @@ impl PanelHost {
         self.secrets_saved.remove(module);
         self.secrets_unread.remove(module);
         self.secrets_before.remove(module);
+        self.secrets_withheld.remove(module);
         if self.breadcrumb.as_ref().is_some_and(|b| b.module == module) {
             self.breadcrumb = None;
         }

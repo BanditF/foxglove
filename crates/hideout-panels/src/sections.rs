@@ -6,6 +6,7 @@
 use crate::model::{PanelHost, PanelKey};
 use crate::render::key_chip;
 use egui::{RichText, Ui};
+use hideout_contract::capability::SecretsAccess;
 use hideout_contract::module::ModuleSettingKind;
 use serde_json::Value;
 
@@ -277,6 +278,34 @@ pub const SECRET_USED_BEFORE: &str = "Hideout can't be sure this is the same app
      an update put it in a new folder), so it doesn't use the value saved before. Enter it again. \
      If you go back to the earlier one, you'll need to enter it there again too.";
 
+/// Under a secret field when the hub doesn't hand the value to the app (#1534): what to do
+/// about it. `None` when it does. The line speaks only of what Hideout hands over.
+pub fn secret_withheld(name: &str, access: SecretsAccess) -> Option<String> {
+    match access {
+        SecretsAccess::NotAllowed => Some(format!(
+            "Hideout doesn't give this to {name}. Allow “Keep its own secrets” for it on the \
+             Apps page."
+        )),
+        SecretsAccess::NotYet => Some(format!(
+            "Hideout doesn't give this to {name} yet. Quit Hideout from the tray menu, then \
+             open Hideout again. Hideout's apps stop while it's closed."
+        )),
+        SecretsAccess::Allowed => None,
+    }
+}
+
+/// Gives the widget `id` its accessible description.
+fn describe(ui: &Ui, id: egui::Id, words: String) {
+    ui.ctx().accesskit_node_builder(id, |n| {
+        n.set_description(words);
+    });
+}
+
+/// The withheld line, in the attention colour; the words carry the meaning.
+fn withheld_label(ui: &mut Ui, line: String) {
+    ui.label(RichText::new(line).color(ui.visuals().warn_fg_color));
+}
+
 /// One `[[secrets]]` row: a masked field, never filled with the stored value. Once saved it
 /// reads "Saved" with **Change**; then **Cancel** goes back to "Saved". The typed text is sent
 /// on Enter or **Save**.
@@ -293,14 +322,24 @@ fn secret_row(
     let changing = ui
         .data(|d| d.get_temp::<bool>(changing_id))
         .unwrap_or(false);
+    let withheld = host
+        .secrets_withheld(module)
+        .and_then(|access| secret_withheld(&host.module_name(module), access));
     ui.label(label);
     if saved && !changing {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Saved").weak());
-            if ui.button("Change").clicked() {
-                ui.data_mut(|d| d.insert_temp(changing_id, true));
-            }
-        });
+        let change = ui
+            .horizontal(|ui| {
+                ui.label(RichText::new("Saved").weak());
+                ui.button("Change")
+            })
+            .inner;
+        if change.clicked() {
+            ui.data_mut(|d| d.insert_temp(changing_id, true));
+        }
+        if let Some(line) = withheld {
+            describe(ui, change.id, line.clone());
+            withheld_label(ui, line);
+        }
         return None;
     }
     let mut text = ui
@@ -322,11 +361,22 @@ fn secret_row(
             (r, save, cancel)
         })
         .inner;
-    if host.secret_used_before(module, name) {
-        ui.ctx().accesskit_node_builder(r.id, |n| {
-            n.set_description(SECRET_USED_BEFORE);
-        });
+    let used_before = host.secret_used_before(module, name);
+    let said: Vec<&str> = [
+        used_before.then_some(SECRET_USED_BEFORE),
+        withheld.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !said.is_empty() {
+        describe(ui, r.id, said.join(" "));
+    }
+    if used_before {
         ui.label(RichText::new(SECRET_USED_BEFORE).weak());
+    }
+    if let Some(line) = withheld {
+        withheld_label(ui, line);
     }
     if cancel {
         ui.data_mut(|d| {

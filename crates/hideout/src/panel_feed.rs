@@ -311,6 +311,10 @@ impl RouterSide {
             Out::SecretsStale(module) => Inbound::SecretsStale {
                 module: module.clone(),
             },
+            Out::SecretsAccess { module, access } => Inbound::SecretsAccess {
+                module: module.clone(),
+                access: *access,
+            },
             // `hub.show` (v1.19): a verified same-user peer asked for this module's page.
             Out::Show { module } => {
                 hideout_shell::open_module(module);

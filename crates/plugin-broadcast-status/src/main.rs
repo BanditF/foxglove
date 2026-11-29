@@ -16,29 +16,44 @@
 //!   apart. It tries the same way at start if OBS is open, and when a connection drops.
 //! - **Facts:** `broadcast.connected`, `broadcast.streaming`, `broadcast.recording`,
 //!   `broadcast.paused`, `broadcast.scene`.
+//! - **Password not allowed (Hideout, #1534):** when OBS asks for one and Hideout doesn't give
+//!   this app the saved one, the tile and page say how to allow it. An Allow reaches the app when
+//!   Hideout next starts it. While a password is missing, the page's "Try again" reads it again,
+//!   and after it the app tries as above.
 //!
 //! The scene name goes on the panel under the symbol. Options: `--port N` (4455; the manifest's
 //! permission has to match), `--no-lights`, `--no-panel`.
 
+#[cfg(test)]
+mod hub_test;
 mod module_ui;
 mod obs;
 mod screens;
 mod ws;
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use foxglove_plugin::ui::Panels;
-use foxglove_plugin::{AppWindowEvent, Fact, Hsb, Lease, LeasePriority, NetEvent, NetKind, Plugin};
-use module_ui::Link;
+use foxglove_plugin::ui::{Panels, UiIn};
+use foxglove_plugin::{
+    AppWindowEvent, Fact, Hsb, Lease, LeasePriority, NetEvent, NetKind, Plugin, PluginError,
+};
+use foxglove_plugin_api::rpc::code::DENIED;
+use module_ui::{Link, Read};
 use obs::Status;
 use screens::State;
 
 const HOST: &str = "127.0.0.1";
 const OBS_EXE: &str = "obs64.exe";
+/// The saved OBS WebSocket password (`[[secrets]]` in `module.toml` and `plugin.toml`).
+const PASSWORD: &str = "obs-password";
 /// Tries after OBS starts (its WebSocket server comes up a few seconds after its window).
+#[cfg(not(test))]
 const TRIES: usize = 10;
+/// One in tests, so hub_test.rs sees that "Try again" itself brings the next connection.
+#[cfg(test)]
+const TRIES: usize = 1;
 const TRY_GAP: Duration = Duration::from_secs(2);
 
 /// The keyboards: (id, has lights, has an Info screen).
@@ -68,6 +83,97 @@ fn lease_all(plugin: &Arc<Plugin>, color: Hsb, priority: LeasePriority) -> Vec<L
         .collect()
 }
 
+/// What Hideout's tile and page show, and what "Try again" needs to know. The main loop and the
+/// thread answering button presses share it.
+struct Face {
+    panels: Panels,
+    link: Link,
+    /// Whether OBS has a window open; `None` when the app watch can't say.
+    obs_open: Option<bool>,
+}
+
+impl Face {
+    /// Shows where the link to OBS stands on Hideout's tile and page.
+    fn show(&mut self, link: Link) {
+        self.panels.show(module_ui::panels(&link));
+        self.link = link;
+    }
+}
+
+fn lock(face: &Mutex<Face>) -> MutexGuard<'_, Face> {
+    face.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the main loop waits on.
+enum Wake {
+    /// OBS's windows changed.
+    Obs(AppWindowEvent),
+    /// "Try again" read the password and OBS may be open: connect now.
+    Retry,
+}
+
+/// Passes OBS's window events on to the main loop, noting whether OBS is open.
+fn watch_windows(events: Receiver<AppWindowEvent>, face: Arc<Mutex<Face>>, wake: Sender<Wake>) {
+    std::thread::spawn(move || {
+        for e in events {
+            lock(&face).obs_open = Some(!quit(&e));
+            if wake.send(Wake::Obs(e)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Answers the page's button presses, until Hideout goes away. Foxglove sends none.
+fn answer_presses(plugin: Arc<Plugin>, face: Arc<Mutex<Face>>, wake: Sender<Wake>) {
+    let Some(inbox) = plugin.ui_inbox() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for message in inbox {
+            press(&plugin, &face, &wake, &message);
+        }
+    });
+}
+
+/// One message about the panels. "Try again" reads the password again and answers at once; the
+/// connection attempt is the main loop's.
+fn press(plugin: &Plugin, face: &Mutex<Face>, wake: &Sender<Wake>, message: &UiIn) {
+    // A visibility notice has no id and takes no answer.
+    let Some(id) = &message.id else {
+        return;
+    };
+    // Held until the outcome is shown, so the main loop can't show an older one over it.
+    let mut face = lock(face);
+    let (answer, next) = if message.node() == module_ui::RETRY && face.link.offers_retry() {
+        let read = match plugin.secret(PASSWORD) {
+            Ok(_) => Read::Allowed,
+            Err(PluginError::Api(e)) if e.code == DENIED => Read::Denied,
+            Err(e) => {
+                eprintln!("broadcast-status: the password: {e}");
+                Read::Failed
+            }
+        };
+        match module_ui::retry(read, face.obs_open) {
+            Ok(link) => (Ok(()), Some(link)),
+            Err(why) => (Err(why.to_string()), None),
+        }
+    } else {
+        (Ok(()), None)
+    };
+    if let Err(e) = plugin.reply(id, answer) {
+        eprintln!("broadcast-status: the answer to a button: {e}");
+    }
+    if let Some(link) = next {
+        let connect = link == Link::Connecting;
+        face.show(link);
+        if connect {
+            // Fails only when the main loop has ended.
+            let _ = wake.send(Wake::Retry);
+        }
+    }
+}
+
 /// What's shown: the state and scene, and the held lights.
 struct Out {
     lights: bool,
@@ -75,13 +181,13 @@ struct Out {
     leases: Vec<Lease>,
     shown: Option<(State, Option<String>)>,
     /// Hideout's tile and page.
-    panels: Panels,
+    face: Arc<Mutex<Face>>,
 }
 
 impl Out {
     fn show(&mut self, plugin: &Arc<Plugin>, connected: bool, status: &Status) {
         if connected {
-            self.link(Link::On(status.clone()));
+            self.link(module_ui::link_after(Ok(status), false));
         }
         let state = State::of(connected, status);
         let now = (state, status.scene.clone().filter(|_| connected));
@@ -107,7 +213,7 @@ impl Out {
 
     /// Shows where the link to OBS stands on Hideout's tile and page.
     fn link(&mut self, link: Link) {
-        self.panels.show(module_ui::panels(&link));
+        lock(&self.face).show(link);
     }
 
     /// A held screen stays until the next one replaces it or the plugin stops (#281); READY
@@ -150,22 +256,33 @@ fn publish(plugin: &Plugin, connected: bool, s: &Status) {
 }
 
 /// One connection, until it ends: why it ended, and whether it got as far as OBS's status.
+/// `denied` is set when Hideout refused its read of the password.
 fn session(
     plugin: &Arc<Plugin>,
     out: &mut Out,
     stream: u64,
     rx: Receiver<NetEvent>,
     port: u16,
+    denied: &mut bool,
 ) -> (String, bool) {
     let send = |bytes: Vec<u8>| plugin.net_send(stream, &bytes).map_err(|e| e.to_string());
     if let Err(e) = send(ws::upgrade_request(HOST, port).into_bytes()) {
         return (e, false);
     }
-    let password = plugin
-        .secret("obs-password")
-        .map_err(|e| eprintln!("broadcast-status: the password: {e}"))
-        .ok()
-        .flatten();
+    // Foxglove has no panels, so there a refusal is only logged.
+    let hideout = lock(&out.face).panels.on();
+    let password = match plugin.secret(PASSWORD) {
+        Ok(password) => password,
+        Err(PluginError::Api(e)) if e.code == DENIED && hideout => {
+            // Said once the connection shows whether OBS asks for it.
+            *denied = true;
+            None
+        }
+        Err(e) => {
+            eprintln!("broadcast-status: the password: {e}");
+            None
+        }
+    };
     let mut obs = obs::Session::new(password);
     let mut decoder = ws::Decoder::default();
     loop {
@@ -227,43 +344,64 @@ fn main() {
     } else {
         None
     };
+    run(plugin, port, lights, art);
+}
+
+/// The app, once connected: until Foxglove goes away.
+fn run(plugin: Arc<Plugin>, port: u16, lights: bool, art: Option<screens::Art>) {
+    let face = Arc::new(Mutex::new(Face {
+        panels: Panels::new(plugin.clone()),
+        link: Link::Closed,
+        obs_open: None,
+    }));
     let mut out = Out {
         lights,
         art,
         leases: Vec::new(),
         shown: None,
-        panels: Panels::new(plugin.clone()),
+        face: face.clone(),
     };
     out.show(&plugin, false, &Status::default());
     out.link(Link::Closed);
 
-    // Tries start when OBS's window appears, at start if it's open, and when a connection
-    // drops; they stop on connecting or when OBS's last window closes.
+    // Tries start when OBS's window appears, at start if it's open, when a connection drops and
+    // on "Try again"; they stop on connecting or when OBS's last window closes.
     let mut last_error = String::new();
     // Ends when Foxglove goes away.
     let Some(events) = plugin.app_windows() else {
         return;
     };
-    let mut tries = match plugin.watch_app(OBS_EXE) {
-        Ok(0) => 0,
-        Ok(_) => TRIES,
+    let (mut tries, open) = match plugin.watch_app(OBS_EXE) {
+        Ok(0) => (0, Some(false)),
+        Ok(_) => (TRIES, Some(true)),
         Err(e) => {
             eprintln!("broadcast-status: Foxglove can't say when OBS opens ({e}), so it connects only at start");
-            1
+            (1, None)
         }
     };
+    lock(&face).obs_open = open;
+    let (wake, woken) = mpsc::channel();
+    watch_windows(events, face.clone(), wake.clone());
+    answer_presses(plugin.clone(), face.clone(), wake);
     loop {
-        while tries > 0 && burst(&plugin, &mut out, port, tries, &events, &mut last_error) {
+        while tries > 0 && burst(&plugin, &mut out, port, tries, &woken, &mut last_error) {
             tries = TRIES;
         }
-        // Idle until OBS's window appears; what came before is stale.
-        let _ = events.try_iter().count();
-        loop {
-            match events.recv() {
-                Ok(AppWindowEvent::Appeared { .. }) => break,
-                Ok(e) if quit(&e) => out.link(Link::Closed),
-                Ok(AppWindowEvent::Closed { .. }) => {}
-                Err(_) => return,
+        // Idle until OBS's window appears or "Try again"; window events from before are stale,
+        // but a press that arrived during the last try still counts.
+        let pressed = woken
+            .try_iter()
+            .filter(|w| matches!(w, Wake::Retry))
+            .count()
+            > 0;
+        if !(pressed && lock(&face).obs_open != Some(false)) {
+            loop {
+                match woken.recv() {
+                    Ok(Wake::Retry | Wake::Obs(AppWindowEvent::Appeared { .. })) => break,
+                    Ok(Wake::Obs(e)) if quit(&e) => out.link(Link::Closed),
+                    Ok(Wake::Obs(_)) => {}
+                    Err(_) => return,
+                }
             }
         }
         tries = TRIES;
@@ -275,14 +413,15 @@ fn quit(e: &AppWindowEvent) -> bool {
     matches!(e, AppWindowEvent::Closed { open: 0, .. })
 }
 
-/// Tries to connect up to `tries` times, `TRY_GAP` apart, and stops early if OBS's windows
-/// close. True once a connection got through to OBS's status (and has since ended).
+/// Tries to connect up to `tries` times, `TRY_GAP` apart ("Try again" doesn't wait the gap
+/// out), and stops early if OBS's windows close. True once a connection got through to OBS's
+/// status (and has since ended).
 fn burst(
     plugin: &Arc<Plugin>,
     out: &mut Out,
     port: u16,
     tries: usize,
-    events: &Receiver<AppWindowEvent>,
+    woken: &Receiver<Wake>,
     last_error: &mut String,
 ) -> bool {
     for i in 0..tries {
@@ -292,21 +431,20 @@ fn burst(
         if i > 0 {
             let until = std::time::Instant::now() + TRY_GAP;
             loop {
-                match events
-                    .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                match woken.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
                 {
-                    Ok(e) if quit(&e) => {
+                    Ok(Wake::Obs(e)) if quit(&e) => {
                         out.link(Link::Closed);
                         return false;
                     }
                     Err(RecvTimeoutError::Disconnected) => return false,
-                    Ok(_) => {}
-                    Err(RecvTimeoutError::Timeout) => break,
+                    Ok(Wake::Obs(_)) => {}
+                    Ok(Wake::Retry) | Err(RecvTimeoutError::Timeout) => break,
                 }
             }
         } else {
-            match events.try_recv() {
-                Ok(e) if quit(&e) => {
+            match woken.try_recv() {
+                Ok(Wake::Obs(e)) if quit(&e) => {
                     out.link(Link::Closed);
                     return false;
                 }
@@ -314,21 +452,23 @@ fn burst(
                 _ => {}
             }
         }
+        let mut denied = false;
         let (why, got_status) = match plugin.net_open(NetKind::Tcp, HOST, port) {
             Ok((stream, rx)) => {
-                let ended = session(plugin, out, stream, rx, port);
+                let ended = session(plugin, out, stream, rx, port, &mut denied);
                 let _ = plugin.net_close(stream);
                 ended
             }
             Err(e) => (format!("OBS isn't reachable on port {port}: {e}"), false),
         };
         out.show(plugin, false, &Status::default());
-        // Both of OBS's password answers say "password" (obs.rs).
-        out.link(if why.contains("password") {
-            Link::NeedsPassword
-        } else {
-            Link::Unreachable
-        });
+        let link = module_ui::link_after(Err(&why), denied);
+        // Not "OBS refused the password": it was never read.
+        let why = match link {
+            Link::NotAllowed => module_ui::NOT_ALLOWED_LOG.to_string(),
+            _ => why,
+        };
+        out.link(link);
         if why != *last_error {
             eprintln!("broadcast-status: {why}");
             *last_error = why;

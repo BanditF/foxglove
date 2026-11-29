@@ -2973,6 +2973,10 @@ pub struct TurnedOff {
     pub not_limited: Vec<(String, Open)>,
     /// What the turn-off means for the app that runs now.
     pub applies: Applies,
+    /// Saved secrets were turned off while the app runs contained and nothing restarts it:
+    /// it keeps what it already read until it stops (#1534). Never set for an app whose
+    /// switch for them is marked as not limited.
+    pub keeps_read: bool,
 }
 
 /// How a turn-off reaches the running app (#1451).
@@ -3072,6 +3076,9 @@ fn turn_off(
     items: Option<&[String]>,
 ) -> Result<TurnedOff, NotTurnedOff> {
     let owned = items.map(<[String]>::to_vec);
+    // What the router held before the drop: a record narrowed before this turn-off no longer
+    // says the app had it.
+    let routed = hub.read(|r| r.module_grants(id));
     hub.act(|r| r.drop_module_grants(id, owned.as_deref()));
     // Not recorded: the app must not keep running as it was allowed before, and nothing can
     // start it as it is allowed now. What runs of it is stopped.
@@ -3125,6 +3132,13 @@ fn turn_off(
         && matches!(applies, Applies::Unchanged | Applies::Unreached)
         && crate::instances::runs_ordinary(home, id);
     let held = Held::of(contains, &left).as_run(ordinary);
+    let secrets = |list: &[String]| list.iter().any(|g| g == "secrets");
+    // Said only where the switch limits the app: one marked as not limited says that instead.
+    let keeps_read = (secrets(&routed) || before.as_deref().is_some_and(secrets))
+        && !secrets(&left)
+        && !held.not_limited("secrets")
+        && !applies.restarts()
+        && runs_by_state(hub.read(|r| r.fact(&format!("module.{id}.state")).cloned()));
     let not_limited = before
         .into_iter()
         .flatten()
@@ -3135,7 +3149,17 @@ fn turn_off(
         left,
         not_limited,
         applies,
+        keeps_read,
     })
+}
+
+/// Whether the app's `module.<id>.state` fact says a copy of it runs. No fact, or a state this
+/// does not know, is not running.
+fn runs_by_state(state: Option<serde_json::Value>) -> bool {
+    matches!(
+        state.as_ref().and_then(serde_json::Value::as_str),
+        Some("starting" | "running" | "waiting" | "updating" | "update-busy" | "update-waiting")
+    )
 }
 
 /// The PC's local time of day as "20:41", for the row's "Rebuilt and restarted at" line.
@@ -3153,6 +3177,41 @@ fn local_clock() -> String {
 #[cfg(not(windows))]
 fn local_clock() -> String {
     String::new()
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::runs_by_state;
+    use serde_json::json;
+
+    /// #1534: only a state that says a copy runs counts.
+    #[test]
+    fn only_a_running_state_counts_as_running() {
+        for s in [
+            "starting",
+            "running",
+            "waiting",
+            "updating",
+            "update-busy",
+            "update-waiting",
+        ] {
+            assert!(runs_by_state(Some(json!(s))), "{s}");
+        }
+        for s in [
+            "off",
+            "restarting",
+            "crash-stopped",
+            "install-failed",
+            "revoked",
+            "needs-hub",
+            "quarantined",
+            "something new",
+        ] {
+            assert!(!runs_by_state(Some(json!(s))), "{s}");
+        }
+        assert!(!runs_by_state(Some(json!(true))));
+        assert!(!runs_by_state(None));
+    }
 }
 
 #[cfg(test)]

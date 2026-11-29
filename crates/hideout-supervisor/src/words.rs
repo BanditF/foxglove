@@ -719,7 +719,7 @@ pub fn every_string() -> Vec<String> {
         turned_off_unreached("Art"),
         turned_off_still_can("Art"),
         turned_off_still_devices("Art"),
-        turned_off_still_served("Art"),
+        turned_off_keeps_read("Art"),
         NOT_SAVED_STOPPED.into(),
         NOT_SAVED.into(),
         STOPPED_UNSAVED.into(),
@@ -743,7 +743,7 @@ pub fn every_string() -> Vec<String> {
         not_carried(NotCarried::AllowedFromCommandLine, ""),
         not_carried(NotCarried::OutsideDevFolders, ""),
     ]);
-    for why in [Open::Own, Open::Devices, Open::Served] {
+    for why in [Open::Own, Open::Devices] {
         v.push(pipe_not_limited_listed(why, "net, files"));
         v.push(pipe_not_limited_allowed(why, "net, files"));
         v.push(pipe_not_limited_turned_off(why, "net, files"));
@@ -875,6 +875,8 @@ pub const PIPE_STILL_RESTARTING: &str = "still restarting to apply; check the Ap
 /// The same place, when nothing here could tell whether the app runs.
 pub const PIPE_UNREACHED: &str =
     "couldn't check if the app is running; if it is, turn it off and on again from the Apps page";
+/// The control pipe's line after a turn-off of saved secrets under a running app (#1534).
+pub const PIPE_KEEPS_READ: &str = "the running app keeps what it already read until it stops";
 /// The control pipe's line after the error of a turn-off that couldn't be saved, when the
 /// running app was stopped for it.
 pub const PIPE_STOPPED_UNSAVED: &str =
@@ -896,8 +898,8 @@ pub fn turned_off_unreached(name: &str) -> String {
 }
 
 // ---- What a switch does not limit (#1529) -------------------------------------------------------
-// An app that runs as an ordinary program does some things on its own, a contained app with a
-// device allowed has them all, and the hub serves some whatever is allowed. The noun is "app".
+// An app that runs as an ordinary program does some things on its own, and a contained app with
+// a device allowed has them all. The noun is "app".
 
 /// The Access page's status after turning off an item the app can still do on its own.
 pub fn turned_off_still_can(name: &str) -> String {
@@ -909,9 +911,10 @@ pub fn turned_off_still_devices(name: &str) -> String {
     format!("Turned off. {name} can still do this while any device permission is allowed: Windows treats them as one.")
 }
 
-/// The same, for what the hub serves whatever is allowed.
-pub fn turned_off_still_served(name: &str) -> String {
-    format!("Turned off. Hideout serves these to {name} whatever is set here.")
+/// The status after turning off saved secrets while the app runs (#1534): no further read is
+/// answered, and what it read before stays with it.
+pub fn turned_off_keeps_read(name: &str) -> String {
+    format!("Turned off. {name} keeps anything it already read until it stops.")
 }
 
 /// The control pipe's closing line of a permission list: the raw `items`, comma-separated, that
@@ -922,7 +925,6 @@ pub fn pipe_not_limited_listed(why: Open, items: &str) -> String {
         Open::Devices => format!(
             "not limited while any device permission is allowed (Windows treats them as one): {items}"
         ),
-        Open::Served => format!("served by Hideout whatever is set here: {items}"),
     }
 }
 
@@ -932,7 +934,7 @@ pub fn pipe_not_limited_allowed(why: Open, items: &str) -> String {
         Open::Own => format!(
             "not limited by Hideout: {items}; the app can do these even if you don't allow them"
         ),
-        Open::Devices | Open::Served => pipe_not_limited_listed(why, items),
+        Open::Devices => pipe_not_limited_listed(why, items),
     }
 }
 
@@ -945,9 +947,6 @@ pub fn pipe_not_limited_turned_off(why: Open, items: &str) -> String {
         Open::Devices => format!(
             "turned off in Hideout; not limited while any device permission is allowed (Windows treats them as one): {items}"
         ),
-        Open::Served => {
-            format!("turned off in Hideout; still served whatever is set here: {items}")
-        }
     }
 }
 
@@ -1342,16 +1341,12 @@ mod tests {
             "Turned off. Foxglove can still do this while any device permission is allowed: Windows treats them as one."
         );
         assert_eq!(
-            turned_off_still_served("Foxglove"),
-            "Turned off. Hideout serves these to Foxglove whatever is set here."
+            turned_off_keeps_read("Foxglove"),
+            "Turned off. Foxglove keeps anything it already read until it stops."
         );
         assert_eq!(
             pipe_not_limited_listed(Open::Own, "net, files"),
             "not limited by Hideout (the app can do these on its own): net, files"
-        );
-        assert_eq!(
-            pipe_not_limited_listed(Open::Served, "secrets"),
-            "served by Hideout whatever is set here: secrets"
         );
         assert_eq!(
             pipe_not_limited_allowed(Open::Own, "net"),
@@ -1361,16 +1356,13 @@ mod tests {
             pipe_not_limited_turned_off(Open::Own, "files"),
             "turned off in Hideout; not limited: files; the app can still do these on its own"
         );
-        assert_eq!(
-            pipe_not_limited_turned_off(Open::Served, "secrets"),
-            "turned off in Hideout; still served whatever is set here: secrets"
-        );
         let mut all = vec![
             turned_off_still_can("Foxglove"),
             turned_off_still_devices("Foxglove"),
-            turned_off_still_served("Foxglove"),
+            turned_off_keeps_read("Foxglove"),
+            PIPE_KEEPS_READ.to_string(),
         ];
-        for why in [Open::Own, Open::Devices, Open::Served] {
+        for why in [Open::Own, Open::Devices] {
             all.push(pipe_not_limited_listed(why, "x"));
             all.push(pipe_not_limited_allowed(why, "x"));
             all.push(pipe_not_limited_turned_off(why, "x"));

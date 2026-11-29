@@ -199,9 +199,6 @@ pub const NOT_LIMITED_ITEM: &str = "Not limited: the app can do this even if you
 /// [`NOT_LIMITED_ITEM`] at the end of the item's accessible name.
 pub const NOT_LIMITED_ITEM_SAID: &str =
     ", not limited: the app can do this even if you don't allow it";
-/// Under an item Hideout serves to an app that asks for it, whatever is chosen.
-pub const SERVED_ITEM: &str = "Not limited: Hideout serves these whatever is set here.";
-pub const SERVED_ITEM_SAID: &str = ", not limited: Hideout serves these whatever is set here";
 /// Under a device item of a contained app that has, or asks for, any device.
 pub const DEVICES_ITEM: &str =
     "Not limited while any device permission is allowed: Windows treats them as one.";
@@ -213,7 +210,6 @@ pub fn item_mark(why: Open) -> &'static str {
     match why {
         Open::Own => NOT_LIMITED_ITEM,
         Open::Devices => DEVICES_ITEM,
-        Open::Served => SERVED_ITEM,
     }
 }
 
@@ -222,7 +218,6 @@ pub fn item_mark_said(why: Open) -> &'static str {
     match why {
         Open::Own => NOT_LIMITED_ITEM_SAID,
         Open::Devices => DEVICES_ITEM_SAID,
-        Open::Served => SERVED_ITEM_SAID,
     }
 }
 
@@ -235,7 +230,7 @@ pub fn row_not_limited(name: &str) -> String {
 pub fn row_mark(why: Open, name: &str) -> String {
     match why {
         Open::Own => row_not_limited(name),
-        Open::Devices | Open::Served => item_mark(why).to_string(),
+        Open::Devices => item_mark(why).to_string(),
     }
 }
 
@@ -815,28 +810,16 @@ impl PermDialog {
         let held = self.held();
         let own = "what it does on its own (such as network, files, devices and sound) is not \
                    limited.";
-        let served = || {
-            self.items
-                .iter()
-                .any(|i| held.open(&i.raw) == Some(Open::Served))
-        };
         let asks_out = || self.allowable().any(|i| i.raw == "net" || i.raw == "files");
         Some(match held {
             Held::Unsaid => return None,
             Held::Off | Held::Outside if self.items.is_empty() => {
                 format!("{name} runs as an ordinary program on your PC: {own}")
             }
-            Held::Off | Held::Outside => {
-                let except = if served() {
-                    ", except on items marked “Not limited”"
-                } else {
-                    ""
-                };
-                format!(
-                    "Your choices limit what {name} does through Hideout{except}. It runs as an \
-                     ordinary program on your PC: {own}"
-                )
-            }
+            Held::Off | Held::Outside => format!(
+                "Your choices limit what {name} does through Hideout. It runs as an ordinary \
+                 program on your PC: {own}"
+            ),
             Held::Contained | Held::ContainedDevices if asks_out() => format!(
                 "Windows keeps {name} off the network and away from your files. If you allow \
                  “Go online” or “Read and write your files”, it runs as an ordinary program \
@@ -1807,14 +1790,13 @@ mod tests {
                  from its own folder."
             )
         );
-        // Only an item Hideout serves whatever is chosen is outside what the choices limit.
-        assert!(held_dialog(Held::Off, &["secrets"])
-            .limits_line()
-            .unwrap()
-            .starts_with(
-                "Your choices limit what Foxglove does through Hideout, except on items marked \
-                 \u{201c}Not limited\u{201d}. It runs"
-            ));
+        // The line speaks of what goes through Hideout: marked saved secrets don't change it.
+        assert_eq!(
+            held_dialog(Held::Off, &["secrets"])
+                .limits_line()
+                .as_deref(),
+            Some(OWN)
+        );
         let d = held_dialog(Held::Unsaid, &["net"]);
         assert_eq!(d.limits_line(), None);
         assert!(!d.said().contains("ordinary program") && !d.said().contains("Windows"));
@@ -1850,11 +1832,16 @@ mod tests {
         let i = item("facts.write:keyboard.*", Group::ShareStatus, false, false);
         assert_eq!(i.sub_line_with(Held::Off), i.sub_line());
         assert_eq!(i.said_with(Held::Off), i.said());
+        // #1534: saved secrets read as limited only for an app known to run contained.
+        let i = item("secrets", Group::Sensitive, true, false);
+        for held in [Held::Off, Held::Outside, Held::Unsaid] {
+            assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM), "{held:?}");
+            assert!(i.said_with(held).ends_with(NOT_LIMITED_ITEM_SAID));
+        }
+        assert_eq!(i.sub_line_with(Held::Contained), i.sub_line());
+        assert_eq!(i.said_with(Held::Contained), i.said());
         // Whatever the setting says.
         for held in [Held::Unsaid, Held::Off, Held::Contained] {
-            let i = item("secrets", Group::Sensitive, true, false);
-            assert_eq!(i.sub_line_with(held), Some(SERVED_ITEM));
-            assert!(i.said_with(held).ends_with(SERVED_ITEM_SAID));
             let i = item("ui.window", Group::MakeChanges, false, false);
             assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM));
         }
@@ -1919,8 +1906,6 @@ mod tests {
             NOT_LIMITED_ITEM.to_string(),
             NOT_LIMITED_ITEM_SAID.to_string(),
             row_not_limited("Gizmo"),
-            SERVED_ITEM.to_string(),
-            SERVED_ITEM_SAID.to_string(),
             DEVICES_ITEM.to_string(),
             DEVICES_ITEM_SAID.to_string(),
         ];
