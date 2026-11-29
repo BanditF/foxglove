@@ -566,7 +566,9 @@ this. The app then serves no `foxglove-<user>` pipe; the hub serves that alias a
   hub can start it as an app inside Hideout. The kernel's answer for the caller's process id
   decides, never anything in the request: it must be a `hideout.exe` that passes the same identity
   checks as a pipe's server (same user, Medium integrity or above, no AppContainer, its install
-  folder). Any other caller gets error 5 (denied) and nothing happens. Calling it on an
+  folder), and the file its process runs must be confirmed to be the one there. A caller the app
+  may not query for that (an elevated hub, when the app is not elevated) is refused too. Any
+  other caller gets error 5 (denied) and nothing happens. Calling it on an
   app that runs inside Hideout does nothing (that app serves no pipe).
   Limits that are accepted: the caller's process id is read once per connection, so a client that
   exits and whose id is reused by a verified `hideout.exe` before the check would pass (the only
