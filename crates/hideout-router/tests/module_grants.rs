@@ -529,3 +529,61 @@ fn a_file_read_older_than_the_allow_does_not_drop_it() {
     r.narrow_module_grants_read_at(&stale, seq);
     assert!(r.module_grants("late.app").is_empty());
 }
+
+/// #1534: what an app holds under a permission ends when the permission goes, by Turn off or by
+/// an `inventory.json` edit; another app's lease and the provider's route stay.
+#[test]
+fn a_narrowed_apps_lease_ends_and_another_apps_stays() {
+    for turn_off in [true, false] {
+        let (mut r, c, caller, now) =
+            pause_router(&["provide:health.read", "provide:wallpaper-engine.pause"]);
+        let rej = register_all(&mut r, c, &["health.read", "wallpaper-engine.pause"], now);
+        assert!(rej.is_empty(), "{rej:?}");
+        r.add_module(entry("example.second", &["wallpaper.control"]));
+        let second = connect(&mut r, "example.second", now);
+        for (n, from, lease) in [(600, caller, "W1"), (601, second, "W2")] {
+            let m = json!({"jsonrpc":"2.0","id":n,"method":"wallpaper-engine.pause","params":{}});
+            let asked = sends(&r.receive(from, &m.to_string(), now), c);
+            let ans = json!({"jsonrpc":"2.0","id":asked[0]["id"],"result":{"lease":lease}});
+            let out = r.receive(c, &ans.to_string(), now);
+            assert_eq!(sends(&out, from)[0]["result"]["lease"], lease, "{out:?}");
+        }
+        let out = if turn_off {
+            r.drop_module_grants("example.caller", None)
+        } else {
+            let mut f: HashMap<String, Vec<String>> = ["foxglove", "example.second"]
+                .iter()
+                .map(|id| (id.to_string(), r.module_grants(id)))
+                .collect();
+            f.insert("example.caller".into(), Vec::new());
+            r.narrow_module_grants(&f)
+        };
+        let closed: Vec<Value> = sends(&out, c)
+            .into_iter()
+            .filter(|m| m["method"] == "lease.closed")
+            .map(|m| m["params"].clone())
+            .collect();
+        assert_eq!(
+            closed,
+            [json!({"lease": "W1", "reason": "revoked"})],
+            "turn off {turn_off}"
+        );
+        assert_eq!(
+            call_through(&mut r, second, c, "wallpaper-engine.pause", 602, now),
+            (1, None)
+        );
+        assert_eq!(
+            call_through(&mut r, caller, c, "wallpaper-engine.pause", 603, now),
+            (0, Some(5))
+        );
+        // W2 was left: it ends with its holder, W1 is not closed again.
+        let out = r.disconnect(second);
+        let left: Vec<Value> = sends(&out, c)
+            .into_iter()
+            .filter(|m| m["method"] == "lease.closed")
+            .map(|m| m["params"]["lease"].clone())
+            .collect();
+        assert_eq!(left, [json!("W2")]);
+        assert!(sends(&r.disconnect(caller), c).is_empty());
+    }
+}

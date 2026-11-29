@@ -281,6 +281,18 @@ pub fn needed_capability(method: &str, params: &Value) -> Option<Capability> {
     }
 }
 
+/// Whether `caps` still hold `need`, a permission [`needed_capability`] named for a call made
+/// earlier: what a queued call or a lease is checked against when the holder's grant narrows
+/// (§8.5). A wider form covers the narrower one, as in [`may_call`].
+pub fn still_holds(caps: &Caps, need: &Capability) -> bool {
+    caps.has(need)
+        || match need {
+            Capability::GpuRequest(_) => caps.has(&Capability::GpuRequest(GpuClass::Any)),
+            Capability::AiAsk(_) => caps.has(&Capability::AiAsk("*".into())),
+            _ => false,
+        }
+}
+
 /// Who may receive a provider's event: holders of this permission. `None` = not broadcast (an
 /// event carrying `to: <lease>` is not broadcast: the router delivers it to that lease's holder,
 /// §8.8).

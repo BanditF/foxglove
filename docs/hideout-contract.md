@@ -2604,6 +2604,18 @@ Rules:
 - **Revoked holders (v1.6).** When an accepted catalog revokes the running version of a module
   that holds leases, the hub ends each of them with `reason: "revoked"` before it stops the
   module; the disconnect that follows sends nothing more for them.
+- **Narrowed holders (#1534).** A lease lives only while its holder has the permission it was
+  got with. With each lease the hub keeps what the call that handed it out needed, read from
+  that call's own params (a `gpu.request {class: "chat"}` lease needs `gpu.request:chat` or
+  `gpu.request:any`), together with what a lease the call named needed. When a connection's
+  grant narrows (Turn off, a narrowing of `inventory.json` after an update, a voided approval
+  or an edit, or Forget), each lease it holds under a permission it no longer has ends at once
+  with `reason: "revoked"`; its other leases and other holders' leases stay. A call waiting for
+  its provider to start is checked again before it is sent: the caller gets error 5 and the
+  provider never sees it. A call under way finishes, but if the caller no longer holds what it
+  needed, a lease in its result is not the caller's: the provider hears `lease.closed {reason:
+  "revoked"}` for it and the caller gets error 5. A lease got by a call that needs no
+  permission is not affected.
 - **Addressed events (v1.3).** A provider event whose params carry `to: <lease>` is delivered
   only to that lease's holder, whatever permissions other connections hold. An event to a lease
   the hub does not know (ended, never handed out, or another provider's) is dropped. Events
