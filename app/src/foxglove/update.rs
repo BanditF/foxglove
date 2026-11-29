@@ -221,7 +221,7 @@ pub fn group(ui: &mut egui::Ui) {
     super::settings_ui::section(ui, "Appearance", super::theme::picker);
     super::settings_ui::section(ui, "Startup and updates", |ui| {
         super::autostart::checkbox(ui);
-        let version = format!("Foxglove {}", env!("CARGO_PKG_VERSION"));
+        let version = super::build_mark::version_label("Foxglove");
         // Builds without the release signing key (0.1) can't verify an update, so they don't
         // offer one: they point at the release page instead.
         if key().is_err() {

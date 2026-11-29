@@ -31,6 +31,7 @@ fn main() {
     let module = foxglove::hub_link::enter();
     // Foxglove (#370): stderr and panics to logs\foxglove.log, first, so an early exit is seen.
     foxglove::app_log::start();
+    foxglove::build_mark::start(); // Foxglove (#1449): the build marker; a lab build says so
     foxglove::screen_reader::start(); // Foxglove (#1376): hold the AccessKit atom for the run
     if let Err(why) = module {
         // Never a fallback to the user's own pipe or a tray: say why and stop.

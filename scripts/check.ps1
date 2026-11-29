@@ -177,6 +177,14 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
             }
         }
         Step 'app: clippy' { cargo clippy --manifest-path app/Cargo.toml --all-targets -- -D warnings }
+        # The lab build (the `lab-hooks` feature, #1449; never released): it compiles warning-free,
+        # and the tests that can differ there pass. Before the tests below, so the last debug build
+        # in the target folder is the everyday one.
+        Step 'app: lab build' {
+            $on = '--manifest-path', 'app/Cargo.toml', '--features', 'lab-hooks'
+            cargo clippy @on --all-targets -- -D warnings
+            if (!$LASTEXITCODE) { cargo test @on -- pipe_run build_mark }
+        }
         Step 'app: tests' { cargo test --manifest-path app/Cargo.toml }
     }
     Write-Host ("All checks passed in {0:N0} s." -f ((Get-Date) - $start).TotalSeconds) -ForegroundColor Green

@@ -78,9 +78,18 @@ try {
         $procs | Stop-Process -Confirm:$false
         $procs | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
     }
+    # A lab build (#1449) is never started again as the user's app. Exit 0 says it is one; when it
+    # can't be asked, the app is given back.
+    function Test-LabBuild([string]$Path) {
+        try { $null = & python -I (Join-Path $root 'scripts\foxglove_build_mark.py') is-lab $Path; $LASTEXITCODE -eq 0 }
+        catch { $false }
+    }
     function Start-Foxglove {
-        # To the tray: giving the user's app back opens no window (#1528).
-        foreach ($p in $script:running) { Start-Process -FilePath $p -ArgumentList '--tray' }
+        foreach ($p in $script:running) {
+            if (Test-LabBuild $p) { Write-Host "Not starting ${p}: it is a lab build. Start your own Foxglove from the Start menu."; continue }
+            # To the tray: giving the user's app back opens no window (#1528).
+            Start-Process -FilePath $p -ArgumentList '--tray'
+        }
         $script:running = @()
     }
 

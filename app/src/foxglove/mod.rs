@@ -36,6 +36,8 @@ pub mod battery_dim_ui;
 pub mod behavior_catalog;
 pub mod board_sources;
 pub mod boards;
+// Foxglove (#1449): a lab build says so, in the program file, the log and the version line.
+pub mod build_mark;
 pub mod calibrate;
 pub mod calibrate_ui;
 pub mod catalog_refresh;

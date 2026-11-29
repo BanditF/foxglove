@@ -10,6 +10,8 @@
 #       It still shows no notification and asks no published update or catalogue address (#1528).
 #   ... -Rollback [-Launch]  stops the demo hub, then (with -Launch) starts -FoxgloveExe with NO arguments and no demo
 #       environment: Foxglove on its own, as today. Touches no data (the demo folder stays unless -Clean).
+#   A lab build of Foxglove (#1449: for tests only) is refused, for the demo and for -Rollback's restart
+#   (scripts\foxglove_build_mark.py reads the file, without running it; python on PATH).
 #   Foxglove's exe: every build is copied into ONE fixed app folder, <DemoHome>\apps\foxglove\foxglove.exe, and that
 #   path is what gets adopted, so the path stays the same across rebuilds (Hideout's Keep-my-OK switch binds to it).
 #   If the hub already has Foxglove registered at another path, the script reports it and re-adopts (hub not running)
@@ -122,6 +124,13 @@ function Get-RegisteredExe([string]$HubHome, [string]$Id) {
     } catch { $null }
 }
 
+# What scripts\foxglove_build_mark.py says about an exe (#1449): 0 a lab build, 3 not one, anything else:
+# not answered.
+function Get-LabAnswer([string]$Exe) {
+    try { $null = & python -I (Join-Path $script:Root 'scripts\foxglove_build_mark.py') is-lab $Exe; $LASTEXITCODE }
+    catch { -1 }
+}
+
 function Test-SamePath([string]$A, [string]$B) {
     if (-not $A -or -not $B) { return $false }
     $na = [IO.Path]::GetFullPath($A.Replace('/', '\')).TrimEnd('\')
@@ -164,6 +173,10 @@ function Invoke-DemoUp {
         if ($Clean -and $sensorsDir -and -not (Test-InstalledPlace $HideoutExe) -and (Test-Path $sensorsDir)) { Write-Host "deleting $sensorsDir"; Remove-Item -Recurse -Force $sensorsDir -ErrorAction SilentlyContinue }
         if ($Rollback) {
             if ($FoxgloveExe -and (Test-Path $FoxgloveExe)) {
+                if ((Get-LabAnswer $FoxgloveExe) -eq 0) {
+                    Write-Host "Not starting ${FoxgloveExe}: it is a lab build. Start your own Foxglove from the Start menu."
+                    return 1
+                }
                 if ($Launch) { $p = Start-Process -FilePath $FoxgloveExe -PassThru; Write-Host "started standalone Foxglove pid $($p.Id) (no --module, no demo environment)" }
                 else { Write-Host "dry run for the restart: with -Launch this starts: $FoxgloveExe (no arguments). The module-mode Foxglove ends by itself after the hub goes (30 s grace); do not start the standalone one while it still runs." }
             } else { Write-Host 'standalone Foxglove: pass -FoxgloveExe to start it, or start it as usual' }
@@ -195,7 +208,12 @@ function Invoke-DemoUp {
     if (-not $FoxgloveExe) { $problems.Add('-FoxgloveExe is required (a foxglove.exe of this build)') }
     elseif (-not (Test-Path $FoxgloveExe)) { $problems.Add("-FoxgloveExe not found: $FoxgloveExe") }
     elseif (-not (Test-Path $tmplPath)) { $problems.Add("Foxglove manifest template missing: $tmplPath") }
-    else { Write-Host "foxglove : $fgVer  build = $FoxgloveExe  run[0] = $fixedExe  (--module; the build is copied there)" }
+    else {
+        $answer = Get-LabAnswer $FoxgloveExe
+        if ($answer -eq 0) { $problems.Add("-FoxgloveExe is a lab build: $FoxgloveExe. A demo is not a lab run: pass a build made without --features lab-hooks.") }
+        elseif ($answer -ne 3) { $problems.Add("could not check whether -FoxgloveExe is a lab build: $FoxgloveExe. Put python on PATH, then run again.") }
+        else { Write-Host "foxglove : $fgVer  build = $FoxgloveExe  run[0] = $fixedExe  (--module; the build is copied there)" }
+    }
     if ($SensorsExe) {
         if (-not (Test-Path $SensorsExe)) { $problems.Add("-SensorsExe not found: $SensorsExe") }
         elseif (-not (Test-Path $sensorsTmpl)) { $problems.Add("PC sensors manifest missing: $sensorsTmpl") }

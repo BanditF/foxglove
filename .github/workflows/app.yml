@@ -41,6 +41,10 @@ jobs:
       - run: cargo test
         env:
           FOXGLOVE_UI_PREVIEW_DIR: ${{ github.workspace }}/ui-previews
+      # #1449: the lab build (`lab-hooks`, never released) compiles warning-free and the tests that
+      # can differ there pass.
+      - run: cargo clippy --features lab-hooks --all-targets -- -D warnings
+      - run: cargo test --features lab-hooks -- pipe_run build_mark
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -60,6 +64,9 @@ jobs:
           $manifest = [regex]::Replace($manifest, '(?m)^version = "[^"]+"', "version = `"$version`"", 1)
           Set-Content Cargo.toml $manifest
       - run: cargo build --release
+      # #1449: what gets packaged and released is never a lab build.
+      - name: Check the exe is no lab build
+        run: python ../scripts/foxglove_build_mark.py release-ok target/release/foxglove.exe
       - name: Install packaging tools
         run: |
           choco install wixtoolset --version=3.14.1 -y --no-progress
@@ -105,6 +112,8 @@ jobs:
         run: |
           cargo build --release
           if ($LASTEXITCODE) { throw 'identity build failed' }
+          python ../scripts/foxglove_build_mark.py release-ok target/release/foxglove.exe
+          if ($LASTEXITCODE) { throw 'the identity build is a lab build or unmarked' }
           powershell -ExecutionPolicy Bypass -File ../scripts/pack-identity.ps1 -Out target/identity
           if ($LASTEXITCODE) { throw 'pack-identity failed' }
           $env:PATH = "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin;$env:PATH"

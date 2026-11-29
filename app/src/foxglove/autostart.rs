@@ -26,14 +26,16 @@
 //!   shortcut and the old Run value only when they start this exe.
 //! - Dev builds (debug, or an exe in a cargo `target` dir or under `worktrees`) never write at
 //!   startup: those files get cleaned, and an entry naming a deleted lab build starts nothing.
-//! - Test isolation runs (`FOXGLOVE_CONFIG_DIR` set) never touch the user's entry or registry.
+//! - Test isolation runs (`FOXGLOVE_CONFIG_DIR` set) and lab builds (#1449, `build_mark`) never
+//!   touch the user's entry or registry.
 //!
 //! The Start menu entry (#856): a per-user shortcut `Foxglove.lnk` in the user's Start menu
 //! Programs folder, so Foxglove can be found and started again by hand. It has no arguments:
 //! started from it, Settings opens. The MSI installs the same
 //! file; a copy started outside the MSI (a portable folder) makes it at startup. Startup makes it
 //! when it's missing and repairs it when the file it starts no longer exists; one starting another
-//! exe that exists (a second install) is left alone. Dev builds and test runs never write it.
+//! exe that exists (a second install) is left alone. Dev builds, lab builds and test runs never
+//! write it.
 //! Uninstall removes it only when it starts this exe. In test builds both folders resolve inside
 //! the store's test sandbox (`store::test_sandbox`), and a shortcut write outside it panics.
 
@@ -739,10 +741,12 @@ mod windows_places {
     }
 }
 
-/// A test isolation run: the user's entry is never touched.
+/// A test isolation run, or a lab build (#1449): the user's entry is never touched.
 #[cfg(windows)]
 fn isolated() -> bool {
-    super::store::test_sandbox().is_some() || std::env::var_os("FOXGLOVE_CONFIG_DIR").is_some()
+    super::build_mark::LAB_BUILD
+        || super::store::test_sandbox().is_some()
+        || std::env::var_os("FOXGLOVE_CONFIG_DIR").is_some()
 }
 
 /// `foxglove.exe --uninstall-cleanup`, run by the MSI's uninstall as the user: removes this
@@ -824,9 +828,14 @@ pub fn start() {
     #[cfg(windows)]
     {
         if isolated() {
+            let why = if super::build_mark::LAB_BUILD {
+                "a lab build"
+            } else {
+                "a test run (FOXGLOVE_CONFIG_DIR set)"
+            };
             eprintln!(
-                "Foxglove: Start with Windows: a test run (FOXGLOVE_CONFIG_DIR set); the startup \
-                 entry and the Start menu shortcut are not touched"
+                "Foxglove: Start with Windows: {why}; the startup entry and the Start menu \
+                 shortcut are not touched"
             );
             return;
         }

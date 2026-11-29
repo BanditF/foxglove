@@ -11,7 +11,8 @@
 # a path outside the enrolled folder (checked after full-path normalisation, so .. cannot escape), UNC and device
 # paths, a drive that is not a local fixed disk (removable, network, optical), and any link (symlink or junction)
 # on the way: the folder, each parent up to the target, the target, the .old files, or the new exe. Links are
-# never followed.
+# never followed. It also refuses a lab build as the new exe (#1449: for tests only), and a new exe it cannot
+# check: scripts\foxglove_build_mark.py reads the file, without running it (python on PATH).
 param(
     [Parameter(Mandatory)][string]$DevFolder,   # the folder enrolled in Hideout's dev folders
     [Parameter(Mandatory)][string]$NewExe,      # the freshly built exe
@@ -69,6 +70,13 @@ if (-not $problems.Count) {
         $leftovers = @(Get-ChildItem -LiteralPath $tdir -Force -Filter ((Split-Path -Leaf $tgt) + '.old*') -ErrorAction SilentlyContinue)
         foreach ($l in $leftovers) { if (Test-Link $l.FullName) { Refuse "refusing a link (never followed): $($l.FullName)" } }
     }
+}
+# Read only once the new exe is known to be no link. 0: a lab build; 3: not one; anything else: not answered.
+if (-not $problems.Count) {
+    $answer = -1
+    try { $null = & python -I (Join-Path $PSScriptRoot '..\foxglove_build_mark.py') is-lab $new; $answer = $LASTEXITCODE } catch {}
+    if ($answer -eq 0) { Refuse "-NewExe is a lab build: $new. Build it without --features lab-hooks." }
+    elseif ($answer -ne 3) { Refuse "could not check whether -NewExe is a lab build: $new. Put python on PATH, then run again." }
 }
 
 if ($Apply) { Write-Host 'APPLY' } else { Write-Host 'DRY RUN (no -Apply: nothing is changed)' }

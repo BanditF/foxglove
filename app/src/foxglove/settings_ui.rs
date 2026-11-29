@@ -439,7 +439,7 @@ pub fn footer(ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             link(
                 ui,
-                format!("Version {}", env!("CARGO_PKG_VERSION")),
+                super::build_mark::version_label("Version"),
                 "https://github.com/BanditF/foxglove/releases",
             );
         });
