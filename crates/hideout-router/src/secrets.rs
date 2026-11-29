@@ -1031,7 +1031,8 @@ mod tests {
         /// Whether this operation is the one that goes wrong.
         fn hit(&self, what: &'static str) -> bool {
             self.done.borrow_mut().push(what);
-            self.done.borrow().len() == self.at + 1
+            // `at` may be `usize::MAX`, for no operation going wrong.
+            self.done.borrow().len() - 1 == self.at
         }
     }
 
