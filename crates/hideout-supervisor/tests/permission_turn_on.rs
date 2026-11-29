@@ -625,6 +625,8 @@ fn an_app_switched_off_while_hideout_was_away_ends_with_what_it_started() {
 
 /// A windowless `ping.exe` in a job of its own that only it holds once this returns, as an
 /// ended instance of an earlier hub leaves one. Answers the job's name and the process.
+// The caller ends it by handle ([`Ended`]); Windows keeps no zombie.
+#[allow(clippy::zombie_processes)]
 fn in_a_left_job(exe: &Path, id: &str) -> (String, Process) {
     let name = Job::name_for("test-left", id, std::process::id() as u64);
     let job = Job::create(&name, Caps::default()).unwrap();
@@ -725,6 +727,8 @@ fn a_listed_job_that_cant_be_identified_is_left_alone() {
 /// #1516: a record's job is the app's only when the recorded process runs in it. Ending that
 /// process ends nothing in a job it is not in.
 #[test]
+// Both processes are ended by handle ([`Ended`]).
+#[allow(clippy::zombie_processes)]
 fn a_recorded_job_without_the_recorded_process_is_not_ended() {
     let (home, exe, id) = adopted_home("otherjob");
     let (job, other) = in_a_left_job(&exe, &id);
