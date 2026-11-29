@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! What must hold (#1534 S9): every capability, and every kept permission, says what its switch
 //! does. Either the hub serves something under it, and then off is refused and on is served, or
-//! the hub serves nothing under it, and then nothing the hub does follows the switch. A switch
-//! the hub can't make limit the app, in a way the app can run, keeps its "Not limited" mark. A
-//! new variant doesn't compile until it has a row. Mock apps, an in-memory secret store and no
-//! window, process, device or network.
+//! the hub serves nothing under it, and then nothing the hub does follows the switch. Which of
+//! these are listed with no switch is the product's answer (`has_switch`), and each must be one
+//! that nothing follows. A switch the hub can't make limit the app, in a way the app can run,
+//! keeps its "Not limited" mark. A new variant doesn't compile until it has a row. Mock apps, an
+//! in-memory secret store and no window, process, device or network.
 #![cfg(windows)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use foxglove_plugin_api::methods::{Kind, METHODS};
-use hideout_contract::capability::{Capability, GpuClass, Holder, Source};
+use hideout_contract::capability::{has_switch, Capability, GpuClass, Holder, Source};
 use hideout_contract::module::{Context, Module};
 use hideout_contract::permission::Permission;
 use hideout_contract::services::NetOpen;
@@ -37,8 +38,8 @@ enum Switch {
     ServedAndPlan(Probe),
     /// The hub serves nothing under it: only the app's sandbox plan follows the switch.
     PlanOnly,
-    /// No switch: nothing the hub does follows it.
-    Unswitched,
+    /// Neither the hub nor the sandbox plan follows it.
+    Nothing,
 }
 
 /// When the switch is marked "Not limited" (or "couldn't check"), by how the app runs.
@@ -82,7 +83,7 @@ macro_rules! classify {
 
 use Capability as C;
 use Permission as P;
-use Switch::{PlanOnly, Served, ServedAndPlan, Unswitched};
+use Switch::{Nothing, PlanOnly, Served, ServedAndPlan};
 
 classify! {
     C::LightingLease => "lighting.lease", Never, Served(lighting_lease);
@@ -96,9 +97,9 @@ classify! {
     C::GpuRequest(GpuClass::Any) => "gpu.request:any", Never, Served(gpu_request);
     C::AiAsk(_) => "ai.ask:helper", Never, Served(ai_ask);
     C::ImageGenerate => "image.generate", Never, Served(image_generate);
-    C::SecretsRef(_) => "secrets.ref:example-key", Direct, Unswitched;
+    C::SecretsRef(_) => "secrets.ref:example-key", Direct, Nothing;
     C::HubNotify => "hub.notify", Never, Served(hub_notify);
-    C::UiWindow => "ui.window", Always, Unswitched;
+    C::UiWindow => "ui.window", Always, Nothing;
     C::ModulesManage => "modules.manage", Never, Served(modules_manage);
     C::Kept(P::FactsRead(_)) => "facts.read:example.thing.*", Never, Served(facts_read);
     C::Kept(P::FactsWrite(_)) => "facts.write:example.thing.*", Never, Served(facts_write);
@@ -108,7 +109,7 @@ classify! {
     C::Kept(P::ScreensWrite) => "screens.write", Never, Served(method_rows);
     C::Kept(P::ArtWrite) => "art.write", Never, Served(method_rows);
     C::Kept(P::KeyEvents) => "key.events", Direct, Served(method_rows);
-    C::Kept(P::HidRaw) => "hid.raw", Device, Unswitched;
+    C::Kept(P::HidRaw) => "hid.raw", Device, Nothing;
     C::Kept(P::ProfilesWrite) => "profiles.write", Never, Served(method_rows);
     C::Kept(P::FocusWrite) => "focus.write", Never, Served(method_rows);
     C::Kept(P::Net) => "net", Direct, ServedAndPlan(net);
@@ -163,7 +164,7 @@ fn a_switch_the_hub_serves_nothing_under_changes_nothing_in_the_hub() {
         everything("devices.read", true)
     );
     for (capability, row) in table() {
-        if !matches!(row.switch, PlanOnly | Unswitched) {
+        if !matches!(row.switch, PlanOnly | Nothing) {
             continue;
         }
         let sample = row.sample;
@@ -197,6 +198,25 @@ fn a_switch_the_hub_serves_nothing_under_changes_nothing_in_the_hub() {
 }
 
 #[test]
+fn a_permission_listed_with_no_switch_is_one_nothing_follows() {
+    let mut kept = Vec::new();
+    for (_, row) in table() {
+        let nothing = matches!(row.switch, Nothing);
+        if !has_switch(row.sample) {
+            assert!(nothing, "{}", row.sample);
+        } else if nothing {
+            kept.push(row.sample);
+        }
+    }
+    // The two answers differ for raw device data only. The table asks what follows the switch
+    // today, and for `hid.raw` nothing does: the hub serves nothing under it and the sandbox
+    // plan doesn't change with it. `has_switch` asks what lists offer, and `hid.raw` keeps its
+    // Turn off there (#1534): it is something an app can do on its own, marked "Not limited"
+    // where that is so, and the person's "no" stays on record.
+    assert_eq!(kept, ["hid.raw"]);
+}
+
+#[test]
 fn only_the_network_files_and_device_switches_change_the_sandbox() {
     let mut changes = Vec::new();
     for (_, row) in table() {
@@ -223,7 +243,7 @@ fn a_switch_that_cannot_limit_the_app_is_marked() {
     ];
     for (_, row) in table() {
         // What the hub doesn't serve is never called limited in every run mode.
-        if matches!(row.switch, PlanOnly | Unswitched) {
+        if matches!(row.switch, PlanOnly | Nothing) {
             assert_ne!(row.mark, Mark::Never, "{}", row.sample);
         }
         for held in modes {
@@ -244,8 +264,8 @@ fn a_switch_that_cannot_limit_the_app_is_marked() {
                 Mark::Always => true,
             };
             let marked = held.not_limited(row.sample);
-            if matches!(row.switch, Unswitched) {
-                // A switch that does nothing may be marked in more run modes, never fewer.
+            if !has_switch(row.sample) {
+                // With no switch it may be marked in more run modes, never fewer.
                 assert!(marked || !expected, "{} {held:?}", row.sample);
             } else {
                 assert_eq!(marked, expected, "{} {held:?}", row.sample);

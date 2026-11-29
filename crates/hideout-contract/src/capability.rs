@@ -62,6 +62,16 @@ fn name_ok(s: &str, extra: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || extra.contains(c))
 }
 
+/// Whether a listed permission string has a switch: something the hub serves, so there is
+/// something to turn on or off (#1534). `ui.window` and every `secrets.ref:<scheme>` have none.
+/// This is not the "Not limited" mark: many permissions with a switch carry that mark too.
+pub fn has_switch(raw: &str) -> bool {
+    !matches!(
+        Capability::parse(raw),
+        Ok(Capability::UiWindow | Capability::SecretsRef(_))
+    )
+}
+
 /// A method or fact pattern: dot-separated names, optionally ending in `.*`.
 pub fn pattern_ok(p: &str) -> bool {
     let body = p.strip_suffix(".*").unwrap_or(p);
@@ -408,6 +418,34 @@ mod tests {
 
     fn cap(s: &str) -> Capability {
         Capability::parse(s).unwrap()
+    }
+
+    /// No switch is exactly `ui.window` and every secret reference (#1534).
+    #[test]
+    fn only_a_window_and_secret_references_have_no_switch() {
+        for s in [
+            "ui.window",
+            "foxglove:ui.window",
+            "secrets.ref:env",
+            "secrets.ref:vault",
+            "foxglove:secrets.ref:vault",
+        ] {
+            assert!(!has_switch(s), "{s}");
+        }
+        for s in [
+            "lighting.lease",
+            "secrets",
+            "files",
+            "hid.raw",
+            "hub.notify",
+            "channel.offer:art",
+            // Not a permission this hub reads: it keeps its box.
+            "secrets.ref:",
+            "secrets.ref:a b",
+            "ui.window.more",
+        ] {
+            assert!(has_switch(s), "{s}");
+        }
     }
 
     /// Every variant has a class, and the ones that matter are pinned.

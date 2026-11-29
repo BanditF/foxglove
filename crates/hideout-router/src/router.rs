@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use hideout_contract::capability::{check_grantable, Capability, Holder, SecretsAccess};
+use hideout_contract::capability::{
+    check_grantable, has_switch, Capability, Holder, SecretsAccess,
+};
 use hideout_contract::panel::{self, Register, LIMITS};
 use hideout_contract::permission::key_matches;
 use hideout_contract::{Version, HUB_VERSION};
@@ -1943,22 +1945,21 @@ impl Router {
 
     /// Turn off (§6.4): drops `items` (all for `None`) from what `id` holds in memory at once,
     /// before any file is written. Routes through them go, leases through them end `revoked`.
+    /// "All" leaves an item with no switch as it is, as the saved record does (#1534).
     pub fn drop_module_grants(&mut self, id: &str, items: Option<&[String]>) -> Vec<Out> {
-        match items {
-            Some(w) => self.note_turned_off(id, w),
-            None => self.note_turned_off(id, &self.module_grants(id)),
-        }
+        let goes = |g: &String| items.map_or_else(|| has_switch(g), |w| w.contains(g));
+        let off: Vec<String> = match items {
+            Some(w) => w.to_vec(),
+            None => self.module_grants(id).into_iter().filter(goes).collect(),
+        };
+        self.note_turned_off(id, &off);
         if let Some(e) = self.modules.get_mut(id) {
-            e.granted.retain(|g| items.is_some_and(|w| !w.contains(g)));
+            e.granted.retain(|g| !goes(g));
         }
-        match items {
-            None => {
+        if let Some((_, g)) = self.early_grants.get_mut(id) {
+            g.retain(|x| !goes(x));
+            if items.is_none() && g.is_empty() {
                 self.early_grants.remove(id);
-            }
-            Some(w) => {
-                if let Some((_, g)) = self.early_grants.get_mut(id) {
-                    g.retain(|x| !w.contains(x));
-                }
             }
         }
         self.revalidate_module_grants()

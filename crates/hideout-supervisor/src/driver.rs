@@ -15,6 +15,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use hideout_contract::capability::has_switch;
 use hideout_registry::{NoAddition, Registry};
 use hideout_router::server::{user, Hub};
 use hideout_router::{ModuleEntry, Out};
@@ -3255,7 +3256,8 @@ impl Applies {
 
 /// Turn off: the router drops the items first (routes go, leases end `revoked`), then the file
 /// is written; a failed write is reported and never undoes the router's change. `None` turns
-/// every item off. Returns what is still allowed.
+/// off every item that has a switch; one with none stays as saved (#1534). Returns what is
+/// still allowed.
 ///
 /// A turn-off that changes how the app is contained (network or files access, #1451) applies to
 /// the app that runs now: it is ended and started again as it is allowed now, and one that
@@ -3309,10 +3311,15 @@ fn turn_off(
         Ok(left) => left,
         Err(e) => {
             // What would have been left, had it been recorded.
-            let after: Vec<String> = match (&before, items) {
-                (Some(b), Some(off)) => b.iter().filter(|g| !off.contains(g)).cloned().collect(),
-                _ => Vec::new(),
-            };
+            let after: Vec<String> = before
+                .iter()
+                .flatten()
+                .filter(|g| match items {
+                    Some(off) => !off.contains(g),
+                    None => !has_switch(g),
+                })
+                .cloned()
+                .collect();
             let changes = contains && before.as_ref().is_none_or(|b| differs(b, &after));
             return Err(not_recorded(format!("{e:?}"), changes));
         }

@@ -992,8 +992,9 @@ Contributions are declared in the manifest so the hub can show them before the m
 - The tree comes later in `ui.register` (§5.1) or from the cache. A `ui.register` panel id not
   declared here is rejected (`ui.undeclared`).
 
-**`[[ui.windows]]`:** `id`, `title`, `when?`. A module window (§5.7). The hub shows an Open
-button and sends `ui.window.open`. Needs the `ui.window` permission: a manifest with a
+**`[[ui.windows]]`:** `id`, `title`, `when?`. A module window (§5.7). A hub that serves
+module windows shows an Open button and sends `ui.window.open`; this hub serves none yet.
+Needs the `ui.window` permission: a manifest with a
 `[[ui.windows]]` entry and no `ui.window` in its permissions is refused (`manifest.window-missing`,
 v1.1).
 
@@ -1428,9 +1429,9 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 | `gpu.request:<class>` | be a GPU tenant of `chat`, `image` or `any` |
 | `ai.ask:<agent>` | ask a Vulpes agent (`*` for any) |
 | `image.generate` | start an image job |
-| `secrets.ref:<scheme>` | pass secret references for Vulpes's vault; never values |
+| `secrets.ref:<scheme>` | pass secret references for Vulpes's vault; never values. Listed with no switch: the hub serves nothing for it. Allow still records an answer. A hub that starts serving it must ask again; an earlier answer does not count. |
 | `hub.notify` | send a notification through the hub |
-| `ui.window` | open its own top-level window |
+| `ui.window` | open its own top-level window. Listed with no switch: the hub serves nothing for it. Allow still records an answer. A hub that starts serving it must ask again; an earlier answer does not count. |
 | `modules.manage` | install, enable, disable, reload modules (§6.6) |
 
 - Unknown body: `permission.unknown`. Bad argument: `permission.argument`.
@@ -1784,7 +1785,9 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 - (#1178) **After a grant only narrowing.** Turn off (one item or all) acts at once and needs no
   confirmation: the router drops the grant (routes and the leases through them end) before the
   file is written. (v1.27) The network streams the grant no longer covers end at the same time
-  (§8.10). Turning an item back on is a new Allow through the dialog. A change of
+  (§8.10). Turning an item back on is a new Allow through the dialog. A permission with no switch
+  (`ui.window`, `secrets.ref:*`) has no Turn off and no box to turn it on, and Turn off all
+  leaves its saved answer as it is. A change of
   `inventory.json` by another process never widens a running hub's grants.
 - (v1.26, #1534) **Asked and not allowed means off.** A manifest's declaration is enough for an
   app to offer a declared channel (§8.4), write the facts it provides (§8.3) and be started by
@@ -2051,7 +2054,9 @@ prints every item (group, raw string, plain line, state), the program path and h
 code**. `hideout modules grant <id> <permission>... --listed <code>` and `... --all-listed
 --listed <code>` grant exactly that list; `deny <id> (<permission>... | --all-listed) --listed
 <code>` records items as declined; `revoke <id> (<permission>... | --all)` narrows and needs no
-code. `grant`, `deny` and `revoke` are requests to the **running hub** (its control pipe): without
+code. A permission with no switch is not queued by `grant`, a `revoke` that names it is
+refused, and `revoke --all` skips it. `grant`, `deny` and `revoke` are requests to the
+**running hub** (its control pipe): without
 a hub they exit 5 and change nothing. There is no `--yes` and no `--all` for grant; a missing code
 prints the full list and exits 3; a stale code prints "Not allowed: the list changed since you
 read it (permission.list_changed). Read it again." and exits 3. Every grant prints every item it
@@ -2157,7 +2162,7 @@ Design §3.1.
     `hideout.<id>`, or `hideout.<first 38 of the id>._<16 hex of its SHA-256>` when that would be
     longer than 64 characters; no id label starts with `_`, so the two forms never meet and two
     ids never share a profile; removed with the module). What the
-    hub brokers (facts, lights, `net.connect`, `net.listen`, GPU, `secrets.ref`, app watches)
+    hub brokers (facts, lights, `net.connect`, `net.listen`, GPU, app watches)
     needs nothing inside. A permission the module carries out itself through a device gets the
     matching capability in `SECURITY_CAPABILITIES`: `device.hid:` gives `humaninterfacedevice`.
     (#1466) Its environment is not the hub's: it gets a short fixed list of Windows' own

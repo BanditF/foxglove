@@ -4762,8 +4762,8 @@ fn first_run_test_dialog() -> crate::permission_dialog::FirstRun {
                 "11c0d4e9a8b73f02",
                 vec![
                     it(
-                        "ui.window",
-                        "Open its own window",
+                        "screens.write",
+                        "Change its screens",
                         Group::MakeChanges,
                         false,
                     ),
@@ -4825,12 +4825,7 @@ fn first_run_realistic_dialog() -> crate::permission_dialog::FirstRun {
             Group::MakeChanges,
             false,
         ),
-        it(
-            "ui.window",
-            "Open its own window",
-            Group::MakeChanges,
-            false,
-        ),
+        it("ui.window", "Open a window", Group::MakeChanges, false),
     ];
     fox.keyboard = Some(KeyboardChoice {
         on: false,
@@ -6513,4 +6508,340 @@ fn the_dialog_draws_the_arguments_and_the_one_run_lines() {
     assert!(!texts
         .iter()
         .any(|x| x.contains("this copy") || x.contains(KEEP_LABEL)));
+}
+
+/// A few frames of `add` in a panel, with what a screen reader gets from the last.
+fn read_panel(mut add: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut last = None;
+    for _ in 0..3 {
+        last = Some(ctx.run(input(900.0, 1200.0, vec![]), |c| {
+            egui::CentralPanel::default().show(c, |ui| add(ui));
+        }));
+    }
+    last.unwrap()
+}
+
+/// The names of everything that can take the focus, sorted.
+fn focusable_names(out: &egui::FullOutput) -> Vec<String> {
+    let upd = out.platform_output.accesskit_update.as_ref().unwrap();
+    let mut names: Vec<String> = upd
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.supports_action(egui::accesskit::Action::Focus))
+        .map(|(_, n)| n.label().unwrap_or_default().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn alpha_section(
+    items: &[(
+        &str,
+        &str,
+        crate::permission_dialog::Group,
+        crate::permission_dialog::ItemWord,
+    )],
+    held: hideout_supervisor::contain::Held,
+) -> crate::permission_dialog::Section {
+    use crate::permission_dialog::{Section, SectionItem};
+    Section {
+        id: "m.a".into(),
+        name: "Alpha".into(),
+        items: items
+            .iter()
+            .map(|(raw, line, group, word)| SectionItem {
+                raw: (*raw).into(),
+                line: (*line).into(),
+                group: *group,
+                word: *word,
+            })
+            .collect(),
+        allowed_on: None,
+        history: Vec::new(),
+        kept_void: None,
+        keep: None,
+        can_change: true,
+        note: None,
+        held,
+    }
+}
+
+/// #1534, checks 2, 3, 4 and 6 as drawn on an app's page: a row with no switch says so and has
+/// nothing to press or to focus; the rows with a switch keep theirs.
+#[test]
+fn a_row_with_no_switch_is_drawn_without_anything_to_press() {
+    use crate::permission_dialog::{Group, ItemWord, CHANGE, NO_SWITCH_ROW, TURN_ALL_OFF};
+    use crate::permission_dialog_ui::section_ui;
+    use hideout_supervisor::contain::Held;
+    let t = crate::theme::tokens(true);
+    let window = (
+        "ui.window",
+        "Open a window",
+        Group::MakeChanges,
+        ItemWord::NoSwitch,
+    );
+    let secret = (
+        "secrets.ref:vault",
+        "A secret kept elsewhere",
+        Group::Sensitive,
+        ItemWord::NoSwitch,
+    );
+    let s = alpha_section(
+        &[
+            ("net", "Go online", Group::Sensitive, ItemWord::Off),
+            (
+                "files",
+                "Read and write your files",
+                Group::MakeChanges,
+                ItemWord::Allowed,
+            ),
+            window,
+            secret,
+            (
+                "screens.write",
+                "Change its screens",
+                Group::MakeChanges,
+                ItemWord::Waits,
+            ),
+        ],
+        Held::Off,
+    );
+    let out = read_panel(|ui| {
+        section_ui(ui, &t, &s, true);
+    });
+    let texts = drawn_texts(&out);
+    let has = |l: &str| texts.iter().any(|x| x == l);
+    assert!(
+        has("Alpha \u{b7} Permissions, 1 allowed, 2 with no switch"),
+        "{texts:?}"
+    );
+    for i in &s.items {
+        assert!(has(&s.row_said(i)), "{} in {texts:?}", i.raw);
+        // Every line under a row that is spoken is drawn too.
+        if let Some(under) = s.row_line(i) {
+            assert!(has(&under), "{under} in {texts:?}");
+        }
+    }
+    assert!(has(
+        "Make changes when an app asks: Open a window, No switch. Not limited: Alpha can do \
+         this on its own."
+    ));
+    // The one Turn off is the allowed item's; no switch has no Change either.
+    let mut names = vec![
+        CHANGE.to_string(),
+        "Show each permission".to_string(),
+        "Turn off: Read and write your files".to_string(),
+        TURN_ALL_OFF.to_string(),
+    ];
+    names.sort();
+    assert_eq!(focusable_names(&out), names);
+
+    // Only rows with no switch: nothing to turn off at all.
+    let mut s = alpha_section(&[window, secret], Held::Contained);
+    s.can_change = false;
+    let out = read_panel(|ui| {
+        section_ui(ui, &t, &s, true);
+    });
+    let texts = drawn_texts(&out);
+    let has = |l: &str| texts.iter().any(|x| x == l);
+    assert!(
+        has("Alpha \u{b7} Permissions, 2 with no switch"),
+        "{texts:?}"
+    );
+    assert!(has(NO_SWITCH_ROW), "{texts:?}");
+    assert!(!texts.iter().any(|x| x.contains("allowed")), "{texts:?}");
+    assert_eq!(focusable_names(&out), ["Show each permission"]);
+}
+
+/// #1534, checks 5 and 6 as drawn on the Access page: a row with no switch reads as drawn and
+/// has no button.
+#[test]
+fn the_access_page_has_no_button_where_nothing_is_switched() {
+    use crate::access_view::{access_ui, group};
+    use crate::permission_dialog::{Group, ItemWord};
+    use hideout_supervisor::contain::Held;
+    let t = crate::theme::tokens(true);
+    let s = alpha_section(
+        &[
+            ("net", "Go online", Group::Sensitive, ItemWord::Off),
+            (
+                "secrets.ref:vault",
+                "A secret kept elsewhere",
+                Group::Sensitive,
+                ItemWord::NoSwitch,
+            ),
+            (
+                "ui.window",
+                "Open a window",
+                Group::Sensitive,
+                ItemWord::NoSwitch,
+            ),
+        ],
+        Held::Contained,
+    );
+    let groups = group(&[s]);
+    let out = read_panel(|ui| {
+        access_ui(ui, &t, &groups, None, None, false);
+    });
+    let texts = drawn_texts(&out);
+    let has = |l: &str| texts.iter().any(|x| x == l);
+    for g in &groups {
+        for r in &g.rows {
+            assert!(has(&r.said(g.thing)), "{} in {texts:?}", r.raw);
+            assert!(has(r.word.word()), "{texts:?}");
+            if let Some(under) = r.row_line() {
+                assert!(has(&under), "{under} in {texts:?}");
+            }
+        }
+    }
+    assert_eq!(
+        focusable_names(&out),
+        [
+            "Change what Alpha is allowed: Go online",
+            "Files and saved secrets, Sensitive \u{b7} 1 app, 1 with no switch",
+            "Network, Sensitive \u{b7} 1 app, nothing allowed",
+            "Windows on screen, Sensitive \u{b7} 1 app, 1 with no switch, 1 not limited",
+        ]
+    );
+}
+
+/// #1534, checks 6 and 7 as drawn: the items with no switch are their own group before "Can't
+/// be allowed", plain text with no box, no "I understand" and nothing in the Tab order.
+#[test]
+fn the_dialog_lists_items_with_no_switch_as_plain_text() {
+    use crate::permission_dialog::{
+        Group, ListItem, PermDialog, NOT_LIMITED_ITEM, NO_SWITCH, NO_SWITCH_LINE,
+    };
+    use crate::permission_dialog_ui::perm_dialog_ids;
+    use egui::accesskit::{Action, Role};
+    use hideout_supervisor::contain::Held;
+    let t = crate::theme::tokens(true);
+    let item = |raw: &str, line: &str, group: Group| ListItem {
+        raw: raw.into(),
+        line: line.into(),
+        group,
+        allowable: group != Group::CantBeAllowed,
+        sensitive: group == Group::Sensitive,
+        reason: None,
+        checked: false,
+        confirmed: false,
+        new: false,
+        before: false,
+        asked: false,
+    };
+    let dialog = |with: bool| -> PermDialog {
+        let mut d = keep_test_dialog(0, None);
+        d.reach.held = Held::Off;
+        let mut mute = item(
+            "audio.inputs.mute",
+            "Mute your microphone",
+            Group::MakeChanges,
+        );
+        mute.checked = true;
+        d.items = vec![
+            item("net", "Go online", Group::Sensitive),
+            mute,
+            item("hid.raw", "Raw device data", Group::CantBeAllowed),
+        ];
+        if with {
+            let mut secret = item(
+                "secrets.ref:vault",
+                "A secret kept elsewhere",
+                Group::Sensitive,
+            );
+            // Ticked or not, it asks for no "I understand".
+            secret.checked = true;
+            let mut window = item("ui.window", "Open a window", Group::MakeChanges);
+            window.checked = true;
+            window.new = true;
+            d.items.push(secret);
+            d.items.push(window);
+        }
+        d
+    };
+    let draw = |d: &mut PermDialog| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut ids = Vec::new();
+        let mut last = None;
+        for i in 0..3 {
+            last = Some(ctx.run(input(800.0, 1200.0, vec![]), |c| {
+                ids = perm_dialog_ids(c, &t, d, i == 0).1;
+            }));
+        }
+        // Tab stays on the widgets listed.
+        let tab = key(Key::Tab, Modifiers::NONE);
+        for _ in 0..(ids.len() + 3) {
+            let _ = ctx.run(input(800.0, 1200.0, vec![tab.clone()]), |c| {
+                ids = perm_dialog_ids(c, &t, d, false).1;
+            });
+            let f = ctx.memory(|m| m.focused());
+            assert!(f.is_some_and(|f| ids.contains(&f)), "focus left: {f:?}");
+        }
+        (last.unwrap(), ids.len())
+    };
+    let (_, without) = draw(&mut dialog(false));
+    let (out, with) = draw(&mut dialog(true));
+    assert_eq!(with, without, "nothing added to the Tab order");
+
+    let texts = drawn_texts(&out);
+    let has = |l: &str| texts.iter().any(|x| x == l);
+    for line in [
+        NO_SWITCH,
+        NO_SWITCH_LINE,
+        "No switch, 2 items",
+        "A secret kept elsewhere",
+        "Open a window",
+        "New",
+        NOT_LIMITED_ITEM,
+    ] {
+        assert!(has(line), "{line} in {texts:?}");
+    }
+    assert!(
+        !texts.iter().any(|x| x.contains("use a secret you stored")),
+        "{texts:?}"
+    );
+
+    let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+    let top = |heading: &str| {
+        nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Label && n.value() == Some(heading))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("no heading {heading}: {texts:?}"))
+            .y0
+    };
+    let changes = top("Make changes when an app asks");
+    let none = top(NO_SWITCH);
+    let cant = top("Can't be allowed");
+    assert!(changes < none && none < cant, "{changes} {none} {cant}");
+
+    let boxes: Vec<&str> = nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::CheckBox)
+        .map(|(_, n)| n.label().unwrap_or_default())
+        .collect();
+    assert!(
+        boxes.iter().any(|b| b.contains("Mute your microphone")),
+        "{boxes:?}"
+    );
+    assert!(
+        !boxes
+            .iter()
+            .any(|b| b.contains("Open a window") || b.contains("A secret kept elsewhere")),
+        "{boxes:?}"
+    );
+    let focus = focusable_names(&out);
+    assert!(
+        focus.iter().any(|f| f.contains("Mute your microphone")),
+        "{focus:?}"
+    );
+    for (_, n) in nodes {
+        let drawn = n.value().or_else(|| n.label()).unwrap_or_default();
+        if [NO_SWITCH_LINE, "Open a window", "A secret kept elsewhere"].contains(&drawn) {
+            assert!(!n.supports_action(Action::Focus), "{drawn}");
+        }
+    }
 }
