@@ -131,7 +131,7 @@ fn net_check(
     p: &NetOpen,
 ) -> Result<(), ServiceError> {
     let reason = if revoked {
-        format!("{caller} {WITHDRAWN}. {}", update_words(caller))
+        format!("{caller} {WITHDRAWN}. {}", next_step_words(caller))
     } else if net_allowed(&caps.kept(), p) {
         return Ok(());
     } else {
@@ -146,10 +146,11 @@ fn net_check(
 }
 
 /// What a withdrawn version of an app is told about the network, and what to do next.
-const WITHDRAWN: &str = "can't use the network because its maker withdrew this version";
+const WITHDRAWN: &str =
+    "can't use the network through Hideout because its publisher withdrew this version";
 
-fn update_words(caller: &str) -> String {
-    format!("Check for updates for {caller} in Hideout.")
+fn next_step_words(caller: &str) -> String {
+    format!("Open {caller} in Hideout to see what you can do.")
 }
 
 /// What happens to an open stream its holder loses: a connection, or the listener itself.
@@ -357,7 +358,7 @@ impl Router {
             let ended = net_ended(p, accepted);
             format!(
                 "{shown} {WITHDRAWN}, so Hideout {ended}. {}",
-                update_words(&shown)
+                next_step_words(&shown)
             )
         } else {
             net_lost_words(&shown, p, accepted)

@@ -3085,7 +3085,7 @@ an outside tool); the grant decides.
   sent when a grant widens. A revocation of the running version (§12.4) narrows too: while it
   lasts (as for channels, §8.4), none of the app's connections may hold a stream, whatever it was
   granted. The hub ends those it holds as above and answers `net.open` with error 5 `net.denied`,
-  its `data.reason` saying the version was withdrawn and to check for updates.
+  its `data.reason` saying the version was withdrawn and to open the app in Hideout.
 - **No polling.** Each stream waits on the OS (a blocking read, accept or receive, woken by its
   data or by its close); nothing runs on a timer. The connect and write timeouts are fallbacks
   only.

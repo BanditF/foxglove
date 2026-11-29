@@ -660,7 +660,7 @@ fn a_revoked_app_is_told_to_the_services_and_opens_nothing() {
         assert_eq!(said[0]["error"]["data"]["id"], "net.denied", "{out:?}");
         let why = said[0]["error"]["data"]["reason"].as_str().unwrap();
         assert!(
-            why.contains("can't use the network because its maker withdrew this version. Check for updates for "),
+            why.contains("can't use the network through Hideout because its publisher withdrew this version. Open "),
             "{why}"
         );
         let target = hideout_contract::services::NetOpen {
@@ -670,9 +670,8 @@ fn a_revoked_app_is_told_to_the_services_and_opens_nothing() {
         };
         let lost = r.net_lost(first, &target, false).expect("lost");
         assert!(
-            lost.reason.contains(
-                "withdrew this version, so Hideout closed this connection. Check for updates for "
-            ),
+            lost.reason
+                .contains("withdrew this version, so Hideout closed this connection. Open "),
             "{}",
             lost.reason
         );

@@ -1218,7 +1218,7 @@ fn revoking_an_app_closes_its_streams_and_refuses_new_ones() {
     hub.act(|r| r.revoke(ID, "1", "withdrawn"));
     let why = |ended: &str| {
         format!(
-            "{ID} can't use the network because its maker withdrew this version, so Hideout {ended}. Check for updates for {ID} in Hideout."
+            "{ID} can't use the network through Hideout because its publisher withdrew this version, so Hideout {ended}. Open {ID} in Hideout to see what you can do."
         )
     };
     assert_eq!(
