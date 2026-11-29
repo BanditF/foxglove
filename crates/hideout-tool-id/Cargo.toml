@@ -1,0 +1,15 @@
+[package]
+name = "hideout-tool-id"
+version = "0.1.0"
+edition = "2021"
+description = "Which program an outside tool is (contract section 6.4): the connecting process's image file and that file's SHA-256. Clean-room MIT."
+license = "MIT"
+
+[dependencies]
+foxglove-plugin = { path = "../plugin-sdk" }
+hideout-contract = { path = "../hideout-contract" }
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+hideout-acl = { path = "../hideout-acl" }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

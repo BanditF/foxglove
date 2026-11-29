@@ -2129,9 +2129,9 @@ dependencies = [
  "hideout-panels",
  "hideout-registry",
  "hideout-room-map",
+ "hideout-tool-id",
  "log",
  "serde_json",
- "sha2",
  "windows-sys 0.61.2",
 ]
 
@@ -2191,6 +2191,17 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hideout-tool-id"
+version = "0.1.0"
+dependencies = [
+ "foxglove-plugin",
+ "hideout-acl",
+ "hideout-contract",
  "sha2",
  "windows-sys 0.61.2",
 ]
