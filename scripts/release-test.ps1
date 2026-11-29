@@ -37,8 +37,8 @@
 # "lights restored"). On-call no longer restores the user's look by hand after a gate run (#618
 # follow-up; resilience's right-relink case left 19/100/20 behind).
 # After any lab run that was killed or failed, read %LOCALAPPDATA%\Foxglove\lab-restore.log and
-# follow it: a lab script's case lists there each thing it left changed, with the way back. A killed
-# foxglove-lab suite writes nothing there; its "lights saved" line says what the underglow was.
+# follow it: a lab script's case or a foxglove-lab suite lists there each thing it left changed,
+# with the way back.
 # 8. With -Sitting (and FOXGLOVE_APP_OK=1): the 0.2 sitting's former user steps, hands-free
 #    (scripts/lab/sitting.ps1; docs/test-lab/sitting-0.2-h-i-r.md): about 25 minutes more, with
 #    the PC unlocked and the user away (real clicks, the focus, the keyboard untouched).

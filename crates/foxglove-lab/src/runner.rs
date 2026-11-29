@@ -1,6 +1,7 @@
 //! Bounded execution. Unknown firmware features fail closed before any injection.
 use crate::{
     behaviors::Catalog,
+    changes::{Change, Item},
     host::Verdict,
     report::{CaseResult, Status, StepResult},
     screen,
@@ -347,6 +348,9 @@ pub struct Runner<'a, D: Device> {
     /// An art_key step asked for the art-key opt-in (D7 0D 01) and hasn't ended it yet (not
     /// `keep_opt_in`); cleanup sends D7 0D 00 (#864).
     art_keys_on: bool,
+    /// Where the way back for each thing a step changes on the keyboard is noted before the
+    /// change (changes.rs, #1449); None notes nothing (offline tests). `foxglove-lab run` sets it.
+    pub changes: Option<crate::changes::Changes>,
 }
 impl<'a, D: Device> Runner<'a, D> {
     pub fn new(
@@ -380,6 +384,29 @@ impl<'a, D: Device> Runner<'a, D> {
             app: None,
             pc_saved: None,
             art_keys_on: false,
+            changes: None,
+        }
+    }
+    /// Notes the way back before a step changes something (changes.rs). BLOCKED, with nothing
+    /// changed, when it can't be put on record.
+    fn changing(&mut self, change: Change) -> Result<()> {
+        match self.changes.as_mut() {
+            Some(c) => c
+                .changing(change)
+                .map_err(|e| Blocked(format!("{e:#}")).into()),
+            None => Ok(()),
+        }
+    }
+    fn put_back(&mut self, item: Item) {
+        if let Some(c) = self.changes.as_mut() {
+            c.put_back(item);
+        }
+    }
+    /// The run's end, after its own restores: what the keyboard reads back as before leaves the
+    /// note, and the rest is said (changes.rs).
+    pub fn settle_changes(&mut self) {
+        if let Some(c) = self.changes.as_mut() {
+            c.check_back(self.device);
         }
     }
     fn check(&self) -> Result<()> {
@@ -455,6 +482,13 @@ impl<'a, D: Device> Runner<'a, D> {
         const BUSY_RETRY: Duration = Duration::from_millis(50);
         const BUSY_FOR: Duration = Duration::from_millis(1500);
         let busy_end = Instant::now() + BUSY_FOR;
+        if i.expect_status != "refused" {
+            if known("rgb_ug") {
+                self.changing(Change::Underglow)?;
+            } else if known("bl") || known("ext_power") {
+                self.changing(Change::LightKeys)?;
+            }
+        }
         let mut status = settings::invoke(self.device, id, i.param1, i.param2, i.hold_ms)?;
         while status == InvokeStatus::Busy && i.expect_status != "busy" && Instant::now() < busy_end
         {
@@ -503,6 +537,7 @@ impl<'a, D: Device> Runner<'a, D> {
         art::status(self.device)?;
         std::thread::sleep(Duration::from_millis(300));
         let before = art::status(self.device)?;
+        self.changing(Change::Picture { before: &before })?;
         let cut = match a.cut.as_str() {
             "data" => Cut::Data,
             "commit" => Cut::Commit,
@@ -586,11 +621,23 @@ impl<'a, D: Device> Runner<'a, D> {
         match k.action.as_str() {
             "backup" => ss::backup(&dev, n, &base),
             "verify" => ss::verify(&dev, n, &base),
-            "restore" => ss::restore(&dev, n, &base),
+            "restore" => {
+                let restored = ss::restore(&dev, n, &base)?;
+                self.put_back(Item::KeptPlace(n));
+                Ok(restored)
+            }
             _ => {
                 let root = self.golden_dir.join("../..");
                 let blob = std::fs::read(root.join(&k.blob))
                     .map_err(|e| anyhow::anyhow!("blob {}: {e}", k.blob))?;
+                art::status(self.device)?;
+                std::thread::sleep(Duration::from_millis(300));
+                let before = art::status(self.device)?;
+                self.changing(Change::Picture { before: &before })?;
+                self.changing(Change::KeptPlace {
+                    slot: n,
+                    backup: &base,
+                })?;
                 let msg = ss::write_fixture(&dev, n, &base, &blob, &k.name)?;
                 // The live feed reads back the place on screen, so the fixture is shown.
                 art::status(self.device)?;
@@ -636,6 +683,7 @@ impl<'a, D: Device> Runner<'a, D> {
             .device
             .art_key_events()
             .ok_or_else(|| anyhow::anyhow!("this device can't deliver unsolicited reports"))?;
+        self.changing(Change::Picture { before: &before })?;
         if k.laps > 0 {
             let laps = self.art_key_laps(k, before, &events)?;
             return Ok(format!(
@@ -806,6 +854,7 @@ impl<'a, D: Device> Runner<'a, D> {
         use crate::spec::Layer;
         let (w, h) = (self.hello.width, self.hello.height);
         let frames = [0u8, 1].map(|p| crate::resilience::test_frame(w, h, p));
+        self.changing(Change::LeftScreen)?;
         let start = Instant::now();
         let (end, mut reports, mut shown, mut presses) =
             (start + Duration::from_secs(f.seconds), 0, 0usize, 0);
@@ -890,6 +939,7 @@ impl<'a, D: Device> Runner<'a, D> {
             )
             .into());
         }
+        self.changing(Change::Picture { before: &before })?;
         let count = before.right_set_count;
         let (path, actual) = self.select_built_in(a.set, count, a.within_ms, a.direct)?;
         if a.restore && before.right_set >= 0 && before.right_set != a.set {
@@ -1145,16 +1195,23 @@ impl<'a, D: Device> Runner<'a, D> {
         if let Some(saved) = &self.pc_saved {
             return saved.again();
         }
+        self.changing(Change::PcAway)?;
         let (saved, line) = crate::pc_hold::Saved::away(self.device)?;
         self.pc_saved = Some(saved);
         Ok(line)
     }
+    /// Puts back the PC state a `pc_away` changed, and drops its note once the keyboard took it.
+    fn restore_pc_state(&mut self) {
+        if let Some(mut saved) = self.pc_saved.take() {
+            if saved.restore() {
+                self.put_back(Item::PcAway);
+            }
+        }
+    }
     /// The case's end, after any failure too. Returns what it couldn't undo, for the report.
     fn cleanup(&mut self) -> Vec<String> {
         let mut left = Vec::new();
-        if let Some(mut saved) = self.pc_saved.take() {
-            saved.restore();
-        }
+        self.restore_pc_state();
         self.baselines.clear();
         self.redraw_note = None;
         self.lamparray_note = None;
@@ -1226,6 +1283,7 @@ impl<'a, D: Device> Runner<'a, D> {
             Step::PressPosition(p) => self.press(p),
             Step::PanelRelease(_) => {
                 panel::release(self.device)?;
+                self.put_back(Item::LeftScreen);
                 Ok("PANEL RELEASE sent".into())
             }
             _ => bail!("not a cleanup step"),
@@ -1574,6 +1632,7 @@ impl<'a, D: Device> Runner<'a, D> {
             Step::PanelShow(p) => {
                 let (w, h) = (self.hello.width, self.hello.height);
                 let frame = crate::resilience::test_frame(w, h, p.pattern);
+                self.changing(Change::LeftScreen)?;
                 panel::show(self.device, &frame, None, w.div_ceil(8))?;
                 let path = crate::host::expand_env(&p.save);
                 std::fs::write(&path, crate::resilience::pbm(w, h, &frame))?;
@@ -2053,7 +2112,7 @@ impl<'a, D: Device> Runner<'a, D> {
 }
 impl<D: Device> Drop for Runner<'_, D> {
     fn drop(&mut self) {
-        self.pc_saved = None; // puts the PC state back (pc_hold.rs) if a case left it away
+        self.restore_pc_state(); // if a case left it away
         if let Some(end) = self.held_until.take() {
             std::thread::sleep(end.saturating_duration_since(Instant::now()));
         }

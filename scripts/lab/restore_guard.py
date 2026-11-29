@@ -19,6 +19,10 @@ it was (labkit.lights_changing). A run that ends with the note still there has n
 neither does this guard, which writes nothing to the keyboard: it says each item left changed with its
 way back, and removes the note only once the log holds all of that.
 
+`foxglove-lab run` keeps the same kind of note under its own PID (crates/foxglove-lab/src/changes.rs)
+and starts this guard with test app 0 and no paths: it then stops and starts nothing, and only says
+what is left.
+
 The guard runs with no console. What it says (that note, a lab build it did not start, that it stopped
 waiting) is added, with the time, to %LOCALAPPDATA%\\Foxglove\\lab-restore.log. After any lab run that
 was killed or failed, read that log and follow it.

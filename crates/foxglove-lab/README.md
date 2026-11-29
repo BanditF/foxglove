@@ -192,9 +192,33 @@ These steps don't press anything. They use Windows' device list and process time
 
 `tests/hil/release-art.toml` holds the release gate's art selects through the app. The gate's `scripts/lab/release_art.py` runs it against a lab build in a lab run, where the lab may select art with nobody clicking Allow, and puts the right half back (`scripts/release-test.ps1`). It needs On-call's switches (`FOXGLOVE_APP_OK=1`, `FOXGLOVE_LAB_REAL_KEYBOARD=1`).
 
-**After any lab run that was killed or failed, read `%LOCALAPPDATA%\Foxglove\lab-restore.log` and follow it.** It lists each thing a lab script's case left changed, one a line with its way back: the underglow (on or off, colour, effect, brightness), a keyboard half left lit and held by the PC, the right half's picture, the case zone. The guard that writes it (`scripts/lab/restore_guard.py`) writes nothing to the keyboard. `foxglove-lab run` on its own adds nothing there: it puts the underglow back at the end of a suite or on Ctrl-C, not when it is killed outright; its "lights saved" line says what the underglow was.
+**After any lab run that was killed or failed, read `%LOCALAPPDATA%\Foxglove\lab-restore.log` and follow it.** It lists each thing a lab script's case or a `foxglove-lab run` suite left changed, one a line with its way back: the underglow (on or off, colour, effect, brightness), the backlight or LED power, a keyboard half left lit and held by the PC, the right half's picture, a kept place, a test picture on the left screen, the case zone. The guard that writes it (`scripts/lab/restore_guard.py`) writes nothing to the keyboard.
 
 `tests/hil/sitting.toml` holds the agent steps of the resumed 0.2 sitting (docs/test-lab/sitting-0.2-h-i-r.md): the GAME layer on and off for the wallpaper batch, and a SELECT made while the right is dark (#621). Run each with `--only`, as On-call's run list says. It isn't part of the release gate.
+
+## What a killed run leaves on record
+
+Before a step of `run` first changes one of these, it writes the way back to this run's note
+(`%TEMP%\foxglove-lab-lights-<pid>.txt`) and, once a run, starts `scripts/lab/restore_guard.py`
+for itself. The guard waits for the run's process to end and adds what is still noted to
+`%LOCALAPPDATA%\Foxglove\lab-restore.log`. It writes nothing to the keyboard.
+
+| Change | Steps | Leaves the note when |
+| --- | --- | --- |
+| underglow (the line names both halves' values from before the run) | `invoke` of `rgb_ug` | at the run's end, both halves read as before it |
+| backlight or LED power | `invoke` of `bl` or `ext_power` | never: nothing reads them back |
+| the right half's picture | `art_select`, `art_push`, `art_key`, `art_slot` write | at the run's end, the built-in or kept set from before is showing; a pushed set stays noted |
+| a kept place (the line names its backup) | `art_slot` write | an `art_slot` restore is done |
+| PC state "away" | `pc_away` | the keyboard takes the restore |
+| a test picture on the left screen | `panel_show`, a panel flood | PANEL RELEASE is sent |
+
+A step whose way back can't be recorded changes nothing: it is BLOCKED. That needs `python` on
+PATH, a `TEMP` folder that can be written, and a run from the repository's root folder. Each noted
+line is also printed, and the run's end prints the ones it could not confirm.
+
+`--keep-lights` notes neither the underglow nor the backlight, and `--keep-art` neither the picture
+nor a kept place: the script that passes it keeps that way back itself. Not noted at all:
+`press_position` and a `tog` invoke's layer.
 
 ## Safety and manual tests
 
@@ -205,7 +229,8 @@ rejected. Specs that toggle persistent state should restore it explicitly.
 `run` saves the left's underglow (RGB_STATE) when the suite starts and puts its colour, effect
 and on back when the suite ends. `run --keep-lights` skips both, for a script that changes the
 look on the keyboard's side on purpose and restores it itself (`scripts/lab/lights_page.py`:
-without it, each one-case RGB_EFF run ended by putting the old effect back, #677).
+without it, each one-case RGB_EFF run ended by putting the old effect back, #677). A run that is
+killed outright puts nothing back; see "What a killed run leaves on record".
 
 The Windows sink uses a small raw Win32 window via the same `windows` crate
 version as the app. It owns and closes the window and pumps `WM_CHAR` messages;
