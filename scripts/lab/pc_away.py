@@ -299,6 +299,9 @@ def run(args, check, app, cfg, hook, lights):
             check('PA1: the underglow is read before the run turns it on', False, original, blocked=True)
             return
         lights['original'] = original  # before the first change, so any later end puts it back
+        # On record before the first change: a killed run puts nothing back.
+        print(f'  the underglow before the run: {original}. The run turns it on and puts it back at the end. '
+              "If the run is killed first, set it back on Foxglove's Lights page.", flush=True)
         api = connect('test-lab-pc-away', ['devices.read', 'lighting.write'])
         for d in api.call('devices.list', {})['devices']:
             if 'lighting' in d['caps']:

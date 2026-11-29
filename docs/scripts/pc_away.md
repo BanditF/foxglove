@@ -34,7 +34,7 @@ Needs both halves on firmware with PC_STATE (HELLO bit 26) and the left on USB. 
 ## Files read and written
 
 - **Read:** `foxglove-lab` `status`, `rgb-watch`, `pc-state`, and `run` output; the test app's log in the temp config dir; `lab-reports/pc-away-right-<timestamp>/report.json` (the right-moves lab case); with `--history`, the user's own `foxglove.log` (the real display edges of normal nights, measured, never caused).
-- **Written:** a temp `FOXGLOVE_CONFIG_DIR` and the `away.txt` hook file next to it (written `display off` / `display on` / `locked` / `unlocked` to drive the edges); `lab-reports/pc-away-right-<timestamp>.toml` (the right-moves lab suite) and its output directory. If both halves' underglow was off by the user's choice, it is read first, turned on through the API for the run and put back at the end (through a second short run of the test app); when it can't be read, it is left as it is and the run ends BLOCKED.
+- **Written:** a temp `FOXGLOVE_CONFIG_DIR` and the `away.txt` hook file next to it (written `display off` / `display on` / `locked` / `unlocked` to drive the edges); `lab-reports/pc-away-right-<timestamp>.toml` (the right-moves lab suite) and its output directory. If both halves' underglow was off by the user's choice, it is read first and printed with how to put it back (a killed run leaves that on record), turned on through the API for the run and put back at the end (through a second short run of the test app); when it can't be read, it is left as it is and the run ends BLOCKED.
 
 ## Example
 

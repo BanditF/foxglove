@@ -15,6 +15,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -200,6 +201,35 @@ class GateRunsTheLabTests(unittest.TestCase):
         for name in ('APPDATA', 'LOCALAPPDATA'):
             self.assertIn(f'$env:{name} = "$scratch', step)
         self.assertIn('APPDATA: ${{ runner.temp }}', ci[ci.index('- name: Lab script tests'):ci.index(run)])
+
+    def test_ci_sets_none_of_on_calls_switches(self):
+        workflows = sorted((REPO / '.github' / 'workflows').glob('*.yml'))
+        self.assertIn('checks.yml', [f.name for f in workflows])
+        for f in workflows:
+            text = f.read_text(encoding='utf-8')
+            for switch in ('FOXGLOVE_APP_OK', 'FOXGLOVE_LAB_REAL_'):
+                self.assertNotIn(switch, text, f.name)
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('powershell'), 'Windows PowerShell')
+    def test_the_gate_clears_on_calls_switches_for_the_lab_tests_and_gives_them_back(self):
+        """The step's own text, run with a stand-in for python: nothing else is started."""
+        gate = (REPO / 'scripts' / 'check.ps1').read_text(encoding='utf-8')
+        body = re.search(r"Step 'scripts: lab python tests' \{\r?\n(.*?)\r?\n    \}\r?\n", gate, re.DOTALL).group(1)
+        switches = ('FOXGLOVE_APP_OK', 'FOXGLOVE_LAB_REAL_KEYBOARD', 'FOXGLOVE_LAB_REAL_ARETE')
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('FOXGLOVE_')}  # a known set
+        env.update(dict.fromkeys(switches, '1'), FOXGLOVE_LAB_TEST_DIR='kept')
+        show = ("function Show($at) { \"$at \" + ((Get-ChildItem Env: | Where-Object { $_.Name -like 'FOXGLOVE_*' } "
+                "| ForEach-Object { \"$($_.Name)=$($_.Value)\" } | Sort-Object) -join ' ') }\n")
+        kept = 'FOXGLOVE_LAB_TEST_DIR=kept'
+        given = ' '.join(sorted([f'{s}=1' for s in switches] + [kept]))
+        for end in ('', "throw 'made-up: the tests broke off'"):
+            with self.subTest(end=end):
+                script = (show + "function python { Write-Host (Show 'in'); " + end + ' }\n'
+                          'try { & {\n' + body + '\n} } catch { }\nWrite-Host (Show \'after\')')
+                r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], env=env,
+                                   capture_output=True, text=True, timeout=60,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                self.assertEqual(r.stdout.split('\n')[:2], [f'in {kept}', f'after {given}'], r.stdout + r.stderr)
 
 
 class ReleaseGateScript(unittest.TestCase):

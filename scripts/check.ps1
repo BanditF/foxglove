@@ -77,15 +77,20 @@ try {
     Step 'scripts: python tests' { python -m unittest discover -s scripts -p "test_*.py" }
     # scripts/lab is not a package, so the step above never reaches its tests. They get APPDATA and
     # LOCALAPPDATA in a temp folder of this run: no lab test reads or writes the user's settings there.
+    # On-call's switches (FOXGLOVE_APP_OK, every FOXGLOVE_LAB_REAL_*) are cleared for the step, so a gate
+    # started from a lab shell launches and reaches nothing more. All of it is given back after.
     Step 'scripts: lab python tests' {
         $saved = $env:APPDATA, $env:LOCALAPPDATA
+        $switches = @(Get-ChildItem Env: | Where-Object { $_.Name -eq 'FOXGLOVE_APP_OK' -or $_.Name -like 'FOXGLOVE_LAB_REAL_*' })
         $scratch = Join-Path ([IO.Path]::GetTempPath()) "foxglove-gate-appdata-$PID"
         try {
+            foreach ($s in $switches) { Remove-Item -LiteralPath "Env:$($s.Name)" }
             $env:APPDATA = "$scratch\Roaming"
             $env:LOCALAPPDATA = "$scratch\Local"
             python -m unittest discover -s scripts/lab -p "test_*.py"
         } finally {
             $env:APPDATA, $env:LOCALAPPDATA = $saved
+            foreach ($s in $switches) { Set-Item -LiteralPath "Env:$($s.Name)" -Value $s.Value }
             Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
         }
     }

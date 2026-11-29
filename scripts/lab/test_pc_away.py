@@ -218,6 +218,17 @@ class PutBack(unittest.TestCase):
         self.assertEqual([p['on'] for p in self.set], [False])  # put back although turning on failed
         self.assertIn(LIT, said)
 
+    def test_the_reading_and_the_way_back_are_printed_before_the_first_change(self):
+        said_by_then = []
+
+        def change(api, params):
+            said_by_then.append(sys.stdout.getvalue())
+            raise RuntimeError('made-up: refused')
+        self.real_steps(READING, change)
+        self.assertEqual(len(said_by_then), 1)
+        self.assertIn(f'the underglow before the run: {READING}.', said_by_then[0])
+        self.assertIn("If the run is killed first, set it back on Foxglove's Lights page.", said_by_then[0])
+
     def test_lights_that_cannot_be_read_are_not_changed(self):
         change = mock.Mock()
         code, said = self.real_steps([], change)
