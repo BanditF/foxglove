@@ -22,21 +22,8 @@ use hideout_supervisor::contain::{plan_for, Held};
 use serde_json::{json, Value};
 
 /// Where the hub still hands an app an event its switch should keep from it: the event, and
-/// what must hold. A gap that closes fails the table until its line is removed.
-const KNOWN_GAPS: &[(&str, &str)] = &[
-    (
-        "devices.changed",
-        "reaches an app only while it holds devices.read, also when sent to one of its leases",
-    ),
-    (
-        "key.event",
-        "reaches an app only while it holds key.events, also when sent to one of its leases",
-    ),
-    (
-        "gpu.changed",
-        "reaches an app only while it holds gpu.status, also when sent to one of its leases",
-    ),
-];
+/// what must hold. A gap that closes fails the table until its line is removed. None today.
+const KNOWN_GAPS: &[(&str, &str)] = &[];
 
 /// Proves "off = refused, on = served" for the permission string it is given, and names the
 /// rows of the API's method table it went through.
@@ -565,26 +552,48 @@ fn starts_only_while_allowed(permission: &str, trigger: &str, key: &str) {
 }
 
 /// The provider's `event`, sent to everyone and sent to a lease the app holds from a call that
-/// needs no permission (a lease a permission paid for ends with it).
+/// needs no permission (a lease a permission paid for ends with it): both follow the switch.
+/// The lease stays live throughout, so turning the switch off narrows what may be sent to it,
+/// and an event that needs no permission still arrives there.
 fn event(permission: &str, event: &'static str) {
+    const UNGATED: &str = "example.helper.changed";
     let mut bench = Bench::calling(permission, &[HELPER]);
     let (_, out) = bench.request(bench.app, HELPER, json!({}));
     let call = sent(&out, bench.peer, HELPER).expect("forwarded");
     bench.reply(bench.peer, &call, json!({"lease": "L1"}));
-    switched(&mut bench, permission, |b| b.hears(event, json!({})));
-
+    let to_lease = json!({"to": "L1"});
     let gap = KNOWN_GAPS.iter().any(|(name, _)| *name == event);
-    // Turned off just now.
-    assert_eq!(
-        bench.hears(event, json!({"to": "L1"})),
-        gap,
-        "{event} to a lease, after {permission} was turned off (a known gap: {gap})"
-    );
-    bench.allow(permission);
-    assert!(
-        bench.hears(event, json!({"to": "L1"})),
-        "{event} to a lease"
-    );
+
+    for (step, allowed) in [
+        ("before it was allowed", false),
+        ("allowed", true),
+        ("turned off", false),
+        ("allowed again", true),
+    ] {
+        let out = match (step, allowed) {
+            ("before it was allowed", _) => Vec::new(),
+            (_, true) => bench.allow(permission),
+            (_, false) => bench.turn_off(permission),
+        };
+        assert!(
+            sent(&out, bench.peer, "lease.closed").is_none(),
+            "{permission} {step}: the lease ended: {out:?}"
+        );
+        assert_eq!(
+            bench.hears(event, json!({})),
+            allowed,
+            "{event} to everyone, {permission} {step}"
+        );
+        assert_eq!(
+            bench.hears(event, to_lease.clone()),
+            allowed || gap,
+            "{event} to a lease, {permission} {step} (a known gap: {gap})"
+        );
+        assert!(
+            bench.hears(UNGATED, to_lease.clone()),
+            "{UNGATED} to the same lease, {permission} {step}"
+        );
+    }
 }
 
 // ---- one probe per kind of service ----

@@ -293,9 +293,9 @@ pub fn still_holds(caps: &Caps, need: &Capability) -> bool {
         }
 }
 
-/// Who may receive a provider's event: holders of this permission. `None` = not broadcast (an
-/// event carrying `to: <lease>` is not broadcast: the router delivers it to that lease's holder,
-/// §8.8).
+/// Who may receive a provider's event: holders of this permission. Sent `to: <lease>`, it
+/// goes to that lease's holder only, and only while it holds the permission (§8.5, v1.28).
+/// `None` = no permission: not broadcast, and sent to a lease it reaches the holder.
 pub fn event_permission(method: &str) -> Option<Capability> {
     if method == "gpu.changed" {
         return Some(Capability::GpuStatus);

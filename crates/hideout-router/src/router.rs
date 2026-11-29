@@ -4535,24 +4535,37 @@ impl Router {
                 log::warn!("router: {module} sent {m}, a hub-owned name; dropped");
             }
             m => {
-                // An event for one lease's holder only (§8.8, v1.3).
+                let need = event_permission(m);
+                // Who may hear an event that takes a permission, however it is sent.
+                let may_hear = |c: &Conn, need: &Capability| c.who != Who::New && c.caps.has(need);
+                // An event for one lease's holder only (§8.8, v1.3), and only while that
+                // holder has the event's permission, if it takes one (v1.28).
                 if let Some(lease) = params.get("to").and_then(Value::as_str) {
                     let msg = json!({"jsonrpc": "2.0", "method": m, "params": params});
                     match self.leases.get(&(module.clone(), lease.to_string())) {
-                        Some(l) => out.push(Out::Send(l.holder, msg)),
+                        Some(l)
+                            if need.as_ref().is_none_or(|need| {
+                                (self.conns.get(&l.holder)).is_some_and(|c| may_hear(c, need))
+                            }) =>
+                        {
+                            out.push(Out::Send(l.holder, msg))
+                        }
+                        Some(_) => log::debug!(
+                            "router: {module} sent {m} to a holder not allowed it; dropped"
+                        ),
                         None => log::debug!(
                             "router: {module} sent {m} to unknown lease {lease}; dropped"
                         ),
                     }
                     return;
                 }
-                let Some(need) = event_permission(m) else {
+                let Some(need) = need else {
                     log::debug!("router: {module} sent {m}, which has no audience; dropped");
                     return;
                 };
                 let msg = json!({"jsonrpc": "2.0", "method": m, "params": params});
                 for (k, c) in &self.conns {
-                    if *k != conn && c.who != Who::New && c.caps.has(&need) {
+                    if *k != conn && may_hear(c, &need) {
                         out.push(Out::Send(*k, msg.clone()));
                     }
                 }

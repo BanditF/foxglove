@@ -1,6 +1,7 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.27** (v1.26 plus the hub closing the network connections and listeners an app may no longer use, #1534; v1.26 was v1.25 plus asked and not allowed meaning off: a declaration in the manifest does nothing for an app that asks for the permission covering it and isn't allowed it, #1534; v1.25 was v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
+Status: spec, contract version **1.28** (v1.27 plus a provider event sent to one lease reaching
+its holder only while it has the event's permission, #1534; v1.27 was v1.26 plus the hub closing the network connections and listeners an app may no longer use, #1534; v1.26 was v1.25 plus asked and not allowed meaning off: a declaration in the manifest does nothing for an app that asks for the permission covering it and isn't allowed it, #1534; v1.25 was v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
 and the user's Resume that ends them, #1142; v1.16 was v1.15 plus the tray menu's quick actions: an `action`
 panel is a tray menu item, a press on a cold module starts it and is delivered, and `tray` is a
 user source, #1234; v1.15 was v1.14 plus a cap on the leases one caller holds at one
@@ -18,12 +19,18 @@ and the page caps in the schema; v1.7 was v1.6 plus the routed `ui.asset.put` an
 watch's `apps.running.<name>`, #991; additive, no breaking change; every v1.1 addition is marked
 "(v1.1)", every v1.2 one "(v1.2)", every v1.3 one "(v1.3)", every v1.4 one "(v1.4)", every v1.5
 one "(v1.5)", every v1.6 one "(v1.6)", every v1.7 one "(v1.7)", every v1.8 one "(v1.8)", every
-v1.9 one "(v1.9)", every v1.10 one "(v1.10)", every v1.11 one "(v1.11)", every v1.12 one "(v1.12)", every v1.13 one "(v1.13)", every v1.14 one "(v1.14)", every v1.15 one "(v1.15)", every v1.16 one "(v1.16)", every v1.17 one "(v1.17)", every v1.18 one "(v1.18)", every v1.19 one "(v1.19)", every v1.20 one "(v1.20)", every v1.21 one "(v1.21)", every v1.22 one "(v1.22)", every v1.23 one "(v1.23)", every v1.24 one "(v1.24)", every v1.25 one "(v1.25)", every v1.26 one "(v1.26)", every v1.27 one "(v1.27)"; v1.1 was v1.0 plus the decisions of #918), originally **1.0** (#905), hub-first design (re-scoped 11/09). Nothing in it
+v1.9 one "(v1.9)", every v1.10 one "(v1.10)", every v1.11 one "(v1.11)", every v1.12 one "(v1.12)", every v1.13 one "(v1.13)", every v1.14 one "(v1.14)", every v1.15 one "(v1.15)", every v1.16 one "(v1.16)", every v1.17 one "(v1.17)", every v1.18 one "(v1.18)", every v1.19 one "(v1.19)", every v1.20 one "(v1.20)", every v1.21 one "(v1.21)", every v1.22 one "(v1.22)", every v1.23 one "(v1.23)", every v1.24 one "(v1.24)", every v1.25 one "(v1.25)", every v1.26 one "(v1.26)", every v1.27 one "(v1.27)", every v1.28 one "(v1.28)"; v1.1 was v1.0 plus the decisions of #918), originally **1.0** (#905), hub-first design (re-scoped 11/09). Nothing in it
 is built yet beyond what Foxglove's plugin system already does. Rationale lives in the Hideout
 design, `review/hideout-modular-design.md` ("the design"); this spec links to it by section and
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.28** (#1534, an event follows its permission): `devices.changed`, `key.event` and
+  `gpu.changed` reach a connection only while it holds the event's permission, whether the
+  provider broadcasts them or sends them `to` a lease (§8.5). An addressed one whose holder
+  doesn't hold it is dropped; the lease stays, and it is delivered again once the permission is
+  held. Addressed events that take no permission are unchanged. No new message, field or
+  manifest key; `hub` stays 1.5.
 - **1.27** (#1534, a connection ends when it is no longer allowed): the network broker's grant
   is checked after `net.open` too (§8.10). When what a connection may do narrows, the hub ends
   every stream that `net.open` would no longer allow, a listener together with the connections it
@@ -2832,8 +2839,12 @@ Rules:
   needed, so these rules hold for its lease (§6.4).
 - **Addressed events (v1.3).** A provider event whose params carry `to: <lease>` is delivered
   only to that lease's holder, whatever permissions other connections hold. An event to a lease
-  the hub does not know (ended, never handed out, or another provider's) is dropped. Events
-  without `to` are broadcast to the holders of the event's permission, as before.
+  the hub does not know (ended, never handed out, or another provider's) is dropped. (v1.28) An
+  event that takes a permission (`devices.changed`: `devices.read`; `key.event`: `key.events`;
+  `gpu.changed`: `gpu.status`) reaches the holder only while it holds that permission, judged as
+  for the broadcast form, whatever the lease was got with: otherwise the hub drops it. The lease
+  itself stays (its end is the rule above), and such events arrive again once the permission is
+  held. Events without `to` are broadcast to the holders of the event's permission, as before.
 
 ### 8.6 Discovery
 
@@ -2967,7 +2978,8 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `modules.reload` | C → H | call | `{id}` | `{}` | `modules.manage` |
 
 **Addressed provider events (v1.3).** Any provider event may carry `to: <lease>` in its params
-(§8.5); the hub delivers it only to that lease's holder.
+(§8.5); the hub delivers it only to that lease's holder, (v1.28) and an event that takes a
+permission only while the holder has it.
 
 **Facts the hub publishes:** `module.<id>.state`, `module.<id>.reason`, `module.<id>.version`,
 (v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), (v1.24 clarification) `module.<id>.held` (§7.8), `hub.safe_mode`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
