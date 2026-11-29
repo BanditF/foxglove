@@ -2129,6 +2129,7 @@ dependencies = [
  "hideout-panels",
  "hideout-registry",
  "hideout-room-map",
+ "hideout-supervisor",
  "hideout-tool-id",
  "log",
  "serde_json",

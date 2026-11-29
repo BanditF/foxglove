@@ -30,4 +30,6 @@ hideout-panels = { path = "../hideout-panels" }
 hideout-room-map = { path = "../../examples/hideout-room-map" }
 # The app watch under `apps.watch` (apps_watch.rs, #1108).
 hideout-appwatch = { path = "../hideout-appwatch" }
+# The sandbox plan and the "Not limited" marks (permission_table.rs, #1534).
+hideout-supervisor = { path = "../hideout-supervisor", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_WindowsAndMessaging"] }
