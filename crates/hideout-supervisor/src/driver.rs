@@ -2973,8 +2973,9 @@ pub struct TurnedOff {
     pub not_limited: Vec<(String, Open)>,
     /// What the turn-off means for the app that runs now.
     pub applies: Applies,
-    /// Saved secrets were turned off while the app runs and nothing restarts it: it keeps
-    /// what it already read until it stops (#1534).
+    /// Saved secrets were turned off while the app runs contained and nothing restarts it:
+    /// it keeps what it already read until it stops (#1534). Never set for an app whose
+    /// switch for them is marked as not limited.
     pub keeps_read: bool,
 }
 
@@ -3075,6 +3076,9 @@ fn turn_off(
     items: Option<&[String]>,
 ) -> Result<TurnedOff, NotTurnedOff> {
     let owned = items.map(<[String]>::to_vec);
+    // What the router held before the drop: a record narrowed before this turn-off no longer
+    // says the app had it.
+    let routed = hub.read(|r| r.module_grants(id));
     hub.act(|r| r.drop_module_grants(id, owned.as_deref()));
     // Not recorded: the app must not keep running as it was allowed before, and nothing can
     // start it as it is allowed now. What runs of it is stopped.
@@ -3129,8 +3133,10 @@ fn turn_off(
         && crate::instances::runs_ordinary(home, id);
     let held = Held::of(contains, &left).as_run(ordinary);
     let secrets = |list: &[String]| list.iter().any(|g| g == "secrets");
-    let keeps_read = before.as_deref().is_some_and(secrets)
+    // Said only where the switch limits the app: one marked as not limited says that instead.
+    let keeps_read = (secrets(&routed) || before.as_deref().is_some_and(secrets))
         && !secrets(&left)
+        && !held.not_limited("secrets")
         && !applies.restarts()
         && runs_by_state(hub.read(|r| r.fact(&format!("module.{id}.state")).cloned()));
     let not_limited = before

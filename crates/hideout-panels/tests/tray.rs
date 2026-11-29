@@ -510,31 +510,34 @@ fn the_drawn_secret_form_reads_its_lines_as_shown() {
     assert!(described.is_empty(), "{described:?}");
 }
 
-/// What must hold (#1534): while Hideout knows the app may not read its saved secrets, the form
-/// says so, and the line describes the field and "Change". With the app allowed, or nothing
-/// known, the form claims neither.
+/// What must hold (#1534): while Hideout knows it doesn't hand the app its saved secrets, the
+/// form says so and what to do, and the line describes the field and "Change". With the app
+/// served them, or nothing known, the form says neither.
 #[test]
-fn the_drawn_secret_form_says_when_the_app_cant_read_what_is_saved() {
+fn the_drawn_secret_form_says_when_the_app_isnt_given_what_is_saved() {
+    use hideout_contract::capability::SecretsAccess;
     use hideout_panels::sections::SECRET_USED_BEFORE;
     use hideout_panels::Inbound;
-    const LINE: &str =
-        "Six can't read this. Allow \u{201c}Keep its own secrets\u{201d} for it on the Apps page.";
+    const LINE: &str = "Hideout doesn't give this to Six. Allow \u{201c}Keep its own \
+                        secrets\u{201d} for it on the Apps page.";
+    const NOT_YET: &str = "Hideout doesn't give this to Six yet. Quit Hideout from the tray \
+                           menu, then open Hideout again.";
     let Some((mut host, draw)) = secret_form() else {
         return;
     };
-    let access = |allowed| Inbound::SecretsAccess {
+    let access = |access| Inbound::SecretsAccess {
         module: "m.six".into(),
-        allowed,
+        access,
     };
-    let shows = |said: &[String]| said.iter().any(|s| s == LINE);
+    let shows = |said: &[String]| said.iter().any(|s| s.starts_with("Hideout doesn't give"));
     // Nothing known.
     host.secrets_result("m.six", Default::default());
     let (said, described) = draw(&mut host);
     assert!(!shows(&said) && described.is_empty(), "{said:?}");
     // Waiting, declined and turned off all arrive as "not allowed".
-    apply(&mut host, vec![access(false)]);
+    apply(&mut host, vec![access(SecretsAccess::NotAllowed)]);
     let (said, described) = draw(&mut host);
-    assert!(shows(&said), "{said:?}");
+    assert!(said.iter().any(|s| s == LINE), "{said:?}");
     assert_eq!(described, [LINE]);
     host.secrets_before("m.six", ["pw".to_string()].into());
     let (_, described) = draw(&mut host);
@@ -543,9 +546,15 @@ fn the_drawn_secret_form_says_when_the_app_cant_read_what_is_saved() {
     host.secrets_result("m.six", ["pw".to_string()].into());
     let (said, described) = draw(&mut host);
     assert!(said.iter().any(|s| s == "Change"), "{said:?}");
-    assert!(shows(&said), "{said:?}");
+    assert!(said.iter().any(|s| s == LINE), "{said:?}");
     assert_eq!(described, [LINE]);
-    apply(&mut host, vec![access(true)]);
+    // Allowed, with a running copy that connected without it: what to do next.
+    apply(&mut host, vec![access(SecretsAccess::NotYet)]);
+    let (said, described) = draw(&mut host);
+    assert!(said.iter().any(|s| s == NOT_YET), "{said:?}");
+    assert!(!said.iter().any(|s| s == LINE), "{said:?}");
+    assert_eq!(described, [NOT_YET]);
+    apply(&mut host, vec![access(SecretsAccess::Allowed)]);
     let (said, described) = draw(&mut host);
     assert!(!shows(&said) && described.is_empty(), "{said:?}");
 }

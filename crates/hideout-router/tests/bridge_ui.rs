@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use hideout_contract::capability::{Holder, Source};
+use hideout_contract::capability::{Holder, SecretsAccess, Source};
 use hideout_contract::module::{Context, Module};
 use hideout_router::server::Hub;
 use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
@@ -325,10 +325,16 @@ fn secrets_are_kept_by_the_hub_and_read_by_their_module_only() {
     assert_eq!(get(&mut router, 2, "pw")["result"], json!({"value": null}));
     assert_eq!(
         router.secrets_status(ID, 1),
-        [Out::HubResult {
-            tag: 1,
-            result: Ok(json!({"saved": [], "allowed": true}))
-        }]
+        [
+            Out::SecretsAccess {
+                module: ID.into(),
+                access: SecretsAccess::Allowed
+            },
+            Out::HubResult {
+                tag: 1,
+                result: Ok(json!({"saved": []}))
+            }
+        ]
     );
     let out = router.set_secret(ID, "pw", Some("hunter2".into()), 2);
     assert_eq!(

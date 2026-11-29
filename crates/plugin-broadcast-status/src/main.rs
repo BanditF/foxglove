@@ -16,9 +16,10 @@
 //!   apart. It tries the same way at start if OBS is open, and when a connection drops.
 //! - **Facts:** `broadcast.connected`, `broadcast.streaming`, `broadcast.recording`,
 //!   `broadcast.paused`, `broadcast.scene`.
-//! - **Password not allowed (Hideout, #1534):** when OBS asks for one and Hideout doesn't let
-//!   this app read the saved one, the tile and page say how to allow it. The app isn't told when
-//!   the user does, so the page's "Try again" reads it again, and after it tries as above.
+//! - **Password not allowed (Hideout, #1534):** when OBS asks for one and Hideout doesn't give
+//!   this app the saved one, the tile and page say how to allow it. An Allow reaches the app when
+//!   Hideout next starts it. While a password is missing, the page's "Try again" reads it again,
+//!   and after it the app tries as above.
 //!
 //! The scene name goes on the panel under the symbol. Options: `--port N` (4455; the manifest's
 //! permission has to match), `--no-lights`, `--no-panel`.

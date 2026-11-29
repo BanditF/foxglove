@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use hideout_contract::capability::{check_grantable, Capability, Holder};
+use hideout_contract::capability::{check_grantable, Capability, Holder, SecretsAccess};
 use hideout_contract::panel::{self, Register, LIMITS};
 use hideout_contract::permission::key_matches;
 use hideout_contract::{Version, HUB_VERSION};
@@ -171,9 +171,13 @@ pub enum Out {
     /// Secrets saved for this app may have moved or changed, other than through the hub's
     /// form: the panel host asks again which are saved.
     SecretsStale(String),
-    /// Whether this app may read its saved secrets changed since the panel host last learnt it
-    /// ([`Router::secrets_status`]): the settings form says so, or stops saying so (#1534).
-    SecretsAccess { module: String, allowed: bool },
+    /// Whether this app is served its saved secrets: with the answer to
+    /// [`Router::secrets_status`], and again when that changes. The settings form says so, or
+    /// stops saying so (#1534).
+    SecretsAccess {
+        module: String,
+        access: SecretsAccess,
+    },
     /// A host-service call (§8.10, §8.11, v1.12), already checked, for the hub's services: they
     /// answer it with [`Router::service_answer`].
     Service(ServiceCall),
@@ -584,9 +588,9 @@ pub struct Router {
     /// (module, method) pairs already logged as asked while the user's OK was missing (#1238):
     /// one log line per pair per run.
     asked_ungranted: HashSet<(String, String)>,
-    /// What the panel host was last told, per app it asked about: whether the app may read its
+    /// What the panel host was last told, per app it asked about: whether the app is served its
     /// saved secrets (`None`: the router knew no grant to say it from).
-    secrets_told: HashMap<String, Option<bool>>,
+    secrets_told: HashMap<String, Option<SecretsAccess>>,
     /// What the user's Allow granted a module this router has no entry for yet (an app adopted
     /// into the running hub whose inventory change the watch hasn't learnt, #1375). Held until
     /// [`Router::add_module`] gives the module its entry, so the Allow is never lost.
@@ -965,25 +969,38 @@ impl Router {
         }))
     }
 
-    /// Whether the grants of `module` in memory let it read its saved secrets.
-    fn secrets_allowed(&self, module: &str) -> Option<bool> {
+    /// Whether `module` is served its saved secrets: what its grants in memory say, and then
+    /// whether every connection it has holds that. `None` when the router knows no such app.
+    fn secrets_access(&self, module: &str) -> Option<SecretsAccess> {
         let granted = &self.modules.get(module)?.granted;
-        Some(may_call(&Caps::parse(granted), "secrets.get", &Value::Null))
+        let reads = |caps: &Caps| may_call(caps, "secrets.get", &Value::Null);
+        if !reads(&Caps::parse(granted)) {
+            return Some(SecretsAccess::NotAllowed);
+        }
+        let without = self
+            .conns
+            .values()
+            .any(|c| matches!(&c.who, Who::Module { id, .. } if id == module) && !reads(&c.caps));
+        Some(if without {
+            SecretsAccess::NotYet
+        } else {
+            SecretsAccess::Allowed
+        })
     }
 
     /// Tells the panel host of every app it asked about whose answer changed.
     fn sync_secrets_access(&mut self, out: &mut Vec<Out>) {
-        let changed: BTreeMap<String, bool> = self
+        let changed: BTreeMap<String, SecretsAccess> = self
             .secrets_told
             .iter()
             .filter_map(|(m, told)| {
-                let now = self.secrets_allowed(m)?;
+                let now = self.secrets_access(m)?;
                 (*told != Some(now)).then(|| (m.clone(), now))
             })
             .collect();
-        for (module, allowed) in changed {
-            self.secrets_told.insert(module.clone(), Some(allowed));
-            out.push(Out::SecretsAccess { module, allowed });
+        for (module, access) in changed {
+            self.secrets_told.insert(module.clone(), Some(access));
+            out.push(Out::SecretsAccess { module, access });
         }
     }
 
@@ -1011,24 +1028,26 @@ impl Router {
             .collect())
     }
 
-    /// The hub's form asks which secrets are saved: [`Out::HubResult`] `{saved: [names],
-    /// allowed}`, or the refusal saying why that can't be told. `allowed` is whether the app may
-    /// read them now (left out when the router knows no grant of it); a later change of it
-    /// comes as [`Out::SecretsAccess`].
+    /// The hub's form asks which secrets are saved: [`Out::HubResult`] `{saved: [names]}`, or
+    /// the refusal saying why that can't be told. With the names comes
+    /// [`Out::SecretsAccess`], whether the app is served them (left out for an app the router
+    /// doesn't know); a later change of that comes the same way.
     pub fn secrets_status(&mut self, module: &str, tag: u64) -> Vec<Out> {
-        let allowed = self.secrets_allowed(module);
+        let mut out = Vec::new();
         let result = match self.saved_now(module) {
             Ok(saved) => {
-                let mut answer = json!({ "saved": saved });
-                if let Some(allowed) = allowed {
-                    answer["allowed"] = allowed.into();
-                }
-                self.secrets_told.insert(module.into(), allowed);
-                Ok(answer)
+                let access = self.secrets_access(module);
+                self.secrets_told.insert(module.into(), access);
+                out.extend(access.map(|access| Out::SecretsAccess {
+                    module: module.into(),
+                    access,
+                }));
+                Ok(json!({ "saved": saved }))
             }
             Err(reason) => Err(form_refusal(reason)),
         };
-        vec![Out::HubResult { tag, result }]
+        out.push(Out::HubResult { tag, result });
+        out
     }
 
     /// The user typed a secret in the hub's form (`None` clears it). Only a declared name, at
@@ -2493,6 +2512,7 @@ impl Router {
             self.demand_sync(&mut out);
         }
         self.sync_lease_holders(&mut out);
+        self.sync_secrets_access(&mut out);
         out
     }
 

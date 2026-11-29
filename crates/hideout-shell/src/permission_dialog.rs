@@ -1790,7 +1790,7 @@ mod tests {
                  from its own folder."
             )
         );
-        // Hideout holds the saved secrets to the choice: no item is excepted (#1534).
+        // The line speaks of what goes through Hideout: marked saved secrets don't change it.
         assert_eq!(
             held_dialog(Held::Off, &["secrets"])
                 .limits_line()
@@ -1832,11 +1832,16 @@ mod tests {
         let i = item("facts.write:keyboard.*", Group::ShareStatus, false, false);
         assert_eq!(i.sub_line_with(Held::Off), i.sub_line());
         assert_eq!(i.said_with(Held::Off), i.said());
+        // #1534: saved secrets read as limited only for an app known to run contained.
+        let i = item("secrets", Group::Sensitive, true, false);
+        for held in [Held::Off, Held::Outside, Held::Unsaid] {
+            assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM), "{held:?}");
+            assert!(i.said_with(held).ends_with(NOT_LIMITED_ITEM_SAID));
+        }
+        assert_eq!(i.sub_line_with(Held::Contained), i.sub_line());
+        assert_eq!(i.said_with(Held::Contained), i.said());
         // Whatever the setting says.
         for held in [Held::Unsaid, Held::Off, Held::Contained] {
-            let i = item("secrets", Group::Sensitive, true, false);
-            assert_eq!(i.sub_line_with(held), i.sub_line());
-            assert_eq!(i.said_with(held), i.said());
             let i = item("ui.window", Group::MakeChanges, false, false);
             assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM));
         }

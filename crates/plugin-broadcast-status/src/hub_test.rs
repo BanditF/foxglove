@@ -1,7 +1,8 @@
-//! The app over a real hub, in memory (#1534): the router's permission checks, its saved-secret
-//! store (the in-memory one), its network broker and its button presses as Hideout sends them,
-//! with a stand-in for OBS on a loopback port. The app's own loop runs on a thread: no program
-//! is started and no window is made.
+//! The app over a real hub, in memory (#1534): the router's permission checks with the program
+//! check installed as Hideout installs it, its saved-secret store (the in-memory one), its
+//! network broker and its button presses as Hideout sends them, with a stand-in for OBS on a
+//! loopback port. The app's own loop runs on a thread: no program is started and no window is
+//! made.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -11,10 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use foxglove_plugin::Plugin;
-use hideout_contract::capability::Holder;
+use hideout_contract::capability::{Holder, SecretsAccess};
 use hideout_contract::module::{Context, Module};
 use hideout_router::server::Hub;
-use hideout_router::{ModuleEntry, Origin, Out, Router, Settings};
+use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
 use hideout_services::{net::Broker, HostServices};
 use serde_json::{json, Value};
 
@@ -138,7 +139,17 @@ impl Hideout {
         }
     }
 
-    /// Presses the page's "Try again" and waits for the app's answer.
+    /// Waits for the next word on whether the app is served its saved secrets.
+    fn access(&self) -> SecretsAccess {
+        let until = Instant::now() + WAIT;
+        loop {
+            if let Out::SecretsAccess { access, .. } = self.next("the access", until) {
+                return access;
+            }
+        }
+    }
+
+    /// Sends the "Try again" press and waits for the app's answer.
     fn press(&mut self) -> Result<Value, Value> {
         self.tag += 1;
         let tag = self.tag;
@@ -161,8 +172,23 @@ impl Hideout {
     }
 }
 
+/// Starts a copy of the app on a new connection, as Hideout does when it starts it.
+fn start_app(hub: &Hub, port: u16) -> ConnId {
+    let (from_hub, to_app) = io::pipe().unwrap();
+    let (from_app, to_hub) = io::pipe().unwrap();
+    let conn = hub.attach(Origin::Bridged(ID.into()), from_app, to_app);
+    std::thread::spawn(move || {
+        let plugin = Plugin::connect_over(from_hub, to_hub, "broadcast-status", "1.0.0")
+            .expect("the app connects");
+        crate::run(plugin, port, false, None);
+    });
+    conn
+}
+
+/// What must hold: allowing it doesn't reach the copy of the app that is running; the copy
+/// started when Hideout is opened again reads the saved password and connects.
 #[test]
-fn try_again_connects_once_hideout_lets_the_app_read_the_saved_password() {
+fn an_allow_reaches_the_app_when_it_is_started_again() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     stand_in_obs(listener);
@@ -181,6 +207,8 @@ fn try_again_connects_once_hideout_lets_the_app_read_the_saved_password() {
     let without: Vec<String> = all.iter().filter(|p| *p != "secrets").cloned().collect();
 
     let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
+    // As Hideout installs it: no image is recorded for an app on a stdio connection.
+    router.set_identity_lookup(Box::new(|_, _| None));
     router.add_module(ModuleEntry {
         id: ID.into(),
         name: "OBS".into(),
@@ -210,28 +238,24 @@ fn try_again_connects_once_hideout_lets_the_app_read_the_saved_password() {
         tag: 1,
     };
 
-    let (from_hub, to_app) = io::pipe().unwrap();
-    let (from_app, to_hub) = io::pipe().unwrap();
-    hub.attach(Origin::Bridged(ID.into()), from_app, to_app);
-    std::thread::spawn(move || {
-        let plugin = Plugin::connect_over(from_hub, to_hub, "broadcast-status", "1.0.0")
-            .expect("the app connects");
-        crate::run(plugin, port, false, None);
-    });
+    let running = start_app(&hub, port);
 
     let page = hideout.shows("Can't read the password");
     assert!(page.contains("How to allow it"), "{page}");
+    assert!(page.contains("choose Quit Hideout"), "{page}");
+    assert!(!page.contains("Try again"), "{page}");
 
-    // Not allowed yet: the press is refused with what to do, and the page stays.
-    let refused = hideout.press().expect_err("refused while not allowed");
-    assert_eq!(
-        refused["data"]["reason"],
-        "Still not allowed. Allow “Keep its own secrets” for OBS on the Apps page."
-    );
-
-    // The user allows it. The app isn't told; the press reads the password and connects.
+    // The user allows it. The running copy is still refused: a press it may still get from an
+    // older page changes nothing.
     hub.act(|r| r.set_module_grants(ID, all));
     assert_eq!(hideout.press(), Ok(json!({})));
-    hideout.shows("Connecting…");
+    hub.act(|r| r.secrets_status(ID, 100));
+    assert_eq!(hideout.access(), SecretsAccess::NotYet);
+
+    // Its connection ends, as when Hideout is quit; the copy started next reads the password
+    // and connects.
+    hub.act(|_| vec![Out::Close(running)]);
+    assert_eq!(hideout.access(), SecretsAccess::Allowed);
+    start_app(&hub, port);
     hideout.shows("Off air");
 }

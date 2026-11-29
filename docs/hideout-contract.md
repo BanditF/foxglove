@@ -1501,11 +1501,14 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   after Not now, after Turn off, or once the install record no longer lists it. Otherwise both
   answer 5, "Not allowed in Hideout yet. The user can allow it there.", before the name is
   looked at, and nothing is read, written or removed. Saved values are kept, and the user's own
-  Save and Remove in the app's settings work either way; the settings say that the app can't
-  read what is saved. A value an app read earlier stays with that running instance. An Allow
-  reaches a running instance under the rule for a wider grant (v1.22): an instance whose
-  program the hub has not checked against the one the Allow is for, which today includes a
-  bridged one (§8.2), reads from its next start.
+  Save and Remove in the app's settings work either way; the settings say that Hideout doesn't
+  give the app what is saved, and, while a running instance connected without it, to quit
+  Hideout and open it again. This is what the hub answers, not what an app that runs as an
+  ordinary program can do on its own: for such an app the permission is marked as not limited
+  (#1529). A value an app read earlier stays with that running instance. An Allow reaches a
+  running instance under the rule for a wider grant (v1.22): an instance whose program the hub
+  has not checked against the one the Allow is for, which today includes a bridged one (§8.2),
+  reads from its next start.
 
 ### 6.4 Approval
 

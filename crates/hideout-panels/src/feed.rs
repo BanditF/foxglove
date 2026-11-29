@@ -7,6 +7,7 @@
 //! [`channel`] is an in-process pair for tests and for a router that runs on its own thread.
 
 use crate::model::{HubCall, Outgoing, PanelHost};
+use hideout_contract::capability::SecretsAccess;
 use hideout_contract::error::Error;
 use hideout_contract::messages::{UiAssetPut, UiBadge, UiPatch, UiVisibility};
 use hideout_contract::panel::{Register, Rejected};
@@ -71,9 +72,12 @@ pub enum Inbound {
     SecretsBefore { module: String, names: Vec<String> },
     /// The module's app was added anew: which secrets it has saved is to be asked again.
     SecretsStale { module: String },
-    /// Whether the app may read its saved secrets: with the answer to `SecretsStatus`, and
-    /// again when the permission changes (#1534).
-    SecretsAccess { module: String, allowed: bool },
+    /// Whether the app is served its saved secrets: with the answer to `SecretsStatus`, and
+    /// again when that changes (#1534).
+    SecretsAccess {
+        module: String,
+        access: SecretsAccess,
+    },
     /// Saving a secret failed, with the reason.
     SecretRefused { module: String, reason: String },
     /// A module's manifest (§4.7): its tiles with `when`, actions and settings.
@@ -230,8 +234,8 @@ impl PanelHost {
                     self.secrets_stale(&module);
                     changed = true;
                 }
-                Inbound::SecretsAccess { module, allowed } => {
-                    self.secrets_access(&module, allowed);
+                Inbound::SecretsAccess { module, access } => {
+                    self.secrets_access(&module, access);
                     changed = true;
                 }
                 Inbound::SecretRefused { module, reason } => {

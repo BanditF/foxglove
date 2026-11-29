@@ -1,7 +1,9 @@
 //! OBS's Hideout tile and page (docs/hideout-plugin-modules-ux.md). It only listens, so the
 //! tile has no Start or Stop: only "How to" while OBS can't be reached, "Enter password", and
-//! "How to allow" while Hideout doesn't let it read the saved password (#1534). The page's
-//! "Try again" reads the password again, since the app isn't told when the user allows it.
+//! "How to allow" while Hideout doesn't let it read the saved password (#1534). An Allow
+//! reaches the app when Hideout next starts it, so "How to allow it" ends with quitting
+//! Hideout and opening it again. "Try again", on the "Needs password" page only, reads the
+//! password again: it is never read on a timer.
 
 use foxglove_plugin::ui::{self, Button, Press, Tile};
 use serde_json::{json, Value};
@@ -10,20 +12,24 @@ use crate::obs::Status;
 
 /// The node of the page's "Try again" button.
 pub const RETRY: &str = "retry";
-/// "Try again" while the password still can't be read.
-const STILL_NOT_ALLOWED: &str =
-    "Still not allowed. Allow “Keep its own secrets” for OBS on the Apps page.";
+/// "Try again" while Hideout doesn't let this app read the password.
+const STILL_NOT_ALLOWED: &str = "Can't read the password. Allow “Keep its own secrets” for OBS \
+     on the Apps page, then quit Hideout and open it again.";
 /// "Try again" when reading the password failed for another reason.
 const NOT_READ: &str = "Couldn't read the password. Press Try again.";
 /// The log's line for [`Link::NotAllowed`].
 pub const NOT_ALLOWED_LOG: &str =
-    "not allowed to read the password: allow \"Keep its own secrets\" for OBS in Hideout";
-const ALLOW_STEPS: &str = "1. In Hideout, open Apps.\n\
+    "not allowed to read the password: allow \"Keep its own secrets\" for OBS in Hideout, \
+     then quit Hideout and open it again";
+const ALLOW_STEPS: &str = "If you already allowed it, start at step 6.\n\
+    1. In Hideout, open Apps.\n\
     2. Under “OBS · Permissions”, press Change….\n\
     3. If you don't see “Keep its own secrets”, press Show.\n\
     4. Tick “Keep its own secrets” if it isn't ticked.\n\
     5. Press the Allow button at the bottom.\n\
-    6. Come back to this page and press Try again.";
+    6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
+    This doesn't close OBS or stop a stream or recording.\n\
+    7. Open Hideout again.";
 
 /// Where the link to OBS stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,7 +50,7 @@ pub enum Link {
 impl Link {
     /// Whether the page has the "Try again" button.
     pub fn offers_retry(&self) -> bool {
-        matches!(self, Link::NotAllowed | Link::NeedsPassword)
+        matches!(self, Link::NeedsPassword)
     }
 }
 
@@ -154,7 +160,7 @@ pub fn panels(link: &Link) -> Vec<Value> {
         Link::NotAllowed => page.push(ui::section(
             "allow",
             "How to allow it",
-            vec![ui::markdown("allow-steps", ALLOW_STEPS), try_again()],
+            vec![ui::markdown("allow-steps", ALLOW_STEPS)],
         )),
         Link::Unreachable => page.push(connect("\n\nHideout connects by itself.", None)),
         Link::NeedsPassword => page.push(connect(
@@ -272,7 +278,10 @@ mod tests {
         for open in [Some(true), Some(false), None] {
             assert_eq!(
                 retry(Read::Denied, open),
-                Err("Still not allowed. Allow “Keep its own secrets” for OBS on the Apps page.")
+                Err(
+                    "Can't read the password. Allow “Keep its own secrets” for OBS on the Apps \
+                     page, then quit Hideout and open it again."
+                )
             );
             assert_eq!(
                 retry(Read::Failed, open),
@@ -302,14 +311,23 @@ mod tests {
         assert_eq!(section["props"]["title"], "How to allow it");
         assert_eq!(
             section["children"][0]["props"]["text"],
-            "1. In Hideout, open Apps.\n\
+            "If you already allowed it, start at step 6.\n\
+             1. In Hideout, open Apps.\n\
              2. Under “OBS · Permissions”, press Change….\n\
              3. If you don't see “Keep its own secrets”, press Show.\n\
              4. Tick “Keep its own secrets” if it isn't ticked.\n\
              5. Press the Allow button at the bottom.\n\
-             6. Come back to this page and press Try again."
+             6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
+             again. This doesn't close OBS or stop a stream or recording.\n\
+             7. Open Hideout again."
         );
-        assert_eq!(section["children"][1]["id"], RETRY);
+        assert_eq!(section["children"].as_array().unwrap().len(), 1);
+        assert!(node(&Link::NotAllowed, RETRY).is_none());
+        assert_eq!(
+            NOT_ALLOWED_LOG,
+            "not allowed to read the password: allow \"Keep its own secrets\" for OBS in \
+             Hideout, then quit Hideout and open it again"
+        );
         assert!(node(&Link::NotAllowed, "connect").is_none());
         let t = tile(&Link::Connecting);
         assert_eq!(
@@ -319,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn try_again_is_on_the_pages_that_need_it_and_keeps_the_focus_on_the_outcome() {
+    fn try_again_is_on_needs_password_only_and_moves_the_focus_to_the_outcome() {
         let all = [
             Link::Closed,
             Link::Unreachable,

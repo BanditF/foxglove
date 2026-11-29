@@ -582,13 +582,14 @@ mod tests {
                     "device.hid:keyboard",
                     "files",
                     "net",
-                    "net.connect:1.2.3.4:5"
+                    "net.connect:1.2.3.4:5",
+                    "secrets"
                 ]
             );
         }
-        for held in [Held::Contained, Held::Unsaid] {
-            assert_eq!(marked(held), [""; 0], "{held:?}");
-        }
+        // #1534: not knowing how an app runs claims nothing about its saved secrets.
+        assert_eq!(marked(Held::Unsaid), ["secrets"]);
+        assert_eq!(marked(Held::Contained), [""; 0]);
         assert_eq!(marked(Held::ContainedDevices), ["device.hid:keyboard"]);
         let mut s = section("m.a", "Alpha", &items);
         s.held = Held::Off;

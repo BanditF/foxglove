@@ -1,9 +1,9 @@
-//! What must hold (#1534): an app reads and writes its own saved secrets only while it holds the
-//! `secrets` permission. A refusal changes nothing, and the user's own Save and Remove work
-//! either way. The in-memory secret store and temp folders only.
+//! What must hold (#1534): the hub answers an app's reads and writes of its saved secrets only
+//! while it holds the `secrets` permission. A refusal changes nothing, and the user's own Save
+//! and Remove work either way. The in-memory secret store and temp folders only.
 use std::time::Instant;
 
-use hideout_contract::capability::{Capability, Holder, Source};
+use hideout_contract::capability::{Capability, Holder, SecretsAccess, Source};
 use hideout_contract::module::{Context, Module};
 use hideout_registry::Registry;
 use hideout_router::secrets::MemorySecrets;
@@ -148,27 +148,120 @@ fn saved_secrets_are_read_and_written_only_while_allowed() {
     assert_eq!(get(&mut router, conn)["result"], json!({"value": "again"}));
 }
 
-/// The settings form learns whether the app may read what it saves, and hears of a change.
+/// What the settings form was told in `out`.
+fn told(out: &[Out]) -> Vec<SecretsAccess> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::SecretsAccess { module, access } if module == ID => Some(*access),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The settings form learns whether the app is served what it saves, and hears of a change.
 #[test]
-fn the_form_is_told_whether_the_app_may_read() {
+fn the_form_is_told_whether_the_app_is_served() {
     let mut router = with_app();
-    let told = |allowed: bool| Out::SecretsAccess {
-        module: ID.into(),
-        allowed,
-    };
     assert_eq!(
         router.secrets_status(ID, 1),
-        [Out::HubResult {
-            tag: 1,
-            result: Ok(json!({"saved": [], "allowed": false}))
-        }]
+        [
+            Out::SecretsAccess {
+                module: ID.into(),
+                access: SecretsAccess::NotAllowed
+            },
+            Out::HubResult {
+                tag: 1,
+                result: Ok(json!({"saved": []}))
+            }
+        ]
     );
     let out = router.set_module_grants(ID, vec!["secrets".into()]);
-    assert!(out.contains(&told(true)), "{out:?}");
+    assert_eq!(told(&out), [SecretsAccess::Allowed]);
     let out = router.set_module_grants(ID, vec!["secrets".into()]);
-    assert!(!out.contains(&told(true)), "said once: {out:?}");
+    assert!(told(&out).is_empty(), "said once: {out:?}");
     let out = router.drop_module_grants(ID, None);
-    assert!(out.contains(&told(false)), "{out:?}");
+    assert_eq!(told(&out), [SecretsAccess::NotAllowed]);
+}
+
+/// What must hold: allowed while a running copy connected without it, the form is told that it
+/// isn't served yet, until that connection ends. With no copy running, allowed is allowed.
+#[test]
+fn the_form_is_told_while_a_running_copy_goes_without() {
+    let mut router = with_app();
+    router.set_identity_lookup(Box::new(|_, _| None));
+    router.secrets_status(ID, 1);
+    let running = connect(&mut router);
+    let out = router.set_module_grants(ID, vec!["secrets".into()]);
+    assert_eq!(told(&out), [SecretsAccess::NotYet]);
+    assert_eq!(told(&router.secrets_status(ID, 2)), [SecretsAccess::NotYet]);
+    refused(get(&mut router, running));
+    // The old connection ends and a new one begins, as when Hideout is opened again.
+    let out = router.disconnect(running);
+    assert_eq!(told(&out), [SecretsAccess::Allowed]);
+    let next = connect(&mut router);
+    assert_eq!(get(&mut router, next)["result"], json!({"value": null}));
+    assert_eq!(
+        told(&router.secrets_status(ID, 3)),
+        [SecretsAccess::Allowed]
+    );
+    // Turned off and allowed again with no copy running: nothing to wait for.
+    router.disconnect(next);
+    router.drop_module_grants(ID, None);
+    let out = router.set_module_grants(ID, vec!["secrets".into()]);
+    assert_eq!(told(&out), [SecretsAccess::Allowed]);
+}
+
+/// A connection over the app's own pipe, with its launch token.
+fn connect_pipe(router: &mut Router) -> ConnId {
+    router.set_token(ID, "test-token");
+    let conn = router.connect(Origin::Pipe);
+    let hello = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "id":ID,"version":"1.0.0","instance":"i","token":"test-token","hub":"1.3",
+        "api":{"foxglove":"1.13"}}});
+    let out = router.receive(conn, &hello.to_string(), Instant::now());
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Out::Send(_, v) if v.get("result").is_some())),
+        "{out:?}"
+    );
+    for line in [
+        json!({"jsonrpc":"2.0","id":2,"method":"module.register","params":
+            {"methods":[],"facts":[],"channels":[],"apis":{}}}),
+        json!({"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}),
+    ] {
+        router.receive(conn, &line.to_string(), Instant::now());
+    }
+    conn
+}
+
+/// With the program check installed, an Allow reaches a running pipe app at once only when it
+/// runs the very program the Allow is for. A turn-off reaches it either way.
+#[test]
+fn an_allow_reaches_a_running_pipe_app_only_as_the_program_it_is_for() {
+    const EXE: &str = r"C:\test\example.exe";
+    for (allowed_for, served) in [("a", true), ("b", false)] {
+        let mut router = with_app();
+        router.set_launch_check(Box::new(|_, _| Ok(())));
+        router.set_identity_lookup(Box::new(|_, _| Some((EXE.to_string(), "a".repeat(64)))));
+        router.set_secret(ID, "pw", Some("mine".into()), 1);
+        router.secrets_status(ID, 2);
+        let running = connect_pipe(&mut router);
+        refused(get(&mut router, running));
+        router.bind_module_grants(ID, EXE, &allowed_for.repeat(64));
+        let out = router.set_module_grants_for(ID, vec!["secrets".into()], "");
+        if served {
+            assert_eq!(told(&out), [SecretsAccess::Allowed]);
+            assert_eq!(
+                get(&mut router, running)["result"],
+                json!({"value": "mine"})
+            );
+        } else {
+            assert_eq!(told(&out), [SecretsAccess::NotYet]);
+            refused(get(&mut router, running));
+        }
+        router.drop_module_grants(ID, None);
+        all_refused(&mut router, running);
+    }
 }
 
 /// With the program check installed, an Allow reaches an app that is already connected over its

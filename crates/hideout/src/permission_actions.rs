@@ -1268,6 +1268,10 @@ impl PermUi {
             );
             match r {
                 Ok(_) => {
+                    // A line left by an earlier turn-off no longer describes the app.
+                    if let Some(e) = self.entries.iter_mut().find(|e| e.id == d.id) {
+                        e.note = None;
+                    }
                     if d.keyboard.is_some() {
                         self.keyboard(&d.id, keyboard);
                     }
@@ -2793,11 +2797,22 @@ mod tests {
         assert!(view(&f).granted.is_empty());
     }
 
-    /// #1534: turning saved secrets off while the app runs says it keeps what it already read;
-    /// the next Allow takes the line away. A stopped app gets no line.
+    /// #1534: turning saved secrets off while a contained app runs says it keeps what it
+    /// already read; the next Allow takes the line away. A stopped app gets no line, and an app
+    /// that runs as an ordinary program gets none either: its row is marked instead.
     #[test]
     fn turning_saved_secrets_off_while_the_app_runs_says_what_it_keeps() {
         let mut f = fx("keeps-read", &["secrets", "hub.notify"]);
+        let again = |f: &mut Fx| {
+            f.ui.open(ID, Opener::Change);
+            let d = f.ui.dialog.as_mut().unwrap();
+            d.set_checked("secrets", true);
+            for i in &mut d.items {
+                i.confirmed = i.checked;
+            }
+            let a = d.allowed();
+            f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        };
         let state = |f: &Fx, word: &str| {
             let word = serde_json::Value::from(word);
             f.ui.hub
@@ -2813,19 +2828,26 @@ mod tests {
         state(&f, "running");
         f.ui.turn_off(ID, "secrets");
         assert!(!allowed(&f));
+        assert_eq!(note(&f), None);
+        let marked = section_for(ID, &view(&f), false).unwrap();
+        assert!(marked.held.not_limited("secrets"));
+
+        let config = f.home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        again(&mut f);
+        assert!(allowed(&f));
+        f.ui.turn_off(ID, "secrets");
+        assert!(!allowed(&f));
         assert_eq!(
             note(&f).as_deref(),
             Some("Turned off. Vulpes keeps anything it already read until it stops.")
         );
+        let contained = section_for(ID, &view(&f), true).unwrap();
+        assert!(!contained.held.not_limited("secrets"));
 
-        f.ui.open(ID, Opener::Change);
-        let d = f.ui.dialog.as_mut().unwrap();
-        d.set_checked("secrets", true);
-        for i in &mut d.items {
-            i.confirmed = i.checked;
-        }
-        let a = d.allowed();
-        f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        again(&mut f);
         assert!(allowed(&f));
         assert_eq!(note(&f), None);
 
@@ -4461,10 +4483,14 @@ appcontainer = true
             let n = d.sections.iter_mut().find(|s| s.id == FOX).unwrap();
             n.set_checked("device.hid:lighting", true);
         }
+        // A line an earlier turn-off left goes with the Allow.
+        f.ui.note(ID, "an earlier line".into());
         let a = f.ui.first_run.as_ref().unwrap().allowed();
         let done = f.ui.answer_first_run(FirstRunAnswer::Allow(a));
         assert_eq!(done.len(), 2);
         assert!(done.iter().all(|d| d.then == Then::TurnOn));
+        let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+        assert_eq!(entry.note, None);
         let v = view(&f);
         assert!(v.granted.iter().any(|g| g.raw == "net"));
         assert!(v.granted.iter().any(|g| g.raw == "hub.notify"));

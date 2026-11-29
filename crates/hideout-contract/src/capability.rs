@@ -312,6 +312,18 @@ pub fn tool_ask_is_red(cap: &Capability, risk: Option<&str>) -> bool {
     }
 }
 
+/// Whether an app is served its saved secrets, for the line under the hub's settings form
+/// (#1534). Reporting only: each call is checked on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretsAccess {
+    /// The app is not allowed.
+    NotAllowed,
+    /// Allowed, but a running copy connected without it and is still refused: it is served
+    /// when it connects again.
+    NotYet,
+    Allowed,
+}
+
 /// Where a module's files came from, for the never-list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {

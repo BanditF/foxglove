@@ -172,7 +172,8 @@ fn exit_for(e: &str) -> i32 {
 }
 
 /// What a revoke prints: what is still allowed; a line for each reason some of what was turned
-/// off is not limited by that, if any (#1529); and, when the turn-off changes how the app is
+/// off is not limited by that, if any (#1529); a line when the running app keeps what it read of
+/// its saved secrets (#1534); and, when the turn-off changes how the app is
 /// contained (#1451), one more line saying how that reached the app that runs. It waits for a
 /// restart's outcome for at most `wait` (the pipe serves one request at a time: no request may
 /// hold it), so the line is what is known; the exit code is the same either way.
@@ -184,6 +185,10 @@ fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -
             .map(|(raw, why)| (*why, raw.as_str())),
         words::pipe_not_limited_turned_off,
     ));
+    if off.keeps_read {
+        out.push_str(words::PIPE_KEEPS_READ);
+        out.push('\n');
+    }
     if let Some(line) = off.applies.pipe_line_within(wait) {
         out.push_str(line);
         out.push('\n');
@@ -925,8 +930,8 @@ mod tests {
         assert!(state(&f).0.is_empty());
     }
 
-    /// #1529: one line per reason, the app's own first, then devices. Saved secrets get none:
-    /// the hub checks them (#1534).
+    /// #1529: one line per reason, the app's own first, then devices. A contained app's saved
+    /// secrets get none; an ordinary app's are listed with its own (#1534).
     #[test]
     fn the_pipe_says_each_reason_on_its_own_line() {
         let items = ["secrets", "device.hid:keyboard", "net", "ui.window"];
@@ -947,6 +952,14 @@ mod tests {
             words::pipe_not_limited_listed
         )
         .is_empty());
+        let ordinary = open_lines(
+            open_of(Held::Off, ["secrets"].into_iter()),
+            words::pipe_not_limited_listed,
+        );
+        assert_eq!(
+            ordinary.lines().collect::<Vec<_>>(),
+            [words::pipe_not_limited_listed(Open::Own, "secrets")]
+        );
     }
 
     /// #1451, checklist 5: every revoke that changes containment prints one of the three
@@ -968,6 +981,17 @@ mod tests {
         };
         let usual = "turned off; still allowed: 1\n";
         assert_eq!(text(Applies::Unchanged), usual);
+        // #1534: saved secrets turned off under a running app say what it keeps.
+        let keeps = TurnedOff {
+            left: vec!["hub.notify".into()],
+            not_limited: Vec::new(),
+            applies: Applies::Unchanged,
+            keeps_read: true,
+        };
+        assert_eq!(
+            turned_off_text(keeps, brief),
+            format!("{usual}the running app keeps what it already read until it stops\n")
+        );
         assert_eq!(
             text(Applies::NotRunning),
             format!("{usual}not running; applies at the next start\n")

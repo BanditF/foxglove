@@ -207,6 +207,50 @@ fn a_reused_pid_is_left_alone_and_the_module_starts_fresh() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
+/// What must hold (#1534): opening Hideout again gives an app on a stdio connection a new copy,
+/// which connects with what it is allowed now. A copy still running from the last hub is
+/// recorded with no launch token: it is ended, never taken back.
+#[test]
+fn a_restarted_hub_ends_a_stdio_copy_it_finds_and_starts_a_new_one() {
+    let id = format!("example.lab.stdio-{}", std::process::id());
+    let id = id.as_str();
+    let (home, exe) = home_with(id);
+    let mut reaper = Reaper::default();
+
+    // A copy the last hub started: the record matches it in every way and holds no token, as a
+    // stdio instance's does.
+    let mut cmd = Command::new(&exe);
+    cmd.args(["-n", "60", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut left = cmd.spawn().unwrap();
+    let started = reaper.hold(left.id()).started().unwrap();
+    let mut inst = Instances::default();
+    inst.modules.insert(
+        id.into(),
+        hideout_supervisor::instances::Record {
+            instance: 1,
+            pid: left.id(),
+            started: Some(started),
+            token: String::new(),
+            exe: exe.clone(),
+            sha256: hideout_supervisor::sha256_file(&exe).unwrap(),
+            job: String::new(),
+        },
+    );
+    inst.save(&home).unwrap();
+
+    let sup = Supervisor::start(&home, hub());
+    assert_eq!(reaper.0[0].wait().unwrap(), 1, "the old copy was not ended");
+    let fresh = sup.pid(id).expect("no new copy");
+    reaper.hold(fresh);
+    assert_ne!(fresh, left.id());
+    drop(sup);
+    drop(reaper);
+    let _ = left.wait();
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
 /// Safe mode (§7.10, #1029): a hub started with `hideout.toml`'s `safe_mode` starts nothing;
 /// **Start normally** clears the flag, turns `hub.safe_mode` off and starts the enabled module
 /// in the same hub, with no restart.

@@ -875,6 +875,8 @@ pub const PIPE_STILL_RESTARTING: &str = "still restarting to apply; check the Ap
 /// The same place, when nothing here could tell whether the app runs.
 pub const PIPE_UNREACHED: &str =
     "couldn't check if the app is running; if it is, turn it off and on again from the Apps page";
+/// The control pipe's line after a turn-off of saved secrets under a running app (#1534).
+pub const PIPE_KEEPS_READ: &str = "the running app keeps what it already read until it stops";
 /// The control pipe's line after the error of a turn-off that couldn't be saved, when the
 /// running app was stopped for it.
 pub const PIPE_STOPPED_UNSAVED: &str =
@@ -1358,6 +1360,7 @@ mod tests {
             turned_off_still_can("Foxglove"),
             turned_off_still_devices("Foxglove"),
             turned_off_keeps_read("Foxglove"),
+            PIPE_KEEPS_READ.to_string(),
         ];
         for why in [Open::Own, Open::Devices] {
             all.push(pipe_not_limited_listed(why, "x"));
