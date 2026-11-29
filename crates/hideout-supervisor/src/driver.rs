@@ -352,6 +352,11 @@ fn settle_left<P: Processes>(
                 told.push(Ev::Relaunched { id: id.clone() });
             }
         }
+        // Before `records` is locked: the question looks at the listed jobs (lock order:
+        // `retired`, then `records`).
+        if found == Match::No {
+            procs.gone(&id, &rec);
+        }
         let mut records = records.lock().unwrap();
         if let TakeBack::Keep(why) = next {
             log::warn!(
@@ -365,7 +370,6 @@ fn settle_left<P: Processes>(
             told.push(Ev::Earlier { id, why: Some(why) });
         } else {
             if found == Match::No {
-                procs.gone(&id, &rec);
                 log::info!(
                     "supervisor: {id} not taken back: what ran as pid {} has ended",
                     rec.pid
