@@ -2454,9 +2454,10 @@ Rules:
     listed job one of the processes written down for it, runs in it. A job the hub itself runs in
     is never used. A new instance never takes a job name still in use.
   - A survivor whose job can't be opened (it was started by an earlier Hideout, or no process in
-    the job held the handle any longer) goes into a fresh job, nested in the old one (Windows 8 and later), and is ended through that; what it
-    started before stays only in the old job. If Windows refuses the fresh job, the hub tracks the
-    process by its handle and logs that it has no job.
+    the job held the handle any longer) goes into a fresh job, nested in the old one (Windows 8
+    and later), and is ended through that; what it started before stays only in the old job. If
+    Windows refuses the fresh job, the hub tracks the process by its handle and logs that it has
+    no job.
   - Limits: the hub can't identify, so doesn't end, what a survivor with such a job started
     before the restart; what an instance left whose own process ended while the hub was away; or
     a listed job in which none of the written-down processes runs any more. It logs what it finds
