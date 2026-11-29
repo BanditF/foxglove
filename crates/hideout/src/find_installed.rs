@@ -339,15 +339,19 @@ fn manifest_text(m: &dyn Machine, p: &Product, f: &Found) -> Result<String, Stri
 
 /// The user's OK on **Use in Hideout** (or the refresh after an update): registers `found` in
 /// the hub folder `home` through the `--adopt` code, staging the manifest in `staging`. Writes
-/// no grant and starts nothing. Returns the line `--adopt` prints.
+/// no grant and starts nothing. Returns the line `--adopt` prints. `set_aside` is how the
+/// secrets saved earlier under the id are set aside when the app is not the one listed.
 pub fn adopt(
     m: &dyn Machine,
     home: &Path,
     staging: &Path,
     found: &Found,
     now: &str,
+    set_aside: hideout_registry::SetAside,
 ) -> Result<String, String> {
-    adopt_with(m, home, staging, found, now, crate::adopt::run)
+    adopt_with(m, home, staging, found, now, |home, dir, now| {
+        crate::adopt::run(home, dir, now, set_aside)
+    })
 }
 
 /// How [`adopt`]'s error ends when what was registered is not the text it staged.
@@ -816,7 +820,41 @@ mod real {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discover::tests::no_move;
     use std::collections::{BTreeMap, BTreeSet};
+
+    /// A failed set-aside reaches the caller in the adopt code's own words, unchanged, and
+    /// nothing is registered or left staged (#1541).
+    #[test]
+    fn a_failed_set_aside_is_passed_on_unchanged() {
+        let install = temp("aside-install");
+        let exe = install.join("foxglove.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let home = temp("aside-home");
+        let staging = temp("aside-staging");
+        let found = Found {
+            id: "foxglove".into(),
+            exe,
+            version: "0.3.0".into(),
+            source: Source::Record,
+            folder: None,
+            manifest: None,
+        };
+        let fails = |_: &str, _: &str| -> Result<(), String> { Err("store not listed".into()) };
+        let e = adopt(
+            &Fake::default(),
+            &home,
+            &staging,
+            &found,
+            "2026-11-18T08:00:00Z",
+            &fails,
+        )
+        .unwrap_err();
+        assert_eq!(e, crate::adopt::NOT_SET_ASIDE);
+        let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        assert!(reg.inventory.modules.is_empty());
+        assert!(!staging.join("foxglove").exists());
+    }
 
     #[test]
     fn lab_machine_reads_only_the_lab_file() {
@@ -1217,6 +1255,7 @@ mod tests {
             &temp("vr-s0"),
             &found,
             "2026-11-18T08:00:00Z",
+            &no_move,
         );
         assert_eq!(no.unwrap_err(), "Vulpes has no manifest for Hideout yet");
         // The App folder's hideout\module.toml.
@@ -1228,6 +1267,7 @@ mod tests {
             &temp("vr-s1"),
             &found,
             "2026-11-18T08:00:00Z",
+            &no_move,
         );
         assert_eq!(
             ok.unwrap(),
@@ -1245,6 +1285,7 @@ mod tests {
             &temp("vr-s2"),
             &found,
             "2026-11-18T08:00:00Z",
+            &no_move,
         );
         assert_eq!(
             ok.unwrap(),
@@ -1285,7 +1326,15 @@ mod tests {
             manifest: None,
         };
         let m = Fake::default();
-        let line = adopt(&m, &home, &staging, &found, "2026-11-18T08:00:00Z").unwrap();
+        let line = adopt(
+            &m,
+            &home,
+            &staging,
+            &found,
+            "2026-11-18T08:00:00Z",
+            &no_move,
+        )
+        .unwrap();
         assert_eq!(line, "registered foxglove 0.3.0 (installed separately)");
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         let rec = &reg.inventory.modules["foxglove"];
@@ -1300,7 +1349,15 @@ mod tests {
             ..found
         };
         assert_eq!(
-            adopt(&m, &home, &staging, &newer, "2026-11-18T09:00:00Z").unwrap(),
+            adopt(
+                &m,
+                &home,
+                &staging,
+                &newer,
+                "2026-11-18T09:00:00Z",
+                &no_move
+            )
+            .unwrap(),
             "registered foxglove 0.3.1 (installed separately)"
         );
     }
@@ -1335,7 +1392,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            crate::adopt::run(home, dir, now)
+            crate::adopt::run(home, dir, now, &no_move)
         };
         let has = |home: &Path| {
             hideout_registry::Registry::open_from_env(home)
@@ -1354,7 +1411,7 @@ mod tests {
             "a first add that fails the check is removed"
         );
 
-        adopt(&m, &home, &staging, &found, now).unwrap();
+        adopt(&m, &home, &staging, &found, now, &no_move).unwrap();
         let newer = Found {
             version: "0.3.1".into(),
             ..found
@@ -1387,7 +1444,7 @@ mod tests {
             let swapped = text.replace("id = \"foxglove\"", "id = \"fennec\"");
             assert_ne!(swapped, text);
             std::fs::write(&at, swapped).unwrap();
-            let line = crate::adopt::run(home, dir, now);
+            let line = crate::adopt::run(home, dir, now, &no_move);
             assert!(
                 line.as_ref()
                     .is_ok_and(|l| l.starts_with("registered fennec ")),
@@ -1432,6 +1489,7 @@ mod tests {
             &temp("v-staging"),
             &found,
             "2026-11-18T08:00:00Z",
+            &no_move,
         )
         .unwrap_err();
         assert_eq!(e, "Vulpes has no manifest for Hideout yet");

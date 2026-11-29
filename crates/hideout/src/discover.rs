@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use hideout_contract::module::{Context, Kind, Module};
+use hideout_registry::SetAside;
 
 use crate::find_installed::{self, Found, Machine};
 
@@ -93,13 +94,33 @@ pub mod words {
     pub const SECRETS_BEFORE_PAGE: &str = " Hideout can't be sure it's the same app (for \
         example, an update put it in a new folder), so it won't use secrets saved before. If \
         you saved any: once it's on, choose Open on its row, then enter them again under \
-        Settings.";
+        Settings. If you go back to the earlier one, you'll need to enter them again.";
     /// The same for an app with no page of its own in Hideout.
     pub fn secrets_before_no_page(name: &str) -> String {
         format!(
             " Hideout can't be sure it's the same app (for example, an update put it in a new \
              folder), so it won't use secrets saved before. If you saved any, set them up again \
-             in {name}."
+             in {name}. If you go back to the earlier one, you'll need to enter them again."
+        )
+    }
+    /// The same when the new app file declares no secrets and the one before it did.
+    pub const SECRETS_BEFORE_NONE: &str = " Hideout can't be sure it's the same app (for \
+        example, an update put it in a new folder), so it won't use secrets saved before. If \
+        you saved any and you go back to the earlier one, you'll need to enter them again.";
+    /// An add refused because secrets saved earlier under the id couldn't be set aside.
+    pub fn not_set_aside_add(name: &str) -> String {
+        format!(
+            "Hideout couldn't set aside secrets saved earlier for {name}, so it didn't add it. \
+             Try again. If this keeps happening, restart the PC, then try again."
+        )
+    }
+    /// The same for an update.
+    pub fn not_set_aside_update(name: &str) -> String {
+        format!(
+            "Hideout couldn't set aside secrets saved earlier for {name}, so it didn't update \
+             it. If it says a secret isn't saved, enter it again. Choose Update in Hideout to \
+             try again. If that keeps failing, you can choose Remove from Hideout in its row's \
+             menu, which deletes its saved secrets, then add it again."
         )
     }
     /// The accessible name of a Found card's Update button.
@@ -543,13 +564,15 @@ pub fn discover(m: &dyn Machine, home: &Path, installed: &[String]) -> Vec<Candi
 /// Registers `c` in the hub folder `home` (the `--adopt` code; no grant, nothing started).
 /// Returns the app's id. What the user saw is what is registered: the folder is read again
 /// first and must still name the same app, and the id the adopt code registered must be the
-/// card's. A failure is one plain sentence; the raw reason goes to the log.
+/// card's. A failure is one plain sentence; the raw reason goes to the log. `set_aside` is how
+/// the secrets saved earlier under the id are set aside when the app is not the one listed.
 pub fn add(
     m: &dyn Machine,
     home: &Path,
     staging: &Path,
     c: &Candidate,
     now: &str,
+    set_aside: SetAside,
 ) -> Result<String, String> {
     // The ids that were registered before this call: a record of another id that the adopt code
     // makes is removed again, one that was there is never touched.
@@ -593,7 +616,7 @@ pub fn add(
             let staged = std::fs::create_dir_all(&dir)
                 .and_then(|()| std::fs::write(dir.join("module.toml"), &text))
                 .map_err(|e| format!("{}: {e}", dir.display()))
-                .and_then(|()| crate::adopt::run(home, &dir, now));
+                .and_then(|()| crate::adopt::run(home, &dir, now, set_aside));
             let _ = std::fs::remove_dir_all(&dir);
             // An update re-registered a record that had grants: check them now, whatever the
             // read-back below says, so no earlier Allow stays on a program it was not given for.
@@ -613,7 +636,7 @@ pub fn add(
         }
         (Origin::Folder(_), None) => return Err(words::changed(&c.name)),
         (Origin::Product(found), _) => {
-            match find_installed::adopt(m, home, staging, found, now) {
+            match find_installed::adopt(m, home, staging, found, now, set_aside) {
                 // Registered, but not the text that was staged: the same words as a changed file.
                 Err(why) if why.ends_with(find_installed::SWAPPED) => {
                     log::warn!("discover: {} not added: {why}", c.id);
@@ -632,6 +655,14 @@ pub fn add(
             );
             drop_stray(home, &line, before.as_deref());
             Err(words::changed(&c.name))
+        }
+        Err(why) if why == crate::adopt::NOT_SET_ASIDE => {
+            log::warn!("discover: {} not added: saved secrets not set aside", c.id);
+            Err(if c.update_of.is_some() {
+                words::not_set_aside_update(&c.name)
+            } else {
+                words::not_set_aside_add(&c.name)
+            })
         }
         Err(why) => {
             log::warn!("discover: {} not added: {why}", c.id);
@@ -780,6 +811,7 @@ impl AddApp {
 
     /// **Browse…**: the user picks a folder; an addable app there is registered. `Some(id)` when
     /// it was added (the page then opens its Allow dialog).
+    #[allow(clippy::too_many_arguments)]
     pub fn browse(
         &mut self,
         m: &dyn Machine,
@@ -788,6 +820,7 @@ impl AddApp {
         staging: &Path,
         installed: &[String],
         now: &str,
+        set_aside: SetAside,
     ) -> Option<String> {
         let folder = picker.pick_folder()?;
         match from_folder(m, home, &folder) {
@@ -795,7 +828,7 @@ impl AddApp {
                 self.note = Some(Note::info(words::already(&c.name)));
                 None
             }
-            Ok(c) => self.register(m, home, staging, &c, now),
+            Ok(c) => self.register(m, home, staging, &c, now, set_aside),
             Err(why) => {
                 self.note = Some(Note::error(why));
                 None
@@ -811,9 +844,10 @@ impl AddApp {
         home: &Path,
         staging: &Path,
         now: &str,
+        set_aside: SetAside,
     ) -> Option<String> {
         let c = self.found.iter().find(|c| c.id == id)?.clone();
-        self.register(m, home, staging, &c, now)
+        self.register(m, home, staging, &c, now, set_aside)
     }
 
     fn register(
@@ -823,8 +857,9 @@ impl AddApp {
         staging: &Path,
         c: &Candidate,
         now: &str,
+        set_aside: SetAside,
     ) -> Option<String> {
-        match add(m, home, staging, c, now) {
+        match add(m, home, staging, c, now, set_aside) {
             Ok(id) => {
                 self.adding = false;
                 self.found.retain(|f| f.id != id);
@@ -872,7 +907,13 @@ mod ui {
         /// An Update on the Found card, waiting for the page: the page stops a running app,
         /// updates it and opens the Allow dialog (one path with the row's button).
         pub update_wanted: Option<String>,
+        /// Sets the secrets saved earlier under an app's id aside, before an add or update
+        /// registers another app under it (the running hub: through its router).
+        pub set_aside: SetAsideBox,
     }
+
+    /// An owned [`SetAside`], held by the page.
+    pub type SetAsideBox = Box<dyn Fn(&str, &str) -> Result<(), String>>;
 
     enum Click {
         Add(String),
@@ -887,7 +928,7 @@ mod ui {
     }
 
     impl DiscoverUi {
-        pub fn new(home: PathBuf) -> DiscoverUi {
+        pub fn new(home: PathBuf, set_aside: SetAsideBox) -> DiscoverUi {
             DiscoverUi {
                 machine: find_installed::machine_for(&home, Box::new(find_installed::RealMachine)),
                 picker: Box::new(ShellPicker),
@@ -895,6 +936,7 @@ mod ui {
                 state: AddApp::default(),
                 quiet: false,
                 update_wanted: None,
+                set_aside,
             }
         }
 
@@ -902,8 +944,14 @@ mod ui {
         pub fn set_up(&mut self, id: &str, _installed: &[String]) -> Option<String> {
             let now = hideout_registry::catalogs::now_utc();
             let staging = self.staging();
-            self.state
-                .add_found(self.machine.as_ref(), id, &self.home, &staging, &now)
+            self.state.add_found(
+                self.machine.as_ref(),
+                id,
+                &self.home,
+                &staging,
+                &now,
+                &*self.set_aside,
+            )
         }
 
         fn staging(&self) -> PathBuf {
@@ -936,10 +984,14 @@ mod ui {
                     self.update_wanted = Some(id);
                     None
                 }
-                Click::Add(id) => {
-                    self.state
-                        .add_found(self.machine.as_ref(), &id, &self.home, &staging, &now)
-                }
+                Click::Add(id) => self.state.add_found(
+                    self.machine.as_ref(),
+                    &id,
+                    &self.home,
+                    &staging,
+                    &now,
+                    &*self.set_aside,
+                ),
                 Click::OpenBox => {
                     self.state
                         .open_box(self.machine.as_ref(), &self.home, installed);
@@ -952,6 +1004,7 @@ mod ui {
                     &staging,
                     installed,
                     &now,
+                    &*self.set_aside,
                 ),
                 Click::Cancel => {
                     self.state.cancel();
@@ -1334,6 +1387,7 @@ pub(crate) mod tests {
             state: AddApp::default(),
             quiet: false,
             update_wanted: None,
+            set_aside: Box::new(|_: &str, _: &str| Ok(())),
         };
         d.state.adding = true;
         let t = hideout_shell::theme::tokens(true);
@@ -1389,6 +1443,65 @@ pub(crate) mod tests {
 
     pub(crate) const NOW: &str = "2026-11-19T08:00:00Z";
 
+    /// Setting saved secrets aside, for a test with no store behind it.
+    pub(crate) fn no_move(_: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Setting saved secrets aside always fails.
+    fn move_fails(_: &str, _: &str) -> Result<(), String> {
+        Err("store not listed".to_string())
+    }
+
+    /// An add and an update that cannot set the saved secrets aside register nothing new, and
+    /// each says what to do next in its own words (#1541).
+    #[test]
+    fn a_failed_set_aside_is_told_apart_for_an_add_and_an_update() {
+        // A new app: not added.
+        let (install, f) = app_on_disk("aside-add", "gizmo");
+        let home = temp("aside-add-home");
+        let stg = temp("aside-add-stg");
+        let c = from_folder(&f, &home, &install).unwrap();
+        assert_eq!(c.update_of, None);
+        assert_eq!(
+            add(&f, &home, &stg, &c, NOW, &move_fails),
+            Err(words::not_set_aside_add(&c.name))
+        );
+        let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        assert!(reg.inventory.modules.is_empty());
+        drop(reg);
+
+        // A listed app whose new build runs another program: not updated, the record stays.
+        let mut s = sib("aside-upd");
+        sib_added_and_allowed(&s);
+        sib_write(&mut s, "0.2.0", "svc2.exe", b"program v2");
+        let c = discover(&s.f, &s.home, &[GADGET.to_string()]).remove(0);
+        assert_eq!(c.update_of.as_deref(), Some("0.1.0"));
+        assert_eq!(
+            add(&s.f, &s.home, &temp("aside-upd-stg"), &c, NOW, &move_fails),
+            Err(words::not_set_aside_update(&c.name))
+        );
+        let reg = hideout_registry::Registry::open_from_env(&s.home).unwrap();
+        assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
+    }
+
+    /// The exact lines for a failed set-aside, as shown.
+    #[test]
+    fn the_set_aside_refusals_say_what_to_do_next() {
+        assert_eq!(
+            words::not_set_aside_add("Gizmo"),
+            "Hideout couldn't set aside secrets saved earlier for Gizmo, so it didn't add it. \
+             Try again. If this keeps happening, restart the PC, then try again."
+        );
+        assert_eq!(
+            words::not_set_aside_update("Gizmo"),
+            "Hideout couldn't set aside secrets saved earlier for Gizmo, so it didn't update \
+             it. If it says a secret isn't saved, enter it again. Choose Update in Hideout to \
+             try again. If that keeps failing, you can choose Remove from Hideout in its row's \
+             menu, which deletes its saved secrets, then add it again."
+        );
+    }
+
     #[test]
     fn browse_adds_the_app_in_the_folder_and_writes_no_grant() {
         let (install, f) = app_on_disk("browse", "gizmo");
@@ -1396,7 +1509,15 @@ pub(crate) mod tests {
         let mut s = AddApp::default();
         s.open_box(&f, &hh(), &[]);
         assert!(s.adding);
-        let id = s.browse(&f, &Pick(Some(install)), &home, &temp("stg"), &[], NOW);
+        let id = s.browse(
+            &f,
+            &Pick(Some(install)),
+            &home,
+            &temp("stg"),
+            &[],
+            NOW,
+            &no_move,
+        );
         assert_eq!(id.as_deref(), Some("gizmo"));
         assert!(!s.adding);
         assert_eq!(
@@ -1416,7 +1537,9 @@ pub(crate) mod tests {
         let stg = temp("stg2");
         let mut s = AddApp::default();
         // Cancelled picker: nothing, no note.
-        assert!(s.browse(&f, &Pick(None), &home, &stg, &[], NOW).is_none());
+        assert!(s
+            .browse(&f, &Pick(None), &home, &stg, &[], NOW, &no_move)
+            .is_none());
         assert!(s.note.is_none());
         // An empty folder.
         let _ = s.browse(
@@ -1426,6 +1549,7 @@ pub(crate) mod tests {
             &stg,
             &[],
             NOW,
+            &no_move,
         );
         assert_eq!(s.note, Some(Note::error(words::NO_FILE)));
         // A share.
@@ -1436,6 +1560,7 @@ pub(crate) mod tests {
             &stg,
             &[],
             NOW,
+            &no_move,
         );
         assert_eq!(s.note, Some(Note::error(words::NOT_THIS_PC)));
         // Already added.
@@ -1446,6 +1571,7 @@ pub(crate) mod tests {
             &stg,
             &["gizmo".into()],
             NOW,
+            &no_move,
         );
         assert_eq!(s.note, Some(Note::info("Gizmo is already in Hideout.")));
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -1466,7 +1592,8 @@ pub(crate) mod tests {
         s.scan(&f, &hh(), &[], false);
         assert_eq!(s.found.len(), 1);
         assert_eq!(
-            s.add_found(&f, "gizmo", &home, &stg, NOW).as_deref(),
+            s.add_found(&f, "gizmo", &home, &stg, NOW, &no_move)
+                .as_deref(),
             Some("gizmo")
         );
         assert!(s.found.is_empty());
@@ -1497,7 +1624,14 @@ pub(crate) mod tests {
         f.files.remove(&install.join("tool.exe"));
         std::fs::remove_file(install.join("tool.exe")).unwrap();
         assert!(s
-            .add_found(&f, "gizmo", &temp("vanish-home"), &temp("stg5"), NOW)
+            .add_found(
+                &f,
+                "gizmo",
+                &temp("vanish-home"),
+                &temp("stg5"),
+                NOW,
+                &no_move
+            )
             .is_none());
         let n = s.note.clone().unwrap();
         assert!(n.error);
@@ -1556,7 +1690,7 @@ pub(crate) mod tests {
         f.files
             .insert(install.join("module.toml"), (String::new(), Some(text)));
         assert!(s
-            .add_found(&f, "gizmo", &home, &temp("stg6"), NOW)
+            .add_found(&f, "gizmo", &home, &temp("stg6"), NOW, &no_move)
             .is_none());
         assert_eq!(s.note, Some(Note::error(words::changed("Gizmo"))));
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -1584,7 +1718,7 @@ pub(crate) mod tests {
         f.files
             .insert(install.join("module.toml"), (String::new(), Some(text)));
         assert!(s
-            .add_found(&f, "gizmo", &home, &temp("stg7"), NOW)
+            .add_found(&f, "gizmo", &home, &temp("stg7"), NOW, &no_move)
             .is_none());
         assert_eq!(s.note, Some(Note::error(words::changed("Gizmo"))));
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -1607,7 +1741,7 @@ pub(crate) mod tests {
         // that lands after the re-read). The registered record is still the shown text.
         std::fs::write(install.join("module.toml"), "id = \"gizmo\"\n").unwrap();
         assert!(s
-            .add_found(&f, "gizmo", &home, &temp("stg8"), NOW)
+            .add_found(&f, "gizmo", &home, &temp("stg8"), NOW, &no_move)
             .is_some());
         let rec = hideout_registry::Registry::open_from_env(&home).unwrap();
         let dir = rec.module_dir("gizmo", "1.4.0");
@@ -1719,6 +1853,7 @@ pub(crate) mod tests {
             &temp("svc-stg"),
             &[],
             NOW,
+            &no_move,
         );
         assert_eq!(id.as_deref(), Some("vulpes.gadget"));
         assert_eq!(
@@ -1764,7 +1899,8 @@ pub(crate) mod tests {
                 &home,
                 &temp("svc-stg2"),
                 &[],
-                NOW
+                NOW,
+                &no_move
             )
             .is_some());
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -1816,7 +1952,15 @@ pub(crate) mod tests {
             let (install, f, _) = service_on_disk("svc-esc", "vulpes.gadget", run0);
             let mut s = AddApp::default();
             assert!(s
-                .browse(&f, &Pick(Some(install)), &home, &temp("svc-stg3"), &[], NOW)
+                .browse(
+                    &f,
+                    &Pick(Some(install)),
+                    &home,
+                    &temp("svc-stg3"),
+                    &[],
+                    NOW,
+                    &no_move
+                )
                 .is_none());
             let n = s.note.clone().unwrap();
             assert!(n.error, "{run0}");
@@ -1946,7 +2090,8 @@ pub(crate) mod tests {
                 &home,
                 &temp("svc-stg4"),
                 &[],
-                NOW
+                NOW,
+                &no_move
             )
             .is_none());
         assert_eq!(s.note, Some(Note::error(words::INSIDE_HUB)));
@@ -1974,7 +2119,7 @@ pub(crate) mod tests {
             Some(install.join("svc.exe").as_path())
         );
         assert_eq!(
-            s.add_found(&f, "vulpes.gadget", &home, &temp("svc-stg5"), NOW)
+            s.add_found(&f, "vulpes.gadget", &home, &temp("svc-stg5"), NOW, &no_move)
                 .as_deref(),
             Some("vulpes.gadget")
         );
@@ -2003,7 +2148,7 @@ pub(crate) mod tests {
         f.links
             .insert(install.join("svc.exe"), install.join("other.exe"));
         assert!(s
-            .add_found(&f, "vulpes.gadget", &home, &temp("svc-stg6"), NOW)
+            .add_found(&f, "vulpes.gadget", &home, &temp("svc-stg6"), NOW, &no_move)
             .is_none());
         assert_eq!(s.note, Some(Note::error(words::changed("Gadget"))));
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -2192,7 +2337,7 @@ pub(crate) mod tests {
         assert_eq!(a.found[0].button(), "Add");
         assert!(a.found[0].row_line().is_none());
         assert_eq!(
-            a.add_found(&s.f, GADGET, &s.home, &s.home.join("stg"), NOW)
+            a.add_found(&s.f, GADGET, &s.home, &s.home.join("stg"), NOW, &no_move)
                 .as_deref(),
             Some(GADGET)
         );
@@ -2312,7 +2457,7 @@ pub(crate) mod tests {
         a.scan(&s.f, &s.home, &held, true);
         assert_eq!(a.shown().len(), 1);
         assert_eq!(
-            a.add_found(&s.f, GADGET, &s.home, &temp("upd-press-stg"), NOW)
+            a.add_found(&s.f, GADGET, &s.home, &temp("upd-press-stg"), NOW, &no_move)
                 .as_deref(),
             Some(GADGET)
         );
@@ -2355,7 +2500,7 @@ pub(crate) mod tests {
         let (install, f, _) = service_on_disk("svc-rb", "vulpes.gadget", "svc.exe");
         let home = temp("svc-rb-home");
         let c = from_folder(&f, &home, &install).unwrap();
-        let id = add(&f, &home, &temp("svc-rb-stg"), &c, NOW).unwrap();
+        let id = add(&f, &home, &temp("svc-rb-stg"), &c, NOW, &no_move).unwrap();
         // Registered, and the copy is the staged text: the check passes and keeps the record.
         let staged =
             adopted_text(c.text.as_deref().unwrap(), c.program.as_deref().unwrap()).unwrap();
@@ -2388,20 +2533,23 @@ pub(crate) mod tests {
         let mut c = from_folder(&f, &home, &install).unwrap();
         c.id = "vulpes.other".into();
         let stg = temp("svc-otherid-stg");
-        assert_eq!(add(&f, &home, &stg, &c, NOW), Err(words::changed(&c.name)));
+        assert_eq!(
+            add(&f, &home, &stg, &c, NOW, &no_move),
+            Err(words::changed(&c.name))
+        );
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         assert!(reg.inventory.modules.is_empty());
         drop(reg);
         // A record of the id the file names was there already: refused, and it is left as it was.
         c.id = "vulpes.gadget".into();
-        add(&f, &home, &stg, &c, NOW).unwrap();
+        add(&f, &home, &stg, &c, NOW, &no_move).unwrap();
         let held = hideout_registry::Registry::open_from_env(&home)
             .unwrap()
             .inventory
             .modules["vulpes.gadget"]
             .clone();
         c.id = "vulpes.other".into();
-        assert!(add(&f, &home, &stg, &c, NOW).is_err());
+        assert!(add(&f, &home, &stg, &c, NOW, &no_move).is_err());
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         assert_eq!(reg.inventory.modules.len(), 1);
         assert_eq!(reg.inventory.modules["vulpes.gadget"], held);
@@ -2413,7 +2561,7 @@ pub(crate) mod tests {
         let (install, f, _) = service_on_disk("svc-stray", "vulpes.gadget", "svc.exe");
         let home = temp("svc-stray-home");
         let c = from_folder(&f, &home, &install).unwrap();
-        add(&f, &home, &temp("svc-stray-stg"), &c, NOW).unwrap();
+        add(&f, &home, &temp("svc-stray-stg"), &c, NOW, &no_move).unwrap();
         let line = "registered vulpes.gadget 0.1.0 (installed separately)";
         let has = || {
             hideout_registry::Registry::open_from_env(&home)
@@ -2480,6 +2628,9 @@ pub(crate) mod tests {
             words::INSIDE_HUB,
             words::NOT_NOW,
             words::LIST_NOT_READ,
+            words::SECRETS_BEFORE_NONE,
+            crate::adopt::NOT_SET_ASIDE,
+            crate::adopt::SECRETS_NOT_USED,
         ];
         let sentences = [
             words::added("Gizmo"),
@@ -2487,6 +2638,8 @@ pub(crate) mod tests {
             words::not_saved("Gizmo"),
             words::changed("Gizmo"),
             words::add_label("Gizmo"),
+            words::not_set_aside_add("Gizmo"),
+            words::not_set_aside_update("Gizmo"),
         ];
         for w in sentences.iter().map(String::as_str).chain(all) {
             let l = w.to_lowercase();

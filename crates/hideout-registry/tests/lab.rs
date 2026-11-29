@@ -134,7 +134,7 @@ fn a_folder_not_named_by_its_id_is_skipped_and_sideload_rules_stay() {
         reg.lab_report
     );
     // Lab mode doesn't open developer-mode sideload to first-party ids (§12.6).
-    let e = reg.install(&renamed, NOW).unwrap_err();
+    let e = reg.install(&renamed, NOW, &|_, _| Ok(())).unwrap_err();
     assert_eq!(e.id(), Some("trust.sideload-scope"), "{e}");
 }
 
@@ -274,7 +274,7 @@ fn an_installed_newer_hub_manifest_is_named_from_its_head_and_its_install_refuse
     std::fs::write(src.join("module.toml"), &served).unwrap();
     std::fs::write(src.join("example.exe"), b"stand-in").unwrap();
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&src, NOW).unwrap();
+    reg.install(&src, NOW, &|_, _| Ok(())).unwrap();
     // The hub went back a version: the installed manifest now asks for a newer one.
     let installed = reg.module_dir("org.example.kiln", "2.0.0");
     std::fs::write(
@@ -300,7 +300,7 @@ fn an_installed_newer_hub_manifest_is_named_from_its_head_and_its_install_refuse
     )
     .unwrap();
     let mut reg = Registry::open(&home, true).unwrap();
-    let e = reg.install(&newer, NOW).unwrap_err();
+    let e = reg.install(&newer, NOW, &|_, _| Ok(())).unwrap_err();
     assert_eq!(e.id(), Some("manifest.hub"), "{e}");
     assert_eq!(reg.inventory.modules["org.example.kiln"].version, "2.0.0");
 }

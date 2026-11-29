@@ -232,7 +232,7 @@ fn install_vector(home: &Home, exp: &Value) -> Result<(), String> {
             }
         }
     }
-    let installed = reg.install(&src, &now(ctx)).map_err(fail)?;
+    let installed = reg.install(&src, &now(ctx), &|_, _| Ok(())).map_err(fail)?;
     let id = reg.inventory.modules.keys().next().unwrap().clone();
     if !installed.granted.is_empty() {
         return Err(format!("{id}: granted at install: {:?}", installed.granted));

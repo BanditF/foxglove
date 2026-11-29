@@ -40,7 +40,7 @@ fn setup(name: &str) -> (PathBuf, PathBuf, Registry) {
     let folder = temp(&format!("{name}-manifest"));
     std::fs::write(folder.join("module.toml"), manifest("0.1.0", &exe)).unwrap();
     let mut reg = Registry::open(&home, false).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     (home, exe, reg)
 }
 
@@ -188,13 +188,15 @@ fn registering_again_keeps_the_record_and_never_adds_one() {
     // An upgrade with no record: still no record.
     let folder = temp("again-manifest2");
     std::fs::write(folder.join("module.toml"), manifest("0.2.0", &exe)).unwrap();
-    reg.register_adopted(&folder, LATER).unwrap();
+    reg.register_adopted(&folder, LATER, &|_, _| Ok(()))
+        .unwrap();
     assert_eq!(reg.keyboard_state(ID), KeyboardState::NotAsked);
     // With a record: carried over exactly as it was.
     let path = canonical_path(&exe).unwrap();
     reg.allow_keyboard(ID, &path, H1, NOW).unwrap();
     std::fs::write(folder.join("module.toml"), manifest("0.3.0", &exe)).unwrap();
-    reg.register_adopted(&folder, LATER).unwrap();
+    reg.register_adopted(&folder, LATER, &|_, _| Ok(()))
+        .unwrap();
     let g: KeyboardGrant = reg.inventory.modules[ID].keyboard.clone().unwrap();
     assert_eq!((g.state, g.at.as_str()), (GrantState::On, NOW));
     assert_eq!(

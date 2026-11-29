@@ -61,7 +61,7 @@ fn adopted(name: &str) -> Fx {
     std::fs::write(folder.join("module.toml"), manifest(ID, "adopted", &exe)).unwrap();
     let home = temp(&format!("{name}-home"));
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     Fx {
         home,
         install,
@@ -121,7 +121,8 @@ fn adopting_it_again_asks_again() {
     f.reg.remove(ID).unwrap();
 
     let mut reg = Registry::open(&f.home, true).unwrap();
-    reg.register_adopted(&f.folder, NOW).unwrap();
+    reg.register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     let m = &reg.inventory.modules[ID];
     assert!(m.granted.is_empty(), "a grant came back: {:?}", m.granted);
     assert!(m.last_choice.is_empty() && m.bound.is_none() && m.keyboard.is_none());
@@ -169,8 +170,8 @@ fn a_hub_installed_module_loses_only_its_own_folder_under_modules() {
     };
     let (one, two) = (mk("example.rm.one"), mk("example.rm.two"));
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&one, NOW).unwrap();
-    reg.install(&two, NOW).unwrap();
+    reg.install(&one, NOW, &|_, _| Ok(())).unwrap();
+    reg.install(&two, NOW, &|_, _| Ok(())).unwrap();
     // A neighbour of the hub's folders that must survive.
     std::fs::write(home.join("hideout.toml.keep"), b"x").unwrap();
     std::fs::create_dir_all(home.join("data").join("example.rm.one")).unwrap();
@@ -237,7 +238,7 @@ fn hub_copy(home: &Path, src: &Path, id: &str) -> Registry {
     )
     .unwrap();
     let mut reg = Registry::open(home, true).unwrap();
-    reg.install(&dir, NOW).unwrap();
+    reg.install(&dir, NOW, &|_, _| Ok(())).unwrap();
     reg
 }
 
@@ -379,7 +380,8 @@ fn install_after_remove_keeps_data_and_settings() {
     reg.remove("example.rm.readd").unwrap();
 
     // Same version again.
-    reg.install(&src.join("example.rm.readd"), NOW).unwrap();
+    reg.install(&src.join("example.rm.readd"), NOW, &|_, _| Ok(()))
+        .unwrap();
     let cur = base.join("0.1.0");
     assert!(cur.join("a.exe").is_file());
     assert_eq!(
@@ -394,7 +396,8 @@ fn install_after_remove_keeps_data_and_settings() {
     let manifest = src.join("example.rm.readd").join("module.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
     std::fs::write(&manifest, text.replace("0.1.0", "0.2.0")).unwrap();
-    reg.install(&src.join("example.rm.readd"), NOW).unwrap();
+    reg.install(&src.join("example.rm.readd"), NOW, &|_, _| Ok(()))
+        .unwrap();
     let new = base.join("0.2.0");
     assert_eq!(
         std::fs::read(new.join("data").join("d.txt")).unwrap(),
@@ -423,7 +426,8 @@ fn collisions_keep_every_copy_and_the_newest_takes_the_name() {
     put(&base.join("0.1.0"), "data/d.txt", "mine");
     reg.remove("example.rm.coll").unwrap();
 
-    reg.install(&src.join("example.rm.coll"), NOW).unwrap();
+    reg.install(&src.join("example.rm.coll"), NOW, &|_, _| Ok(()))
+        .unwrap();
     let cur = base.join("0.1.0");
     assert_eq!(read(&cur.join("data").join("d.txt")), "mine");
     assert!(!cur.join("data").join("shipped.txt").exists());
@@ -446,7 +450,8 @@ fn an_interrupted_install_loses_no_data() {
     put(&base.join("0.1.0.old"), "a.exe", "x");
     put(&base.join("0.1.0.partial"), "data/d.txt", "partial copy");
 
-    reg.install(&src.join("example.rm.crash"), NOW).unwrap();
+    reg.install(&src.join("example.rm.crash"), NOW, &|_, _| Ok(()))
+        .unwrap();
     let cur = base.join("0.1.0");
     assert_eq!(read(&cur.join("data").join("d.txt")), "orig");
     assert_eq!(
@@ -462,7 +467,8 @@ fn an_interrupted_install_loses_no_data() {
     put(&base.join("0.1.0.partial"), "data/keep.txt", "k");
     // No live folder and an orphan `.partial` holding data: set aside, then carried after the
     // swap (no stuck install).
-    reg.install(&src.join("example.rm.crash"), NOW).unwrap();
+    reg.install(&src.join("example.rm.crash"), NOW, &|_, _| Ok(()))
+        .unwrap();
     assert_eq!(read(&cur.join("data").join("keep.txt")), "k");
     assert!(!base.join("0.1.0.partial").exists() && !base.join("0.1.0.orphan").exists());
 }
@@ -478,7 +484,8 @@ fn carried_settings_pass_the_launch_check() {
     put(&base.join("0.1.0"), "settings.bad-1/s.json", "b");
     put(&base.join("0.1.0"), "data/d.txt", "d");
     reg.remove("example.rm.launch").unwrap();
-    reg.install(&src.join("example.rm.launch"), NOW).unwrap();
+    reg.install(&src.join("example.rm.launch"), NOW, &|_, _| Ok(()))
+        .unwrap();
     reg.set_enabled("example.rm.launch", true).unwrap();
     reg.pre_launch("example.rm.launch").unwrap();
 }
@@ -496,7 +503,8 @@ fn a_version_level_junction_is_not_followed_by_install() {
     std::fs::remove_dir_all(&ver).unwrap();
     junction(&ver, &decoy);
 
-    reg.install(&src.join("example.rm.vjunc"), NOW).unwrap();
+    reg.install(&src.join("example.rm.vjunc"), NOW, &|_, _| Ok(()))
+        .unwrap();
 
     assert_eq!(read(&decoy.join("data").join("precious.txt")), "keep");
     assert!(!ver.join("data").exists());
@@ -521,7 +529,7 @@ fn an_archive_cannot_ship_the_apps_own_folders() {
     put(&pkg, "Settings.bad-1/x", "x");
     put(&pkg, "data.from-0.0.1/x", "x");
     reg.remove("example.rm.ship").unwrap();
-    reg.install(&pkg, NOW).unwrap();
+    reg.install(&pkg, NOW, &|_, _| Ok(())).unwrap();
     let cur = home.join("modules").join("example.rm.ship").join("0.1.0");
     assert!(cur.join("a.exe").is_file());
     for n in ["settings", "Settings.bad-1", "data.from-0.0.1"] {
@@ -547,9 +555,11 @@ fn links_in_kept_data_do_not_wedge_install() {
     put(&base.join("0.0.5"), "data/o.txt", "o");
     junction(&base.join("0.0.5").join("data").join("l2"), &decoy);
 
-    reg.install(&src.join("example.rm.kl"), NOW).unwrap();
+    reg.install(&src.join("example.rm.kl"), NOW, &|_, _| Ok(()))
+        .unwrap();
     reg.remove("example.rm.kl").unwrap();
-    reg.install(&src.join("example.rm.kl"), NOW).unwrap();
+    reg.install(&src.join("example.rm.kl"), NOW, &|_, _| Ok(()))
+        .unwrap();
 
     assert_eq!(read(&decoy.join("precious.txt")), "keep");
     assert_eq!(read(&cur.join("data").join("d.txt")), "d");
@@ -566,11 +576,11 @@ fn an_update_does_not_revive_old_settings() {
     let pkg = src.join("example.rm.update");
     let base = home.join("modules").join("example.rm.update");
     bump(&src, "example.rm.update", "0.1.0", "0.2.0");
-    reg.install(&pkg, NOW).unwrap();
+    reg.install(&pkg, NOW, &|_, _| Ok(())).unwrap();
     put(&base.join("0.1.0"), "settings/s.json", "v1");
     put(&base.join("0.0.9"), "settings/s.json", "v09");
     bump(&src, "example.rm.update", "0.2.0", "0.3.0");
-    reg.install(&pkg, NOW).unwrap();
+    reg.install(&pkg, NOW, &|_, _| Ok(())).unwrap();
     let cur = base.join("0.3.0");
     assert!(!cur.join("settings").exists());
     assert_eq!(read(&cur.join("settings.from-0.1.0").join("s.json")), "v1");
@@ -590,7 +600,7 @@ fn a_stuck_prune_is_not_a_failed_install() {
     bump(&src, "example.rm.stuck", "0.1.0", "0.2.0");
     put(&base.join("0.0.9"), "settings/s.json", "old");
     put(&base.join("0.2.0"), "settings.from-0.0.9/s.json", "other");
-    reg.install(&pkg, NOW).unwrap();
+    reg.install(&pkg, NOW, &|_, _| Ok(())).unwrap();
     assert_eq!(
         read(&base.join("0.0.9").join("settings").join("s.json")),
         "old"
@@ -606,7 +616,7 @@ fn a_stuck_prune_is_not_a_failed_install() {
     );
     // A temp copy left by a crash is cleaned up by the next install.
     put(&base.join("0.2.0"), "data.carry-tmp/x", "x");
-    reg.install(&pkg, NOW).unwrap();
+    reg.install(&pkg, NOW, &|_, _| Ok(())).unwrap();
     assert!(!base.join("0.2.0").join("data.carry-tmp").exists());
 }
 

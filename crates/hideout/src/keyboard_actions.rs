@@ -365,7 +365,7 @@ mod tests {
         .unwrap();
         let home = base.join("home");
         let mut reg = Registry::open(&home, false).unwrap();
-        reg.register_adopted(&folder, NOW).unwrap();
+        reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
         reg.set_enabled("foxglove", true).unwrap();
         let router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
         let (events, _rx) = mpsc::channel();

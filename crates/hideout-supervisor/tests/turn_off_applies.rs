@@ -59,7 +59,7 @@ fn fixture(id: &str) -> (PathBuf, PathBuf) {
     std::env::set_var("HIDEOUT_CONFIG_DIR", &home);
     std::env::set_var("HIDEOUT_DEV_MODE", "1");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.add_dev_folder(&out.display().to_string()).unwrap();
     let list = reg.permission_list(id).unwrap();
     let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();

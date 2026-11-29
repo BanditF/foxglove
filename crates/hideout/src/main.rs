@@ -414,10 +414,21 @@ fn main() {
                 .with_standalone(handover::foxglove(&paths.root, keyboard_actions::MODULE, h))
         }),
         // The Found card and Add an app…: the same hub only (adding goes through its dialog).
-        started
-            ._router
-            .as_ref()
-            .map(|_| discover::DiscoverUi::new(paths.root.clone())),
+        started._router.clone().map(|hub| {
+            discover::DiscoverUi::new(
+                paths.root.clone(),
+                // Through the router, under its lock, as saving a secret is: never called
+                // while that lock is already held.
+                Box::new(move |id: &str, keep: &str| {
+                    let mut done = Err("the router did not answer".to_string());
+                    hub.act(|router| {
+                        done = router.set_aside_secrets(id, keep);
+                        Vec::new()
+                    });
+                    done
+                }),
+            )
+        }),
     );
     // Access: the same permissions by thing, at the launcher's foot above Settings. Only the
     // hub that holds the router (it turns items off there first).
@@ -688,9 +699,16 @@ fn adopt_client(
         return Some(2);
     };
     let folder = std::path::absolute(&folder).unwrap_or(folder);
-    match adopt::run(&paths.root, &folder, &hideout_registry::catalogs::now_utc()) {
-        Ok(line) => {
-            say_line(&line);
+    // The saved secrets of this hub folder's apps, by its own names.
+    let root = hideout_router::secrets::root(&paths.secrets_suffix());
+    let set_aside =
+        |id: &str, keep: &str| hideout_router::secrets::system_store().set_aside(&root, id, keep);
+    let now = hideout_registry::catalogs::now_utc();
+    match adopt::command(&paths.root, &folder, &now, &set_aside) {
+        Ok(lines) => {
+            for line in lines {
+                say_line(&line);
+            }
             Some(0)
         }
         Err(e) => {

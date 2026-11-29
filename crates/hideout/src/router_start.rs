@@ -722,7 +722,7 @@ mod tests {
         .unwrap();
         hideout_registry::Registry::open(home, true)
             .unwrap()
-            .install(src, "2026-11-28T00:00:00Z")
+            .install(src, "2026-11-28T00:00:00Z", &|_, _| Ok(()))
             .unwrap();
     }
 
@@ -1091,7 +1091,8 @@ mod tests {
             )
             .unwrap();
             let mut reg = hideout_registry::Registry::open(&home, true).unwrap();
-            reg.install(&src, "2026-11-10T00:00:00Z").unwrap();
+            reg.install(&src, "2026-11-10T00:00:00Z", &|_, _| Ok(()))
+                .unwrap();
             if on {
                 reg.set_enabled(id, true).unwrap();
             }
@@ -1234,7 +1235,8 @@ permissions = [\"apps.watch:{label}.exe\"]
             )
             .unwrap();
             let mut reg = hideout_registry::Registry::open(&home, true).unwrap();
-            reg.install(&src, "2026-11-10T00:00:00Z").unwrap();
+            reg.install(&src, "2026-11-10T00:00:00Z", &|_, _| Ok(()))
+                .unwrap();
         };
         let remove = |id: &str| {
             let mut reg = hideout_registry::Registry::open(&home, true).unwrap();

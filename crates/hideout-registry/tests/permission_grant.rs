@@ -49,7 +49,7 @@ fn fx(name: &str, perms: &[&str]) -> Fx {
     std::fs::write(folder.join("module.toml"), manifest(&exe, perms)).unwrap();
     let home = temp(&format!("{name}-home"));
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     Fx {
         home,
         exe,
@@ -114,7 +114,9 @@ fn a_list_that_changed_after_it_was_shown_is_refused_and_writes_nothing() {
     )
     .unwrap();
     let mut other = Registry::open(&f.home, true).unwrap();
-    other.register_adopted(&f.folder, NOW).unwrap();
+    other
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     let before = std::fs::read(f.home.join("inventory.json")).unwrap();
     let r = f.reg.approve_listed(
         ID,
@@ -271,7 +273,9 @@ fn a_manifest_that_asks_for_less_drops_what_it_no_longer_asks() {
         manifest(&f.exe, &["hub.notify"]),
     )
     .unwrap();
-    f.reg.register_adopted(&f.folder, NOW).unwrap();
+    f.reg
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     assert_eq!(f.reg.inventory.modules[ID].granted, ["hub.notify"]);
 }
 
@@ -339,7 +343,9 @@ fn a_provide_that_overlaps_another_adopted_grant_is_listed_as_overlap() {
         manifest_for("other", &exe, &["provide:gpu.*"]),
     )
     .unwrap();
-    f.reg.register_adopted(&folder, NOW).unwrap();
+    f.reg
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     let l = f.reg.permission_list("other").unwrap();
     f.reg
         .approve_listed(
@@ -442,7 +448,9 @@ fn an_attested_update_keeps_the_grants_and_is_recorded() {
 fn update_with(f: &mut Fx, perms: &[&str]) {
     std::fs::write(&f.exe, b"program v2").unwrap();
     std::fs::write(f.folder.join("module.toml"), manifest(&f.exe, perms)).unwrap();
-    f.reg.register_adopted(&f.folder, NOW).unwrap();
+    f.reg
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     f.reg.attest_update(ID, "1.1.0", "updater", NOW).unwrap();
 }
 
@@ -504,7 +512,9 @@ fn a_bigger_manifest_without_an_attestation_keeps_nothing() {
         manifest(&f.exe, &["hub.notify", "ui.window"]),
     )
     .unwrap();
-    f.reg.register_adopted(&f.folder, NOW).unwrap();
+    f.reg
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     assert_eq!(
         f.reg.pre_launch(ID).unwrap_err().id(),
         Some("trust.mismatch")
@@ -547,7 +557,9 @@ fn a_program_in_another_folder_voids_and_cannot_be_attested() {
     )
     .unwrap();
     let mut other_reg = Registry::open(&f.home, true).unwrap();
-    other_reg.register_adopted(&f.folder, NOW).unwrap();
+    other_reg
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     let mut reg = Registry::open(&f.home, true).unwrap();
     assert!(reg.attest_update(ID, "1.1.0", "updater", NOW).is_err());
     assert_eq!(reg.pre_launch(ID).unwrap_err().id(), Some("trust.mismatch"));
@@ -605,7 +617,9 @@ fn an_exe_path_written_with_forward_slashes_and_other_case_is_the_same_file() {
     );
     std::fs::write(f.folder.join("module.toml"), text).unwrap();
     let mut other = Registry::open(&f.home, true).unwrap();
-    other.register_adopted(&f.folder, NOW).unwrap();
+    other
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     let reg = Registry::open(&f.home, true).unwrap();
     assert!(reg.binding_void(ID).is_none());
     assert!(reg.pre_launch(ID).is_ok());
@@ -681,7 +695,7 @@ fn changed_program_arguments_void_the_grant() {
     std::fs::write(folder.join("module.toml"), with(", \"--quiet\"")).unwrap();
     let home = temp("args-home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     let list = reg.permission_list(ID).unwrap();
     assert_eq!(list.run_args, ["--quiet"]);
     reg.approve_listed(
@@ -702,7 +716,7 @@ fn changed_program_arguments_void_the_grant() {
 
     // Same program, other arguments: the grant is void.
     std::fs::write(folder.join("module.toml"), with(", \"--evil\"")).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert!(reg.binding_void(ID).is_some());
     assert!(reg.void_if_changed(ID, NOW).unwrap().is_some());
     assert!(reg.inventory.modules[ID].granted.is_empty());

@@ -43,7 +43,7 @@ fn adopted_home(name: &str) -> (PathBuf, PathBuf, String) {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     (home, exe, id)
 }
 
@@ -312,7 +312,7 @@ fn leftover_module_after(
     std::fs::write(folder.join("module.toml"), text.replace(old, &run)).unwrap();
     Registry::open(&home, true)
         .unwrap()
-        .register_adopted(&folder, NOW)
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
         .unwrap();
     let sup = common::start(&home, hub());
     let list = Registry::open_from_env(&home)

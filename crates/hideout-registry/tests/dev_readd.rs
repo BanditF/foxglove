@@ -53,7 +53,7 @@ fn fx(name: &str) -> Fx {
     .unwrap();
     let home = temp(&format!("{name}-home"));
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.add_dev_folder(&out.display().to_string()).unwrap();
     Fx {
         home,
@@ -94,7 +94,8 @@ fn an_enrolled_app_removed_and_adopted_again_is_a_new_app() {
 
     // Adopted again from the same place, on a registry read from disk.
     let mut reg = Registry::open(&f.home, true).unwrap();
-    reg.register_adopted(&f.folder, NOW).unwrap();
+    reg.register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
     let m = &reg.inventory.modules[ID];
     assert!(m.granted.is_empty(), "a grant came back: {:?}", m.granted);
     assert!(m.identity.is_none(), "still enrolled: {:?}", m.identity);

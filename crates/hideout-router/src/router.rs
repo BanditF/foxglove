@@ -888,6 +888,14 @@ impl Router {
         self.secret_store.names(&self.secret_root, module)
     }
 
+    /// Moves every value saved for `module` in this hub, but the addition `keep`'s, to a
+    /// retired name no app is handed ([`crate::secrets::SecretStore::set_aside`]). The
+    /// registry asks for it before the list of apps names a different app under the id; an
+    /// error means some may still be under a name that app would be handed.
+    pub fn set_aside_secrets(&mut self, module: &str, keep: &str) -> Result<(), String> {
+        self.secret_store.set_aside(&self.secret_root, module, keep)
+    }
+
     /// For the hub's form: which declared secrets not in `saved` have a value saved that this
     /// addition of the app does not use. None when there is nothing to ask. Run the answer
     /// without the router's lock; it names nothing when that can't be told.

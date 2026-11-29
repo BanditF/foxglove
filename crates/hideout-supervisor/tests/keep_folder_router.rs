@@ -62,7 +62,7 @@ fn home_with(tag: &str) -> (PathBuf, PathBuf) {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, false).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     let list = reg.permission_list(ID).unwrap();
     let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
     reg.approve_listed(ID, list.code(), &all, &[], NOW, "dialog", true)

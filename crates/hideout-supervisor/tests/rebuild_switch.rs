@@ -55,7 +55,7 @@ fn fixture() -> (PathBuf, String) {
     std::env::set_var("HIDEOUT_CONFIG_DIR", &home);
     std::env::set_var("HIDEOUT_DEV_MODE", "1");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.add_dev_folder(&out.display().to_string()).unwrap();
     let list = reg.permission_list(ID).unwrap();
     let chosen = vec!["hub.notify".to_string()];

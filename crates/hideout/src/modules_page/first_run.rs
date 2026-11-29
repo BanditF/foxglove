@@ -305,6 +305,7 @@ impl Fx {
                 state: Default::default(),
                 quiet: false,
                 update_wanted: None,
+                set_aside: Box::new(|_: &str, _: &str| Ok(())),
             }),
             restarts: Default::default(),
             done: Default::default(),
@@ -354,7 +355,7 @@ impl Fx {
             let d = self.page.discover.as_mut().unwrap();
             let home = d.home.clone();
             d.state
-                .add_found(&*d.machine, &self.id, &home, &staging, NOW)
+                .add_found(&*d.machine, &self.id, &home, &staging, NOW, &*d.set_aside)
                 .expect("Add registers the app")
         };
         self.page.after_add(&id);

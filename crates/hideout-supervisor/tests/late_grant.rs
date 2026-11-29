@@ -58,7 +58,7 @@ fn adopt(home: &Path, folder: &Path, id: &str) {
     )
     .unwrap();
     let mut reg = Registry::open_from_env(home).unwrap();
-    reg.register_adopted(folder, NOW).unwrap();
+    reg.register_adopted(folder, NOW, &|_, _| Ok(())).unwrap();
 }
 
 /// Connects as `id` and subscribes to a sensor fact: whether the router allowed it.

@@ -53,7 +53,7 @@ fn fixture(tag: &str, dev: bool) -> (PathBuf, PathBuf) {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     if dev {
         reg.add_dev_folder(&out.display().to_string()).unwrap();
         let list = reg.permission_list(ID).unwrap();

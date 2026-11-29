@@ -130,11 +130,13 @@ fn finish_failure(
 }
 
 /// What the update note adds when `id` of the hub folder `home` was registered as another
-/// addition than `before` and its new file declares secrets. Nothing when either can't be told.
+/// addition than `before` and its new file declares secrets, or the file before it did
+/// (`declared`). Nothing when that can't be told.
 #[cfg(windows)]
 fn secrets_note(
     home: &std::path::Path,
     before: Option<Option<String>>,
+    declared: bool,
     id: &str,
     name: &str,
 ) -> Option<String> {
@@ -147,7 +149,7 @@ fn secrets_note(
         .ok()?
         .manifest(id)?;
     if manifest.secrets.is_empty() {
-        return None;
+        return declared.then(|| words::SECRETS_BEFORE_NONE.to_string());
     }
     // Settings is reached through an app's page only: other panels lead nowhere.
     let has_page = manifest
@@ -828,6 +830,15 @@ impl ModulesPage {
         let before = home
             .as_deref()
             .and_then(|h| hideout_registry::secrets_addition(h, id).ok());
+        // And whether the file registered until now declares any.
+        let declared = home
+            .as_deref()
+            .and_then(|h| {
+                hideout_registry::Registry::open_from_env(h)
+                    .ok()?
+                    .manifest(id)
+            })
+            .is_some_and(|m| !m.secrets.is_empty());
         let updated = self.discover.as_mut().and_then(|d| d.set_up(id, &ids));
         let Some(updated) = updated else {
             if was_running {
@@ -880,7 +891,7 @@ impl ModulesPage {
         }
         let secrets = home
             .as_deref()
-            .and_then(|h| secrets_note(h, before, &updated, &name));
+            .and_then(|h| secrets_note(h, before, declared, &updated, &name));
         if let Some(d) = self.discover.as_mut() {
             let mut said =
                 crate::discover::words::updated_after(&name, was_running && !restarted, waits);
@@ -2336,6 +2347,7 @@ mod tests {
             state: Default::default(),
             quiet: false,
             update_wanted: None,
+            set_aside: Box::new(|_: &str, _: &str| Ok(())),
         };
         let installed = read_installed(&home).unwrap();
         let ids: Vec<String> = installed.iter().map(|m| m.id.clone()).collect();
@@ -2489,6 +2501,7 @@ mod tests {
             state: Default::default(),
             quiet: false,
             update_wanted: None,
+            set_aside: Box::new(|_: &str, _: &str| Ok(())),
         };
         let installed = read_installed(&home).unwrap();
         assert_eq!(installed[0].enabled, running);
@@ -3011,25 +3024,43 @@ mod tests {
     }
 
     /// What must hold: the update note speaks of saved secrets only when the app was registered
-    /// as another addition and its new file declares secrets, in the words for an app with or
-    /// without a page.
+    /// as another addition and its new file, or the one before it, declares secrets: in the
+    /// words for an app with a page, without one, or whose new file declares none.
     #[test]
     fn the_update_note_speaks_of_secrets_only_when_they_are_left_behind() {
         use crate::discover::tests::{
-            sib, sib_added_and_allowed, sib_edit, sib_write, Pick, GADGET,
+            sib, sib_added_and_allowed, sib_edit, sib_write, Pick, GADGET, NOW,
         };
-        use crate::discover::{words, DiscoverUi};
+        use crate::discover::{words, AddApp, DiscoverUi};
         use hideout_shell::modules_list::{Click, Does};
-        // `panel`: the slot of the new file's one panel, if it declares any.
-        for (case, program, secrets, panel) in [
-            ("page", "svc2.exe", true, Some("page")),
-            ("nopanel", "svc2.exe", true, None),
-            ("tile", "svc2.exe", true, Some("tile")),
-            ("same", "svc.exe", true, Some("page")),
-            ("plain", "svc2.exe", false, Some("page")),
+        let with_secrets = |text: String| {
+            let mut text = text.replace(r#"["hub.notify"]"#, r#"["hub.notify", "secrets"]"#);
+            text.push_str("\n[[secrets]]\nname = \"token\"\nlabel = \"Token\"\n");
+            text
+        };
+        // `had` / `secrets`: the file added first, and the new one, declare a secret. `panel`:
+        // the slot of the new file's one panel, if it declares any.
+        for (case, program, had, secrets, panel) in [
+            ("page", "svc2.exe", false, true, Some("page")),
+            ("nopanel", "svc2.exe", false, true, None),
+            ("tile", "svc2.exe", true, true, Some("tile")),
+            ("dropped", "svc2.exe", true, false, Some("page")),
+            ("same", "svc.exe", false, true, Some("page")),
+            ("same-dropped", "svc.exe", true, false, Some("page")),
+            ("plain", "svc2.exe", false, false, Some("page")),
         ] {
             let mut s = sib(&format!("note-{case}"));
-            sib_added_and_allowed(&s);
+            if had {
+                sib_edit(&mut s, with_secrets);
+                let mut a = AddApp::default();
+                a.scan(&s.f, &s.home, &[], true);
+                let stg = s.home.join("stg");
+                let aside: hideout_registry::SetAside = &|_, _| Ok(());
+                let added = a.add_found(&s.f, GADGET, &s.home, &stg, NOW, aside);
+                assert!(added.is_some(), "{case}: {:?}", a.note);
+            } else {
+                sib_added_and_allowed(&s);
+            }
             sib_write(&mut s, "0.2.0", program, b"program v2");
             sib_edit(&mut s, |mut text| {
                 match panel {
@@ -3040,8 +3071,7 @@ mod tests {
                     None => text.truncate(text.find("[[ui.panels]]").unwrap()),
                 }
                 if secrets {
-                    text = text.replace(r#"["hub.notify"]"#, r#"["hub.notify", "secrets"]"#);
-                    text.push_str("\n[[secrets]]\nname = \"token\"\nlabel = \"Token\"\n");
+                    text = with_secrets(text);
                 }
                 text
             });
@@ -3053,6 +3083,7 @@ mod tests {
                 state: Default::default(),
                 quiet: false,
                 update_wanted: None,
+                set_aside: Box::new(|_: &str, _: &str| Ok(())),
             };
             let installed = read_installed(&home).unwrap();
             let ids: Vec<String> = installed.iter().map(|m| m.id.clone()).collect();
@@ -3081,6 +3112,7 @@ mod tests {
             let expected = match case {
                 "page" => Some(words::SECRETS_BEFORE_PAGE.to_string()),
                 "nopanel" | "tile" => Some(words::secrets_before_no_page("Gadget")),
+                "dropped" => Some(words::SECRETS_BEFORE_NONE.to_string()),
                 _ => None,
             };
             match expected {

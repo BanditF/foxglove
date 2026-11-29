@@ -65,7 +65,7 @@ fn home(name: &str, exe_in: Option<&Path>) -> (PathBuf, PathBuf, String) {
     let home = base.join("home");
     Registry::open(&home, true)
         .unwrap()
-        .register_adopted(&folder, NOW)
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
         .unwrap();
     (home, exe, id)
 }
@@ -146,7 +146,7 @@ fn another_folder_or_a_void_grant_is_refused_and_changes_nothing() {
     std::fs::write(folder.join("module.toml"), text.replace(&old, &new)).unwrap();
     Registry::open(&home_a, true)
         .unwrap()
-        .register_adopted(&folder, NOW)
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
         .unwrap();
     let (json, sig, key) = signed_for("1.1.0", 7, b"program v1");
     let v = Verified::from_signed(&json, &sig, &key).unwrap();

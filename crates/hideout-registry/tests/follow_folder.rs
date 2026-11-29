@@ -50,7 +50,9 @@ impl Fx {
     fn readopt(&mut self, run: &[&str]) {
         std::fs::write(self.folder.join("module.toml"), manifest(run)).unwrap();
         let mut other = Registry::open(&self.home, true).unwrap();
-        other.register_adopted(&self.folder, NOW).unwrap();
+        other
+            .register_adopted(&self.folder, NOW, &|_, _| Ok(()))
+            .unwrap();
         self.reg = Registry::open(&self.home, true).unwrap();
     }
 
@@ -75,7 +77,7 @@ fn fx(name: &str) -> Fx {
     .unwrap();
     let home = temp(&format!("{name}-home"));
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     Fx {
         home,
         install,
