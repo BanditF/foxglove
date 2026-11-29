@@ -250,7 +250,7 @@ pub fn set_earlier_aside(hub: &Hub, id: &str, keep: &str) -> Result<(), String> 
     let mut done = Err("the router did not answer".to_string());
     hub.act(|router| {
         done = router.set_aside_secrets(id, keep);
-        vec![Out::SecretsStale(id.to_string())]
+        vec![hideout_router::Out::SecretsStale(id.to_string())]
     });
     done
 }
