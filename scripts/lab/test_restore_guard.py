@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import labkit  # noqa: E402
 import pc_away  # noqa: E402
-import release_art  # noqa: E402
 import restore_guard as rg  # noqa: E402
 
 GUARDS_NOTE = rg.lights_note  # the real one: the tests below put their own in its place
@@ -96,6 +95,27 @@ class LightsLeft(OwnNote):
     def test_both_files_name_the_same_note(self):
         self.assertEqual(Path(GUARDS_NOTE(4321)), labkit.lights_note(4321))
 
+    def test_a_lab_crate_run_keeps_the_same_note_for_this_script(self):
+        # `foxglove-lab run` notes what its steps change and starts this guard itself (changes.rs).
+        source = Path(__file__).resolve().parents[2] / 'crates' / 'foxglove-lab' / 'src' / 'changes.rs'
+        text = source.read_text(encoding='utf-8')
+        for part in ('format!("foxglove-lab-lights-{pid}.txt")', '["TMPDIR", "TEMP", "TMP"]',
+                     'golden_dir.join("../../scripts/lab/restore_guard.py")',
+                     'guard.arg(script).arg(pid.to_string()).arg("0")'):
+            self.assertIn(part, text)
+        self.assertEqual(Path(GUARDS_NOTE(4321)).name, 'foxglove-lab-lights-4321.txt')
+
+    def test_a_guard_with_no_test_app_and_no_paths_only_logs(self):
+        self.note.write_text('Set the underglow back.\n', encoding='utf-8')
+        kernel = MockKernel(lab_done=True)
+        kernel.OpenProcess.side_effect = lambda access, inherit, pid: pid != 0  # no process 0 to open
+        with windll(kernel), unittest.mock.patch.object(subprocess, 'Popen') as started, \
+                unittest.mock.patch.object(subprocess, 'run') as ran:
+            rg.main(12345, 0, [])
+        self.assertEqual(self.said[-1], 'Set the underglow back.')
+        for touched in (kernel.TerminateProcess, started, ran):
+            touched.assert_not_called()
+
     def test_each_way_back_is_said_once_with_what_may_be_left_changed(self):
         self.note.write_text('Set zone 1 back.\nSet the underglow back.\n', encoding='utf-8')
         rg.lights_left(1)
@@ -164,7 +184,7 @@ class Log(unittest.TestCase):
 
     def test_every_item_a_killed_run_left_is_in_the_log_with_its_way_back(self):
         underglow = labkit.underglow_way_back([dict(on=False, hue=19, sat=100, brt=20, effect=1)] * 2)
-        ways = [pc_away.HELD_WAY_BACK, underglow, release_art.right_way_back('the built-in 3')]
+        ways = [pc_away.HELD_WAY_BACK, underglow, labkit.right_way_back('the built-in 3')]
         for way in ways:
             labkit.lights_changing(way)
         rg.lights_left(1)

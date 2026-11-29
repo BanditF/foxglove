@@ -10,6 +10,10 @@ The keyboard has no empty flash place, so this borrows a KEPT one and gives it b
   4. writes the original bytes back, reads them back, compares CRC and every byte;
   5. on ANY failure or exception it still restores (try/finally); if the restore cannot be verified
      it prints the backup file path and exact manual restore instructions, and exits 1.
+Before the write it notes the way back for the place and for the right half's picture. The place's
+note goes once the restore is verified; the picture is not read back, so its note stays. What is
+still noted when the run ends (after a killed run, both) restore_guard.py adds to
+%LOCALAPPDATA%\\Foxglove\\lab-restore.log (#1449).
 --dry-run does only steps 1, 2 and a verify of the place against the backup: nothing is written to
 the keyboard, no app is started.
 
@@ -25,7 +29,8 @@ On-call runs it; it launches Foxglove and (unless --dry-run) rewrites one flash 
 import argparse, base64, binascii, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
-from labkit import App, Checks, REPO, TARGET, feed_messages, require_real_keyboard, temp_config, tool_arg, log_lines
+from labkit import App, Checks, REPO, TARGET, feed_messages, lights_changing, lights_put_back, log_lines, \
+    require_real_keyboard, start_guard, temp_config, tool_arg
 
 BLOB = REPO / 'tests' / 'art' / 'ink-fixture.bin'
 SUITE = REPO / 'tests' / 'hil' / 'slot-read.toml'
@@ -40,9 +45,10 @@ ws_read = feed_messages
 def lab_step(args, case, env):
     """Runs one tests/hil/slot-read.toml case; (exit code, last output)."""
     try:
+        # --keep-art: this script notes the borrowed place and the picture itself, for the whole run.
         r = subprocess.run([str(args.lab), '--allow-app', 'run', '--suite', str(SUITE), '--only', case, '--non-interactive',
-                            '--keep-lights'], capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           cwd=REPO, timeout=300, env={**os.environ, **env})
+                            '--keep-lights', '--keep-art'], capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', cwd=REPO, timeout=300, env={**os.environ, **env})
     except subprocess.TimeoutExpired:
         return 1, f'{case}: no end within 300 s'
     return r.returncode, (r.stdout + r.stderr).strip()[-600:]
@@ -55,6 +61,14 @@ def manual_restore(slot, base):
             f'tests/hil/slot-read.toml --only slot-read-restore --non-interactive. If that fails, store '
             f'{base}.bin into place {slot} under the name in the json (the Foxglove art page, or art::store '
             f'in foxglove-link), and check the place\'s CRC equals the json\'s crc.')
+
+
+def slot_ways(slot, base):
+    """The run's two notes, one line each: the borrowed place and the right half's picture."""
+    place = f'Keyboard kept place {slot} (the slot-read run borrows it): {manual_restore(slot, base)}'
+    picture = (f'Right half picture (a lab run changes it): the slot-read run showed kept place {slot} there; '
+               'if it still does, pick your picture again in Foxglove (tray Next, or the art picker).')
+    return place, picture
 
 
 def pick_slot(step, base, want):
@@ -74,9 +88,11 @@ def pick_slot(step, base, want):
     return kept[0]['slot'], None
 
 
-def run_with_backup(step, check, slot, base, dry_run, body, retries=3, pause=3.0):
+def run_with_backup(step, check, slot, base, dry_run, body, retries=3, pause=3.0, changing=lambda: None,
+                    restored_ok=lambda: None):
     """The data-safe flow. `step(case, env)` -> (code, out) runs a lab case; `body()` is the test
     inside the borrowed place. The restore runs in a finally whenever the fixture write was even tried.
+    `changing()` comes right before that write, `restored_ok()` only after a verified restore.
     Returns True when everything passed."""
     env = {'FOXGLOVE_SLOT_READ_SLOT': str(slot), 'FOXGLOVE_SLOT_READ_BACKUP': base}
     code, out = step('slot-read-backup', env)
@@ -95,6 +111,7 @@ def run_with_backup(step, check, slot, base, dry_run, body, retries=3, pause=3.0
         return code == 0
     written = False
     ok = True
+    changing()  # on record before the first write: a killed run restores nothing
     try:
         written = True  # from here the place may have changed, even if the write step then fails
         code, out = step('slot-read-write', env)
@@ -124,7 +141,9 @@ def run_with_backup(step, check, slot, base, dry_run, body, retries=3, pause=3.0
                 if attempt + 1 < retries:
                     time.sleep(pause)
             check(f'place {slot} is restored and verified byte-identical', restored, out)
-            if not restored:
+            if restored:
+                restored_ok()
+            else:
                 print(manual_restore(slot, base), flush=True)
                 ok = False
     return ok
@@ -181,7 +200,16 @@ def main():
             for line in log_lines(cfg, 'read back') + log_lines(cfg, 'not read back'):
                 print('app log:', line, flush=True)
 
-    run_with_backup(step, check, slot, base, False, body)
+    place, picture = slot_ways(slot, base)
+
+    def changing():
+        start_guard(0, [])  # the write and the restore run with no test app up, so no App guards them
+        lights_changing(place)
+        lights_changing(picture)
+
+    run_with_backup(step, check, slot, base, False, body, changing=changing,
+                    restored_ok=lambda: lights_put_back(place))
+    print('Not read back by this run:', picture, flush=True)
     check.finish()
 
 

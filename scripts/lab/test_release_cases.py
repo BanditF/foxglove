@@ -80,8 +80,8 @@ class Art(Folder):
 
         self.patch(release_art, 'connect', connect)
         self.patch(release_art, 'keyboard', lambda api: 'kb')
-        self.patch(release_art, 'art_put_back', lambda start, store: self.back)
-        self.patch(release_art, 'REAL_STORE', self.folder / 'no-store.toml')
+        self.patch(labkit, 'art_put_back', lambda start, store: self.back)
+        self.patch(labkit, 'REAL_STORE', self.folder / 'no-store.toml')
         self.patch(release_art.subprocess, 'run', tool)
 
     def answers(self, path=THROUGH_APP, statuses=('PASS', 'PASS')):
@@ -149,21 +149,21 @@ class Art(Folder):
         self.assertEqual(self.left(), [])
 
     def test_the_way_back_is_noted_while_the_suite_runs_and_dropped_once_back(self):
-        way = release_art.right_way_back('built-in 0')
+        way = labkit.right_way_back('built-in 0')
         self.run_cases()
         self.assertEqual((self.noted, self.left()), ([way], []))
         self.assertIn('Right half picture', way)
         self.assertIn('before the run it showed built-in 0.', way)
 
     def test_a_picture_that_was_not_put_back_stays_noted_and_is_said(self):
-        way = release_art.right_way_back('built-in 0')
+        way = labkit.right_way_back('built-in 0')
         self.refused = True
         self.assertIn('FAIL', self.run_cases())
         self.assertEqual(self.left(), [way])
         self.assertIn(f'art.select: refused. {way}', self.out.getvalue())
 
     def test_a_killed_run_has_the_picture_in_the_log(self):
-        way = release_art.right_way_back('built-in 0')
+        way = labkit.right_way_back('built-in 0')
         self.refused, self.report = True, KeyboardInterrupt()
         with self.assertRaises(KeyboardInterrupt):
             self.run_cases()

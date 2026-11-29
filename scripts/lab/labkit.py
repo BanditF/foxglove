@@ -963,6 +963,46 @@ def art_put_back(start, store_text):
     return {'file': path}, f'the pushed set again, from {path}'
 
 
+def right_way_back(words):
+    """What a person does when the right half may still show what a lab run put there; `words` are
+    art_put_back's for what it showed before the run."""
+    words = words.replace('the pushed set again, from', 'a pushed set from')
+    return ('Right half picture (a lab run changes it): pick it again in Foxglove (tray Next, or the art '
+            f'picker); before the run it showed {words}.')
+
+
+def right_half_before(check, start):
+    """Call before a case changes the right half's picture (`start`: art.status then). Notes the way
+    back for restore_guard.py and returns what put_right_half_back needs. When the picture couldn't
+    be put back afterwards, the check is BLOCKED and None comes back: change nothing then."""
+    try:
+        store = REAL_STORE.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        store = ''
+    back, words = art_put_back(start, store)
+    if back is None:
+        check('the right half can be put back afterwards', False,
+              f'it shows {words}; put it on a built-in (tray Next, or the art picker) and run again', blocked=True)
+        return None
+    print('afterwards the right goes back to', words, flush=True)
+    way_back = right_way_back(words)
+    lights_changing(way_back)
+    return back, words, way_back
+
+
+def put_right_half_back(check, select, kept):
+    """A case's last step on the picture (its `finally`): `select(target)` makes the art.select call
+    that puts back what right_half_before kept. The note goes only once that call succeeds; a failed
+    one is a FAIL check naming the way back."""
+    back, words, way_back = kept
+    try:
+        print('back to', words, select(back), flush=True)
+    except (OSError, RuntimeError, ValueError) as e:
+        return check('the right half put back', False, f'{e}. {way_back}')
+    lights_put_back(way_back)
+    return check('the right half put back', True, words)
+
+
 def feed_art_facts(messages, until):
     """Folds the feed's messages into its art facts, {'state_art': state.art (the name),
     'art': {'from', 'name', 'frames', 'missing'} or None}, after each message; returns the first

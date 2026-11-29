@@ -22,8 +22,8 @@ Exit 0 PASS, 1 FAIL, 2 BLOCKED (no app OK, no keyboard switch, no keyboard).
 import argparse, json, subprocess, sys
 from pathlib import Path
 
-from labkit import App, Checks, REAL_STORE, REPO, art_put_back, connect, lights_changing, lights_put_back, \
-    require_app_ok, require_real_keyboard, temp_config, tool_arg, users_keyboard, wait_fact
+from labkit import App, Checks, REPO, connect, put_right_half_back, require_app_ok, require_real_keyboard, \
+    right_half_before, temp_config, tool_arg, users_keyboard, wait_fact
 
 SUITE = REPO / 'tests' / 'hil' / 'release-art.toml'
 SUITE_SECONDS = 600  # the whole suite: a push, two selects and one screen readback
@@ -42,7 +42,9 @@ def run_suite(check, lab, out):
     """The suite through the app, each of its cases a check."""
     report = out / 'report.json'
     report.unlink(missing_ok=True)  # only this run's answers count
-    command = [str(lab), 'run', '--suite', str(SUITE), '--allow-app', '--non-interactive', '--out', str(out)]
+    # --keep-art: this script notes the right half's way back and puts the picture back itself.
+    command = [str(lab), 'run', '--suite', str(SUITE), '--allow-app', '--non-interactive', '--keep-art',
+               '--out', str(out)]
     try:
         # The environment carries the lab app's own API name, so the tool asks that app.
         code = subprocess.run(command, cwd=REPO, timeout=SUITE_SECONDS).returncode
@@ -65,13 +67,6 @@ def run_suite(check, lab, out):
         check('foxglove-lab ended cleanly', False, f'exit {code} with every case passed: see its lines above')
 
 
-def right_way_back(words):
-    """What a person does when the right half may still show the suite's picture; `words` names what it
-    showed before the run."""
-    return ('Right half picture (the art suite changes it): pick it again in Foxglove (tray Next, or the art '
-            f'picker); before the run it showed {words}.')
-
-
 def art_cases(check, lab, out):
     api = connect('release-art', ['devices.read', 'art.write'])
     dev = keyboard(api)
@@ -80,27 +75,13 @@ def art_cases(check, lab, out):
         return
     start = api.call('art.status', {'device': dev})
     print('art.status before:', start, flush=True)
-    try:
-        store = REAL_STORE.read_text(encoding='utf-8', errors='replace')
-    except OSError:
-        store = ''
-    back, words = art_put_back(start, store)
-    if back is None:
-        check('the right half can be put back afterwards', False,
-              f'it shows {words}; put it on a built-in (tray Next, or the art picker) and run again', blocked=True)
+    kept = right_half_before(check, start)  # on record before the suite: a killed run puts nothing back
+    if kept is None:
         return
-    print('afterwards the right goes back to', words, flush=True)
-    way_back = right_way_back(words)
-    lights_changing(way_back)  # on record before the suite: a killed run puts nothing back
     try:
         run_suite(check, lab, out)
     finally:
-        try:
-            print('back to', words, api.call('art.select', {'device': dev, 'target': back}), flush=True)
-            check('the right half put back', True, words)
-            lights_put_back(way_back)
-        except (OSError, RuntimeError, ValueError) as e:
-            check('the right half put back', False, f'{e}. {way_back}')
+        put_right_half_back(check, lambda target: api.call('art.select', {'device': dev, 'target': target}), kept)
 
 
 def main():
