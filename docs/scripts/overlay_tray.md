@@ -6,7 +6,7 @@
 
 ```
 FOXGLOVE_APP_OK=1 FOXGLOVE_LAB_REAL_KEYBOARD=1 FOXGLOVE_LAB_REAL_WINDOWS=1 FOXGLOVE_LAB_REAL_TRAY=1 \
-  python scripts/lab/overlay_tray.py --app <foxglove.exe> [--focus] [--real-clicks]
+  python scripts/lab/overlay_tray.py --app app/target/lab/release/foxglove.exe [--focus] [--real-clicks]
 ```
 
 The cases look at the overlay and the tray icon on the user's desktop, so besides the keyboard they ask for the lab app's windows and tray icon (#1528). Without any one of the three switches the script is BLOCKED before it starts or stops anything.
@@ -17,7 +17,7 @@ The cases look at the overlay and the tray icon on the user's desktop, so beside
 
 | Flag | Default | Description |
 |---|---|---|
-| `--app` (required) | — | The Foxglove build under test. |
+| `--app` (required) | — | The Foxglove lab build under test (see [labkit](labkit.md)). |
 | `--lab` | `<TARGET>/release/foxglove-lab.exe` | Path to `foxglove-lab.exe`. |
 | `--skip-guard` | off | Leave out the split-link drop (GA build). |
 | `--focus` | off | Also the cases that move the focus (Settings shown by a second launch): PC unlocked, user away. |

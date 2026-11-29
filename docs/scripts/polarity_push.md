@@ -4,13 +4,13 @@
 
 ## How to run
 
-    python scripts/lab/polarity_push.py --app <foxglove.exe> --lab <foxglove-lab.exe> --out <dir> [--serial <left's>]
+    python scripts/lab/polarity_push.py --app app/target/lab/release/foxglove.exe --lab <foxglove-lab.exe> --out <dir> [--serial <left's>]
 
 ## Flags
 
 | Flag | Default | Description |
 |---|---|---|
-| `--app` (required) | — | The Foxglove app executable; the value is passed through `labkit`'s `tool_arg`. |
+| `--app` (required) | — | The lab build of the Foxglove app (see [labkit](labkit.md)); the value is passed through `labkit`'s `tool_arg`. |
 | `--lab` (required) | — | The `foxglove-lab.exe` executable; the value is passed through `labkit`'s `tool_arg`. |
 | `--out` (required) | — | Output directory for the lab case runs; created if missing. |
 | `--serial` | `''` | The left's USB serial, when more than one host-link device is attached. |

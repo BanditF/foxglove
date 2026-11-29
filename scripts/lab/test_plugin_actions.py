@@ -2,6 +2,7 @@
 
     python -m unittest test_plugin_actions -v   # from scripts/lab/
 """
+import ast
 import ctypes
 import io
 import os
@@ -21,7 +22,7 @@ def load(plugin):
     """Imports plugin_actions with the board check faked (timer counting, F13 passing); (module, [exits])."""
     argv = ['plugin_actions.py', '--app', sys.executable, '--cli', sys.executable,
             '--lab', sys.executable, '--plugin', str(plugin)]
-    state = {'taps': 0, 'reads': 0, 'exits': []}
+    state = {'taps': 0, 'reads': 0, 'exits': [], 'asked': []}
     def run(args, **kw):
         if args and args[0] == 'powershell':
             out = ''
@@ -35,8 +36,11 @@ def load(plugin):
             out = f'focus.paused = false\nfocus.remaining = {max(10, 100 - 10 * state["reads"])}\n'
         return subprocess.CompletedProcess(args, 0, stdout=out, stderr='')
 
-    import labkit  # the keyboard switch is On-call's; the board here is a fake
+    import labkit  # On-call's OK and switch, and the lab build, are faked; so is the board
+    asked = state['asked']
     with mock.patch.object(sys, 'argv', argv), mock.patch.object(sys, 'stdout', io.StringIO()), \
+            mock.patch.object(labkit, 'require_app_ok', lambda: asked.append('app ok')), \
+            mock.patch.object(labkit, 'require_lab_build', lambda exe: asked.append(('lab build', str(exe)))), \
             mock.patch.object(labkit, 'require_real_keyboard', lambda: None), \
             mock.patch.object(sys, 'exit', side_effect=lambda code=None: state['exits'].append(code)), \
             mock.patch.object(subprocess, 'run', side_effect=run), \
@@ -44,6 +48,7 @@ def load(plugin):
             mock.patch.object(time, 'sleep'), \
             mock.patch.object(ctypes, 'windll', mock.MagicMock(**{'user32.OpenInputDesktop.return_value': 1}), create=True):  # no windll on Linux CI
         import plugin_actions
+    plugin_actions.asked = asked
     return plugin_actions, state['exits']
 
 
@@ -111,6 +116,21 @@ class PluginActions(unittest.TestCase):
         self.assertIn('app-actions.toml', ' '.join(map(str, r.call_args[0][0])))
         with mock.patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess(['lab'], 0, stdout='FAIL f13-tap\n', stderr='')):
             self.assertEqual(self.pa.tap_f13(), (False, ['FAIL f13-tap']))
+
+    def test_it_asks_for_the_ok_and_a_lab_build_before_it_stops_anything(self):
+        self.assertEqual(self.pa.asked, ['app ok', ('lab build', str(Path(sys.executable)))])
+        tree = ast.parse((LAB / 'plugin_actions.py').read_text(encoding='utf-8'))
+        calls = {n.value.func.id: n.lineno for n in tree.body
+                 if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name)}
+        stop = next(n.lineno for n in tree.body
+                    if isinstance(n, ast.Assign) and 'STOP_FOXGLOVE' in ast.dump(n.value))
+        self.assertLess(calls['require_app_ok'], stop)
+        self.assertLess(calls['require_lab_build'], stop)
+
+    def test_the_test_app_keeps_the_lab_marker(self):
+        """With the temp settings folder it is what makes the run a lab run (#1449)."""
+        self.assertEqual(self.pa.env['FOXGLOVE_APP_OK'], '1')
+        self.assertNotIn("del env['FOXGLOVE_APP_OK']", (LAB / 'plugin_actions.py').read_text(encoding='utf-8'))
 
     def test_the_board_check_passes_end_to_end_under_the_fakes(self):
         self.assertEqual(self.checks_at_load, [True] * 7)

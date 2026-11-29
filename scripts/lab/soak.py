@@ -1,5 +1,7 @@
 """The 30-minute soak (#618 exit criteria, before the H/I sitting resumes): the build under test runs
-on a temp FOXGLOVE_CONFIG_DIR for 30 minutes while the keyboard goes through
+on a temp FOXGLOVE_CONFIG_DIR for 30 minutes while the keyboard goes through. That build is a lab
+build (labkit.LAB_BUILD_COMMAND, #1449): the soak measures the lab build, not the release build,
+and summary.json and the last lines say so.
 
   1. one idle -> wake (HIL resilience/right-redraw-after-wake: the left idles, a left tap wakes it,
      the right's whole-screen rewrite count must grow; HELLO bit 24). The test app's lease holds a
@@ -33,7 +35,8 @@ while it runs. It uses the real keyboard and moves the app's overlay on the user
 also needs On-call's keyboard and window switches (FOXGLOVE_LAB_REAL_KEYBOARD=1,
 FOXGLOVE_LAB_REAL_WINDOWS=1; BLOCKED otherwise, #1528).
 
-    FOXGLOVE_APP_OK=1 python scripts/lab/soak.py --app <foxglove.exe>   (exit 0 PASS, 1 FAIL, 2 BLOCKED)
+    FOXGLOVE_APP_OK=1 python scripts/lab/soak.py --app app/target/lab/release/foxglove.exe
+    (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, os, re, subprocess, threading, time
 import soak_health
@@ -41,7 +44,7 @@ from labkit import (App, tool_arg, Checks, REPO, TARGET, Windows, connect, log_l
                     require_real_windows, require_user_idle, temp_config, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove build under test')
+ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove lab build under test')
 ap.add_argument('--lab', default=str(TARGET / 'release' / 'foxglove-lab.exe'), type=tool_arg('--lab'))
 ap.add_argument('--minutes', type=float, default=30, help='how long the soak runs')
 ap.add_argument('--cap-min', type=float, default=35, help='hard stop, whatever runs')
@@ -184,7 +187,8 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
         api.close()
     finally:
         watchdog.cancel()
-        (out / 'summary.json').write_text(json.dumps({'results': check.results, 'minutes': (time.time() - start) / 60}),
-                                          encoding='utf-8')
+        report = {'build': 'lab build', 'results': check.results, 'minutes': (time.time() - start) / 60}
+        (out / 'summary.json').write_text(json.dumps(report), encoding='utf-8')
+print('measured: the lab build, not the release build', flush=True)
 print(f'report folder: {out}', flush=True)
 check.finish()

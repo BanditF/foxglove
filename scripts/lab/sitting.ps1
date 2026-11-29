@@ -10,14 +10,17 @@
 #
 #   $env:FOXGLOVE_APP_OK = '1'
 #   $env:FOXGLOVE_LAB_REAL_KEYBOARD = '1'; $env:FOXGLOVE_LAB_REAL_WINDOWS = '1'; $env:FOXGLOVE_LAB_REAL_TRAY = '1'
-#   powershell -ExecutionPolicy Bypass -File scripts\lab\sitting.ps1 [-App <foxglove.exe>] [-Skip H,I,R,P]
+#   powershell -ExecutionPolicy Bypass -File scripts\lab\sitting.ps1 [-LabApp <foxglove.exe>] [-Skip H,I,R,P]
 #
-# -App defaults to app\target\release\foxglove.exe built from this tree (its API is this tree's).
+# -LabApp is a lab build of this tree (#1449), by default app\target\lab\release\foxglove.exe.
+# Without one (no file, or a file that can't be confirmed as a lab build) the sitting is BLOCKED
+# before its first step: the user's app is not touched. Build it from the repo root:
+#   cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab
 # -Monitor is a piece of the HUD monitor's Wallpaper Engine key (SAM). Takes about 25 minutes:
 # H 3, I 3, R 4, P 14. Exit 0 PASS, 1 FAIL, 2 BLOCKED (nothing failed, something couldn't run).
 # release-test.ps1 -Sitting runs it after the release gate.
 param(
-    [string]$App,
+    [string]$LabApp,
     [string]$Lab,
     [string]$Out,
     [string]$Monitor = 'SAM',
@@ -72,9 +75,18 @@ function Start-Foxglove {
     $script:running = @()
 }
 try {
-    if (-not $App) { $App = Join-Path $root 'app\target\release\foxglove.exe' }
-    if (-not (Test-Path -LiteralPath $App -PathType Leaf)) { throw "-App ${App}: not found (build the app from this tree)" }
-    $App = (Resolve-Path -LiteralPath $App).Path
+    if (-not $LabApp) { $LabApp = Join-Path $root 'app\target\lab\release\foxglove.exe' }
+    if (-not (Test-Path -LiteralPath $LabApp -PathType Leaf)) {
+        Write-Host "BLOCKED: no lab build at $LabApp. Build one from the repo root (cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab), then run the sitting again."
+        exit 2
+    }
+    $LabApp = (Resolve-Path -LiteralPath $LabApp).Path
+    # Asked before the first step: several steps use the user's app and desktop without starting
+    # this file, so a wrong one must not wait for the first case that starts it.
+    if (-not (Test-LabBuild $LabApp)) {
+        Write-Host "BLOCKED: $LabApp could not be confirmed as a lab build. Build one from the repo root (cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab), check that python runs in this window, then run the sitting again."
+        exit 2
+    }
     if (-not $Lab) {
         & "$root\scripts\build-slot.ps1" cargo build -q --release -p foxglove-lab
         if ($LASTEXITCODE) { throw 'foxglove-lab did not build' }
@@ -95,9 +107,9 @@ try {
     if ($Skip -notcontains 'H') {
         # HA0: the state the H cases start from.
         Step 'HA0' 'wallpaper state and the keyboard' { python scripts/lab/wallpaper_check.py state; & $Lab --allow-app status }
-        Step 'HA3' 'old H4: the Presets card lists the wallpapers (scenes.page)' { python scripts/lab/wallpaper_check.py presets --app $App }
+        Step 'HA3' 'old H4: the Presets card lists the wallpapers (scenes.page)' { python scripts/lab/wallpaper_check.py presets --app $LabApp }
         Step 'HA6' 'old H5: the keyboard keeps the gold it follows' { python scripts/lab/wallpaper_check.py gold }
-        Step 'HA4' 'lights follow the wallpaper (test hook)' { python scripts/lab/wallpaper_follow.py --app $App --lab $Lab }
+        Step 'HA4' 'lights follow the wallpaper (test hook)' { python scripts/lab/wallpaper_follow.py --app $LabApp --lab $Lab }
         # HA1: the devlog listener (bounded), Diagnostics on, the GAME layer on.
         $devlog = 'C:\Users\fuchs\bandit-wallpapers\tools\devlog.py'
         $listener = $null
@@ -126,7 +138,7 @@ try {
 
     if ($Skip -notcontains 'I') {
         Step 'IA1-IA3' 'old I1-I4: overlay click-through, focus, real clicks' {
-            python scripts/lab/overlay_tray.py --app $App --lab $Lab --focus --real-clicks
+            python scripts/lab/overlay_tray.py --app $LabApp --lab $Lab --focus --real-clicks
         }
     }
 
@@ -143,7 +155,7 @@ try {
 
     if ($Skip -notcontains 'P') {
         Step 'PA1-PA4' 'old P1-P6: display off and on (test hook), quit, dark on its own' {
-            python scripts/lab/pc_away.py --app $App --lab $Lab --history
+            python scripts/lab/pc_away.py --app $LabApp --lab $Lab --history
         }
     }
 } finally {
@@ -155,7 +167,7 @@ $failed = @($results.Values | Where-Object { $_ -like 'FAIL*' })
 # RA5 waits for the right on its battery: BLOCKED there alone is the expected gate, not a hole.
 $blocked = @($results.GetEnumerator() | Where-Object { $_.Value -like 'BLOCKED*' -and $_.Key -ne 'RA5' })
 $summary = if ($failed) { 'SITTING: FAIL' } elseif ($blocked) { 'SITTING: BLOCKED' } else { 'SITTING: PASS' }
-@($summary) + $lines + @("app: $App", "report: $Out") | Out-File -Encoding utf8 (Join-Path $Out 'summary.txt')
+@($summary) + $lines + @("lab build: $LabApp", "report: $Out") | Out-File -Encoding utf8 (Join-Path $Out 'summary.txt')
 $lines | ForEach-Object { Write-Host $_ }
 Write-Host $summary -ForegroundColor $(if ($failed) { 'Red' } elseif ($blocked) { 'Yellow' } else { 'Green' })
 Write-Host "Report: $Out"

@@ -17,7 +17,7 @@ The lights are put back as they were at the end (labkit.restore_lights). It laun
 under test on a temp FOXGLOVE_CONFIG_DIR, so it runs only with FOXGLOVE_APP_OK=1 (On-call), and
 needs the keyboard (BLOCKED without it).
 
-    FOXGLOVE_APP_OK=1 python scripts/lab/lights_page.py --app <foxglove.exe> [--lab <foxglove-lab.exe>] [--skip-guard]
+    FOXGLOVE_APP_OK=1 python scripts/lab/lights_page.py --app app/target/lab/release/foxglove.exe [--lab <foxglove-lab.exe>] [--skip-guard]
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, subprocess, time
@@ -25,7 +25,7 @@ from labkit import (App, AppGone, Checks, REPO, TARGET, connect, require_app_ok,
                     tool_arg, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove build under test')
+ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove lab build under test')
 ap.add_argument('--lab', default=str(TARGET / 'release' / 'foxglove-lab.exe'), type=tool_arg('--lab'))
 ap.add_argument('--skip-guard', action='store_true', help='leave out the split-link drop (GA build)')
 args = ap.parse_args()

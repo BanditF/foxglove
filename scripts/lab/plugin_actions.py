@@ -6,16 +6,18 @@ pause action bound to F13 in foxglove.toml [plugins.bindings]. The keyboard then
 turns true and focus.remaining stops; a second tap resumes it. The user's real settings are never
 touched. Whatever Foxglove was running is stopped first and started again after (by path).
 
-    python scripts/lab/plugin_actions.py --app <foxglove.exe>
+    python scripts/lab/plugin_actions.py --app app/target/lab/release/foxglove.exe
 Build first: scripts/pack-plugin.ps1 plugin-focus-timer, cargo build --release -p foxglove-cli
--p foxglove-lab. Exit code 0 on PASS, 1 on FAIL, 2 when BLOCKED (the PC is locked: Windows then
-delivers no hotkeys at all, so the case needs an unlocked session; or On-call's keyboard switch
-FOXGLOVE_LAB_REAL_KEYBOARD=1 isn't set: the case types on the real keyboard, #1528).
+-p foxglove-lab, and the lab app (labkit.LAB_BUILD_COMMAND, #1449). Exit code 0 on PASS, 1 on FAIL,
+2 when BLOCKED: On-call's FOXGLOVE_APP_OK=1 isn't set; the app isn't a lab build; the PC is locked
+(Windows then delivers no hotkeys at all, so the case needs an unlocked session); or On-call's
+keyboard switch FOXGLOVE_LAB_REAL_KEYBOARD=1 isn't set (the case types on the real keyboard,
+#1528).
 """
 import argparse, ctypes, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
-from labkit import PIPE, REPO, TARGET, give_back, require_real_keyboard, tool_arg  # absolute paths, relative ones from the repo root (#618)
+from labkit import PIPE, REPO, TARGET, give_back, require_app_ok, require_lab_build, require_real_keyboard, tool_arg  # absolute paths, relative ones from the repo root (#618)
 import lab_env
 PLUGIN = 'org.foxglove.focus-timer'
 # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
@@ -28,6 +30,8 @@ ap.add_argument('--plugin', type=tool_arg('--plugin', 'dir'), default=str(TARGET
 ap.add_argument('--cli', type=tool_arg('--cli'), default=str(TARGET / 'release' / 'foxglove-cli.exe'))
 ap.add_argument('--lab', type=tool_arg('--lab'), default=str(TARGET / 'release' / 'foxglove-lab.exe'))
 args = ap.parse_args()
+require_app_ok()  # this case launches Foxglove: On-call's OK only
+require_lab_build(args.app)  # a lab build (#1449), asked before the user's app is stopped
 require_real_keyboard()  # the real keyboard: On-call's switch only (#1528)
 for p in (args.plugin / 'plugin.toml',):
     if not p.exists():
@@ -47,10 +51,9 @@ for k in (Path(os.environ['APPDATA']) / 'Foxglove' / 'config').glob('keymap-*.st
     f'schema = 1\n\n[plugins.bindings.F13]\nplugin = "{PLUGIN}"\naction = "pause"\n', encoding='utf-8')
 # The test app's environment is built, not copied (lab_env, #1528): no switch from the shell, the
 # keyboard switch this case asked for, and this run's own local API name, which the command-line
-# client and the lab tool below ask too. This case never set the lab's launch marker, and doesn't now.
+# client and the lab tool below ask too. It carries the lab's launch marker (asked for above), so
+# with the temp settings folder the lab build's pipe treats this as a lab run (#1449).
 env = lab_env.child_env(os.environ, cfg, PIPE, real_keyboard=True)
-if os.environ.get('FOXGLOVE_APP_OK') != '1':
-    del env['FOXGLOVE_APP_OK']
 
 results = []
 def check(name, ok, detail):

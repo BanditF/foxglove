@@ -15,6 +15,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -186,6 +187,51 @@ class ToolPaths(unittest.TestCase):
                         self.assertIn(f"tool_arg('{flag}'", line, f'{f.name}: {flag}')
 
 
+class GateRunsTheLabTests(unittest.TestCase):
+    """scripts/lab is not a package: discovery from `scripts` reaches none of its tests, so the
+    gate and CI each run them by their own step, away from the user's settings."""
+
+    def test_the_gate_and_ci_discover_scripts_lab(self):
+        run = 'python -m unittest discover -s scripts/lab -p "test_*.py"'
+        gate = (REPO / 'scripts' / 'check.ps1').read_text(encoding='utf-8')
+        ci = (REPO / '.github' / 'workflows' / 'checks.yml').read_text(encoding='utf-8')
+        for text in (gate, ci):
+            self.assertIn(run, text)
+        step = gate[gate.index("Step 'scripts: lab python tests'"):gate.index(run)]
+        for name in ('APPDATA', 'LOCALAPPDATA'):
+            self.assertIn(f'$env:{name} = "$scratch', step)
+        self.assertIn('APPDATA: ${{ runner.temp }}', ci[ci.index('- name: Lab script tests'):ci.index(run)])
+
+    def test_ci_sets_none_of_on_calls_switches(self):
+        workflows = sorted((REPO / '.github' / 'workflows').glob('*.yml'))
+        self.assertIn('checks.yml', [f.name for f in workflows])
+        for f in workflows:
+            text = f.read_text(encoding='utf-8')
+            for switch in ('FOXGLOVE_APP_OK', 'FOXGLOVE_LAB_REAL_'):
+                self.assertNotIn(switch, text, f.name)
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('powershell'), 'Windows PowerShell')
+    def test_the_gate_clears_on_calls_switches_for_the_lab_tests_and_gives_them_back(self):
+        """The step's own text, run with a stand-in for python: nothing else is started."""
+        gate = (REPO / 'scripts' / 'check.ps1').read_text(encoding='utf-8')
+        body = re.search(r"Step 'scripts: lab python tests' \{\r?\n(.*?)\r?\n    \}\r?\n", gate, re.DOTALL).group(1)
+        switches = ('FOXGLOVE_APP_OK', 'FOXGLOVE_LAB_REAL_KEYBOARD', 'FOXGLOVE_LAB_REAL_ARETE')
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('FOXGLOVE_')}  # a known set
+        env.update(dict.fromkeys(switches, '1'), FOXGLOVE_LAB_TEST_DIR='kept')
+        show = ("function Show($at) { \"$at \" + ((Get-ChildItem Env: | Where-Object { $_.Name -like 'FOXGLOVE_*' } "
+                "| ForEach-Object { \"$($_.Name)=$($_.Value)\" } | Sort-Object) -join ' ') }\n")
+        kept = 'FOXGLOVE_LAB_TEST_DIR=kept'
+        given = ' '.join(sorted([f'{s}=1' for s in switches] + [kept]))
+        for end in ('', "throw 'made-up: the tests broke off'"):
+            with self.subTest(end=end):
+                script = (show + "function python { Write-Host (Show 'in'); " + end + ' }\n'
+                          'try { & {\n' + body + '\n} } catch { }\nWrite-Host (Show \'after\')')
+                r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], env=env,
+                                   capture_output=True, text=True, timeout=60,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                self.assertEqual(r.stdout.split('\n')[:2], [f'in {kept}', f'after {given}'], r.stdout + r.stderr)
+
+
 class ReleaseGateScript(unittest.TestCase):
     """scripts/release-test.ps1 and its suites, read as text (the gate needs the keyboard)."""
 
@@ -197,6 +243,20 @@ class ReleaseGateScript(unittest.TestCase):
         self.assertIn('$lab = Resolve-RepoPath', self.text)
         self.assertIn('$Firmware = Resolve-RepoPath', self.text)
         self.assertIn('$App = Resolve-RepoPath', self.text)
+
+    def test_app_cases_and_the_sitting_take_the_lab_build(self):
+        """#1449: where it is and how to build it are said the same in the scripts and the docs."""
+        k = labkit()
+        self.assertEqual(k.LAB_APP, k.REPO / 'app' / 'target' / 'lab' / 'release' / 'foxglove.exe')
+        sitting = (REPO / 'scripts' / 'lab' / 'sitting.ps1').read_text(encoding='utf-8')
+        for text in (self.text, sitting):
+            self.assertIn(r'app\target\lab\release\foxglove.exe', text)
+            self.assertIn(k.LAB_BUILD_COMMAND, text)
+            self.assertNotIn("'--app', $App", text)
+            self.assertNotIn('--app $App', text)
+        for doc in ('docs/local-api.md', 'docs/scripts/labkit.md'):
+            self.assertIn(k.LAB_BUILD_COMMAND, (REPO / doc).read_text(encoding='utf-8'))
+        self.assertIn('sitting.ps1" -LabApp $LabApp ', self.text)
 
     def test_resilience_runs_before_the_app_stages_after_the_app_exits(self):
         resilience = self.text.index("Write-Host '== Suite resilience")
@@ -303,6 +363,40 @@ class ApiPairing(unittest.TestCase):
         self.assertIn('BLOCKED test: this Foxglove speaks API 1.6; the client needs 1.7', out.getvalue())
         self.assertIn('RESULT BLOCKED', out.getvalue())
 
+
+class LabGrants(unittest.TestCase):
+    """#1449: a case ends BLOCKED, naming what the app did not give, instead of failing mid-run."""
+
+    def setUp(self):
+        self.k = labkit()
+
+    def connect(self, asked, granted):
+        """connect() against a fake client: what it returned or raised, the client, what it said."""
+        client = unittest.mock.Mock(granted=granted)
+        out = io.StringIO()
+        with unittest.mock.patch.object(self.k, 'Api', lambda *a: client), unittest.mock.patch('sys.stdout', out):
+            try:
+                result = self.k.connect('test', asked)
+            except SystemExit as e:
+                result = e
+        return result, client, out.getvalue()
+
+    def test_a_permission_not_given_ends_blocked_by_name(self):
+        result, client, said = self.connect(['devices.read', 'lighting.write', 'art.write', 'secrets'],
+                                            ['devices.read'])
+        self.assertIsInstance(result, SystemExit)
+        self.assertEqual(result.code, 2)
+        client.close.assert_called_once_with()
+        self.assertIn('BLOCKED test: Foxglove did not give lighting.write, art.write. ', said)
+        self.assertNotIn('secrets', said)
+        self.assertIn(self.k.LAB_BUILD_COMMAND, said)
+        self.assertIn('RESULT BLOCKED', said)
+
+    def test_what_is_asked_only_to_be_refused_does_not_block(self):
+        result, client, said = self.connect(['devices.read', 'secrets'], ['devices.read'])
+        self.assertIs(result, client)
+        client.close.assert_not_called()
+        self.assertEqual(said, '')
 
 
 class Lab678(unittest.TestCase):

@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import sys
+import tempfile
 import types
 import unittest
 import unittest.mock as m
@@ -68,8 +69,10 @@ def run_leases(broken=None):
     board, saved_argv, buf, clock = FakeBoard(broken), sys.argv, io.StringIO(), {'t': 1000.0}  # a fake clock: sleeping only advances it
     sys.argv = ['leases.py', '--app', sys.executable, '--lab', str(LAB / 'labkit.py')]
     code = None
+    nobody = Path(tempfile.gettempdir()) / 'leases-test-no-settings'  # never made: the user's keymap files stay unread
     try:
         with m.patch.object(labkit, 'App', FakeApp), m.patch.object(labkit, 'connect', board.connect), \
+                m.patch.object(labkit, 'REAL_CONFIG', nobody), \
                 m.patch.object(labkit, 'require_real_keyboard', lambda: None), \
                 m.patch.object(labkit, 'rgb', lambda lab, env: [dict(h) for h in board.state]), \
                 m.patch('time.sleep', side_effect=lambda s: clock.update(t=clock['t'] + s)), \

@@ -20,7 +20,7 @@ per-plugin secret store (#213/#249).
   device without it: FOXGLOVE_LAB_REAL_LIGHTS=1 for the case zone, FOXGLOVE_LAB_REAL_KEYBOARD=1
   for the lighting sync. Without its switch a check is BLOCKED (exit 2) and touches nothing.
 
-    python scripts/lab/api_tools.py --app <foxglove.exe>   (exit 0 PASS, 1 FAIL)
+    python scripts/lab/api_tools.py --app app/target/lab/release/foxglove.exe   (exit 0 PASS, 1 FAIL)
 """
 import argparse, json, os, subprocess, tomllib
 from pathlib import Path

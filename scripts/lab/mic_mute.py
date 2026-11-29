@@ -14,7 +14,7 @@ or mute, so it runs only with On-call's separate switch FOXGLOVE_LAB_REAL_MIC=1 
 FOXGLOVE_APP_OK=1) and is BLOCKED without it, before anything is read or set. The switch reaches
 the test app, which then may set the microphone's mute and nothing else: no output volume.
 
-    FOXGLOVE_APP_OK=1 FOXGLOVE_LAB_REAL_MIC=1 python scripts/lab/mic_mute.py --app <foxglove.exe>
+    FOXGLOVE_APP_OK=1 FOXGLOVE_LAB_REAL_MIC=1 python scripts/lab/mic_mute.py --app app/target/lab/release/foxglove.exe
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 Build first: cargo build --release -p plugin-mic-mute -p foxglove-cli -p foxglove-lab.
 """

@@ -11,7 +11,7 @@ and changes nothing, except `debug on|off`, which sends one `-control applyPrope
 python scripts/lab/wallpaper_check.py state
 python scripts/lab/wallpaper_check.py debug on|off --monitor SAM
 python scripts/lab/wallpaper_check.py game --since 2026-10-29T09:00:00Z
-python scripts/lab/wallpaper_check.py presets [--app <foxglove.exe>]
+python scripts/lab/wallpaper_check.py presets [--app app/target/lab/release/foxglove.exe]
 python scripts/lab/wallpaper_check.py gold
 ```
 
@@ -26,7 +26,7 @@ python scripts/lab/wallpaper_check.py gold
 | `--devlog PATH` | `game` | `C:\Users\fuchs\bandit-wallpapers\logs\devlog.jsonl` | the devlog snapshot file. |
 | `--wallpaper NAME` | `game` | `Bandit HUD` | the snapshots' wallpaper title. |
 | `--game-blocked` | `game` | off | HA5 (the game) was BLOCKED: no game to tell. |
-| `--app PATH` | `presets` | the running Foxglove | a test app of this build (temp config, FOXGLOVE_APP_OK=1). |
+| `--app PATH` | `presets` | the running Foxglove | a test app of this lab build (temp config, FOXGLOVE_APP_OK=1). |
 | `--tolerance N` | `gold` | 4 | hue and saturation steps allowed (rounding). |
 
 ## Exit codes

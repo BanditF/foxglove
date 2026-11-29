@@ -5,7 +5,7 @@ A low green, then B normal blue (shows), then A high red (shows); A releases red
 B's connection closes → A's green; A's closes → the lights as they were before the first lease.
 Both halves are read back with RGB_STATE; the right half takes seconds to follow (split relay).
 
-    python scripts/lab/leases.py --app <foxglove.exe>      (exit 0 PASS, 1 FAIL)
+    python scripts/lab/leases.py --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL)
 """
 import argparse, sys, time
 from labkit import App, tool_arg, Checks, TARGET, connect, hue_is, require_real_keyboard, rgb, same, temp_config, wait

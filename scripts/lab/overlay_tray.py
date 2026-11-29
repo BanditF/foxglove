@@ -67,7 +67,7 @@ test app ends mid-run the run stops with one FAIL saying how (exit code, its log
   (the tray icon) print NOT LAB-DRIVABLE: DWM's caption buttons and the Windows 11 taskbar ignore
   injected presses; the posted-message cases above stand for them.
 
-    FOXGLOVE_APP_OK=1 python scripts/lab/overlay_tray.py --app <foxglove.exe> [--focus] [--real-clicks]  (exit 0 PASS, 1 FAIL, 2 BLOCKED)
+    FOXGLOVE_APP_OK=1 python scripts/lab/overlay_tray.py --app app/target/lab/release/foxglove.exe [--focus] [--real-clicks]  (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, ctypes, json, subprocess, time
 from labkit import (App, AppGone, tool_arg, Checks, LAB_DISPLAY_CHANGE_LINE, REPO, TARGET, Windows, api_restore_case,
@@ -76,7 +76,7 @@ from labkit import (App, AppGone, tool_arg, Checks, LAB_DISPLAY_CHANGE_LINE, REP
                     temp_config, users_keyboard, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove build under test')
+ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove lab build under test')
 ap.add_argument('--lab', default=str(TARGET / 'release' / 'foxglove-lab.exe'), type=tool_arg('--lab'))
 ap.add_argument('--skip-guard', action='store_true', help='leave out the split-link drop (GA build)')
 ap.add_argument('--focus', action='store_true',

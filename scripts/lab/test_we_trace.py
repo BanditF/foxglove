@@ -1,18 +1,36 @@
 """we_trace.py (#1120): sender counting over a fake WE runner and fake pipe; no GUI, no real WE. Run from scripts/lab: python -m unittest test_we_trace -v
+
+The cases that run Arete's own code, which is outside this repo, are skipped unless FOXGLOVE_LAB_REAL_ARETE=1.
+scripts/check.ps1 clears every FOXGLOVE_LAB_REAL_* switch, so the gate never runs them.
 """
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB))
 import we_trace as w  # noqa: E402
 
 ARETE_SRC = Path(r'C:\src\arete\src')
+REAL_ARETE = 'FOXGLOVE_LAB_REAL_ARETE'
 EXE = 'C:/we/wallpaper64.exe'
+
+
+def arete_skip(env, src=ARETE_SRC):
+    """Why Arete's own code is not run, or None. Without the switch `src` is not even looked at."""
+    if env.get(REAL_ARETE) != '1':
+        return f"runs Arete's own code from outside this repo; set {REAL_ARETE}=1 to run it"
+    if not (src / 'arete' / 'claim.py').exists():
+        return 'Arete checkout not present'
+    return None
+
+
+ARETE_SKIP = arete_skip(os.environ)
 
 
 class Counting(unittest.TestCase):
@@ -76,7 +94,22 @@ class Counting(unittest.TestCase):
                 self.assertEqual(w.main(['analyze', str(p), '--expect-senders', '2']), 1)
 
 
-@unittest.skipUnless((ARETE_SRC / 'arete' / 'claim.py').exists(), 'Arete checkout not present (CI)')
+class AreteOptIn(unittest.TestCase):
+    def test_outside_code_needs_the_switch(self):
+        src = mock.MagicMock()
+        for env in ({}, {REAL_ARETE: ''}, {REAL_ARETE: '0'}, {REAL_ARETE: 'yes'}):
+            self.assertIn(f'set {REAL_ARETE}=1', arete_skip(env, src))
+        self.assertEqual(src.mock_calls, [])
+
+    def test_with_the_switch_the_checkout_must_be_there(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(arete_skip({REAL_ARETE: '1'}, Path(d)), 'Arete checkout not present')
+            (Path(d) / 'arete').mkdir()
+            (Path(d) / 'arete' / 'claim.py').write_bytes(b'')
+            self.assertIsNone(arete_skip({REAL_ARETE: '1'}, Path(d)))
+
+
+@unittest.skipIf(ARETE_SKIP is not None, ARETE_SKIP or '')
 class RealAreteCode(unittest.TestCase):
     def test_today_both_apps_send(self):
         t = w.scenario(ARETE_SRC, False)

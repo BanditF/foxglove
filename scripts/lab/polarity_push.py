@@ -7,7 +7,7 @@ light-background and dark-background versions of one drawing as encoded files
 Captures are the right's readback through foxglove-lab (capture_screen); the status strip is
 masked. Each check takes the best pair over 4 captures, so a capture mid-redraw doesn't fail it.
 
-  python scripts/lab/polarity_push.py --app <foxglove.exe> --lab <foxglove-lab.exe> --out <dir> [--serial <left's>]
+  python scripts/lab/polarity_push.py --app app/target/lab/release/foxglove.exe --lab <foxglove-lab.exe> --out <dir> [--serial <left's>]
 """
 import argparse
 import json

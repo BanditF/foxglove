@@ -38,5 +38,10 @@ jobs:
         run: python -m pip install pillow==11.3.0
       - name: Flasher and keymap tests
         run: python -m unittest discover -s scripts -p "test_*.py" -v
+      # scripts/lab is not a package, so the step above never reaches its tests.
+      - name: Lab script tests
+        env:
+          APPDATA: ${{ runner.temp }}/appdata # labkit reads it at import
+        run: python -m unittest discover -s scripts/lab -p "test_*.py" -v
       - name: Keymap lint
         run: python scripts/keymap/keymap_lint.py config/eyelash_corne.keymap

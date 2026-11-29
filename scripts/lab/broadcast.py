@@ -11,7 +11,7 @@ auto-installed (test hook). Checks, on the real keyboard:
 - OBS quits: NOT CONNECTED briefly, lights back; OBS back: reconnected within 30 s plus margin;
 - a wrong password: refused (plugin.log says so) and tried again; the right one: connected.
 
-    python scripts/lab/broadcast.py --app <foxglove.exe>      (exit 0 PASS, 1 FAIL)
+    python scripts/lab/broadcast.py --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL)
 
 --real-obs: against real OBS instead (WebSocket server on, port 4455). The person at the PC saves its
 password in the Plugins tab of the Foxglove window the script opens (the secret store is per plugin,
