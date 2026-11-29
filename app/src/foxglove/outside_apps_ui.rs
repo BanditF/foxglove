@@ -23,7 +23,8 @@ const LEAD: &str = "Apps on this PC can read basic state, like whether your keyb
 const EMPTY: &str = "No app is waiting. An app that asks shows up here if Foxglove can confirm it.";
 const WANTS: &str = "It wants to:";
 const OTHERS_TOO: &str = "Other apps that start this one can use what you allow too.";
-const SCRIPT: &str = "This app runs scripts, so you can allow it only until Foxglove closes.";
+const SCRIPT: &str = "This app runs scripts or is part of Windows, so you can allow it only until \
+                      Foxglove closes.";
 const NOT_NOW: &str = "Not now";
 const ALLOW: &str = "Allow";
 const ALLOW_SCRIPT: &str = "Allow until Foxglove closes";
@@ -31,6 +32,8 @@ const ALLOW_SCRIPT: &str = "Allow until Foxglove closes";
 const UNTIL_CLOSE: &str = "Allowed until Foxglove closes";
 const FORGET: &str = "Forget";
 const ALLOWED: &str = "Allowed. Run the app again.";
+const NOT_NOW_DONE: &str = "Not allowed. To allow it after all, open this page again, then run \
+                            the app.";
 const FORGOTTEN: &str = "Forgotten.";
 const NOT_SAVED: &str =
     "Foxglove couldn't save this. Check that its settings file can be written, \
@@ -119,7 +122,8 @@ fn draw(ui: &mut egui::Ui, apps: &Apps) {
     if view.unreadable {
         warn_line(ui, UNREADABLE);
     }
-    if let Some(notice) = ui.data(|d| d.get_temp::<&'static str>(notice_id)) {
+    let notice = ui.data(|d| d.get_temp::<&'static str>(notice_id));
+    if let Some(notice) = notice {
         ui.add_space(4.0);
         if notice == NOT_SAVED || notice == FULL {
             warn_line(ui, notice);
@@ -131,8 +135,9 @@ fn draw(ui: &mut egui::Ui, apps: &Apps) {
         ui.add_space(6.0);
         line(ui, RichText::new(EMPTY).color(theme::palette(ui).muted));
     }
-    // A row's place changes when it, or a row above it, changes.
+    // A row's place changes when it, a row above it, or the line above them all changes.
     let mut place = DefaultHasher::new();
+    notice.hash(&mut place);
     for (n, row) in view.waiting.iter().enumerate() {
         (row.file.as_str(), row.version).hash(&mut place);
         ui.separator();
@@ -164,7 +169,7 @@ fn draw(ui: &mut egui::Ui, apps: &Apps) {
     let notice = match act {
         Act::NotNow(file) => {
             apps.not_now(&file);
-            None
+            Some(NOT_NOW_DONE)
         }
         Act::Allow(file, version) => match apps.allow(&file, version) {
             Done::Allowed => Some(ALLOWED),
@@ -469,6 +474,23 @@ mod tests {
         assert_eq!(page.apps.view().allowed.len(), 1);
     }
 
+    /// The line a Not now lower down adds moves the rows above it, so they wait again too.
+    #[test]
+    fn a_row_pushed_down_by_a_notice_waits_again() {
+        let mut page = Page::new("outside_apps_ui_pushed");
+        page.ask("One", r"C:\Apps\one.exe", &lights());
+        page.ask("Two", r"C:\Apps\two.exe", &lights());
+        page.settle();
+        page.frame(ARM_S);
+        page.click_nth(NOT_NOW, 1);
+        assert_eq!(page.apps.view().waiting.len(), 1);
+        page.click(ALLOW);
+        assert!(page.apps.view().allowed.is_empty(), "moved down just now");
+        page.frame(ARM_S);
+        page.click(ALLOW);
+        assert_eq!(page.apps.view().allowed.len(), 1);
+    }
+
     /// Not now keeps the app off the card while the page stays open; opened anew, from another
     /// page or in a window opened again, it shows up when it next asks.
     #[test]
@@ -478,6 +500,9 @@ mod tests {
         page.settle();
         for another_window in [false, true] {
             page.click(NOT_NOW);
+            let said = page.shown.iter().find(|t| t.text == NOT_NOW_DONE);
+            let said = said.unwrap_or_else(|| panic!("{:?}", page.texts()));
+            assert_ne!(said.colour, Some(page.warn));
             page.ask("Example", APP, &lights());
             page.settle();
             assert!(page.has(EMPTY) && !page.has(NOT_NOW), "{:?}", page.texts());
@@ -492,6 +517,7 @@ mod tests {
             }
             page.settle();
             assert!(!page.has(NOT_NOW), "it asks again first");
+            assert!(!page.has(NOT_NOW_DONE));
             page.ask("Example", APP, &lights());
             page.settle();
             assert!(page.has(NOT_NOW), "{:?}", page.texts());
@@ -561,6 +587,7 @@ mod tests {
             UNTIL_CLOSE,
             FORGET,
             ALLOWED,
+            NOT_NOW_DONE,
             FORGOTTEN,
             NOT_SAVED,
             FULL,
@@ -576,7 +603,7 @@ mod tests {
             all.extend(words(Some(&refusal), &Permission::LightingWrite));
         }
         all.extend(words(None, &Permission::KeyEvents));
-        assert_eq!(all.len(), 19);
+        assert_eq!(all.len(), 20);
         for text in all {
             let lower = text.to_lowercase();
             for banned in [

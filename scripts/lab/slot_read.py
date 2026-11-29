@@ -56,11 +56,10 @@ def lab_step(args, case, env):
 
 def manual_restore(slot, base):
     return (f'MANUAL RESTORE NEEDED for flash place {slot}. The original bytes are in {base}.bin '
-            f'(name, CRC and length in {base}.json). To retry: set FOXGLOVE_SLOT_READ_SLOT={slot} and '
-            f'FOXGLOVE_SLOT_READ_BACKUP={base}, then run foxglove-lab --allow-app run --suite '
-            f'tests/hil/slot-read.toml --only slot-read-restore --non-interactive. If that fails, store '
-            f'{base}.bin into place {slot} under the name in the json (the Foxglove art page, or art::store '
-            f'in foxglove-link), and check the place\'s CRC equals the json\'s crc.')
+            f'(name, CRC and length in {base}.json). Keep both files until the place is restored. '
+            f'From the repository\'s root folder, with FOXGLOVE_SLOT_READ_SLOT={slot} and '
+            f'FOXGLOVE_SLOT_READ_BACKUP={base} set, run: foxglove-lab --allow-app run --suite '
+            f'tests/hil/slot-read.toml --only slot-read-restore --non-interactive')
 
 
 def slot_ways(slot, base):

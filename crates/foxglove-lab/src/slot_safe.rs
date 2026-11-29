@@ -218,11 +218,10 @@ pub fn restore(dev: &impl SlotDevice, n: u8, base: &str) -> Result<String> {
 /// The manual way back, for when [`restore`] could not be verified.
 pub fn manual_instructions(n: u8, base: &str) -> String {
     format!(
-        "Restore place {n} by hand. The original bytes are {bin} (details {meta}). Run: \
-         foxglove-lab --allow-app run --suite tests/hil/slot-read.toml --only slot-read-restore \
-         with FOXGLOVE_SLOT_READ_SLOT={n} and FOXGLOVE_SLOT_READ_BACKUP={base}; or push {bin} to \
-         place {n} in the Foxglove app (Art, STORE to place {n}, name from the json) and compare \
-         the place's CRC with the json.",
+        "Restore place {n} by hand. The original bytes are {bin} (details {meta}). Keep both \
+         files until the place is restored. From the repository's root folder, with \
+         FOXGLOVE_SLOT_READ_SLOT={n} and FOXGLOVE_SLOT_READ_BACKUP={base} set, run: \
+         foxglove-lab --allow-app run --suite tests/hil/slot-read.toml --only slot-read-restore",
         bin = bin_path(base).display(),
         meta = meta_path(base).display(),
     )
