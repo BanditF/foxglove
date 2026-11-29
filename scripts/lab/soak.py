@@ -13,8 +13,15 @@ on a temp FOXGLOVE_CONFIG_DIR for 30 minutes while the keyboard goes through
      "(display change)" restore line),
 
 then idles to the 30-minute mark. At the end: the app still runs, foxglove.log has no error lines
-(panics, "error", "failed", "can't"; --allow takes a regex for a known-harmless line), the right's
-screen readback works (a capture of the right), and its redraw count grew since the start.
+(panics, "error", "failed", "can't"; --allow takes a regex for a known-harmless line), no keyboard
+health count changed during the run, the right's screen readback works (a capture of the right), and
+its redraw count grew since the start.
+
+Health counts (#1542) are since each half's boot, so the soak reads them (health.read) after the
+app's connect read and again at the end (soak_health.py). The connect's "keyboard health warning"
+line is ignored only when every count in it reads the same in the line and both times. Any change
+fails, the soak's own re-link's included, and so does a half that restarted. With a half not read,
+no line is ignored and the count check is BLOCKED unless something else fails it.
 
 Bounded: a watchdog ends everything at --cap-min (35) whatever runs; each lab step has its own
 timeout. Before anything starts the PC must have had no user input for --idle-s (120) seconds,
@@ -29,6 +36,7 @@ FOXGLOVE_LAB_REAL_WINDOWS=1; BLOCKED otherwise, #1528).
     FOXGLOVE_APP_OK=1 python scripts/lab/soak.py --app <foxglove.exe>   (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, os, re, subprocess, threading, time
+import soak_health
 from labkit import (App, tool_arg, Checks, REPO, TARGET, Windows, connect, log_lines, require_app_ok, require_real_keyboard,
                     require_real_windows, require_user_idle, temp_config, wait)
 
@@ -76,6 +84,15 @@ def suite(name, steps, env):
     return case['status'], [s['actual'] for s in case['steps']]
 
 
+def health(api, when, seconds):
+    """The keyboard's health counts, read again within `seconds` until both halves answer."""
+    _, r = wait(lambda: soak_health.take(api), soak_health.Reading.complete, seconds, poll=10)
+    (out / f'health-{when}.json').write_text(json.dumps({'rows': r.rows, 'missing': r.missing}, indent=1),
+                                             encoding='utf-8')
+    print(f'health at the {when}: {r.missing or "both halves read"}', flush=True)
+    return r
+
+
 def redraws(env):
     """The right's whole-screen rewrites as `foxglove-lab status` reads them, or None."""
     try:
@@ -102,7 +119,10 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
     watchdog.daemon = True
     watchdog.start()
     try:
-        api = connect('test-lab-soak', ['devices.read', 'app.windows'])
+        api = connect('test-lab-soak', ['devices.read', 'app.windows'], api='1.11')  # health.read
+        # After the app's own connect read: an earlier one may find the relay to the right not up yet.
+        wait(lambda: log_lines(cfg, 'on connect, keyboard health'), bool, 90, poll=2)
+        health0 = health(api, 'start', 60)
         r0 = redraws(app.env)
         check('start: the right reports its redraw count', r0 is not None, r0, blocked=r0 is None)
 
@@ -142,13 +162,20 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
         time.sleep(max(0, remaining))  # the soak itself: one bounded wait, nothing polled
 
         check('end: the app still runs', app.proc.poll() is None, f'exit {app.proc.poll()}')
+        health1 = health(api, 'end', 30)  # before the log is read, so this read's own lines are judged
         log = cfg / 'logs' / 'foxglove.log'
         lines = log.read_text(encoding='utf-8-sig', errors='replace').splitlines() if log.exists() else []
         allowed = [re.compile(a) for a in args.allow]
-        errors = [l for l in lines if ERROR.search(l) and not any(a.search(l) for a in allowed)]
-        (out / 'error-lines.txt').write_text('\n'.join(errors), encoding='utf-8')
+        errors, excused = soak_health.split_errors(lines, ERROR, allowed, health0, health1)
+        shown = ['\n  '.join([l, *why]) for l, why in errors]
+        (out / 'error-lines.txt').write_text('\n'.join(shown), encoding='utf-8')
+        (out / 'unchanged-health-lines.txt').write_text('\n'.join(excused), encoding='utf-8')
         check('end: no error lines in foxglove.log', bool(lines) and not errors,
-              f'{len(errors)} of {len(lines)} lines (see {out / "error-lines.txt"})' + ''.join('\n    ' + l for l in errors[:10]))
+              f'{len(errors)} of {len(lines)} lines, {len(excused)} unchanged health warning(s) ignored '
+              f'(see {out / "error-lines.txt"})' + ''.join('\n    ' + e.replace('\n', '\n    ') for e in shown[:10]))
+        status, detail = soak_health.compare(health0, health1)
+        check("end: the keyboard's health counts didn't change during the soak", status == 'PASS', detail,
+              blocked=status == 'BLOCKED')
         status, detail = suite('readback', ['{ capture_screen = { half = "right" } }'], app.env)
         check("end: the right's screen readback works", status == 'PASS', detail, blocked=status == 'BLOCKED')
         r1 = redraws(app.env)
