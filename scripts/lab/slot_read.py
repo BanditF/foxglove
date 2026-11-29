@@ -7,7 +7,8 @@ The keyboard has no empty flash place, so this borrows a KEPT one and gives it b
   2. reads its exact bytes (SLOT_READ), writes them to a backup file on disk FIRST, records the CRC;
   3. runs the test in that place: writes tests/art/ink-fixture.bin, checks the live feed sends frames
      and art/kept-<crc>.bin lands with a matching CRC;
-  4. writes the original bytes back, reads them back, compares CRC and every byte;
+  4. writes the original bytes back, reads them back, compares CRC and every byte (the keyboard
+     refuses to write the place on screen, so each write shows a built-in picture first);
   5. on ANY failure or exception it still restores (try/finally); if the restore cannot be verified
      it prints the backup file path and exact manual restore instructions, and exits 1.
 Before the write it notes the way back for the place and for the right half's picture. The place's
@@ -58,15 +59,16 @@ def manual_restore(slot, base):
     return (f'MANUAL RESTORE NEEDED for flash place {slot}. The original bytes are in {base}.bin '
             f'(name, CRC and length in {base}.json). Keep both files until the place is restored. '
             f'From the repository\'s root folder, with FOXGLOVE_SLOT_READ_SLOT={slot} and '
-            f'FOXGLOVE_SLOT_READ_BACKUP={base} set, run: foxglove-lab --allow-app run --suite '
+            f'FOXGLOVE_SLOT_READ_BACKUP={base} set, run this (if you built the lab elsewhere, use '
+            f'that foxglove-lab.exe): .\\target\\release\\foxglove-lab.exe --allow-app run --suite '
             f'tests/hil/slot-read.toml --only slot-read-restore --non-interactive')
 
 
 def slot_ways(slot, base):
     """The run's two notes, one line each: the borrowed place and the right half's picture."""
     place = f'Keyboard kept place {slot} (the slot-read run borrows it): {manual_restore(slot, base)}'
-    picture = (f'Right half picture (a lab run changes it): the slot-read run showed kept place {slot} there; '
-               'if it still does, pick your picture again in Foxglove (tray Next, or the art picker).')
+    picture = (f'Right half picture (a lab run changes it): the slot-read run shows kept place {slot} and '
+               'built-in pictures there; pick your picture again in Foxglove (tray Next, or the art picker).')
     return place, picture
 
 

@@ -582,6 +582,14 @@ impl<'a, D: Device> Runner<'a, D> {
             }
         }
     }
+    /// Puts on record the way back for the right half's picture, as it shows now.
+    fn picture_changing(&mut self) -> Result<()> {
+        // The left answers from its last relay read and asks again, so the second call is fresh.
+        art::status(self.device)?;
+        std::thread::sleep(Duration::from_millis(300));
+        let before = art::status(self.device)?;
+        self.changing(Change::Picture { before: &before })
+    }
     /// #911: backs up, writes, restores or verifies a kept flash place (see `slot_safe`). Never
     /// touches an empty place and never writes one without a verified backup on disk.
     fn art_slot(&mut self, k: &crate::spec::ArtSlot) -> Result<String> {
@@ -622,7 +630,7 @@ impl<'a, D: Device> Runner<'a, D> {
             "backup" => ss::backup(&dev, n, &base),
             "verify" => ss::verify(&dev, n, &base),
             "restore" => {
-                let restored = ss::restore(&dev, n, &base)?;
+                let restored = ss::restore(&dev, n, &base, || self.picture_changing())?;
                 self.put_back(Item::KeptPlace(n));
                 Ok(restored)
             }
@@ -630,10 +638,7 @@ impl<'a, D: Device> Runner<'a, D> {
                 let root = self.golden_dir.join("../..");
                 let blob = std::fs::read(root.join(&k.blob))
                     .map_err(|e| anyhow::anyhow!("blob {}: {e}", k.blob))?;
-                art::status(self.device)?;
-                std::thread::sleep(Duration::from_millis(300));
-                let before = art::status(self.device)?;
-                self.changing(Change::Picture { before: &before })?;
+                self.picture_changing()?;
                 self.changing(Change::KeptPlace {
                     slot: n,
                     backup: &base,
