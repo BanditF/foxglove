@@ -1480,6 +1480,14 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   area and hold its `provide:` grant, neither gets it (no id or start order decides), a route
   already held is dropped, and the registry refuses a second adopted `provide:` grant that
   overlaps one already granted (`permission.provider`).
+- (#1534) A change of grants is applied to every provider, adopted or not. A route its module's
+  `provide:` no longer covers is dropped, `module.<id>.provides` follows, and the leases handed
+  out through it end with `lease.closed {reason: "revoked"}`, including one the provider returns
+  afterwards for a call already under way. A new call to a method whose provider is not allowed
+  it answers 5, "Not allowed in Hideout yet", and starts or queues nothing. When the user allows
+  it again, a module that is connected and ready gets the route back without registering again
+  (an instance that is not the program the Allow is for gets it at its next start). A provider
+  that registers again without a method, and may still provide it, keeps its leases.
 
 ### 6.4 Approval
 

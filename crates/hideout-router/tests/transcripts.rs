@@ -692,12 +692,16 @@ provides = [\"facts:example.art.*\"]
         }
         "provider-gone-error-2" => {
             let mut r = Replay::new(vec![]);
-            r.router.add_module(other(
+            // Installed and allowed, only not running: one the user has not allowed to
+            // provide would answer "Not allowed in Hideout yet" instead (#1534).
+            let mut link = other(
                 "foxglove.example-link",
                 "Example Link",
                 "example.link.*",
                 None,
-            ));
+            );
+            link.granted = vec!["provide:example.link.*".into()];
+            r.router.add_module(link);
             r.module("module", ART, None);
             r
         }

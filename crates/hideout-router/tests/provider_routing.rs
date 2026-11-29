@@ -577,3 +577,189 @@ fn the_hub_publishes_what_a_module_provides_and_clears_it_when_it_goes() {
         r.fact(&key)
     );
 }
+
+// ---- #1534: every provider's routes follow its grants, adopted or not ----
+
+const SIDE: &str = "example.side";
+const SIDE_AREA: &str = "example.side.*";
+const SIDE_MAY: &str = "provide:example.side.*";
+
+/// The hub with a sideloaded (not adopted) provider and a caller; `listed`: a catalog entry
+/// lists the provider's methods, else only its manifest does.
+fn side_rig(listed: bool, now: Instant) -> (Router, ConnId, ConnId) {
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    r.add_module(entry(
+        SIDE,
+        Holder::ThirdParty(Source::Sideload),
+        &[SIDE_MAY],
+        listed.then_some(&[SIDE_AREA][..]),
+    ));
+    r.apply_manifest(&manifest(SIDE, r#""method:example.side.*""#, ON_CALL));
+    r.add_module(entry(CALLER, Holder::FirstParty, &[], Some(&[])));
+    let s = module(&mut r, SIDE, now);
+    assert_eq!(register(&mut r, s, &[SIDE_AREA], &[], now), json!([]));
+    let c = module(&mut r, CALLER, now);
+    (r, s, c)
+}
+
+/// `c` calls `method`: whether it was forwarded to `p`, which then answers it.
+fn reaches(r: &mut Router, c: ConnId, p: ConnId, method: &str, now: Instant) -> bool {
+    let out = call(r, c, 40, method, json!({}), now);
+    let Some(fwd) = sends(&out, p).into_iter().find(|m| m["method"] == method) else {
+        return false;
+    };
+    let ans = json!({"jsonrpc":"2.0","id":fwd["id"],"result":{}});
+    r.receive(p, &ans.to_string(), now);
+    true
+}
+
+/// The call answers 5 "Not allowed in Hideout yet" and nothing is started for it.
+fn not_allowed(r: &mut Router, c: ConnId, method: &str, now: Instant) {
+    let out = call(r, c, 41, method, json!({}), now);
+    assert!(
+        !out.iter().any(|o| matches!(o, Out::Activate(_))),
+        "{out:?}"
+    );
+    let back = sends(&out, c);
+    assert_eq!(code(&back[0]), 5, "{out:?}");
+    let reason = back[0]["error"]["data"]["reason"].as_str().unwrap();
+    assert!(reason.contains("Not allowed in Hideout yet"), "{reason}");
+}
+
+fn provides(r: &Router, id: &str) -> Value {
+    r.fact(&format!("module.{id}.provides"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_provider_that_is_not_adopted_stops_being_routed_until_allowed_again() {
+    let now = Instant::now();
+    for listed in [false, true] {
+        let (mut r, s, c) = side_rig(listed, now);
+        assert!(reaches(&mut r, c, s, "example.side.go", now));
+
+        r.drop_module_grants(SIDE, None);
+        assert_eq!(provides(&r, SIDE), Value::Null, "{listed}");
+        let out = call(&mut r, c, 7, "example.side.go", json!({}), now);
+        assert!(sends(&out, s).is_empty(), "{listed}: {out:?}");
+        not_allowed(&mut r, c, "example.side.go", now);
+
+        // Allow: the route is back without the module registering again.
+        r.set_module_grants(SIDE, vec![SIDE_MAY.to_string()]);
+        assert_eq!(provides(&r, SIDE), json!([SIDE_AREA]), "{listed}");
+        assert!(reaches(&mut r, c, s, "example.side.go", now), "{listed}");
+
+        // Off while it is not running: nothing is started or queued for it.
+        r.drop_module_grants(SIDE, None);
+        r.disconnect(s);
+        not_allowed(&mut r, c, "example.side.go", now);
+        if listed {
+            r.set_module_grants(SIDE, vec![SIDE_MAY.to_string()]);
+            let out = call(&mut r, c, 8, "example.side.go", json!({}), now);
+            assert!(
+                out.iter()
+                    .any(|o| matches!(o, Out::Activate(id) if id == SIDE)),
+                "{out:?}"
+            );
+            assert!(sends(&out, c).is_empty(), "queued: {out:?}");
+        }
+    }
+}
+
+#[test]
+fn narrowing_one_provider_leaves_the_rest_routed() {
+    let now = Instant::now();
+    let (mut r, a, c) = rig(&["gpu.request:chat"], now);
+    let both = ["provide:example.side.one", "provide:example.side.two"];
+    r.add_module(entry(
+        SIDE,
+        Holder::ThirdParty(Source::Sideload),
+        &both,
+        None,
+    ));
+    let s = module(&mut r, SIDE, now);
+    let both_methods = ["example.side.one", "example.side.two"];
+    assert_eq!(register(&mut r, s, &both_methods, &[], now), json!([]));
+
+    // The grants file lists one permission less.
+    let mut files: std::collections::HashMap<String, Vec<String>> = [ARETE, CALLER]
+        .iter()
+        .map(|id| (id.to_string(), r.module_grants(id)))
+        .collect();
+    files.insert(SIDE.into(), vec![both[1].to_string()]);
+    r.narrow_module_grants(&files);
+    assert_eq!(provides(&r, SIDE), json!(["example.side.two"]));
+    assert!(!reaches(&mut r, c, s, "example.side.one", now));
+    assert!(reaches(&mut r, c, s, "example.side.two", now));
+    let out = call(&mut r, c, 9, "gpu.request", json!({"class":"chat"}), now);
+    assert_eq!(sends(&out, a).len(), 1, "another provider: {out:?}");
+
+    r.set_module_grants(SIDE, both.iter().map(|g| g.to_string()).collect());
+    assert!(reaches(&mut r, c, s, "example.side.one", now));
+    assert!(reaches(&mut r, c, s, "example.side.two", now));
+}
+
+#[test]
+fn the_legacy_module_gets_a_method_back_and_yields_it_again_on_allow() {
+    const FOX: &str = "foxglove";
+    const NEWER: &str = "example.newer";
+    const AREA: &str = "example.feature.*";
+    const MAY: &str = "provide:example.feature.*";
+    let now = Instant::now();
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    for id in [FOX, NEWER] {
+        r.add_module(entry(id, Holder::FirstParty, &[MAY], Some(&[AREA])));
+    }
+    r.add_module(entry(CALLER, Holder::FirstParty, &[], Some(&[])));
+    let old = module(&mut r, FOX, now);
+    assert_eq!(register(&mut r, old, &[AREA], &[], now), json!([]));
+    let new = module(&mut r, NEWER, now);
+    assert_eq!(register(&mut r, new, &[AREA], &[], now), json!([]));
+    let c = module(&mut r, CALLER, now);
+    assert!(reaches(&mut r, c, new, "example.feature.go", now));
+
+    r.drop_module_grants(NEWER, None);
+    assert!(reaches(&mut r, c, old, "example.feature.go", now));
+    assert_eq!(provides(&r, FOX), json!([AREA]));
+    assert_eq!(provides(&r, NEWER), Value::Null);
+
+    r.set_module_grants(NEWER, vec![MAY.to_string()]);
+    assert!(reaches(&mut r, c, new, "example.feature.go", now));
+    assert!(!reaches(&mut r, c, old, "example.feature.go", now));
+    assert_eq!(provides(&r, FOX), Value::Null);
+    assert_eq!(provides(&r, NEWER), json!([AREA]));
+}
+
+#[test]
+fn an_instance_the_allow_is_not_for_gets_no_route_back_until_its_next_start() {
+    let now = Instant::now();
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    r.set_launch_check(Box::new(|_, _| Ok(())));
+    r.set_identity_lookup(Box::new(|_, _| {
+        Some((r"C:\Mods\side.exe".to_string(), "AB12".to_string()))
+    }));
+    r.add_module(entry(
+        SIDE,
+        Holder::ThirdParty(Source::Sideload),
+        &[SIDE_MAY],
+        None,
+    ));
+    r.add_module(entry(CALLER, Holder::FirstParty, &[], Some(&[])));
+    let s = module(&mut r, SIDE, now);
+    register(&mut r, s, &[SIDE_AREA], &[], now);
+    let c = module(&mut r, CALLER, now);
+
+    r.drop_module_grants(SIDE, None);
+    r.bind_module_grants(SIDE, r"C:\Mods\other.exe", "ab12");
+    r.set_module_grants(SIDE, vec![SIDE_MAY.to_string()]);
+    assert!(!reaches(&mut r, c, s, "example.side.go", now));
+    // A later change of someone's grants doesn't hand it over either.
+    r.set_module_grants(CALLER, vec![]);
+    assert!(!reaches(&mut r, c, s, "example.side.go", now));
+
+    r.disconnect(s);
+    let next = module(&mut r, SIDE, now);
+    assert_eq!(register(&mut r, next, &[SIDE_AREA], &[], now), json!([]));
+    assert!(reaches(&mut r, c, next, "example.side.go", now));
+}

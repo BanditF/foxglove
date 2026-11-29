@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The routing logic, with no I/O (§8.1 to §8.8).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use hideout_contract::capability::{check_grantable, Capability, Holder};
@@ -540,7 +540,8 @@ pub struct Router {
     /// connected so that a grant that comes back (Turn on after Turn off) brings its routes back
     /// without Foxglove registering again (#1155-B). Since #1238 also kept for any registered
     /// adopted module, for the patterns only the user's missing `provide:` kept out: the user's
-    /// Allow of an item an update added serves it without a restart.
+    /// Allow of an item an update added serves it without a restart. And, for any module, the
+    /// routes a narrowed `provide:` dropped (#1534).
     wanted: HashMap<String, Vec<String>>,
     /// Each module's `[[actions]]` ids, when known: a button's `action` must name one
     /// (`ui.action`, spec v1.4).
@@ -786,7 +787,7 @@ impl Router {
     /// dropped now (the catalog's module wins).
     pub fn set_root_areas(&mut self, areas: Vec<(String, String)>) {
         self.root_areas = areas;
-        self.revalidate_adopted_routes();
+        self.revalidate_routes();
         // A route the reload dropped may now go to a module that was refused it as `taken` (#1135).
         self.restore_wanted();
     }
@@ -1846,30 +1847,112 @@ impl Router {
 
     /// Routes, fact ownership and leases follow the grants now in memory.
     fn revalidate_module_grants(&mut self) -> Vec<Out> {
-        self.revalidate_adopted_routes();
-        self.restore_wanted();
         let mut out = Vec::new();
+        let before = self.route_set();
+        self.drop_disallowed_routes();
+        // Before routes come back: it settles which instances an Allow widens.
         self.sync_conn_caps(&mut out);
-        let gone: Vec<(String, String)> = self
+        self.restore_wanted();
+        self.publish_changed_provides(&before, &mut out);
+        self.end_unrouted_leases(
+            |r, provider| {
+                r.modules
+                    .get(provider)
+                    .is_some_and(|m| m.registered_version.is_some())
+            },
+            &mut out,
+        );
+        self.sync_lease_holders(&mut out);
+        out
+    }
+
+    /// Drops the routes the grants no longer carry. A pattern its module's `provide:` no longer
+    /// covers is kept in `wanted`, so the user's Allow brings the route back without the module
+    /// registering again.
+    fn drop_disallowed_routes(&mut self) {
+        let ungranted: Vec<(String, String)> = self
+            .routes
+            .iter()
+            .filter(|r| {
+                self.modules
+                    .get(&r.module)
+                    .is_some_and(|m| !Caps::parse(&m.granted).provides(&r.pattern))
+            })
+            .map(|r| (r.module.clone(), r.pattern.clone()))
+            .collect();
+        self.revalidate_routes();
+        for (module, pattern) in ungranted {
+            // The keyboard grant carries its areas without a `provide:`.
+            if self
+                .routes
+                .iter()
+                .any(|r| r.module == module && r.pattern == pattern)
+            {
+                continue;
+            }
+            let wanted = self.wanted.entry(module).or_default();
+            if !wanted.contains(&pattern) {
+                wanted.push(pattern);
+            }
+        }
+    }
+
+    fn route_set(&self) -> BTreeSet<(String, String)> {
+        self.routes
+            .iter()
+            .map(|r| (r.module.clone(), r.pattern.clone()))
+            .collect()
+    }
+
+    /// `module.<id>.provides` of each module whose routes differ from `before`.
+    fn publish_changed_provides(
+        &mut self,
+        before: &BTreeSet<(String, String)>,
+        out: &mut Vec<Out>,
+    ) {
+        let now = self.route_set();
+        let changed: BTreeSet<&String> = before.symmetric_difference(&now).map(|r| &r.0).collect();
+        for module in changed {
+            self.publish_provides(module, out);
+        }
+    }
+
+    /// Whether no route of `provider` covers `method`.
+    fn unrouted(&self, provider: &str, method: &str) -> bool {
+        !self
+            .routes
+            .iter()
+            .any(|r| r.module == provider && covers(&r.pattern, method))
+    }
+
+    /// Whether `provider` has no route for `method` and may not provide it any more. One that
+    /// only registered again without the method still may.
+    fn provider_lost(&self, provider: &str, method: &str) -> bool {
+        self.unrouted(provider, method)
+            && self
+                .modules
+                .get(provider)
+                .is_some_and(|m| !self.may_provide(provider, &Caps::parse(&m.granted), method))
+    }
+
+    /// Ends `revoked` the leases whose provider has no route for their method any more: every
+    /// such lease of a provider `strict` names, and any other provider's once it may not
+    /// provide the method (§6.3).
+    fn end_unrouted_leases(&mut self, strict: fn(&Self, &str) -> bool, out: &mut Vec<Out>) {
+        let mut gone: Vec<(String, String)> = self
             .leases
             .iter()
             .filter(|(k, l)| {
-                self.modules
-                    .get(&k.0)
-                    .is_some_and(|m| m.registered_version.is_some())
-                    && !self
-                        .routes
-                        .iter()
-                        .any(|r| r.module == k.0 && covers(&r.pattern, &l.method))
+                (strict(self, &k.0) && self.unrouted(&k.0, &l.method))
+                    || self.provider_lost(&k.0, &l.method)
             })
             .map(|(k, _)| k.clone())
             .collect();
+        gone.sort();
         for k in gone {
             self.leases.remove(&k);
-            self.lease_closed(&k.0, &k.1, "revoked", &mut out);
+            self.lease_closed(&k.0, &k.1, "revoked", out);
         }
-        self.sync_lease_holders(&mut out);
-        out
     }
 
     /// Turns the grant of `id` off in memory at once, before any file is written (a revoke must
@@ -1886,31 +1969,19 @@ impl Router {
     /// Drops the routes the grant no longer carries and ends the leases of a legacy module that
     /// lost its routes (a lease was handed out for an area that is now closed).
     fn revalidate_grant(&mut self) -> Vec<Out> {
-        self.revalidate_adopted_routes();
-        self.restore_wanted();
         let mut out = Vec::new();
+        let before = self.route_set();
+        self.drop_disallowed_routes();
+        self.restore_wanted();
+        self.publish_changed_provides(&before, &mut out);
         // A lease ends when no route of the legacy module covers the method it came from any
         // more: losing one area closes that area's leases, not only losing every route (L3b).
-        let gone: Vec<(String, String)> =
-            self.leases
-                .iter()
-                .filter(|(k, l)| {
-                    k.0 == LEGACY_FOXGLOVE_ID
-                        && !self.routes.iter().any(|r| {
-                            r.module == LEGACY_FOXGLOVE_ID && covers(&r.pattern, &l.method)
-                        })
-                })
-                .map(|(k, _)| k.clone())
-                .collect();
-        for k in gone {
-            self.leases.remove(&k);
-            self.lease_closed(&k.0, &k.1, "revoked", &mut out);
-        }
+        self.end_unrouted_leases(|_, provider| provider == LEGACY_FOXGLOVE_ID, &mut out);
         self.sync_lease_holders(&mut out);
         out
     }
 
-    /// Gives the legacy module back the patterns it asked for that the grant carries now, when
+    /// Gives each module back the patterns kept in `wanted` that its grants carry now, when
     /// it is connected, ready and nobody else holds them.
     fn restore_wanted(&mut self) {
         let mut ids: Vec<String> = self.wanted.keys().cloned().collect();
@@ -1921,19 +1992,33 @@ impl Router {
     }
 
     fn restore_wanted_of(&mut self, m: &str) {
-        if self.ready_conn(m).is_none() {
+        let Some(conn) = self.ready_conn(m) else {
             return;
-        }
+        };
         let Some(asked) = self.wanted.get(m).cloned() else {
             return;
         };
         let Some(entry) = self.modules.get(m) else {
             return;
         };
-        let caps = Caps::parse(&entry.granted);
+        // An instance held back from an Allow gets what it added at its next start.
+        let caps = if self.held_back.contains_key(&conn) {
+            self.conns[&conn].caps.clone()
+        } else {
+            Caps::parse(&entry.granted)
+        };
+        // The legacy module's routes give way to a module that isn't adopted, as when it
+        // registers (P9).
+        let takes_over = m != LEGACY_FOXGLOVE_ID && entry.registered_version.is_none();
         for p in asked {
-            let held = self.routes.iter().any(|r| overlap(&r.pattern, &p));
+            let gives_way = |r: &Route| takes_over && r.module == LEGACY_FOXGLOVE_ID;
+            let held = self
+                .routes
+                .iter()
+                .any(|r| overlap(&r.pattern, &p) && !gives_way(r));
             if !held && self.may_provide(m, &caps, &p) {
+                self.routes
+                    .retain(|r| !(gives_way(r) && overlap(&r.pattern, &p)));
                 self.routes.push(Route {
                     pattern: p,
                     module: m.into(),
@@ -2294,7 +2379,9 @@ impl Router {
                 self.local_holders.remove(&id);
                 self.local_holders_by.remove(&id);
                 // What this module held may go to one that was refused it as `taken` (#1135).
+                let before = self.route_set();
                 self.restore_wanted();
+                self.publish_changed_provides(&before, &mut out);
                 self.channels.remove(&id);
                 self.provider_gone(&id);
                 self.publish_provides(&id, &mut out);
@@ -3659,10 +3746,49 @@ impl Router {
                 m.catalog_provide.is_none()
                     && !(m.id == LEGACY_FOXGLOVE_ID
                         && GRANT_AREAS.iter().any(|a| covers(a, method)))
-                    && self.rejected_by_provide_alone(&m.id, method)
+                    && (self.rejected_by_provide_alone(&m.id, method)
+                        || self.declared_without_provide(m, method))
             })
             .map(|m| m.id.clone())
             .min()
+    }
+
+    /// [`Self::rejected_by_provide_alone`] for a module that isn't adopted: its manifest
+    /// declares `method`, and the missing `provide:` is all that keeps it out.
+    fn declared_without_provide(&self, entry: &ModuleEntry, method: &str) -> bool {
+        if entry.registered_version.is_some()
+            || Caps::parse(&entry.granted).provides(method)
+            || !self
+                .methods_decl
+                .get(&entry.id)
+                .is_some_and(|d| d.iter().any(|d| covers(d, method)))
+        {
+            return false;
+        }
+        let mut granted = entry.granted.clone();
+        granted.push(format!("provide:{method}"));
+        self.may_provide(&entry.id, &Caps::parse(&granted), method)
+    }
+
+    /// Answers a call to a method `module` would provide if the user allowed it (#1238), and
+    /// logs the pair once.
+    fn refuse_ungranted(
+        &mut self,
+        conn: ConnId,
+        id: &Value,
+        module: String,
+        method: &str,
+        out: &mut Vec<Out>,
+    ) {
+        if self.asked_ungranted.len() < MAX_ASKED_UNGRANTED
+            && self.asked_ungranted.insert((module.clone(), method.into()))
+        {
+            log::info!(
+                "permissions: {module}: {method} asked by {}, not allowed in Hideout",
+                self.caller_for_log(conn)
+            );
+        }
+        out.push(Out::Send(conn, denied(id, Some(NOT_ALLOWED_YET))));
     }
 
     /// The one authority check for providing a method pattern (§6.3), used by `module.register`,
@@ -3766,21 +3892,17 @@ impl Router {
         true
     }
 
-    /// Drops the routes of an adopted module that the registry now disallows (a catalog install
-    /// or an accepted catalog assigned the area to another module): the catalog's module wins.
-    fn revalidate_adopted_routes(&mut self) {
+    /// Drops every route [`Self::may_provide`] now refuses: its module's `provide:` was
+    /// narrowed, or (an adopted module) a catalog install or an accepted catalog assigned the
+    /// area to another module, and the catalog's module wins. Fact ownership is checked too.
+    fn revalidate_routes(&mut self) {
         let routes = std::mem::take(&mut self.routes);
         self.routes = routes
             .into_iter()
             .filter(|r| {
-                let adopted = self
-                    .modules
-                    .get(&r.module)
-                    .is_some_and(|m| m.registered_version.is_some());
-                !adopted || {
-                    let caps = Caps::parse(&self.modules[&r.module].granted);
-                    self.may_provide(&r.module, &caps, &r.pattern)
-                }
+                self.modules.get(&r.module).is_none_or(|m| {
+                    self.may_provide(&r.module, &Caps::parse(&m.granted), &r.pattern)
+                })
             })
             .collect();
         let owners = std::mem::take(&mut self.fact_owners);
@@ -4009,7 +4131,7 @@ impl Router {
             }
         }
         // A rival adopted candidate for an area drops this module's route too (fail closed).
-        self.revalidate_adopted_routes();
+        self.revalidate_routes();
         self.publish_provides(module, out);
         if yielded {
             self.publish_provides(LEGACY_FOXGLOVE_ID, out);
@@ -4352,8 +4474,11 @@ impl Router {
                          "reason": "Too many leases are held at this provider. Release one first."}
             }));
         }
-        if provider == LEGACY_FOXGLOVE_ID && !self.routes.iter().any(|r| r.module == provider) {
-            // No route covers the legacy module any more (the grant was taken away while the
+        if (provider == LEGACY_FOXGLOVE_ID && !self.routes.iter().any(|r| r.module == provider))
+            || self.provider_lost(&provider, method)
+        {
+            // The provider lost the method while this call ran, or
+            // no route covers the legacy module any more (the grant was taken away while the
             // call ran): the lease is ended, never kept (#1155-B).
             self.lease_closed(&provider, &lease, "revoked", out);
             return result;
@@ -4562,7 +4687,7 @@ impl Router {
             .or_else(|| {
                 self.modules
                     .values()
-                    .find(|m| {
+                    .filter(|m| {
                         // A reserved area is only ever a first-party module's: a third-party
                         // entry that lists one is never queued its calls (#1156).
                         (matches!(m.holder, Holder::FirstParty | Holder::ModulesModule)
@@ -4571,6 +4696,8 @@ impl Router {
                                 .as_ref()
                                 .is_some_and(|c| c.iter().any(|c| covers(c, method)))
                     })
+                    // One that holds the grant before one that doesn't.
+                    .max_by_key(|m| Caps::parse(&m.granted).provides(method))
                     .map(|m| m.id.clone())
             })
             .or_else(|| {
@@ -4589,15 +4716,7 @@ impl Router {
             // A registered module declares the method but the user has not allowed it (#1238):
             // the caller is told where the answer is, instead of "method not found".
             if let Some(m) = self.declared_but_ungranted(method) {
-                if self.asked_ungranted.len() < MAX_ASKED_UNGRANTED
-                    && self.asked_ungranted.insert((m.clone(), method.into()))
-                {
-                    log::info!(
-                        "permissions: {m}: {method} asked by {}, not allowed in Hideout",
-                        self.caller_for_log(conn)
-                    );
-                }
-                return out.push(Out::Send(conn, denied(&id, Some(NOT_ALLOWED_YET))));
+                return self.refuse_ungranted(conn, &id, m, method, out);
             }
             return out.push(Out::Send(
                 conn,
@@ -4610,6 +4729,11 @@ impl Router {
             return out.push(Out::Send(conn, e));
         }
         let entry = &self.modules[&owner];
+        // A catalog's provider the user has not allowed the method (an adopted owner was
+        // checked above): nothing is started or queued for it.
+        if entry.registered_version.is_none() && !Caps::parse(&entry.granted).provides(method) {
+            return self.refuse_ungranted(conn, &id, owner, method, out);
+        }
         if entry.activate_on_call {
             // The cap first: a capped caller starts nothing. Counted per caller module (or
             // tool), not per connection, so more connections buy no more room.

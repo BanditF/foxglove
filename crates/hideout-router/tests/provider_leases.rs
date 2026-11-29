@@ -1269,3 +1269,84 @@ fn a_call_naming_an_ended_lease_gets_no_new_one() {
     let (reached, err) = t.names(a, "example.lessor.update", "L2");
     assert!(!reached && unknown(&err), "{err:?}");
 }
+
+// ---- #1534: a provider's leases end with its permission to provide ----
+
+/// A holds "LA" from P and "QA" from Q.
+fn two_lessors() -> (Rig, ConnId) {
+    let mut t = Rig::new();
+    let q = connect(&mut t.r, Q, t.now);
+    ready(&mut t.r, q, &["example.other.*"], t.now);
+    let a = t.a;
+    t.lease(a, json!("LA"));
+    let out = t.call(a, "example.other.lease", json!({}));
+    t.answer(q, &out, json!({"lease": "QA"}));
+    (t, q)
+}
+
+#[test]
+fn a_provider_no_longer_allowed_a_method_has_its_leases_ended_and_nobody_elses() {
+    type Narrow = fn(&mut Rig) -> Vec<Out>;
+    let paths: [(&str, Narrow); 2] = [
+        ("turn off", |t| t.r.drop_module_grants(P, None)),
+        ("file edit", |t| {
+            let mut files: HashMap<String, Vec<String>> = [Q, A, B]
+                .iter()
+                .map(|id| (id.to_string(), t.r.module_grants(id)))
+                .collect();
+            files.insert(P.to_string(), vec![]);
+            t.r.narrow_module_grants(&files)
+        }),
+    ];
+    for (path, narrow) in paths {
+        let (mut t, q) = two_lessors();
+        let out = narrow(&mut t);
+        assert_eq!(
+            closes(&out, t.p),
+            [("LA".into(), "revoked".into())],
+            "{path}"
+        );
+        assert!(closes(&out, q).is_empty(), "{path}");
+        assert!(closes(&narrow(&mut t), t.p).is_empty(), "{path}: once");
+        let a = t.a;
+        assert!(
+            unknown(&t.names(a, "example.lessor.update", "LA").1),
+            "{path}"
+        );
+        let out = t.call(a, "example.other.update", json!({"lease": "QA"}));
+        assert_eq!(sends(&out, q).len(), 1, "{path}: {out:?}");
+        // The ended lease is not closed again when its holder leaves.
+        assert!(closes(&t.r.disconnect(a), t.p).is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn a_lease_returned_after_its_provider_was_turned_off_is_closed_at_once() {
+    let mut t = Rig::new();
+    let (a, p) = (t.a, t.p);
+    let out = t.call(a, "example.lessor.lease", json!({}));
+    t.r.drop_module_grants(P, None);
+    let out = t.answer(p, &out, json!({"lease": "LATE"}));
+    assert_eq!(closes(&out, p), [("LATE".into(), "revoked".into())]);
+    // The caller still gets the answer; the lease is dead, after an Allow too.
+    assert_eq!(sends(&out, a)[0]["result"]["lease"], "LATE");
+    t.r.set_module_grants(P, vec!["provide:example.lessor.*".into()]);
+    assert!(unknown(&t.names(a, "example.lessor.update", "LATE").1));
+}
+
+#[test]
+fn a_provider_that_only_registers_again_without_a_method_keeps_its_lease() {
+    let (mut t, _q) = two_lessors();
+    let (a, p, now) = (t.a, t.p, t.now);
+    let out = ready(&mut t.r, p, &[], now);
+    assert!(closes(&out, p).is_empty());
+    // Other apps' permissions changing is no reason to end it either.
+    assert!(closes(&t.r.drop_module_grants(Q, None), p).is_empty());
+    assert!(closes(&t.r.set_module_grants(A, vec![]), p).is_empty());
+    // Taking the permission away is.
+    assert_eq!(
+        closes(&t.r.drop_module_grants(P, None), p),
+        [("LA".into(), "revoked".into())]
+    );
+    assert!(unknown(&t.names(a, "example.lessor.update", "LA").1));
+}
