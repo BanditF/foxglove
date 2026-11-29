@@ -1,7 +1,9 @@
 """Board check for the Mic mute plugin (#210/#264) on this PC's default capture device.
 
 The microphone's mute and volume are recorded first (straight from Core Audio, coreaudio.ps1) and put
-back exactly in a `finally`, whatever happens: nothing stays muted. Foxglove runs on a temp config with
+back exactly in a `finally`, whatever happens: nothing stays muted. A killed run puts nothing back, so
+the way back is noted before the first change, and restore_guard.py adds it to
+%LOCALAPPDATA%\\Foxglove\\lab-restore.log (#1449). Foxglove runs on a temp config with
 the plugin auto-installed (test hook) and `toggle`/`mute`/`unmute` bound to F15/F16/F17.
 - Mute from outside (Core Audio): mic.state "muted", red high-priority underglow on both halves,
   the bright MUTED screen on the Info screen (and on the screen, D7 06 readback).
@@ -22,8 +24,9 @@ Build first: cargo build --release -p plugin-mic-mute -p foxglove-cli -p foxglov
 """
 import argparse, json, os, re, shutil, subprocess, time
 from pathlib import Path
-from labkit import (App, tool_arg, Checks, REPO, TARGET, hue_is, lights_changing, locked, put_lights_back, require_real_keyboard,
-                    require_real_mic, require_underglow_reading, rgb, same, temp_config, underglow_way_back, wait)
+from labkit import (App, tool_arg, Checks, MICROPHONE_SAID, REPO, TARGET, hue_is, lights_changing, lights_put_back, locked,
+                    microphone_way_back, put_lights_back, require_real_keyboard, require_real_mic, require_underglow_reading,
+                    rgb, same, temp_config, underglow_way_back, wait)
 
 PLUGIN = 'org.foxglove.mic-mute'
 F15, F16, F17 = 0x7006A, 0x7006B, 0x7006C
@@ -57,6 +60,7 @@ def set_mute(muted):
 
 check = Checks()
 original_audio = audio('get')
+mic_back = microphone_way_back(original_audio, COREAUDIO)
 print('microphone before:', original_audio, flush=True)
 if not comms().get('id'):
     check('microphone', False, 'no default capture device on this PC: needs a human', blocked=True)
@@ -91,6 +95,7 @@ try:
                              'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['mic-mute'], real_mic=True, real_keyboard=True) as app:
         lights_changing(underglow_way_back(original_lights))
         changed = True
+        lights_changing(mic_back, MICROPHONE_SAID)  # on record before the first change (#1449)
 
         def facts():
             out = subprocess.run([str(cli), 'facts', 'mic.*'], capture_output=True, text=True, env=app.env).stdout
@@ -145,8 +150,10 @@ finally:
         now = audio('get')
         back = [(e['muted'], e['volume']) for e in now] == [(e['muted'], e['volume']) for e in original_audio]
         print('microphone restored:' if back else 'MICROPHONE NOT RESTORED:', now, flush=True)
+        if back:
+            lights_put_back(mic_back)
     finally:  # the lights go back even when the microphone could not be read again
         if changed:
             put_lights_back(check, args.app, lab, original_lights)
-check('microphone left exactly as it was', back, now)
+check('microphone left exactly as it was', back, now if back else f'{now}. {mic_back}')
 check.finish()

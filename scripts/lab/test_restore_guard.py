@@ -196,6 +196,27 @@ class Log(unittest.TestCase):
             self.assertIn(item, log)
         self.assertFalse(self.note.exists())
 
+    def test_a_killed_microphone_case_leaves_its_mute_and_volume_in_the_log(self):
+        way = labkit.microphone_way_back([
+            dict(role='console', id='a', name='Desk\nmic', muted=False, volume=0.8),
+            dict(role='communications', id='b', name=None, muted=True, volume=0.5012)], 'C:/lab/audio.ps1')
+        labkit.lights_changing(way, labkit.MICROPHONE_SAID)
+        rg.lights_left(1)
+        log = (self.folder / 'Foxglove' / 'lab-restore.log').read_text(encoding='utf-8')
+        said = [line.split(' ', 2)[2] for line in log.splitlines()]
+        self.assertEqual(said, [rg.LEFT_CHANGED, way])
+        for item in ('default console microphone "Desk mic": not muted, volume 80%',
+                     'default communications microphone "unnamed": muted, volume 50%',
+                     '-File "C:/lab/audio.ps1" set console 0 0.8', '-File "C:/lab/audio.ps1" set communications 1 0.5012'):
+            self.assertIn(item, way)
+
+    def test_a_missing_microphone_reading_is_said_and_never_shown_as_zero(self):
+        for original in ([], [dict(role='console', id=None, error='no device')]):
+            way = labkit.microphone_way_back(original, 'C:/lab/audio.ps1')
+            self.assertIn('no earlier reading', way)
+            self.assertNotIn('volume 0', way)
+            self.assertNotIn('audio.ps1', way)
+
     def test_a_log_that_cannot_be_written_is_told_apart_and_keeps_the_note(self):
         self.note.write_text('Set the underglow back.\n', encoding='utf-8')
         (self.folder / 'Foxglove').write_text('a file where the folder goes', encoding='utf-8')
@@ -205,6 +226,21 @@ class Log(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ):
             del os.environ['LOCALAPPDATA']
             self.assertFalse(rg.log_line('a line'))
+
+
+class MicrophoneCases(unittest.TestCase):
+    """The two cases that drive the real microphone, read as text (neither is imported or run)."""
+
+    def test_each_notes_the_way_back_before_the_first_change_and_drops_it_only_once_restored(self):
+        lab = Path(rg.__file__).parent
+        for name, first_change in (('mic_mute.py', 'set_mute(True)\n'),
+                                   ('api_tools.py', "api.call('audio.inputs.set_mute', {'muted': want})")):
+            with self.subTest(name):
+                src = (lab / name).read_text(encoding='utf-8')
+                noted = src.index('lights_changing(mic_back, MICROPHONE_SAID)')
+                self.assertLess(noted, src.index(first_change, src.index('with App(')))
+                self.assertEqual(src.count('lights_put_back(mic_back)'), 1)
+                self.assertRegex(src, r'if back:\n +lights_put_back\(mic_back\)\n')
 
 
 class MainCleanup(OwnNote):

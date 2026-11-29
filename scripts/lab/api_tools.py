@@ -17,8 +17,10 @@ per-plugin secret store (#213/#249).
   colour to put back is BLOCKED and not changed.
 - lighting.set_sync on the keyboard (#617, #606): flipped, read back, one "lighting sync" log
   line; put back in a `finally`.
-- A put-back that fails is a failed check that says the way back; a run that is killed says it
-  too (labkit.lights_changing, restore_guard.py).
+- A put-back that fails is a failed check that says the way back. A killed run puts nothing back:
+  the way back for the mic's mute and volume, the zone and the sync is noted before each is changed,
+  and restore_guard.py adds it to %LOCALAPPDATA%\\Foxglove\\lab-restore.log
+  (labkit.lights_changing, #1449).
 - The two device checks each need On-call's own switch (#1528), as a lab Foxglove opens neither
   device without it: FOXGLOVE_LAB_REAL_LIGHTS=1 for the case zone, FOXGLOVE_LAB_REAL_KEYBOARD=1
   for the lighting sync. Without its switch a check is BLOCKED (exit 2) and touches nothing.
@@ -27,8 +29,8 @@ per-plugin secret store (#213/#249).
 """
 import argparse, json, os, subprocess, tomllib
 from pathlib import Path
-from labkit import (App, tool_arg, Checks, REAL_KEYBOARD, REAL_LIGHTS, connect, lights_changing, lights_put_back,
-                    real_keyboard_ok, real_lights_ok, real_mic_ok, temp_config, wait)
+from labkit import (App, tool_arg, Checks, MICROPHONE_SAID, REAL_KEYBOARD, REAL_LIGHTS, connect, lights_changing,
+                    lights_put_back, microphone_way_back, real_keyboard_ok, real_lights_ok, real_mic_ok, temp_config, wait)
 
 COREAUDIO = Path(__file__).with_name('coreaudio.ps1')
 REAL_STORE = Path(os.environ['APPDATA']) / 'Foxglove' / 'foxglove.toml'
@@ -96,6 +98,7 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
             check('set_mute refused in a lab run', 'audio: off for this run' in str(e), e)
 
     original = audio('get') if real_mic_ok() else []
+    mic_back = microphone_way_back(original, COREAUDIO)
     comms = lambda: next(e for e in audio('get') if e['role'] == 'communications')
     try:
         if not real_mic_ok():
@@ -103,6 +106,7 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
         elif not comms().get('id'):
             check('set_mute', False, 'no default capture device on this PC: needs a human', blocked=True)
         else:
+            lights_changing(mic_back, MICROPHONE_SAID)  # on record before the first change (#1449)
             was = comms()['muted']
             for want in (not was, was):
                 api.call('audio.inputs.set_mute', {'muted': want})
@@ -116,8 +120,10 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
                 audio('set', e['role'], '1' if e['muted'] else '0', str(e['volume']))
         if real_mic_ok():
             now = audio('get')
-            check('microphone left exactly as it was', [(e.get('muted'), e.get('volume')) for e in now]
-                  == [(e.get('muted'), e.get('volume')) for e in original], now)
+            back = [(e.get('muted'), e.get('volume')) for e in now] == [(e.get('muted'), e.get('volume')) for e in original]
+            if back:
+                lights_put_back(mic_back)
+            check('microphone left exactly as it was', back, now if back else f'{now}. {mic_back}')
 
     # Case zones (#617): set, read back, log line, the user's colour back.
     pcs = lambda: api.call('pc_lighting.list', {})

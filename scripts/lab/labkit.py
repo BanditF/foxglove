@@ -1287,16 +1287,40 @@ def _write_note(change):
         print(f'lights: {note} could not be updated ({e})', flush=True)
 
 
-def lights_changing(way_back):
-    """Call before a case changes a light: keeps `way_back` until lights_put_back, and says now,
-    while someone is reading, what to do if the run is cut short."""
+def lights_changing(way_back, said='lights: if this run is cut short, nothing puts them back.'):
+    """Call before a case changes a light (or, with its own `said`, anything else it must put back):
+    keeps `way_back` until lights_put_back, and says now, while someone is reading, what to do if the
+    run is cut short."""
     _write_note(lambda lines: lines if way_back in lines else lines + [way_back])
-    print(f'lights: if this run is cut short, nothing puts them back. {way_back}', flush=True)
+    print(f'{said} {way_back}', flush=True)
 
 
 def lights_put_back(way_back):
-    """The light `way_back` is about is as it was before the run."""
+    """What `way_back` is about is as it was before the run."""
     _write_note(lambda lines: [x for x in lines if x != way_back])
+
+
+MICROPHONE_SAID = 'microphone: if this run is cut short, nothing puts it back.'
+
+
+def microphone_way_back(original, audio_script):
+    """What a person does when a case could not put the microphone back to `original` (what
+    `audio_script get` read): one line with each default microphone's earlier mute and volume. Only
+    the words: the cases that drive the microphone run the script, and name it here."""
+    back = ('Microphone mute and volume (a lab run changes them): set them back in Windows Settings > System > '
+            'Sound, under Input.')
+    read = [e for e in original if e.get('id') and 'muted' in e and 'volume' in e]
+    if not read:
+        return f'{back} There is no earlier reading, so check them and set them as you want them.'
+    words, commands = [], []
+    for e in read:
+        name = ' '.join(str(e.get('name') or 'unnamed').split())  # the device's own words, kept to one line
+        words.append(f"default {e['role']} microphone \"{name}\": {'muted' if e['muted'] else 'not muted'}, "
+                     f"volume {round(e['volume'] * 100)}%")
+        commands.append(f'powershell -NoProfile -ExecutionPolicy Bypass -File "{audio_script}" set '
+                        f"{e['role']} {1 if e['muted'] else 0} {e['volume']}")
+    return (f"{back} Before the run, {'; '.join(words)}. Or, while those are still the default microphones, run in "
+            f"PowerShell: {' ; '.join(commands)}")
 
 
 UNDERGLOW_EFFECTS = ['Solid', 'Breathe', 'Spectrum', 'Swirl']  # ZMK's underglow effects, by number

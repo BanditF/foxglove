@@ -14,10 +14,11 @@ exactly foxglove running, the user's paths are started again, to the tray (`--tr
 window opens; #1528), except a lab build (#1449). After a clean run App has already done both, so
 the guard finds Foxglove running and ends without touching anything.
 
-A case that changes a light, or the right half's picture, keeps the way back in a note until it is as
-it was (labkit.lights_changing). A run that ends with the note still there has not put it back, and
-neither does this guard, which writes nothing to the keyboard: it says each item left changed with its
-way back, and removes the note only once the log holds all of that.
+A case that changes a light, the right half's picture, or the real microphone's mute or volume keeps
+the way back in a note until it is as it was (labkit.lights_changing). A run that ends with the note
+still there has not put it back, and neither does this guard, which writes nothing to the keyboard or
+the microphone: it says each item left changed with its way back, and removes the note only once the
+log holds all of that.
 
 `foxglove-lab run` keeps the same kind of note under its own PID (crates/foxglove-lab/src/changes.rs)
 and starts this guard with test app 0 and no paths: it then stops and starts nothing, and only says
@@ -83,7 +84,7 @@ def lights_note(lab_pid):
 
 
 LEFT_CHANGED = ('A lab run ended without putting back all it changed. This guard writes nothing to the '
-                'keyboard: each item below may still be as the run left it, with its way back.')
+                'keyboard or the microphone: each item below may still be as the run left it, with its way back.')
 
 
 def noted(note):
