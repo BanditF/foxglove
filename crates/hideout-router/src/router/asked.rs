@@ -44,27 +44,57 @@ impl Asked {
     }
 }
 
-impl Router {
-    /// Takes what the registry says each app asks for. A manifest that couldn't be read keeps
-    /// the list the router had. Nothing is ended here: the next narrow pass does that.
-    pub fn set_asked(&mut self, asked: Asked) {
-        for (id, app) in asked.0 {
-            if let Some(manifest) = app.manifest {
-                self.asked_manifest.insert(id.clone(), manifest);
-            }
-            self.asked_record.insert(id, app.record);
+/// Adds each of `new` that `list` doesn't hold.
+fn add(list: &mut Vec<Capability>, new: &[Capability]) {
+    for c in new {
+        if !list.contains(c) {
+            list.push(c.clone());
         }
+    }
+}
+
+impl Router {
+    /// How many reads of the asked lists the router has taken: note it before the registry is
+    /// opened, and hand it to [`Router::set_asked`] with what was read.
+    pub fn asked_seq(&self) -> u64 {
+        self.asked_seq
+    }
+
+    /// Takes what the registry, read when [`Router::asked_seq`] was `read_at`, says each app
+    /// asks for. For an app whose lists the router took since then, this read may be the older
+    /// one: it only adds to them. Otherwise it replaces them (a manifest that couldn't be read
+    /// keeps the list the router had). Nothing is ended here: the next narrow pass does that.
+    pub fn set_asked(&mut self, asked: Asked, read_at: u64) {
+        self.asked_seq += 1;
+        for (id, app) in asked.0 {
+            let may_be_older = self.asked_at.get(&id).is_some_and(|n| *n > read_at);
+            self.asked_at.insert(id.clone(), self.asked_seq);
+            if may_be_older {
+                if let Some(manifest) = app.manifest {
+                    self.add_asked_manifest(&id, &manifest);
+                }
+                add(self.asked_record.entry(id).or_default(), &app.record);
+            } else {
+                if let Some(manifest) = app.manifest {
+                    self.asked_manifest.insert(id.clone(), manifest);
+                }
+                self.asked_record.insert(id, app.record);
+            }
+        }
+    }
+
+    /// Adds `asked` to what app `module`'s manifest is known to ask for.
+    pub(super) fn add_asked_manifest(&mut self, module: &str, asked: &[Capability]) {
+        add(self.asked_manifest.entry(module.into()).or_default(), asked);
     }
 
     /// Notes `items` as asked for by `module`: what was just turned off stays off, also when
     /// the manifest no longer names it and when a record read earlier is applied later.
     pub(super) fn note_turned_off(&mut self, module: &str, items: &[String]) {
-        let off = self.turned_off.entry(module.into()).or_default();
-        for c in Caps::parse(items).0 {
-            if !off.contains(&c) {
-                off.push(c);
-            }
-        }
+        add(
+            self.turned_off.entry(module.into()).or_default(),
+            &Caps::parse(items).0,
+        );
     }
 
     /// Drops the turned-off note of each of `items`: the user allowed it again.

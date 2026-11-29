@@ -380,8 +380,8 @@ struct Conn {
     /// (`initialize`); `None` when that couldn't be told. Its secret calls are served only
     /// while the list still holds that one.
     addition: Option<Option<String>>,
-    /// An app's connection that was open when its running version was revoked
-    /// ([`Router::revoke`]): no channel is handed out to it or from it any more.
+    /// A connection of an app whose version was revoked ([`Router::revoke`]), whether it was
+    /// made before or after: no channel is handed out to it or from it. Never unset.
     revoked: bool,
 }
 
@@ -601,6 +601,13 @@ pub struct Router {
     /// What was turned off here and not allowed since: asked for too, whatever a record read
     /// says.
     turned_off: HashMap<String, Vec<Capability>>,
+    /// How many reads of the asked lists the router has taken ([`Router::set_asked`]), and the
+    /// number of the last one it took for each app: a read older than that only adds.
+    asked_seq: u64,
+    asked_at: HashMap<String, u64>,
+    /// The apps whose version was revoked, with that version: no connection they make gets a
+    /// channel, until the version is restored or another one starts.
+    revoked_apps: HashMap<String, String>,
     /// The app that wrote each fact an app wrote, so a write permission that goes off takes its
     /// values with it (§8.8).
     fact_writers: HashMap<String, String>,
@@ -755,6 +762,9 @@ impl Router {
             asked_manifest: HashMap::new(),
             asked_record: HashMap::new(),
             turned_off: HashMap::new(),
+            asked_seq: 0,
+            asked_at: HashMap::new(),
+            revoked_apps: HashMap::new(),
             fact_writers: HashMap::new(),
             root_areas: Vec::new(),
             // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
@@ -814,7 +824,7 @@ impl Router {
             .flat_map(|e| e.provide.iter().map(|p| (e.id.clone(), p.clone())))
             .collect();
         self.set_root_areas(areas);
-        self.set_asked(Asked::read(reg));
+        self.set_asked(Asked::read(reg), self.asked_seq);
     }
 
     /// The method areas the accepted root-signed catalogs assign, `(module id, pattern)` (§6.3):
@@ -865,8 +875,8 @@ impl Router {
             .map(String::from)
             .collect();
         self.facts_decl.insert(m.id.clone(), facts);
-        self.asked_manifest
-            .insert(m.id.clone(), m.permissions.clone());
+        // The manifest may have been read before the list the router has: it only adds.
+        self.add_asked_manifest(&m.id, &m.permissions);
     }
 
     /// Where module secrets live (memory until set), under the default folder's names.
@@ -2601,16 +2611,23 @@ impl Router {
     /// the registry's `revoked()` names them). Every lease the module holds ends now, and each
     /// provider gets `lease.closed {reason: "revoked"}` once (§8.5); the later disconnect sends
     /// nothing more. The provider of each channel it was handed is told to end it
-    /// (`channel.closed`, §8.4), and no channel is handed out to or from the connections it has
-    /// now, one being made included. The hub fact `module.<id>.revoked` becomes
-    /// `{version, reason}` with the catalog's reason (§7.8, v1.6) until another version of the
-    /// module connects. Stopping the process stays with the supervisor.
+    /// (`channel.closed`, §8.4), and no channel is handed out to or from any connection of the
+    /// module, one being made included: those it has now, and those it makes until
+    /// [`Router::lift_revocation`] or [`Router::revocation_ends_at_start`] says otherwise. The
+    /// hub fact `module.<id>.revoked` becomes `{version, reason}` with the catalog's reason
+    /// (§7.8, v1.6) until another version of the module connects. Stopping the process stays
+    /// with the supervisor.
     pub fn revoke(&mut self, module: &str, version: &str, reason: &str) -> Vec<Out> {
         let mut out = Vec::new();
+        self.revoked_apps.insert(module.into(), version.into());
+        // A bridged connection is the module's before its `initialize`.
         let conns: Vec<ConnId> = self
             .conns
             .iter()
-            .filter(|(_, c)| matches!(&c.who, Who::Module { id, .. } if id == module))
+            .filter(|(_, c)| {
+                matches!(&c.who, Who::Module { id, .. } if id == module)
+                    || matches!(&c.origin, Origin::Bridged(id) if id == module)
+            })
             .map(|(k, _)| *k)
             .collect();
         for k in &conns {
@@ -2640,6 +2657,20 @@ impl Router {
         );
         self.sync_lease_holders(&mut out);
         out
+    }
+
+    /// An accepted catalog no longer revokes the installed version of `module`: the
+    /// connections it makes from now on get channels as usual. Those already refused stay so.
+    pub fn lift_revocation(&mut self, module: &str) {
+        self.revoked_apps.remove(module);
+    }
+
+    /// The hub is about to start `version` of `module`: a revocation of another version doesn't
+    /// reach the connections the new process makes. One of this very version stays.
+    pub fn revocation_ends_at_start(&mut self, module: &str, version: &str) {
+        if self.revoked_apps.get(module).is_some_and(|v| v != version) {
+            self.revoked_apps.remove(module);
+        }
     }
 
     /// `id` left the inventory (#1054): the router drops what it knew of it, as if the hub had
@@ -2674,6 +2705,8 @@ impl Router {
         self.asked_manifest.remove(id);
         self.asked_record.remove(id);
         self.turned_off.remove(id);
+        self.asked_at.remove(id);
+        self.revoked_apps.remove(id);
         self.fact_writers.retain(|_, m| m != id);
         self.triggers.remove(id);
         self.routes.retain(|r| r.module != id);
@@ -3652,9 +3685,11 @@ impl Router {
                 None => Some(None),
                 Some(of) => of(&mid).ok(),
             };
+            let revoked = self.revoked_apps.contains_key(&mid);
             let c = self.conns.get_mut(&conn).unwrap();
             c.caps = caps.clone();
             c.addition = addition;
+            c.revoked |= revoked;
             c.who = Who::Module {
                 id: mid.clone(),
                 ready: false,

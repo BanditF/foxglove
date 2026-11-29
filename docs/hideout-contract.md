@@ -24,6 +24,10 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.26, clarification** (#1534, a revoked version gets no new channel): while an app's version
+  is revoked (§12.4), no connection of the app gets a new channel, whether it was made before or
+  after the revocation (§8.4). Of two reads of what an app asks for, an older one never replaces
+  a newer one (§6.4). No message, no manifest key, no new version.
 - **1.26** (#1534, asked and not allowed means off): an app that asks for a permission covering
   something its manifest's declaration does, and isn't allowed it, gets nothing from the
   declaration (§6.4): the declared channel is not offered (§8.4), the `facts:` provide writes
@@ -1782,8 +1786,10 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   it as waiting or declined, or when the user turned it off in the running hub. An app that
   never asked keeps what its declaration does, and there is nothing to switch. A key no
   `facts.write` covers (§6.6) is never switched off. The rule is read at every use, so an Allow
-  needs no restart and no second registration. An update that newly asks for one of these
-  permissions takes the declaration back until the user allows it. A declined
+  needs no restart and no second registration. (v1.26, clarification) Of two reads of what an
+  app asks for, an older one never replaces a newer one: it only adds to it. An update that
+  newly asks for one of these permissions takes the declaration back until the user allows it. A
+  declined
   `channel.offer:`, `facts.write:`, `facts.read:`, `apps.watch:` or `lighting.lease` stays
   declined in the record when an update stops asking for it; one still waiting is dropped with
   the update, as any other.
@@ -2597,14 +2603,16 @@ Rules:
   The hub checks again when the provider answers `channel.create`: a consumer that may no
   longer open the channel is refused (error 5), a channel the provider may no longer offer is
   answered as one it doesn't have (−32601), and in both cases the provider is told
-  `channel.closed` for the pipe it just made. (v1.25) The connections an app has when its
-  running version is revoked (§12.4) get no new channel from then on, as consumer or as
-  provider. The hub keeps track of a bounded number of handed-out channels: 16 for one
-  app or one program file and 256 in all (the panel host counts toward the total only). Past
-  16, that consumer's oldest is ended the same way. Past 256, the oldest of whoever holds the
-  most is ended, the panel host counted separately for each app that provides to it. When a
-  provider's connection ends, the hub forgets the channels that provider made: its pipes are
-  gone with it.
+  `channel.closed` for the pipe it just made. (v1.25) While an app's running version is revoked
+  (§12.4), none of its connections gets a new channel, as consumer or as provider: neither one
+  it had at that moment nor (v1.26, clarification) one it makes afterwards. This ends, for
+  connections made from then on, when an accepted catalog no longer revokes the installed
+  version, or when the hub starts a version that isn't revoked. The hub keeps track of a
+  bounded number of handed-out channels: 16 for one app or one program file and 256 in all (the
+  panel host counts toward the total only). Past 16, that consumer's oldest is ended the same
+  way. Past 256, the oldest of whoever holds the most is ended, the panel host counted
+  separately for each app that provides to it. When a provider's connection ends, the hub
+  forgets the channels that provider made: its pipes are gone with it.
 - **What the hub does not end.** A channel handed out before the hub restarted is not on its
   list. A program file that changed, or a 65th Allow that dropped the oldest answer, ends
   none of that program's channels: the answer is gone and the program is asked again, but a

@@ -424,12 +424,33 @@ type LaunchHook = Box<dyn Fn(&str) + Send + Sync>;
 static LAUNCH_HOOK: Mutex<Option<LaunchHook>> = Mutex::new(None);
 
 /// Test seam (S7), process-wide: `f("before-count")` runs in a launch before the start is
-/// counted, `f("before-pin")` after the pre-launch check
-/// and before the program is pinned, `f("pinned")` right after the pin and its checks. `None`
-/// clears it. Tests that set it must not run concurrently with other launches.
+/// counted, `f("asked-read")` after the launch has read the registry and before the router is
+/// told, `f("before-pin")` after the pre-launch check and before the program is pinned,
+/// `f("pinned")` right after the pin and its checks. `f("allow-read")` runs in an Allow or a
+/// Deny after it has read the registry and before the router is told. `None` clears it. Tests
+/// that set it must not run concurrently with other launches or Allows.
 #[doc(hidden)]
 pub fn set_launch_hook(f: Option<LaunchHook>) {
     *LAUNCH_HOOK.lock().unwrap() = f;
+}
+
+fn launch_hook(stage: &str) {
+    if let Some(f) = LAUNCH_HOOK.lock().unwrap().as_ref() {
+        f(stage);
+    }
+}
+
+/// Lets a taken-back instance reconnect with its token. A version revoked while the hub was
+/// away gets no channel from that reconnect on: the router is told in the same step.
+fn let_back_in(hub: &Hub, reg: Option<&Registry>, id: &str, token: &str) {
+    let revoked = reg.and_then(|reg| reg.revocation_of(id));
+    hub.act(|r| {
+        let out = revoked
+            .as_ref()
+            .map_or_else(Vec::new, |v| r.revoke(id, &v.version, &v.reason));
+        r.set_token(id, token);
+        out
+    });
 }
 
 const NEEDS_OK: &str = "needs-ok";
@@ -862,6 +883,15 @@ impl Supervisor {
                 None if now.is_some() => {
                     log::info!("supervisor: {id}: no longer withdrawn");
                     self.0.withdrawals.lock().unwrap().remove(&id);
+                    // The withdrawn version itself is restored. When another one is installed
+                    // instead, its start tells the router.
+                    let installed = reg.inventory.modules.get(&id).map(|m| &m.version);
+                    if installed == now.as_ref() {
+                        self.0.hub.act(|r| {
+                            r.lift_revocation(&id);
+                            Vec::new()
+                        });
+                    }
                     self.feed(Ev::Cleared { id });
                 }
                 None => {}
@@ -2190,7 +2220,7 @@ impl Supervisor {
     /// Narrows the router's in-memory grants to what the file holds, for every module, and in
     /// the same step tells it what each app asks for (#1534): a start is never judged by an
     /// older list than the file's.
-    fn narrow_router_to(&self, reg: &Registry) {
+    fn narrow_router_to(&self, reg: &Registry, asked_seq: u64) {
         let files: HashMap<String, Vec<String>> = reg
             .inventory
             .modules
@@ -2198,16 +2228,11 @@ impl Supervisor {
             .map(|(k, m)| (k.clone(), m.granted.clone()))
             .collect();
         let asked = hideout_router::Asked::read(reg);
+        launch_hook("asked-read");
         self.0.hub.act(|r| {
-            r.set_asked(asked);
+            r.set_asked(asked, asked_seq);
             r.narrow_module_grants(&files)
         });
-    }
-
-    fn launch_hook(&self, stage: &str) {
-        if let Some(f) = LAUNCH_HOOK.lock().unwrap().as_ref() {
-            f(stage);
-        }
     }
 
     /// Starts `id`. A pinned check that finds new bytes under a follow-folder grant (they landed
@@ -2256,7 +2281,7 @@ impl Supervisor {
         let mut counted = false;
         match Registry::open_from_env(&self.0.home) {
             Ok(mut r) => {
-                self.launch_hook("before-count");
+                launch_hook("before-count");
                 match r.keep_followed(id, &crate::now_utc()) {
                     Ok(true) => log::info!("supervisor: {id}: new build kept by the folder grant"),
                     Ok(false) => {}
@@ -2268,10 +2293,12 @@ impl Supervisor {
             }
             Err(e) => log::warn!("supervisor: {id}: the registry can't be read: {e:?}"),
         }
+        // Noted before the read: a newer asked list the router takes meanwhile is only added to.
+        let asked_seq = self.0.hub.read(|r| r.asked_seq());
         let reg = Registry::open_from_env(&self.0.home).map_err(|e| format!("{e:?}"))?;
         // What the router holds in memory follows the file after the keep step: items the step
         // moved to waiting must not stay live in the router (#1465).
-        self.narrow_router_to(&reg);
+        self.narrow_router_to(&reg, asked_seq);
         let l = reg.pre_launch(id).map_err(|e| match e.id() {
             Some(NEEDS_HUB) => NEEDS_HUB.to_string(),
             // The file is there but this read failed: refused, and not a wait for the OK (the
@@ -2306,7 +2333,7 @@ impl Supervisor {
         }
         // The program is pinned (write-locked) and hashed through that one handle, which stays
         // open until the instance is gone (#1155-B).
-        self.launch_hook("before-pin");
+        launch_hook("before-pin");
         // Rename sharing only for an app enrolled in a listed dev folder, decided now from the
         // registry; anything else (installed, signed, adopted outside a dev folder) is strict.
         let dev = rebuild_gate(&reg, id, None, "").is_ok();
@@ -2348,7 +2375,7 @@ impl Supervisor {
             return Err(format!("{}: {why}", pin.path));
         }
         self.check_keyboard(id, &pin.path, &sha256);
-        self.launch_hook("pinned");
+        launch_hook("pinned");
         // The process is spawned BY NAME from the pinned handle's own canonical path, so a
         // junction or link retargeted after the pin cannot run other bytes (S7). A dev-folder
         // pin allows a rename, so its name is held still by a second strict handle (the same
@@ -2375,6 +2402,12 @@ impl Supervisor {
         } else {
             None
         };
+        // `pre_launch` refused a revoked version, so a revocation of another one doesn't reach
+        // the new process.
+        self.0.hub.act(|r| {
+            r.revocation_ends_at_start(id, &l.version);
+            Vec::new()
+        });
         let mut token = String::new();
         let child = if let (Some(c), true) = (&container, l.stdio) {
             // The bridge (§8.2) in its container (#1092): stdin and stdout are anonymous pipes
@@ -2612,10 +2645,7 @@ impl Supervisor {
         }
         let mut rec = rec.clone();
         rec.job = job.as_ref().map(|j| j.name.clone()).unwrap_or_default();
-        self.0.hub.act(|r| {
-            r.set_token(id, &rec.token);
-            Vec::new()
-        });
+        let_back_in(&self.0.hub, reg.as_ref(), id, &rec.token);
         self.0
             .last_started
             .lock()
@@ -3068,6 +3098,8 @@ fn grant_listed_inner(
     follow: bool,
     deny: bool,
 ) -> Result<hideout_registry::permission::Outcome, String> {
+    // Noted before the read: a newer asked list the router takes meanwhile is only added to.
+    let asked_seq = hub.read(|r| r.asked_seq());
     let mut reg = Registry::open_with(home, hideout_registry::DevFlags::from_env())
         .map_err(|e| format!("{e:?}"))?;
     let now = hideout_registry::catalogs::now_utc();
@@ -3103,8 +3135,9 @@ fn grant_listed_inner(
         .collect();
     // What each app asks for comes from the same read (#1534).
     let asked = hideout_router::Asked::read(&reg);
+    launch_hook("allow-read");
     hub.act(|r| {
-        r.set_asked(asked);
+        r.set_asked(asked, asked_seq);
         r.narrow_module_grants(&file_grants)
     });
     hub.act(|r| {
@@ -3732,6 +3765,10 @@ mod left_tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+#[cfg(test)]
+#[path = "driver_narrow_tests.rs"]
+mod narrow_tests;
 
 #[cfg(test)]
 mod prepared_tests {

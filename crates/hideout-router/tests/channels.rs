@@ -11,8 +11,9 @@
 //! once the channel may no longer be held (`channel.closed`, #1534).
 #![cfg(windows)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -24,8 +25,9 @@ use foxglove_plugin::hideout::{
 use hideout_contract::capability::Holder;
 use hideout_contract::frame::{decode_payload, encode, Frame};
 use hideout_contract::module::{Context, Module};
+use hideout_registry::Registry;
 use hideout_router::server::Hub;
-use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
+use hideout_router::{Asked, ConnId, ModuleEntry, Origin, Out, Router, Settings};
 use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -311,8 +313,14 @@ fn revoked(pid: u32) -> Value {
 
 /// A known mock app, connected as process `pid` and brought to ready.
 fn connected(r: &mut Router, id: &str, channels: &[&str], pid: u32) -> ConnId {
-    r.set_token(id, "tok");
     let c = r.connect(Origin::Pipe);
+    join(r, c, id, channels, pid);
+    c
+}
+
+/// Connection `c` initializes as the known mock app `id` and is brought to ready.
+fn join(r: &mut Router, c: ConnId, id: &str, channels: &[&str], pid: u32) {
+    r.set_token(id, "tok");
     r.set_peer_pid(c, pid);
     let init = json!({"id": id, "version": "0.1.0", "instance": "i", "token": "tok",
         "hub": "1.3", "api": {}});
@@ -327,7 +335,6 @@ fn connected(r: &mut Router, id: &str, channels: &[&str], pid: u32) -> ConnId {
     );
     let ready = r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#;
     r.receive(c, ready, Instant::now());
-    c
 }
 
 /// A new mock app allowed `granted`, connected as process `pid`.
@@ -450,17 +457,22 @@ fn an_offer_lost_during_channel_create_hands_out_nothing() {
     assert_eq!(closed(&out, p), [revoked(2000)], "{out:?}");
 }
 
-/// The provider as a manifest declares it: `provides` the channel and asks for `asks`; allowed
-/// `granted`. Returns its connection and what registration rejected.
-fn declaring(asks: &[&str], granted: &[&str]) -> (Router, ConnId, Value) {
+/// The provider's manifest: it `provides` the channel and asks for `asks`.
+fn manifest(asks: &[&str]) -> Module {
     let asks: Vec<String> = asks.iter().map(|a| format!("\"{a}\"")).collect();
     let text = format!(
         "id = \"{ART}\"\nname = \"Art\"\nversion = \"0.1.0\"\nkind = \"service\"\nfamily = \"foxglove\"\nhub = \"1.0\"\nrun = [\"art.exe\"]\nprovides = [\"channel:previews\"]\npermissions = [{}]\n",
         asks.join(", ")
     );
+    Module::parse(&text, &Context::default()).expect("manifest")
+}
+
+/// The provider as a manifest declares it, allowed `granted`. Returns its connection and what
+/// registration rejected.
+fn declaring(asks: &[&str], granted: &[&str]) -> (Router, ConnId, Value) {
     let mut r = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
     r.add_module(entry(ART, ART, granted, &["previews"]));
-    r.apply_manifest(&Module::parse(&text, &Context::default()).expect("manifest"));
+    r.apply_manifest(&manifest(asks));
     let (p, rejected) = declare(&mut r, ART);
     (r, p, rejected)
 }
@@ -567,50 +579,200 @@ fn a_refusal_for_a_channel_waiting_or_turned_off_names_the_allow() {
     }
 }
 
-/// A "no" the record keeps after an update stopped asking names the Allow too.
-#[test]
-fn a_refusal_for_a_channel_turned_down_names_the_allow() {
-    use hideout_registry::Registry;
-    const ID: &str = "example.art";
-    const AT: &str = "2026-11-28T10:00:00Z";
-    let tmp = std::env::temp_dir().join(format!("hideout-router-declined-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let (home, install, folder) = (tmp.join("home"), tmp.join("install"), tmp.join("manifest"));
-    for d in [&home, &install, &folder] {
-        std::fs::create_dir_all(d).unwrap();
+const ADOPTED: &str = "example.art";
+const ASKS_OFFER: &str = "permissions = [\"channel.offer:previews\"]\n";
+const AT: &str = "2026-11-28T10:00:00Z";
+
+/// A hub folder of its own in temp with the app [`ADOPTED`], which declares `previews`.
+struct Adopted(PathBuf);
+
+impl Adopted {
+    fn new(tag: &str) -> Adopted {
+        let tmp = std::env::temp_dir().join(format!("hideout-router-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        for d in ["home", "install", "manifest"] {
+            std::fs::create_dir_all(tmp.join(d)).unwrap();
+        }
+        std::fs::write(tmp.join("install").join("art.exe"), b"fake").unwrap();
+        Adopted(tmp)
     }
-    let exe = install.join("art.exe");
-    std::fs::write(&exe, b"fake").unwrap();
-    let run = exe.display().to_string().replace('\\', "/");
-    let update = |permissions: &str| {
+
+    /// Registers the app with `permissions` (a manifest line, or nothing).
+    fn update(&self, permissions: &str) -> Registry {
+        let exe = self.0.join("install").join("art.exe");
+        let run = exe.display().to_string().replace('\\', "/");
+        let folder = self.0.join("manifest");
         std::fs::write(
             folder.join("module.toml"),
             format!(
-                "id = \"{ID}\"\nname = \"Art\"\nversion = \"0.1.0\"\nkind = \"adopted\"\n\
+                "id = \"{ADOPTED}\"\nname = \"Art\"\nversion = \"0.1.0\"\nkind = \"adopted\"\n\
                  family = \"arete\"\nhub = \"1.0\"\nrun = ['{run}']\n\
                  provides = [\"channel:previews\"]\n{permissions}"
             ),
         )
         .unwrap();
-        let mut reg = Registry::open(&home, false).unwrap();
+        let mut reg = Registry::open(&self.0.join("home"), false).unwrap();
         reg.register_adopted(&folder, AT, &|_, _| Ok(())).unwrap();
         reg
-    };
-    let mut reg = update(&format!("permissions = [\"{OFFER}\"]\n"));
-    let list = reg.permission_list(ID).unwrap();
-    reg.deny_listed(ID, &list.list_hash, &[OFFER.to_string()], AT, "dialog")
-        .unwrap();
+    }
+}
 
+impl Drop for Adopted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A router started on `reg` with the adopted app ready as the provider and `VIEWER` allowed
+/// to open its channel: the router, the provider's connection and the viewer's.
+fn loaded(reg: &Registry) -> (Router, ConnId, ConnId) {
     let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
     r.set_launch_check(Box::new(|_, _| Ok(())));
-    r.load_registry(&update(""));
-    declare(&mut r, ID);
-    let open = format!("channel.open:{ID}/previews");
+    r.load_registry(reg);
+    let (p, _) = declare(&mut r, ADOPTED);
+    let open = format!("channel.open:{ADOPTED}/previews");
     let c = app(&mut r, VIEWER, &[&open], &[], 2000);
-    let params = json!({"module": ID, "channel": "previews"});
-    let out = request(&mut r, c, 7, "channel.open", params);
+    (r, p, c)
+}
+
+fn ask_adopted(r: &mut Router, c: ConnId) -> Vec<Out> {
+    let params = json!({"module": ADOPTED, "channel": "previews"});
+    request(r, c, 7, "channel.open", params)
+}
+
+/// What the file grants the adopted app, and the viewer as it was.
+fn file_grants(reg: &Registry) -> HashMap<String, Vec<String>> {
+    let mut files: HashMap<_, _> = reg
+        .inventory
+        .modules
+        .iter()
+        .map(|(id, m)| (id.clone(), m.granted.clone()))
+        .collect();
+    files.insert(
+        VIEWER.into(),
+        vec![format!("channel.open:{ADOPTED}/previews")],
+    );
+    files
+}
+
+/// A "no" the record keeps after an update stopped asking names the Allow too.
+#[test]
+fn a_refusal_for_a_channel_turned_down_names_the_allow() {
+    let adopted = Adopted::new("declined");
+    let mut reg = adopted.update(ASKS_OFFER);
+    let list = reg.permission_list(ADOPTED).unwrap();
+    reg.deny_listed(ADOPTED, &list.list_hash, &[OFFER.to_string()], AT, "dialog")
+        .unwrap();
+    let (mut r, _, c) = loaded(&adopted.update(""));
+    let out = ask_adopted(&mut r, c);
     assert_eq!(why(&out, c), NOT_ALLOWED);
-    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// An update that newly asks to offer a declared channel, taken from the registry as the
+/// running hub's file watch takes it, ends the channel handed out on the declaration.
+#[test]
+fn an_update_that_newly_asks_ends_a_declared_channel() {
+    let adopted = Adopted::new("update");
+    let (mut r, p, c) = loaded(&adopted.update(""));
+    let create = sends(&ask_adopted(&mut r, c), p).remove(0);
+    let out = answer(&mut r, p, &create);
+    assert!(sends(&out, c)[0]["result"]["nonce"].is_string(), "{out:?}");
+
+    let (asked_seq, allow_seq) = (r.asked_seq(), r.allow_seq());
+    let reg = adopted.update(ASKS_OFFER);
+    r.set_asked(Asked::read(&reg), asked_seq);
+    let out = r.narrow_module_grants_read_at(&file_grants(&reg), allow_seq);
+    assert_eq!(closed(&out, p), [revoked(2000)], "{out:?}");
+    let out = ask_adopted(&mut r, c);
+    assert!(sends(&out, p).is_empty(), "{out:?}");
+    assert_eq!(why(&out, c), NOT_ALLOWED);
+}
+
+/// A read of what an app asks for that started before a newer one was taken never replaces it,
+/// and neither does a manifest read that early. A read started afterwards does.
+#[test]
+fn an_older_read_never_replaces_a_newer_asked_list() {
+    let adopted = Adopted::new("older");
+    let reg = adopted.update("");
+    let (mut r, p, c) = loaded(&reg);
+    let older_seq = r.asked_seq();
+    let older = Asked::read(&reg);
+    let older_manifest = reg.manifest(ADOPTED).expect("manifest");
+
+    let reg = adopted.update(ASKS_OFFER);
+    r.set_asked(Asked::read(&reg), r.asked_seq());
+    r.narrow_module_grants(&file_grants(&reg));
+    r.set_asked(older, older_seq);
+    r.apply_manifest(&older_manifest);
+    r.narrow_module_grants(&file_grants(&reg));
+    let out = ask_adopted(&mut r, c);
+    assert!(sends(&out, p).is_empty(), "{out:?}");
+    assert_eq!(why(&out, c), NOT_ALLOWED);
+
+    // An update that stops asking, read now: the declaration counts again.
+    let reg = adopted.update("");
+    r.set_asked(Asked::read(&reg), r.asked_seq());
+    r.narrow_module_grants(&file_grants(&reg));
+    let out = ask_adopted(&mut r, c);
+    assert_eq!(sends(&out, p)[0]["method"], "channel.create", "{out:?}");
+
+    // A manifest on its own adds too: no record names the permission here.
+    let (mut r, p, _) = declaring(&[OFFER], &[]);
+    r.apply_manifest(&manifest(&[]));
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    let out = ask_to_open(&mut r, c);
+    assert!(sends(&out, p).is_empty(), "{out:?}");
+    assert_eq!(why(&out, c), NOT_ALLOWED);
+}
+
+/// A file edit that takes away what a channel rests on, the opener's permission or the
+/// provider's, ends the channel. A read older than the user's Allow ends nothing.
+#[test]
+fn a_file_edit_ends_the_channels_it_takes_away() {
+    for edited in [VIEWER, ART] {
+        let (mut r, p) = mock();
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        let older = r.allow_seq();
+        r.set_module_grants(edited, r.module_grants(edited));
+        open(&mut r, c, p);
+        let mut files: HashMap<String, Vec<String>> = [ART, VIEWER]
+            .map(|id| (id.to_string(), r.module_grants(id)))
+            .into();
+        files.insert(edited.into(), Vec::new());
+        let out = r.narrow_module_grants_read_at(&files, older);
+        assert!(closed(&out, p).is_empty(), "{edited}: {out:?}");
+        let out = r.narrow_module_grants_read_at(&files, r.allow_seq());
+        assert_eq!(closed(&out, p), [revoked(2000)], "{edited}: {out:?}");
+    }
+}
+
+/// A running instance that isn't the program an Allow is for is judged by what it holds itself:
+/// the Allow of a permission its app newly asks for ends the channel it offered on its
+/// declaration. The allowed program itself keeps it.
+#[test]
+fn a_held_back_instance_has_its_channel_ended() {
+    const EXE: &str = r"C:\Mods\art.exe";
+    for (allowed, ended) in [("ab12", false), ("cd34", true)] {
+        let mut r = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
+        r.set_identity_lookup(Box::new(|_, _| Some((EXE.to_string(), "ab12".to_string()))));
+        r.add_module(entry(ART, ART, &[], &["previews"]));
+        r.apply_manifest(&manifest(&[]));
+        let (p, _) = declare(&mut r, ART);
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        open(&mut r, c, p);
+
+        r.apply_manifest(&manifest(&[OFFER]));
+        r.bind_module_grants(ART, EXE, allowed);
+        let out = r.set_module_grants(ART, vec![OFFER.into()]);
+        let want = if ended {
+            vec![revoked(2000)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(closed(&out, p), want, "{allowed}: {out:?}");
+        let out = ask_to_open(&mut r, c);
+        assert_eq!(sends(&out, p).is_empty(), ended, "{allowed}: {out:?}");
+    }
 }
 
 /// Every other refusal is that of a channel the app doesn't have: a name it neither declares
@@ -700,5 +862,72 @@ fn no_channel_is_handed_out_to_or_from_a_revoked_app() {
         // Nothing was kept to be ended later.
         let out = r.set_module_grants(VIEWER, Vec::new());
         assert!(closed(&out, p).is_empty(), "{who}: {out:?}");
+    }
+}
+
+/// A mock router on which `who`, the opener or the provider, initializes after its version was
+/// revoked, on a connection made `before` the revocation or after it: the router, the
+/// provider's connection and the opener's.
+fn joined_after_revoking(who: &str, before: bool) -> (Router, ConnId, ConnId) {
+    let (mut r, p) = mock();
+    if who == ART {
+        r.disconnect(p);
+    } else {
+        r.add_module(entry(VIEWER, VIEWER, &[OPEN], &[]));
+    }
+    let early = before.then(|| r.connect(Origin::Pipe));
+    r.revoke(who, "0.1.0", "withdrawn");
+    let late = early.unwrap_or_else(|| r.connect(Origin::Pipe));
+    if who == ART {
+        join(&mut r, late, ART, &["previews"], 1001);
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        (r, late, c)
+    } else {
+        join(&mut r, late, VIEWER, &[], 2000);
+        (r, p, late)
+    }
+}
+
+/// Once a version is revoked, a connection of the app that initializes afterwards gets no
+/// channel either, to open or to offer: its process may not have ended yet.
+#[test]
+fn a_connection_that_joins_after_a_revocation_gets_no_channel() {
+    for (who, code) in [(VIEWER, 5), (ART, -32601)] {
+        for before in [true, false] {
+            let (mut r, p, c) = joined_after_revoking(who, before);
+            let out = ask_to_open(&mut r, c);
+            assert!(sends(&out, p).is_empty(), "{who} {before}: {out:?}");
+            assert_eq!(refused(&out, c), code, "{who} {before}");
+        }
+    }
+}
+
+/// A revocation ends when the hub says the revoked version is restored, or that another one
+/// starts; not on what the app says of itself. A connection it already refused stays refused,
+/// a bridged one that had not initialized included.
+#[test]
+fn a_revocation_ends_only_on_the_hubs_word() {
+    type Word = fn(&mut Router);
+    let words: [(Word, bool); 3] = [
+        (|r| r.revocation_ends_at_start(VIEWER, "0.0.9"), false),
+        (|r| r.revocation_ends_at_start(VIEWER, "0.1.0"), true),
+        (|r| r.lift_revocation(VIEWER), true),
+    ];
+    for (n, (word, ends)) in words.into_iter().enumerate() {
+        let (mut r, p) = mock();
+        let old = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        let bridged = r.connect(Origin::Bridged(VIEWER.into()));
+        // The app says it is 0.1.0 whichever version was revoked.
+        r.revoke(VIEWER, "0.0.9", "withdrawn");
+        word(&mut r);
+        join(&mut r, bridged, VIEWER, &[], 2001);
+        for c in [old, bridged] {
+            let out = ask_to_open(&mut r, c);
+            assert!(sends(&out, p).is_empty(), "{n}: {out:?}");
+            assert_eq!(refused(&out, c), 5, "{n}");
+        }
+        let new = connected(&mut r, VIEWER, &[], 2002);
+        let out = ask_to_open(&mut r, new);
+        assert_eq!(!sends(&out, p).is_empty(), ends, "{n}: {out:?}");
     }
 }

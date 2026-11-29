@@ -569,8 +569,9 @@ fn watch_inventory(
             // One read for the supervisor and the page, so the page never lists what the
             // supervisor hasn't seen (#1076). A failed read keeps the page's last list.
             // Noted before the read: an Allow after this count is newer than what is read below,
-            // so the narrow pass leaves that module alone (#1375).
-            let allow_seq = hub.read(|r| r.allow_seq());
+            // so the narrow pass leaves that module alone (#1375), and an asked list taken after
+            // it is only added to.
+            let (allow_seq, asked_seq) = hub.read(|r| (r.allow_seq(), r.asked_seq()));
             let mut reg = match hideout_registry::Registry::open_from_env(&at) {
                 Ok(r) => r,
                 Err(e) => {
@@ -621,7 +622,7 @@ fn watch_inventory(
             // permission takes the matching declaration back until it is allowed (#1534).
             let asked = hideout_router::Asked::read(&reg);
             hub.act(|r| {
-                r.set_asked(asked);
+                r.set_asked(asked, asked_seq);
                 r.narrow_module_grants_read_at(&files, allow_seq)
             });
             // Joined after the start (#1076): the router and the supervisor learn it, so an
