@@ -14,7 +14,8 @@ use crate::obs::Status;
 pub const RETRY: &str = "retry";
 /// "Try again" while Hideout doesn't let this app read the password.
 const STILL_NOT_ALLOWED: &str = "Can't read the password. Allow “Keep its own secrets” for OBS \
-     on the Apps page, then quit Hideout and open it again.";
+     on the Apps page, then quit Hideout and open it again. Hideout's apps stop while it's closed. \
+     This doesn't close OBS or stop a stream or recording.";
 /// "Try again" when reading the password failed for another reason.
 const NOT_READ: &str = "Couldn't read the password. Press Try again.";
 /// The log's line for [`Link::NotAllowed`].
@@ -280,7 +281,8 @@ mod tests {
                 retry(Read::Denied, open),
                 Err(
                     "Can't read the password. Allow “Keep its own secrets” for OBS on the Apps \
-                     page, then quit Hideout and open it again."
+                     page, then quit Hideout and open it again. Hideout's apps stop while it's \
+                     closed. This doesn't close OBS or stop a stream or recording."
                 )
             );
             assert_eq!(

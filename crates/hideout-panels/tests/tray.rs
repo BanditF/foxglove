@@ -521,7 +521,8 @@ fn the_drawn_secret_form_says_when_the_app_isnt_given_what_is_saved() {
     const LINE: &str = "Hideout doesn't give this to Six. Allow \u{201c}Keep its own \
                         secrets\u{201d} for it on the Apps page.";
     const NOT_YET: &str = "Hideout doesn't give this to Six yet. Quit Hideout from the tray \
-                           menu, then open Hideout again.";
+                           menu, then open Hideout again. Hideout's apps stop while it's \
+                           closed.";
     let Some((mut host, draw)) = secret_form() else {
         return;
     };

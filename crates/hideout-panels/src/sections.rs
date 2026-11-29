@@ -288,7 +288,7 @@ pub fn secret_withheld(name: &str, access: SecretsAccess) -> Option<String> {
         )),
         SecretsAccess::NotYet => Some(format!(
             "Hideout doesn't give this to {name} yet. Quit Hideout from the tray menu, then \
-             open Hideout again."
+             open Hideout again. Hideout's apps stop while it's closed."
         )),
         SecretsAccess::Allowed => None,
     }
