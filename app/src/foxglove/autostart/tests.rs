@@ -662,3 +662,51 @@ fn a_disabled_or_other_exe_startup_shortcut_is_not_given_the_tray_argument() {
         (1, String::new())
     );
 }
+
+/// #1449: a lab build writes no switch to the settings store; other builds write a changed one.
+#[test]
+fn a_lab_build_saves_no_switch() {
+    let section = crate::foxglove::store::test_section("autostart_lab_build");
+    let before = AutostartSettings::default();
+    let mut s = before.clone();
+    s.start_with_windows = false;
+    save_switch(&section, &s, &before, true);
+    assert_eq!(section.try_load::<AutostartSettings>(), None);
+    save_switch(&section, &s, &before, false);
+    assert_eq!(section.try_load::<AutostartSettings>(), Some(s));
+}
+
+/// #1449: a lab build's switch is off and disabled, its name is the label on screen, and the
+/// line under it says why.
+#[test]
+fn a_lab_builds_switch_is_off_and_says_why() {
+    use egui::accesskit::{Role, Toggled};
+    assert_eq!(LAB_LINE, "A lab build doesn't start with Windows.");
+    let draw = |lab_build| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut drew = false;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            drew = lab_build_switch(ui, lab_build);
+        });
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.expect("a tree");
+        let nodes: Vec<_> = tree.nodes.into_iter().map(|(_, n)| n).collect();
+        (drew, nodes)
+    };
+    let (drew, nodes) = draw(true);
+    assert!(drew);
+    let switch = nodes
+        .iter()
+        .find(|n| n.role() == Role::CheckBox)
+        .expect("the switch");
+    assert_eq!(switch.label(), Some("Start with Windows"));
+    assert!(switch.is_disabled());
+    assert_eq!(switch.toggled(), Some(Toggled::False));
+    assert!(nodes
+        .iter()
+        .any(|n| n.value().or(n.label()) == Some(LAB_LINE)));
+    let (drew, nodes) = draw(false);
+    assert!(!drew);
+    assert!(!nodes.iter().any(|n| n.role() == Role::CheckBox));
+}

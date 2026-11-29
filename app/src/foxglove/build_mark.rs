@@ -1,9 +1,10 @@
 //! Foxglove (#1449): what this build is, said in the program file, the start of the log and the
 //! version line.
 //!
-//! A lab build (the `lab-hooks` feature) is for tests. It is never released, it registers nothing
-//! (no startup entry, Start menu shortcut or package identity: `autostart`, `identity`), and the
-//! scripts that give the user's Foxglove back don't start it
+//! A lab build (the `lab-hooks` feature) is for tests. It is never released. It makes no
+//! startup entry, Start menu shortcut, package identity or notification identity (`autostart`,
+//! `identity`, `notice`), saves no Start with Windows switch and doesn't update itself
+//! (`update`). The scripts that give the user's Foxglove back don't start it
 //! (`scripts/foxglove_build_mark.py` reads [`BUILD_MARK`] from the file, without running it).
 //!
 //! The two marker lines are also written in that script; a test beside it keeps them the same.

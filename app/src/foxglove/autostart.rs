@@ -27,7 +27,8 @@
 //! - Dev builds (debug, or an exe in a cargo `target` dir or under `worktrees`) never write at
 //!   startup: those files get cleaned, and an entry naming a deleted lab build starts nothing.
 //! - Test isolation runs (`FOXGLOVE_CONFIG_DIR` set) and lab builds (#1449, `build_mark`) never
-//!   touch the user's entry or registry.
+//!   touch the user's entry or registry. A lab build also saves no switch (it may run on the
+//!   user's own settings): Settings shows it off, can't turn it on, and says why under it.
 //!
 //! The Start menu entry (#856): a per-user shortcut `Foxglove.lnk` in the user's Start menu
 //! Programs folder, so Foxglove can be found and started again by hand. It has no arguments:
@@ -787,10 +788,22 @@ fn remember(s: &AutostartSettings, before: &AutostartSettings) {
         if s.start_with_windows { 2 } else { 1 },
         std::sync::atomic::Ordering::Relaxed,
     );
-    if s != before {
-        if let Err(e) = super::store::section(STORE_OWNER, "autostart").save(s) {
-            eprintln!("Foxglove: Start with Windows: couldn't save the switch: {e}");
-        }
+    let section = super::store::section(STORE_OWNER, "autostart");
+    save_switch(&section, s, before, super::build_mark::LAB_BUILD);
+}
+
+/// Saves the switch when it changed. A lab build saves nothing (#1449).
+fn save_switch(
+    section: &super::store::Section,
+    s: &AutostartSettings,
+    before: &AutostartSettings,
+    lab_build: bool,
+) {
+    if lab_build || s == before {
+        return;
+    }
+    if let Err(e) = section.save(s) {
+        eprintln!("Foxglove: Start with Windows: couldn't save the switch: {e}");
     }
 }
 
@@ -899,8 +912,24 @@ thread_local! {
     static FOCUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The line under the switch in a lab build (#1449).
+const LAB_LINE: &str = "A lab build doesn't start with Windows.";
+
+/// A lab build's switch: off, not to be turned on, and the line says why. True when it drew
+/// it, in place of the switch.
+fn lab_build_switch(ui: &mut egui::Ui, lab_build: bool) -> bool {
+    if lab_build {
+        ui.add_enabled(false, egui::Checkbox::new(&mut false, "Start with Windows"));
+        ui.weak(LAB_LINE);
+    }
+    lab_build
+}
+
 /// The switch, for the Settings page.
 pub fn checkbox(ui: &mut egui::Ui) {
+    if lab_build_switch(ui, super::build_mark::LAB_BUILD) {
+        return;
+    }
     let focused = ui.ctx().input(|i| i.viewport().focused).unwrap_or(false);
     if focused && !FOCUSED.replace(focused) {
         refresh();
