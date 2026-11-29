@@ -461,18 +461,25 @@ fn declaring(asks: &[&str], granted: &[&str]) -> (Router, ConnId, Value) {
     let mut r = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
     r.add_module(entry(ART, ART, granted, &["previews"]));
     r.apply_manifest(&Module::parse(&text, &Context::default()).expect("manifest"));
-    r.set_token(ART, "tok");
+    let (p, rejected) = declare(&mut r, ART);
+    (r, p, rejected)
+}
+
+/// Connects provider `id` and registers `previews`: its connection and what was rejected.
+fn declare(r: &mut Router, id: &str) -> (ConnId, Value) {
+    r.set_token(id, "tok");
     let p = r.connect(Origin::Pipe);
     r.set_peer_pid(p, 1000);
-    let init = json!({"id": ART, "version": "0.1.0", "instance": "i", "token": "tok",
+    let init = json!({"id": id, "version": "0.1.0", "instance": "i", "token": "tok",
         "hub": "1.3", "api": {}});
-    request(&mut r, p, 0, "initialize", init);
+    let out = request(r, p, 0, "initialize", init);
+    assert!(sends(&out, p)[0].get("result").is_some(), "{out:?}");
     let reg = json!({"methods": [], "facts": [], "channels": ["previews"], "apis": {}});
-    let out = request(&mut r, p, 1, "module.register", reg);
+    let out = request(r, p, 1, "module.register", reg);
     let rejected = sends(&out, p)[0]["result"]["rejected"].clone();
     let ready = r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#;
     r.receive(p, ready, Instant::now());
-    (r, p, rejected)
+    (p, rejected)
 }
 
 /// A declared channel is offered by an app that never asked for the permission, and by one that
@@ -522,6 +529,104 @@ fn turning_off_the_offer_ends_a_declared_channel_until_it_is_allowed_again() {
         r.set_module_grants(ART, vec![OFFER.into()]);
         open(&mut r, c, p);
     }
+}
+
+/// What the refused open in `out` tells `c`: the code stays "method not found".
+fn why(out: &[Out], c: ConnId) -> String {
+    assert_eq!(refused(out, c), -32601);
+    let error = sends(out, c).remove(0)["error"].clone();
+    assert_eq!(error["message"], "method not found");
+    error["data"]["reason"].as_str().expect("a reason").into()
+}
+
+const NOT_ALLOWED: &str =
+    "Art isn't allowed to offer previews. Allow it in Hideout's permissions for Art.";
+const NO_CHANNEL: &str =
+    "Art has no channel called previews. Check the channel name, or update Art.";
+
+/// A channel an Allow would open says so, while it waits and once it is turned off, also when
+/// that happens as the channel is being made.
+#[test]
+fn a_refusal_for_a_channel_waiting_or_turned_off_names_the_allow() {
+    // Waiting for an answer.
+    let (mut r, _, _) = declaring(&[OFFER], &[]);
+    let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+    let out = ask_to_open(&mut r, c);
+    assert_eq!(why(&out, c), NOT_ALLOWED);
+
+    // Turned off, whether or not the manifest the router holds names the permission.
+    for asks in [&[OFFER][..], &[][..]] {
+        let (mut r, p, _) = declaring(asks, &[OFFER]);
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        let create = ask(&mut r, c, p);
+        r.drop_module_grants(ART, Some(&[OFFER.to_string()]));
+        let out = answer(&mut r, p, &create);
+        assert_eq!(why(&out, c), NOT_ALLOWED, "{asks:?}");
+        let out = ask_to_open(&mut r, c);
+        assert_eq!(why(&out, c), NOT_ALLOWED, "{asks:?}");
+    }
+}
+
+/// A "no" the record keeps after an update stopped asking names the Allow too.
+#[test]
+fn a_refusal_for_a_channel_turned_down_names_the_allow() {
+    use hideout_registry::Registry;
+    const ID: &str = "example.art";
+    const AT: &str = "2026-11-28T10:00:00Z";
+    let tmp = std::env::temp_dir().join(format!("hideout-router-declined-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (home, install, folder) = (tmp.join("home"), tmp.join("install"), tmp.join("manifest"));
+    for d in [&home, &install, &folder] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let exe = install.join("art.exe");
+    std::fs::write(&exe, b"fake").unwrap();
+    let run = exe.display().to_string().replace('\\', "/");
+    let update = |permissions: &str| {
+        std::fs::write(
+            folder.join("module.toml"),
+            format!(
+                "id = \"{ID}\"\nname = \"Art\"\nversion = \"0.1.0\"\nkind = \"adopted\"\n\
+                 family = \"arete\"\nhub = \"1.0\"\nrun = ['{run}']\n\
+                 provides = [\"channel:previews\"]\n{permissions}"
+            ),
+        )
+        .unwrap();
+        let mut reg = Registry::open(&home, false).unwrap();
+        reg.register_adopted(&folder, AT, &|_, _| Ok(())).unwrap();
+        reg
+    };
+    let mut reg = update(&format!("permissions = [\"{OFFER}\"]\n"));
+    let list = reg.permission_list(ID).unwrap();
+    reg.deny_listed(ID, &list.list_hash, &[OFFER.to_string()], AT, "dialog")
+        .unwrap();
+
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    r.set_launch_check(Box::new(|_, _| Ok(())));
+    r.load_registry(&update(""));
+    declare(&mut r, ID);
+    let open = format!("channel.open:{ID}/previews");
+    let c = app(&mut r, VIEWER, &[&open], &[], 2000);
+    let params = json!({"module": ID, "channel": "previews"});
+    let out = request(&mut r, c, 7, "channel.open", params);
+    assert_eq!(why(&out, c), NOT_ALLOWED);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Every other refusal is that of a channel the app doesn't have: a name it neither declares
+/// nor asks for, and an app whose running version was revoked.
+#[test]
+fn other_channel_refusals_keep_their_reason() {
+    let (mut r, _, _) = declaring(&[OFFER], &[]);
+    let unknown = "channel.open:foxglove.example-art/maps";
+    let c = app(&mut r, VIEWER, &[OPEN, unknown], &[], 2000);
+    let params = json!({"module": ART, "channel": "maps"});
+    let out = request(&mut r, c, 7, "channel.open", params);
+    assert_eq!(why(&out, c), NO_CHANNEL.replace("previews", "maps"));
+
+    r.revoke(ART, "0.1.0", "withdrawn");
+    let out = ask_to_open(&mut r, c);
+    assert_eq!(why(&out, c), NO_CHANNEL);
 }
 
 /// An app that opens very many channels pushes out only its own.

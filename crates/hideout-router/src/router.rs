@@ -4566,7 +4566,7 @@ impl Router {
                         module: module.clone(),
                         channel: channel.clone(),
                     };
-                    self.no_channel(waiter, &module, &channel, out);
+                    self.no_channel(waiter, conn, &module, &channel, out);
                     return;
                 }
                 let r = crate::channels::grant(result, &nonce, &self.provider(conn));
@@ -4598,7 +4598,7 @@ impl Router {
                         channel: channel.clone(),
                         nonce,
                     };
-                    self.no_channel(waiter, &module, &channel, out);
+                    self.no_channel(waiter, conn, &module, &channel, out);
                     return;
                 }
                 let r = crate::channels::grant(result, &nonce, &self.provider(conn));
@@ -5340,7 +5340,7 @@ impl Router {
                 let deadline = now + self.settings.call_timeout;
                 self.forward(p, waiter, "channel.create", params, deadline, out);
             }
-            Some(_) => self.no_channel(waiter, module, channel, out),
+            Some(p) => self.no_channel(waiter, p, module, channel, out),
             None => {
                 let name = self.modules.get(module).map_or(module, |m| m.name.as_str());
                 let reason = format!("Waiting for {name}");
@@ -5361,13 +5361,18 @@ impl Router {
     /// always under the app's own id, and the catalog still decides for an app that has an
     /// entry (§6.2). Asked at registration and again at every use.
     fn may_offer(&self, module: &str, caps: &Caps, channel: &str) -> bool {
-        let off = self.asked_but_off(
+        let declared =
+            self.declares_channel(module, channel) && !self.offer_off(module, caps, channel);
+        (caps.offers(channel) || declared) && self.catalog_allows(module, channel)
+    }
+
+    /// Whether `module`, holding `caps`, asks to offer `channel` and isn't allowed it.
+    fn offer_off(&self, module: &str, caps: &Caps, channel: &str) -> bool {
+        self.asked_but_off(
             module,
             caps,
             |c| matches!(c, Capability::ChannelOffer(n) if n == channel),
-        );
-        (caps.offers(channel) || (self.declares_channel(module, channel) && !off))
-            && self.catalog_allows(module, channel)
+        )
     }
 
     /// Whether some Allow could let `module` offer `channel`: it declares or asks for it.
@@ -5401,12 +5406,32 @@ impl Router {
             .is_some_and(|c| !c.revoked && self.may_offer(module, &c.caps, channel))
     }
 
-    /// Refuses a channel open the provider can't serve.
-    fn no_channel(&mut self, waiter: Waiter, module: &str, channel: &str, out: &mut Vec<Out>) {
+    /// Refuses a channel open the provider connection `provider` can't serve. The reason names
+    /// the Allow when that is what is missing; otherwise it is a channel the app doesn't have.
+    fn no_channel(
+        &mut self,
+        waiter: Waiter,
+        provider: ConnId,
+        module: &str,
+        channel: &str,
+        out: &mut Vec<Out>,
+    ) {
+        let not_allowed = self.conns.get(&provider).is_some_and(|c| {
+            !c.revoked
+                && self.could_offer(module, channel)
+                && self.offer_off(module, &c.caps, channel)
+        });
         let name = self.modules.get(module).map_or(module, |m| m.name.as_str());
-        let reason = format!(
-            "{name} has no channel called {channel}. Check the channel name, or update {name}."
-        );
+        let reason = if not_allowed {
+            format!(
+                "{name} isn't allowed to offer {channel}. Allow it in Hideout's permissions for \
+                 {name}."
+            )
+        } else {
+            format!(
+                "{name} has no channel called {channel}. Check the channel name, or update {name}."
+            )
+        };
         self.fail(
             waiter,
             code::METHOD_NOT_FOUND,
