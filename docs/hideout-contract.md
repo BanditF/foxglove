@@ -25,6 +25,11 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.28, clarification** (#1516, a stop ends what a module started before a hub restart),
+  hub-side only: a restarted hub opens a module's own Job Object again, so a later stop, turn-off
+  or Remove ends what the module started before the restart too, and the jobs ended instances
+  left with processes in them stay listed across restarts (§7.9, with the limits). No message,
+  no manifest key, no new version.
 - **1.28** (#1534, an event follows its permission): `devices.changed`, `key.event` and
   `gpu.changed` reach a connection only while it holds the event's permission, whether the
   provider broadcasts them or sends them `to` a lease (§8.5). An addressed one whose holder
@@ -392,7 +397,8 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   Also (#982): the supervisor's facts `module.<id>.restart` and `module.<id>.recovery` (§7.8).
   Also (#986), hub-side only: how a restarted hub takes modules back (§7.9). A record in
   `run\instances.json` names a process by pid and start time; a survivor goes into a fresh Job
-  Object; one supervisor per hub folder.
+  Object (v1.28 clarification, #1516: only when its own can't be opened); one supervisor per hub
+  folder.
   Also (#977), written down, not new messages: the direct channel's wire (§8.4). The nonce is
   the consumer's first frame, at most 256 bytes, compared byte for byte; a frame is at most
   64 MiB; the pipe takes one client ever and the provider waits 30 s for it; a channel pipe is
@@ -1725,9 +1731,9 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   hub dialogs), `DESKTOP`, `SYSTEMPARAMETERS`, `GLOBALATOMS` and `EXITWINDOWS`. **Left out:**
   `READCLIPBOARD` / `WRITECLIPBOARD` (Foxglove's Copy diagnostics and any module's own paste need
   the clipboard) and `DISPLAYSETTINGS` (the legacy Foxglove module reads monitor layout for its
-  overlay). A take-back job (§7.9, `Job::create_nested`) sets none: Windows refuses (error 50) to
-  nest an already-jobbed process into a job with UI limits, and the first job's limits keep
-  holding. The AppContainer limit stays the main one; this closes the cross-process window path
+  overlay). A fresh take-back job (§7.9, `Job::create_nested`, only when the first job can't be
+  opened) sets none: Windows refuses (error 50) to nest an already-jobbed process into a job with
+  UI limits, and the first job's limits keep holding. The AppContainer limit stays the main one; this closes the cross-process window path
   for non-contained modules.
 - (#1178) **Bound to the install.** An allow records `bound` (manifest hash, the canonical
   `run[0]` path and its SHA-256 for an adopted module, the list code, the time and `by` =
@@ -2153,7 +2159,7 @@ Design §3.1.
 - **Caps (v1.10)** come from the manifest's `[limits]`, each clamped to the hub's maximum
   (4,096 MiB for all the module's processes, a hard 50 % of the machine's CPU); an absent value
   is the maximum. A clamp is logged, not refused. A module taken back after a hub restart gets
-  them again in its new job (§7.9).
+  them again on the job it is taken back with (§7.9).
 - **AppContainer (v1.10, #983)** is opt-in for now: the hub setting `[supervisor] appcontainer =
   true` in `hideout.toml` (off when absent), until the first-party modules have run in one.
   With it on, the plan is made from the module's **granted** permissions (an ungranted one
@@ -2423,14 +2429,30 @@ Rules:
   (the sandbox setting off, or a grant that runs the module outside), they stay marked not
   limited. A turn-off that restarts the module while apps are unaccounted for says it couldn't
   be checked, and doesn't say the restart applied it.
-- **Job Objects across a restart.** Jobs are made without kill-on-close, so the hub going doesn't
-  end its modules (they need the grace period). Only the hub holds a job's handle, so the job's
-  name goes with the hub; its processes stay inside it, caps included. The restarted hub puts a
-  survivor in a fresh job, nested in the old one (Windows 8 and later), and ends it through that
-  job. Processes the module started before the restart stay only in the old job. If Windows
-  refuses the fresh job, the hub tracks the process by its handle and logs that it has no job.
-  Keeping the old job by a second holder process was rejected: one more process to supervise for
-  no gain in containment.
+- **Job Objects across a restart (v1.28 clarification, #1516).** Jobs are made without
+  kill-on-close, so the hub going doesn't end its modules (they need the grace period). Windows
+  keeps a job's name only while a handle on it is open, so the hub gives a job's processes a
+  handle that allows its holder nothing; what they start with handle inheritance holds one too.
+  - A restarted hub takes a survivor back with the job it was started in, its caps set again, and
+    ending a module ends everything in that job: a later stop, turn-off or Remove ends all the
+    module started, before the restart too.
+  - The jobs that ended instances left with processes in them are written to
+    `run\instances.json`, each with those processes' pids and start times, and stay listed across
+    restarts. A starting hub ends the listed jobs of a module that may not run; the others a later
+    stop, turn-off or Remove ends.
+  - A job is the module's only while the positively identified process of its record, or for a
+    listed job one of the processes written down for it, runs in it. A job the hub itself runs in
+    is never used. A new instance never takes a job name still in use.
+  - A survivor whose job can't be opened (for one, it was started by an earlier Hideout) goes into
+    a fresh job, nested in the old one (Windows 8 and later), and is ended through that; what it
+    started before stays only in the old job. If Windows refuses the fresh job, the hub tracks the
+    process by its handle and logs that it has no job.
+  - Limits: the hub can't identify, so doesn't end, what a survivor with such a job started
+    before the restart; what an instance left whose own process ended while the hub was away; or
+    a listed job in which none of the written-down processes runs any more. It logs what it finds
+    of these. A process started for a module by something outside its job (a Windows service, a
+    scheduled task) isn't in it.
+  - Keeping the job by a second holder process was rejected: one more process to supervise.
 - **One supervisor per hub folder.** A second hub on the same folder only shows the first one's
   window; it starts neither router nor supervisor, so it never starts or takes back a module.
 - With no hub back within the grace period, each module exits cleanly (lights handed back, the
