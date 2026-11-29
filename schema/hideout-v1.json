@@ -59,7 +59,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.24",
+  "spec": "1.25",
   "streams": {
     "nodes": [
       "canvas",
@@ -578,7 +578,7 @@
       "type": "object"
     },
     "messages.ChannelClosed": {
-      "description": "`channel.closed` (H -> M notification, section 8.4, v1.24): the consumer a `channel.create`\nnamed may no longer hold `channel`. The provider closes every pipe of that channel it made\nfor that consumer, connected or still waiting, and makes no new one from the same\n`channel.create`. Frames never pass through the hub, so only the provider can end the\nstream. Sent when the user forgets a program outside Hideout that was handed the channel.\nA provider with no such pipe ignores it. It grants nothing.",
+      "description": "`channel.closed` (H -> M notification, section 8.4, v1.24): the consumer a `channel.create`\nnamed may no longer hold `channel`. The provider closes every pipe of that channel it made\nfor that consumer, connected or still waiting, and makes no new one from the same\n`channel.create`. Frames never pass through the hub, so only the provider can end the\nstream. Sent when a handed-out channel may no longer be held: the consumer may no longer\nopen it, or (v1.25) the provider may no longer offer it. A provider with no such pipe\nignores it. It grants nothing.",
       "properties": {
         "channel": {
           "type": "string"
