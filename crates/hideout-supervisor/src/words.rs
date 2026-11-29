@@ -124,6 +124,88 @@ pub fn safe_mode_line(by_closes: bool) -> &'static str {
 /// The tray tooltip in safe mode.
 pub const SAFE_MODE_TIP: &str = "Hideout \u{b7} safe mode";
 
+// ---- An app safe mode holds back (#1517) -------------------------------------------------------
+// `module.<id>.held` is true: Start again, Start with default settings, Try again and Go back
+// would start nothing, so they are hidden and one line says why. The `_SEARCH` form is for a
+// search whose bar offers Stop finding. The noun is "app".
+
+/// The line for a hidden start button.
+pub const HELD_START: &str = "Safe mode is on, so it won't start. To start it, first press \
+Start normally on the Apps page.";
+pub const HELD_START_SEARCH: &str = "Safe mode is on, so it won't start. To start it, first \
+press Stop finding, then Start normally on the Apps page.";
+/// The line where only Go back was hidden.
+pub const HELD_BACK: &str = "Safe mode is on, so Hideout can't go back yet. First press Start \
+normally on the Apps page.";
+pub const HELD_BACK_SEARCH: &str = "Safe mode is on, so Hideout can't go back yet. First press \
+Stop finding, then Start normally on the Apps page.";
+
+/// [`HELD_START`] or [`HELD_START_SEARCH`].
+pub fn held_start(search: bool) -> &'static str {
+    if search {
+        HELD_START_SEARCH
+    } else {
+        HELD_START
+    }
+}
+
+/// [`HELD_BACK`] or [`HELD_BACK_SEARCH`].
+pub fn held_back(search: bool) -> &'static str {
+    if search {
+        HELD_BACK_SEARCH
+    } else {
+        HELD_BACK
+    }
+}
+
+/// [`stopped_to_apply_row`] for a held app: without "Start it again.".
+pub fn stopped_to_apply_row_held() -> String {
+    "Stopped \u{b7} Couldn't restart to apply your change.".into()
+}
+
+/// [`stopped_unsaved_row`] for a held app: without "Start it again to try again.".
+pub fn stopped_unsaved_row_held() -> String {
+    "Stopped \u{b7} Your change couldn't be saved.".into()
+}
+
+/// [`CANT_READ_APP_FILE`] for a held app: without "Press Try again.".
+pub const CANT_READ_APP_FILE_HELD: &str = "Hideout couldn't read its app file.";
+
+/// The Done card after a held app was turned on.
+pub fn held_turned_on(app: &str, search: bool) -> String {
+    let leave = if search {
+        "Stop finding, then Start normally"
+    } else {
+        START_NORMALLY
+    };
+    format!(
+        "{app} is turned on. It won't start while safe mode is on. To leave safe mode, press \
+         {leave}."
+    )
+}
+
+/// The Done card for a held app that is stopped.
+pub fn held_stopped(app: &str, search: bool) -> String {
+    format!("{app} stopped. {}", held_start(search))
+}
+
+/// The permission dialog's line while a held app also runs on its own: Allow leaves it open.
+pub fn held_copy_open(app: &str) -> String {
+    format!(
+        "{app} is open on its own right now. Safe mode is on, so Hideout won't close it or start \
+         it here. Close it yourself before you press Start normally."
+    )
+}
+
+/// The tray's status line and tooltip for a stopped app that is held (a status, not a refusal:
+/// the menu offers the way out).
+pub fn held_tray_line(app: &str) -> String {
+    format!("{app} stopped \u{b7} Safe mode is on")
+}
+
+/// The tray tile's two lines for a held app.
+pub const TILE_HELD: (&str, &str) = ("Not running", "Safe mode is on");
+
 /// A Modules row's accessible name: "<Module>, <state>" with the state's first letter
 /// lowered ("Art, stopped after 5 crashes", the red mark's words).
 pub fn row_label(module: &str, state: &str) -> String {
@@ -675,8 +757,30 @@ pub fn every_string() -> Vec<String> {
     ] {
         v.push(new_build_line("19 Nov 2026, 20:41", w));
     }
+    // An app safe mode holds back (#1517).
+    v.extend(held_strings("Art"));
     // Finding the module that breaks Hideout (#1033).
     v.extend(crate::bisect::words::every_string());
+    v
+}
+
+/// Every string for an app safe mode holds back (#1517), for the string tests.
+fn held_strings(app: &str) -> Vec<String> {
+    let mut v: Vec<String> = vec![
+        stopped_to_apply_row_held(),
+        stopped_unsaved_row_held(),
+        CANT_READ_APP_FILE_HELD.into(),
+        held_copy_open(app),
+        held_tray_line(app),
+        TILE_HELD.0.into(),
+        TILE_HELD.1.into(),
+    ];
+    for search in [false, true] {
+        v.push(held_start(search).into());
+        v.push(held_back(search).into());
+        v.push(held_turned_on(app, search));
+        v.push(held_stopped(app, search));
+    }
     v
 }
 
@@ -1277,6 +1381,70 @@ mod tests {
                 "either way",
             ] {
                 assert!(!s.contains(bad), "{bad:?} in {s:?}");
+            }
+        }
+    }
+
+    /// #1517: the held lines as the plan words them, with the house noun and no jargon.
+    #[test]
+    fn the_held_lines_read_as_the_plan_words_them() {
+        assert_eq!(
+            held_start(false),
+            "Safe mode is on, so it won't start. To start it, first press Start normally on the Apps page."
+        );
+        assert_eq!(
+            held_start(true),
+            "Safe mode is on, so it won't start. To start it, first press Stop finding, then Start normally on the Apps page."
+        );
+        assert_eq!(
+            held_back(false),
+            "Safe mode is on, so Hideout can't go back yet. First press Start normally on the Apps page."
+        );
+        assert_eq!(
+            held_back(true),
+            "Safe mode is on, so Hideout can't go back yet. First press Stop finding, then Start normally on the Apps page."
+        );
+        assert_eq!(
+            stopped_to_apply_row_held(),
+            "Stopped \u{b7} Couldn't restart to apply your change."
+        );
+        assert_eq!(
+            stopped_unsaved_row_held(),
+            "Stopped \u{b7} Your change couldn't be saved."
+        );
+        assert_eq!(
+            CANT_READ_APP_FILE_HELD,
+            "Hideout couldn't read its app file."
+        );
+        assert_eq!(
+            held_turned_on("Foxglove", false),
+            "Foxglove is turned on. It won't start while safe mode is on. To leave safe mode, press Start normally."
+        );
+        assert_eq!(
+            held_turned_on("Foxglove", true),
+            "Foxglove is turned on. It won't start while safe mode is on. To leave safe mode, press Stop finding, then Start normally."
+        );
+        assert_eq!(
+            held_stopped("Foxglove", false),
+            format!("Foxglove stopped. {HELD_START}")
+        );
+        assert_eq!(
+            held_stopped("Foxglove", true),
+            format!("Foxglove stopped. {HELD_START_SEARCH}")
+        );
+        assert_eq!(
+            held_copy_open("Foxglove"),
+            "Foxglove is open on its own right now. Safe mode is on, so Hideout won't close it or start it here. Close it yourself before you press Start normally."
+        );
+        assert_eq!(
+            held_tray_line("Foxglove"),
+            "Foxglove stopped \u{b7} Safe mode is on"
+        );
+        assert_eq!(TILE_HELD, ("Not running", "Safe mode is on"));
+        for line in held_strings("Art") {
+            let low = line.to_lowercase();
+            for bad in ["module", "hash", "grant", "foxglove", "vulpes", "arete"] {
+                assert!(!low.contains(bad), "{bad:?} in {line:?}");
             }
         }
     }

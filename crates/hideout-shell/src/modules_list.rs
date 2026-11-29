@@ -424,6 +424,34 @@ pub struct Primary {
     pub does: Does,
 }
 
+/// The line where safe mode hid a row's button (#1517): the button would start nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// A button that starts the app: Start again, Start with default settings, Try again.
+    Start,
+    /// Go back.
+    Back,
+}
+
+impl Held {
+    /// The line in place of `does` on a held app; `None` for a button that still works.
+    fn of(does: Does) -> Option<Held> {
+        match does {
+            Does::StartAgain | Does::StartDefaults | Does::TryAgain => Some(Held::Start),
+            Does::GoBack => Some(Held::Back),
+            _ => None,
+        }
+    }
+
+    /// The words; `search` while the search bar offers Stop finding ([`Top::locked`]).
+    pub fn line(self, search: bool) -> &'static str {
+        match self {
+            Held::Start => words::held_start(search),
+            Held::Back => words::held_back(search),
+        }
+    }
+}
+
 /// One drawn row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -464,6 +492,9 @@ pub struct Row {
     pub check_note: Option<String>,
     /// The check is running: the button reads "Checking\u{2026}" and is disabled.
     pub checking: bool,
+    /// Safe mode holds the app (`module.<id>.held`) and its button would start nothing: no
+    /// `primary`, this line under the row instead (#1517).
+    pub held: Option<Held>,
 }
 
 /// What a click on the page asks for.
@@ -634,6 +665,8 @@ pub fn row_changed(
     let withdrawn = fact(&format!("module.{}.revoked", m.id))
         .and_then(|v| v.get("version").and_then(Value::as_str).map(String::from));
     let safe_mode = fact("hub.safe_mode").and_then(|v| v.as_bool()) == Some(true);
+    // Safe mode holds this app back (#1517): nothing here would start it.
+    let held = fact(&format!("module.{}.held", m.id)).and_then(|v| v.as_bool()) == Some(true);
     let primary = |label: &str, does| {
         Some(Primary {
             label: label.into(),
@@ -784,13 +817,21 @@ pub fn row_changed(
         // It was ended to apply a turn-off and couldn't be started again: stopped, never
         // left running as it was allowed before. Start again starts it as it is allowed now.
         Some("install-failed") if get("failed").as_deref() == Some("apply") => (
-            words::stopped_to_apply_row(),
+            if held {
+                words::stopped_to_apply_row_held()
+            } else {
+                words::stopped_to_apply_row()
+            },
             true,
             primary(words::START_AGAIN, Does::StartAgain),
         ),
         // Stopped because a turn-off couldn't be saved: the same row, its own words.
         Some("install-failed") if get("failed").as_deref() == Some("unsaved") => (
-            words::stopped_unsaved_row(),
+            if held {
+                words::stopped_unsaved_row_held()
+            } else {
+                words::stopped_unsaved_row()
+            },
             true,
             primary(words::START_AGAIN, Does::StartAgain),
         ),
@@ -809,6 +850,11 @@ pub fn row_changed(
     };
     let shows_changed = matches!(&main, Some(p) if p.does == Does::UpdateInHideout);
     let checks = matches!(&main, Some(p) if p.does == Does::CheckUpdates);
+    let held = main
+        .as_ref()
+        .filter(|_| held)
+        .and_then(|p| Held::of(p.does));
+    let main = main.filter(|_| held.is_none());
     let check_note = checks
         .then(|| match check.as_deref() {
             Some("checking") => Some(words::checking_source(&m.name)),
@@ -822,6 +868,7 @@ pub fn row_changed(
         turn_on_note: None,
         check_note,
         checking: checks && checking,
+        held,
         adopted: m.adopted,
         id: m.id.clone(),
         name: m.name.clone(),
@@ -1309,6 +1356,11 @@ pub fn page_ui_with_head(
                             n.set_label(said);
                         });
                     }
+                    // Where safe mode hid the button (#1517): a plain note, no live region.
+                    if let Some(h) = r.held.filter(|_| r.removal != Some(Removal::Removing)) {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(h.line(top.locked)).color(c(t.text_muted)));
+                    }
                     let failed = match &r.removal {
                         Some(Removal::Failed) => Some(remove_failed(&r.name)),
                         Some(Removal::ListNotRead(folder)) => {
@@ -1713,6 +1765,7 @@ mod tests {
             turn_on_note: None,
             check_note: None,
             checking: false,
+            held: None,
         };
         let mut rows = vec![
             mk("Beat", false, false),
@@ -2979,5 +3032,151 @@ mod tests {
             !l.iter().any(|x| x == FINISH_REMOVING || x == CLOSE),
             "{l:?}"
         );
+    }
+
+    /// `pairs` as `module.m.art.<k>` string facts, with `module.m.art.held` when `held`.
+    fn held_facts(pairs: &[(&str, &str)], held: bool) -> impl Fn(&str) -> Option<Value> {
+        let mut f: Vec<(String, Value)> = pairs
+            .iter()
+            .map(|(k, v)| (format!("module.m.art.{k}"), json!(v)))
+            .collect();
+        f.push(("hub.safe_mode".into(), json!(true)));
+        if held {
+            f.push(("module.m.art.held".into(), json!(true)));
+        }
+        move |k| f.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+    }
+
+    /// #1517: every row whose button would start nothing has the line instead; without the held
+    /// fact the row is today's.
+    #[test]
+    fn a_held_row_has_the_line_instead_of_a_button_that_starts() {
+        let art = m("m.art", true);
+        let stopped = |step| vec![("state", "crash-stopped"), ("recovery", step)];
+        let failed = |why| vec![("state", "install-failed"), ("failed", why)];
+        let mut back = stopped("go-back");
+        back.push(("previous", "0.4.0"));
+        let mut missing = failed("missing");
+        missing.push(("reason", "Art isn't installed on this PC"));
+        let mut version = failed("version");
+        version.push(("reason", "Art says another version"));
+        let cases = [
+            (vec![("state", "quarantined")], Held::Start),
+            (stopped("start-again"), Held::Start),
+            (stopped("defaults"), Held::Start),
+            (back, Held::Back),
+            (vec![("state", "crash-looped")], Held::Start),
+            (missing, Held::Start),
+            (version, Held::Start),
+            (failed("launch"), Held::Start),
+            (failed("apply"), Held::Start),
+            (failed("unsaved"), Held::Start),
+        ];
+        for (pairs, line) in cases {
+            let today = row(&art, &held_facts(&pairs, false), None);
+            assert!(today.primary.is_some(), "{pairs:?}");
+            assert_eq!(today.held, None, "{pairs:?}");
+            let r = row(&art, &held_facts(&pairs, true), None);
+            assert_eq!(r.primary, None, "{pairs:?}");
+            assert_eq!(r.held, Some(line), "{pairs:?}");
+            assert!(r.stopped, "{pairs:?}");
+        }
+        // The short words, which don't ask for a button that isn't there. Still announced.
+        for (why, state) in [
+            ("apply", words::stopped_to_apply_row_held()),
+            ("unsaved", words::stopped_unsaved_row_held()),
+        ] {
+            let today = row(&art, &held_facts(&failed(why), false), None);
+            let r = row(&art, &held_facts(&failed(why), true), None);
+            assert_eq!(r.state, state);
+            assert_ne!(today.state, state);
+            assert_eq!(r.label, words::row_label("Art", &state));
+            assert_eq!(r.restarted_said, today.restarted_said);
+            assert!(r.restarted_said.is_some());
+        }
+        assert_eq!(Held::Start.line(false), words::HELD_START);
+        assert_eq!(Held::Start.line(true), words::HELD_START_SEARCH);
+        assert_eq!(Held::Back.line(false), words::HELD_BACK);
+        assert_eq!(Held::Back.line(true), words::HELD_BACK_SEARCH);
+    }
+
+    /// #1517: buttons that still work on a held app stay, with no line.
+    #[test]
+    fn a_held_row_keeps_the_buttons_that_still_work() {
+        let on = m("m.art", true);
+        let off = m("m.art", false);
+        let mut last = vec![("state", "crash-stopped"), ("recovery", "last")];
+        last.push(("previous", "0.4.0"));
+        // Go back with nothing kept is the last step, Turn off.
+        let none_kept = vec![("state", "crash-stopped"), ("recovery", "go-back")];
+        let cases = [
+            (&on, last, Does::TurnOff),
+            (&on, none_kept, Does::TurnOff),
+            (
+                &on,
+                vec![("state", "install-failed"), ("failed", "ok")],
+                Does::TurnOn,
+            ),
+            (&on, vec![("state", "update-waiting")], Does::Review),
+            (&on, vec![("state", "needs-hub")], Does::UpdateHub),
+            (&on, vec![("state", "revoked")], Does::CheckUpdates),
+            (&off, vec![], Does::TurnOn),
+        ];
+        for (app, pairs, does) in cases {
+            let r = row(app, &held_facts(&pairs, true), None);
+            assert_eq!(r.primary.as_ref().map(|p| p.does), Some(does), "{pairs:?}");
+            assert_eq!(r.held, None, "{pairs:?}");
+        }
+        let mut changed = on.clone();
+        changed.adopted = true;
+        let facts = held_facts(&[("state", "install-failed"), ("failed", "ok")], true);
+        let r = row_changed(&changed, &[], &facts, None, true);
+        assert_eq!(
+            r.primary.map(|p| p.does),
+            Some(Does::UpdateInHideout),
+            "Update in Hideout stays"
+        );
+        assert_eq!(r.held, None);
+        // Held and waiting for no button: the safe-mode row as before.
+        let r = row(&on, &held_facts(&[], true), None);
+        assert_eq!(r.state, "On \u{b7} not started in safe mode");
+        assert_eq!((r.primary, r.held), (None, None));
+    }
+
+    /// #1517: the line is drawn under the row as plain text, names Stop finding only while a
+    /// search locks the rows, and no button that starts is in the tree.
+    #[test]
+    fn a_held_row_draws_the_line_and_names_stop_finding_during_a_search() {
+        let t = crate::theme::tokens(false);
+        let facts = held_facts(&[("state", "crash-stopped")], true);
+        let rows = [row(&m("m.art", true), &facts, None)];
+        for (locked, line) in [(false, words::HELD_START), (true, words::HELD_START_SEARCH)] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let top = Top {
+                        locked,
+                        can_remove: true,
+                        ..Top::default()
+                    };
+                    page_ui_with(ui, &t, &rows, top);
+                });
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let said: Vec<_> = nodes
+                .iter()
+                .filter_map(|(_, n)| n.label().or(n.value()))
+                .collect();
+            assert!(said.contains(&line), "{said:?}");
+            assert!(said.contains(&OPEN), "{said:?}");
+            assert!(!said.contains(&words::START_AGAIN), "{said:?}");
+            let note = nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| n.label().or(n.value()) == Some(line))
+                .unwrap();
+            assert_eq!(note.live(), None, "not a live region");
+        }
     }
 }

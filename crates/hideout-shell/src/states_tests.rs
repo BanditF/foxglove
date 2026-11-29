@@ -565,6 +565,7 @@ fn the_tile_says_the_supervisors_words() {
         hideout_panels::tray::tile_waiting("Link"),
         words::waiting_for("Link")
     );
+    assert_eq!(hideout_panels::tray::TILE_HELD, words::TILE_HELD);
 }
 
 // ---- The Modules row and the tray -------------------------------------------------------------
@@ -1462,4 +1463,267 @@ fn a_rebuilt_row_keeps_its_visible_line_as_its_label() {
             .all(|n| n.live() != Some(egui::accesskit::Live::Polite)),
         "the row itself says nothing live"
     );
+}
+
+// ---- Held in safe mode (#1517) ----------------------------------------------------------------
+
+/// Safe mode holds Art, or lets it go.
+fn hold(hub: &mut Hub, held: bool) {
+    let v = if held {
+        serde_json::json!(true)
+    } else {
+        serde_json::Value::Null
+    };
+    hub.panels.set_fact(&format!("module.{SUP}.held"), v);
+}
+
+/// Every button in the accessible tree, by label.
+fn buttons(out: &egui::FullOutput) -> Vec<String> {
+    out.platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|u| u.nodes.iter())
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+        .filter_map(|(_, n)| n.label().map(String::from))
+        .collect()
+}
+
+/// None of the buttons safe mode hides.
+fn assert_no_start_buttons(out: &egui::FullOutput) {
+    let all = buttons(out);
+    assert!(
+        !all.iter().any(|b| b == "Start again"
+            || b == "Start with default settings"
+            || b == "Try again"
+            || b.starts_with("Go back")),
+        "{all:?}"
+    );
+}
+
+/// `line` is drawn once and read as written: a plain label, not a live region.
+fn assert_held_line(out: &egui::FullOutput, line: &str) {
+    let t = drawn(out);
+    assert_eq!(t.iter().filter(|s| *s == line).count(), 1, "{line}: {t:?}");
+    let said: Vec<_> = out
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|u| u.nodes.iter())
+        // A label's text runs (for text selection) repeat its words under it.
+        .filter(|(_, n)| n.role() != egui::accesskit::Role::TextRun)
+        .filter(|(_, n)| n.value() == Some(line))
+        .collect();
+    let roles: Vec<_> = said.iter().map(|(_, n)| n.role()).collect();
+    assert_eq!(said.len(), 1, "{line}: {roles:?}");
+    assert_eq!(said[0].1.role(), egui::accesskit::Role::Label);
+    assert_eq!(said[0].1.live(), None);
+}
+
+/// No held line in the frame.
+fn assert_no_held_line(out: &egui::FullOutput) {
+    let t = drawn(out);
+    assert!(!t.iter().any(|s| s.starts_with("Safe mode is on")), "{t:?}");
+}
+
+/// Esc, then Enter, on the card.
+fn esc_and_enter(ctx: &egui::Context, hub: &mut Hub) {
+    for k in [Key::Escape, Key::Enter] {
+        let _ = frames(ctx, hub, vec![key(k, Modifiers::NONE)]);
+    }
+}
+
+#[test]
+fn a_held_stopped_card_has_the_line_instead_of_a_step_that_starts() {
+    let dir = temp_dir("st-held-stopped");
+    for (step, previous, line) in [
+        ("start-again", None, words::HELD_START),
+        ("defaults", None, words::HELD_START),
+        ("go-back", Some("0.4.2"), words::HELD_BACK),
+    ] {
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let (mut hub, rec) = stopped(&dir, step, previous);
+        hold(&mut hub, true);
+        let out = frames(&ctx, &mut hub, vec![]);
+        assert_held_line(&out, line);
+        assert_no_start_buttons(&out);
+        assert!(buttons(&out).iter().any(|b| b == "Copy diagnostics"));
+        // No other button takes the hidden one's focus.
+        assert_eq!(focused_label(&out), None, "{step}");
+        esc_and_enter(&ctx, &mut hub);
+        assert!(asked(&rec).is_empty(), "{step}: {:?}", asked(&rec));
+        assert_eq!(hub.tabs.len(), 2, "Esc closed something");
+    }
+    // The last step starts nothing: it stays, focused, with no line.
+    let ctx = ctx();
+    ctx.enable_accesskit();
+    let (mut hub, rec) = stopped(&dir, "last", None);
+    hold(&mut hub, true);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_no_held_line(&out);
+    assert_eq!(focused_label(&out).as_deref(), Some("Turn off Art"));
+    let _ = frames(&ctx, &mut hub, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(asked(&rec), [format!("turn-off {SUP}")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A search round holds an app while its card is on screen: the focus never moves to another
+/// button.
+#[test]
+fn the_focus_does_not_jump_when_an_app_becomes_held() {
+    let ctx = ctx();
+    ctx.enable_accesskit();
+    let dir = temp_dir("st-held-focus");
+    let (mut hub, rec) = stopped(&dir, "start-again", None);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_eq!(focused_label(&out).as_deref(), Some("Start again"));
+    hold(&mut hub, true);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_held_line(&out, words::HELD_START);
+    assert_eq!(focused_label(&out), None);
+    let _ = frames(&ctx, &mut hub, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(asked(&rec).is_empty(), "{:?}", asked(&rec));
+    // Let go: the button is back and the line is gone.
+    hold(&mut hub, false);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_no_held_line(&out);
+    assert!(buttons(&out).iter().any(|b| b == "Start again"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// While the search bar offers Stop finding, the line names it; without that button it doesn't.
+#[test]
+fn a_held_card_names_stop_finding_only_while_the_bar_offers_it() {
+    use hideout_supervisor::bisect::Phase;
+    let ctx = ctx();
+    ctx.enable_accesskit();
+    let dir = temp_dir("st-held-search");
+    let (mut hub, _) = stopped(&dir, "start-again", None);
+    hold(&mut hub, true);
+    hub.search = Some(fake_finder(&search_after("f"), 1, None));
+    assert_held_line(&frames(&ctx, &mut hub, vec![]), words::HELD_START_SEARCH);
+    let (mut hub, _) = needs_hub(&dir, Some("0.4.2"));
+    hold(&mut hub, true);
+    hub.search = Some(fake_finder(&search_after("f"), 2, None));
+    assert_held_line(&frames(&ctx, &mut hub, vec![]), words::HELD_BACK_SEARCH);
+    let mut over = search_after("");
+    while over.phase == Phase::Running {
+        over.fine(true);
+    }
+    let (mut hub, _) = stopped(&dir, "start-again", None);
+    hold(&mut hub, true);
+    hub.search = Some(fake_finder(&over, 3, None));
+    assert_held_line(&frames(&ctx, &mut hub, vec![]), words::HELD_START);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_held_couldnt_start_card_has_no_try_again() {
+    let dir = temp_dir("st-held-couldnt");
+    for (reason, shown) in [
+        (words::DIDNT_START, words::DIDNT_START),
+        (words::CANT_READ_APP_FILE, words::CANT_READ_APP_FILE_HELD),
+    ] {
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let (mut hub, rec) = launch_failed(&dir, reason);
+        hold(&mut hub, true);
+        let out = frames(&ctx, &mut hub, vec![]);
+        assert_held_line(&out, words::HELD_START);
+        assert_no_start_buttons(&out);
+        assert!(buttons(&out).iter().any(|b| b == "Open log"));
+        let t = drawn(&out);
+        assert!(t.iter().any(|s| s == shown), "{t:?}");
+        assert!(!t.iter().any(|s| s.contains("Press Try again")), "{t:?}");
+        assert_eq!(focused_label(&out), None);
+        esc_and_enter(&ctx, &mut hub);
+        assert!(asked(&rec).is_empty(), "{:?}", asked(&rec));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only Go back is hidden: the card's other button stays and has the focus. With no version
+/// kept there was nothing to hide, so no line.
+#[test]
+fn held_withdrawn_and_needs_hub_cards_hide_only_go_back() {
+    let dir = temp_dir("st-held-back");
+    for previous in [Some("0.4.2"), None] {
+        for withdrawn_card in [true, false] {
+            let ctx = ctx();
+            ctx.enable_accesskit();
+            let (mut hub, rec, kept, asks) = if withdrawn_card {
+                let (hub, rec) = withdrawn(&dir, "", None, previous);
+                (hub, rec, words::CHECK_FOR_UPDATES, "check")
+            } else {
+                let (hub, rec) = needs_hub(&dir, previous);
+                (hub, rec, words::UPDATE_HIDEOUT, "update-hub")
+            };
+            hold(&mut hub, true);
+            let out = frames(&ctx, &mut hub, vec![]);
+            if previous.is_some() {
+                assert_held_line(&out, words::HELD_BACK);
+            } else {
+                assert_no_held_line(&out);
+            }
+            assert_no_start_buttons(&out);
+            assert_eq!(focused_label(&out).as_deref(), Some(kept));
+            let _ = frames(&ctx, &mut hub, vec![key(Key::Enter, Modifiers::NONE)]);
+            assert_eq!(asked(&rec), [format!("{asks} {SUP}")]);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A held quarantined app: the line instead of both buttons, and its panels are not released.
+#[test]
+fn a_held_quarantined_card_releases_nothing() {
+    let ctx = ctx();
+    ctx.enable_accesskit();
+    let dir = temp_dir("st-held-quarantined");
+    let (mut hub, rec) = quarantined(&dir, Some("0.4.2"));
+    hold(&mut hub, true);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_held_line(&out, words::HELD_START);
+    assert_no_start_buttons(&out);
+    assert!(drawn(&out).iter().any(|s| s == words::QUARANTINED_LINE));
+    assert_eq!(focused_label(&out), None);
+    esc_and_enter(&ctx, &mut hub);
+    assert_eq!(asked(&rec), [format!("quarantine {SUP}")]);
+    assert_eq!(
+        hub.panels.panel(&PanelKey::new(SUP, "art")).unwrap().state,
+        PanelState::Quarantined
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An idle app safe mode holds has the line above its page; the plain stopped card has the line
+/// instead of Start again.
+#[test]
+fn a_held_idle_page_and_the_plain_stopped_card_have_the_line() {
+    let ctx = ctx();
+    ctx.enable_accesskit();
+    let dir = temp_dir("st-held-idle");
+    let (mut hub, rec) = supervised(&dir, &[]);
+    assert_no_held_line(&frames(&ctx, &mut hub, vec![]));
+    hold(&mut hub, true);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_held_line(&out, words::HELD_START);
+    let line = text_rect(&out, words::HELD_START).expect("the line");
+    let page = text_rect(&out, "Art page from Art.").expect("the page");
+    assert!(line.max.y < page.min.y, "{line:?} {page:?}");
+    assert_eq!(focused_label(&out), None);
+    assert!(asked(&rec).is_empty(), "{:?}", asked(&rec));
+
+    let facts = [("state", serde_json::json!("install-failed"))];
+    let (mut hub, rec) = supervised(&dir, &facts);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert!(buttons(&out).iter().any(|b| b == "Start again"));
+    hold(&mut hub, true);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert!(drawn(&out).iter().any(|s| s == "Art isn't running"));
+    assert_held_line(&out, words::HELD_START);
+    assert_no_start_buttons(&out);
+    assert!(buttons(&out).iter().any(|b| b == "Copy diagnostics"));
+    assert!(asked(&rec).is_empty(), "{:?}", asked(&rec));
+    let _ = std::fs::remove_dir_all(&dir);
 }

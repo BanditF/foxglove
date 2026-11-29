@@ -1760,6 +1760,12 @@ impl Supervisor {
         self.0.policy.lock().unwrap().safe_mode
     }
 
+    /// Whether safe mode holds `id` back now ([`Policy::held`]): also asked before an app's
+    /// `module.<id>.held` fact exists (one just added).
+    pub fn held(&self, id: &str) -> bool {
+        self.0.policy.lock().unwrap().held(id)
+    }
+
     /// A round of finding the module that breaks Hideout (§7.10, #1033): in safe mode only
     /// `on` starts; the modules out of it stop for the session (nothing saved changes). `None`
     /// ends the rounds: nothing runs until Start normally.

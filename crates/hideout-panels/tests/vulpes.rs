@@ -14,7 +14,7 @@ use egui::{epaint, Pos2, Rect, TextureId, Vec2};
 use hideout_contract::messages::{Badge, UiBadge, Visibility};
 use hideout_contract::module::{Context, Module};
 use hideout_contract::panel::Register;
-use hideout_panels::tray::TILE_NOT_RUNNING;
+use hideout_panels::tray::{TILE_HELD, TILE_NOT_RUNNING};
 use hideout_panels::{
     page_sections_ui, panel_ui, tile_ui_at, HubCall, PanelHost, PanelKey, PanelState,
 };
@@ -578,6 +578,42 @@ fn a_cold_on_demand_tile_reads_not_running_never_cached_data() {
     svc.set_manifest(Module::parse(&text, &Context::default()).unwrap());
     let r = draw_tile(&ctx(), &mut svc, vec![]);
     assert!(!r.phase.unwrap().words.contains(a));
+}
+
+/// While safe mode holds the module (#1517) the cold tile no longer says opening it starts it. A
+/// click still opens the page. Another module's hold, or the fact taken back, changes nothing.
+#[test]
+fn a_held_cold_tile_says_safe_mode_is_on_and_still_opens_the_page() {
+    if !has_fonts() {
+        return;
+    }
+    let words = |(a, b): (&str, &str)| format!("AI, {a}. {b}");
+    let ctx = ctx();
+    let mut host = cold_host();
+    host.set_fact("module.other.held", json!(true));
+    let r = draw_tile(&ctx, &mut host, vec![]);
+    assert_eq!(r.phase.unwrap().words, words(TILE_NOT_RUNNING));
+
+    host.set_fact("module.vulpes.held", json!(true));
+    let r = draw_tile(&ctx, &mut host, vec![]);
+    assert_eq!(r.phase.unwrap().words, words(TILE_HELD));
+    let at = Pos2::new(100.0, 50.0);
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    draw_tile(
+        &ctx,
+        &mut host,
+        vec![egui::Event::PointerMoved(at), click(true)],
+    );
+    assert!(draw_tile(&ctx, &mut host, vec![click(false)]).open);
+
+    host.set_fact("module.vulpes.held", Value::Null);
+    let r = draw_tile(&ctx, &mut host, vec![]);
+    assert_eq!(r.phase.unwrap().words, words(TILE_NOT_RUNNING));
 }
 
 /// The page opening sends `visible` to the module, also when the module registers after the

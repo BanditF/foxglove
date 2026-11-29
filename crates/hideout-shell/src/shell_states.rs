@@ -150,9 +150,12 @@ impl Hub {
     }
 
     /// Needs a newer Hideout: the card, **Update Hideout** (focused when it appears; Esc does
-    /// nothing) and Go back to <previous> only with a previous version kept.
+    /// nothing) and Go back to <previous> only with a previous version kept. A held app (#1517)
+    /// has the line instead of Go back.
     fn needs_hub_card_ui(&mut self, ui: &mut egui::Ui, t: &Tokens, key: &PanelKey) {
         let previous = self.module_str(&key.module, "previous");
+        let held = (previous.is_some() && self.held(&key.module))
+            .then(|| words::held_back(self.search_stop));
         let focus = self.card_takes_focus(ui, key, "needs-hub");
         let (mut update, mut back) = (false, false);
         ui.push_id(("hideout.needs-hub-card", &key.module), |ui| {
@@ -163,10 +166,13 @@ impl Hub {
                         .strong()
                         .color(c(t.danger)),
                 );
+                if let Some(l) = held {
+                    held_line_ui(ui, t, l);
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     update = main_button(ui, t, words::UPDATE_HIDEOUT, focus).clicked();
-                    if let Some(p) = &previous {
+                    if let Some(p) = previous.as_ref().filter(|_| held.is_none()) {
                         back = ui.button(words::go_back(p)).clicked();
                     }
                 });
@@ -184,7 +190,8 @@ impl Hub {
     }
 
     /// Quarantined: "<Module>'s page couldn't be shown", the supervisor's reason, **Start again**
-    /// (focused; Esc does nothing) and Go back to <previous>. Either releases the panels.
+    /// (focused; Esc does nothing) and Go back to <previous>. Either releases the panels. A held
+    /// app (#1517) has the line instead of both, and its panels stay as they are.
     fn quarantined_card_ui(&mut self, ui: &mut egui::Ui, t: &Tokens, key: &PanelKey, name: &str) {
         let module = &key.module;
         let title = words::quarantined_title(name);
@@ -192,7 +199,10 @@ impl Hub {
             .module_str(module, "reason")
             .unwrap_or_else(|| words::QUARANTINED_LINE.into());
         let previous = self.module_str(module, "previous");
-        let focus = self.card_takes_focus(ui, key, "quarantined");
+        let held = self
+            .held(module)
+            .then(|| words::held_start(self.search_stop));
+        let focus = held.is_none() && self.card_takes_focus(ui, key, "quarantined");
         let (mut again, mut back) = (false, false);
         ui.push_id(("hideout.quarantined-card", module), |ui| {
             region_card(ui, t, &title, |ui| {
@@ -204,6 +214,10 @@ impl Hub {
                 );
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(&reason).color(c(t.text)));
+                if let Some(l) = held {
+                    held_line_ui(ui, t, l);
+                    return;
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     again = main_button(ui, t, words::START_AGAIN, focus).clicked();

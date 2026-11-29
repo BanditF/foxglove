@@ -717,6 +717,9 @@ pub struct View {
     /// The app is open on its own right now and Allow closes that copy first (FR5): the dialog
     /// says so in one line. Presentation only; the hand-over is the page's, after the Allow.
     pub handover: bool,
+    /// Safe mode holds the app and its own copy is open (#1517): the dialog says that copy is
+    /// left alone. Set only without [`View::starts`] and [`View::handover`].
+    pub held_copy_open: bool,
 }
 
 /// What Allow sends back.
@@ -1207,8 +1210,12 @@ impl PermDialog {
         (!self.path.is_empty()).then(|| format!("{SOURCE_UNSIGNED} \u{b7} {}", self.path))
     }
 
-    /// The hand-over line (FR5), only while a standalone copy of the app is open.
+    /// The hand-over line (FR5), only while a standalone copy of the app is open. In safe mode
+    /// (#1517) the line says that copy is left alone.
     pub fn handover_line(&self) -> Option<String> {
+        if self.view.held_copy_open {
+            return Some(hideout_supervisor::words::held_copy_open(&self.name));
+        }
         self.view
             .handover
             .then(|| crate::handover::dialog_line(&self.name))
@@ -1966,6 +1973,23 @@ mod tests {
             "A new build of Foxglove saved here as foxglove.exe keeps your OK. Hideout asks \
              again if the new build asks for something, or if the app moves."
         );
+    }
+
+    /// Safe mode (#1517): a copy that is open is left alone, and the dialog says so instead of
+    /// the hand-over line. The button then never says "start".
+    #[test]
+    fn a_held_app_with_its_own_copy_open_has_the_held_line() {
+        let mut d = dialog();
+        assert_eq!(d.handover_line(), None);
+        d.view.held_copy_open = true;
+        assert_eq!(
+            d.handover_line().as_deref(),
+            Some(
+                "Foxglove is open on its own right now. Safe mode is on, so Hideout won't close \
+                 it or start it here. Close it yourself before you press Start normally."
+            )
+        );
+        assert!(!d.allow_label().contains("start"), "{}", d.allow_label());
     }
 
     /// One item is "1 thing" and "it"; a list with nothing ticked still says "Allow none".

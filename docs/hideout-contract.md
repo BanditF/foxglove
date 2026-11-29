@@ -24,6 +24,9 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.24, clarification** (#1517, safe mode's buttons): the hub fact `module.<id>.held` (§7.8,
+  §7.10) says safe mode holds a module back, so Hideout hides the buttons that cannot start it
+  and says why. Additive: a hub fact, no message, no manifest key, no new version.
 - **1.24** (#1470, Forget ends channels): `channel.closed {channel, consumer_pid?, reason}`,
   a new H → M notification (§8.4). The frames of a channel never pass through the hub, so only
   the provider can end a stream: when the user forgets a program outside Hideout, the hub
@@ -2162,6 +2165,9 @@ supervisor beside the state:
   before the first check and once the version is no longer withdrawn. One fetch per press, no
   retry loop; a newer version that isn't withdrawn takes the normal update path (`updating`,
   `update-waiting`).
+- **`module.<id>.held` (v1.24 clarification, #1517):** `true` while safe mode holds the module
+  back (§7.10), else `null`. Published when the hub learns of the module, before its state, and
+  again when safe mode or the search's round changes it.
 Both are read like any fact (`facts.read:module.*`); a reader that doesn't know them ignores them.
 Values outside these shapes are a hub bug, not a module's.
 
@@ -2276,6 +2282,14 @@ Rules:
   itself. Progress lives in `run\bisect.json` and survives restarts; the result's choice or Stop
   finding clears it, and only Turn off or Go back changes what is saved. The 3-in-5-minutes rule
   is off while a search runs.
+- **Held modules (v1.24 clarification, #1517):** in safe mode a module that isn't on in the
+  running search round is held: the hub doesn't start it, also not by hand (Turn on, Start
+  again, Start with default settings, Go back, an Allow). While `module.<id>.held` (§7.8) is
+  set, Hideout hides the buttons that only start it (Start again, Try again, Start with default
+  settings, Go back) and says to press Start normally, or Stop finding and then Start normally
+  while the search bar offers it. Turn on and Allow still save their choice, and an Allow leaves
+  a copy of the app that is open on its own running. Start normally leaves a stopped module
+  stopped; Start again, offered once the hold is gone, starts it.
 - **Bar note (#1033):** a search shows as a bar at the top of Hideout's pages (a landmark region,
   first in tab order) and in the tray's status line and menu, never as a window of its own.
 
@@ -2764,7 +2778,7 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 (§8.5); the hub delivers it only to that lease's holder.
 
 **Facts the hub publishes:** `module.<id>.state`, `module.<id>.reason`, `module.<id>.version`,
-(v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), `hub.safe_mode`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
+(v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), (v1.24 clarification) `module.<id>.held` (§7.8), `hub.safe_mode`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
 
 **Provider methods** (lighting, screens, art, GPU and the rest) are the providers' own API and
 are listed in their API docs (local-api.md for Foxglove; §8.9 for the GPU).

@@ -505,9 +505,21 @@ impl Policy {
         Policy::default()
     }
 
-    /// Safe mode holds `id` back: on, and not in the search's round.
-    fn held(&self, id: &str) -> bool {
+    /// Safe mode holds `id` back: safe mode is on and `id` is not in the search's round. A
+    /// held module starts nothing, also by hand (#1517).
+    pub fn held(&self, id: &str) -> bool {
         self.safe_mode && !self.round.as_ref().is_some_and(|r| r.contains(id))
+    }
+
+    /// `module.<id>.held` (#1517): `true` while held, else null, so a surface hides a button
+    /// that would start nothing. Not [`Slot::held`] (a restart held for an installer).
+    fn publish_held(&self, id: &str, out: &mut Vec<Cmd>) {
+        let held = if self.held(id) {
+            json!(true)
+        } else {
+            Value::Null
+        };
+        publish(out, format!("module.{id}.held"), held);
     }
 
     /// The modules **Start normally** would start (enabled, starting at enable, idle): the
@@ -1021,6 +1033,8 @@ impl Policy {
                 s.at_enable = at_enable;
                 s.previous = previous;
                 let idle = s.state == State::Idle || s.state == State::Off;
+                // Before the state: a card never draws a button the hold takes away.
+                self.publish_held(&id, &mut out);
                 if !enabled && idle {
                     self.set_state(&id, State::Off, None, &mut out);
                 } else if enabled && idle && at_enable && !self.held(&id) {
@@ -1469,6 +1483,9 @@ impl Policy {
             Ev::StartNormally => {
                 self.safe_mode = false;
                 self.round = None;
+                for id in self.slots.keys() {
+                    self.publish_held(id, &mut out);
+                }
                 let waiting: Vec<String> = self
                     .slots
                     .iter()
@@ -1564,6 +1581,7 @@ impl Policy {
         self.round = on;
         let ids: Vec<String> = self.slots.keys().cloned().collect();
         for id in ids {
+            self.publish_held(&id, out);
             let held = self.held(&id);
             let in_round = self.round.as_ref().is_some_and(|r| r.contains(&id));
             let s = self.slots.get_mut(&id).unwrap();
@@ -2406,6 +2424,101 @@ mod safe_mode_tests {
         assert_eq!(p.state("m.oak"), Some(State::Idle));
         assert_eq!(State::Idle.id(), None);
         assert_eq!(launches(&p.handle(Ev::StartNormally, t)), ["m.oak"]);
+    }
+
+    /// The last `module.<id>.held` value published in `cmds`.
+    fn held_fact<'a>(cmds: &'a [Cmd], id: &str) -> Option<&'a Value> {
+        let want = format!("module.{id}.held");
+        cmds.iter().rev().find_map(|c| match c {
+            Cmd::Publish { key, value } if *key == want => Some(value),
+            _ => None,
+        })
+    }
+
+    /// `module.<id>.held` (#1517): true from Known in safe mode and before the state, null for
+    /// an app on in a round, true again when a round drops it, null for all after Start
+    /// normally. `held` answers the same, also for an app not known yet.
+    #[test]
+    fn the_held_fact_follows_safe_mode_and_the_round() {
+        let mut p = Policy::new();
+        p.safe_mode = true;
+        let t = Instant::now();
+        let cmds = p.handle(known("m.a", true, true), t);
+        assert_eq!(held_fact(&cmds, "m.a"), Some(&json!(true)));
+        let at = |key: &str| {
+            cmds.iter()
+                .position(|c| matches!(c, Cmd::Publish { key: k, .. } if k == key))
+        };
+        assert!(at("module.m.a.held") < at("module.m.a.state"), "{cmds:?}");
+        let cmds = p.handle(known("m.off", false, true), t);
+        assert_eq!(held_fact(&cmds, "m.off"), Some(&json!(true)));
+        p.handle(known("m.b", true, true), t);
+        assert!(p.held("m.a") && p.held("m.new"));
+        let set = |ids: &[&str]| Some(ids.iter().map(|s| s.to_string()).collect());
+        let cmds = p.handle(Ev::Round { on: set(&["m.a"]) }, t);
+        assert_eq!(held_fact(&cmds, "m.a"), Some(&Value::Null));
+        assert_eq!(held_fact(&cmds, "m.b"), Some(&json!(true)));
+        assert_eq!(held_fact(&cmds, "m.off"), Some(&json!(true)));
+        assert!(!p.held("m.a") && p.held("m.b"));
+        let cmds = p.handle(Ev::Round { on: set(&["m.b"]) }, t);
+        assert_eq!(held_fact(&cmds, "m.a"), Some(&json!(true)));
+        assert_eq!(held_fact(&cmds, "m.b"), Some(&Value::Null));
+        let cmds = p.handle(Ev::StartNormally, t);
+        for id in ["m.a", "m.b", "m.off"] {
+            assert_eq!(held_fact(&cmds, id), Some(&Value::Null), "{id}");
+            assert!(!p.held(id), "{id}");
+        }
+        let cmds = p.handle(known("m.a", true, true), t);
+        assert_eq!(held_fact(&cmds, "m.a"), Some(&Value::Null));
+    }
+
+    /// Step truth (#1517): the way out the held lines name works. A stopped app is held (Start
+    /// again does nothing); after Start normally, also after Stop finding, it is not held and
+    /// Start again starts it.
+    #[test]
+    fn a_stopped_app_starts_by_hand_after_start_normally() {
+        for search in [false, true] {
+            let mut p = Policy::new();
+            let t = Instant::now();
+            p.handle(known("m.a", true, true), t);
+            let mut n = 0;
+            while p.state("m.a") != Some(State::CrashStopped) {
+                n += 1;
+                assert!(n < 20, "never stopped");
+                p.handle(
+                    Ev::Started {
+                        id: "m.a".into(),
+                        instance: n,
+                    },
+                    t,
+                );
+                p.handle(
+                    Ev::Exited {
+                        id: "m.a".into(),
+                        instance: n,
+                        code: 1,
+                    },
+                    t,
+                );
+                if p.state("m.a") == Some(State::Restarting) {
+                    p.tick(t + Duration::from_secs(120));
+                }
+            }
+            p.safe_mode = true;
+            if search {
+                let on = Some(BTreeSet::from(["m.a".to_string()]));
+                p.handle(Ev::Round { on }, t);
+                // Stop finding.
+                p.handle(Ev::Round { on: None }, t);
+            }
+            assert!(p.held("m.a"));
+            let again = Ev::StartAgain { id: "m.a".into() };
+            assert!(launches(&p.handle(again.clone(), t)).is_empty());
+            // Start normally leaves a stopped app as it is.
+            assert!(launches(&p.handle(Ev::StartNormally, t)).is_empty());
+            assert!(!p.held("m.a"));
+            assert_eq!(launches(&p.handle(again, t)), ["m.a"], "search {search}");
+        }
     }
 }
 

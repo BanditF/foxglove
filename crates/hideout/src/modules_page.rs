@@ -33,6 +33,15 @@ pub trait Actions {
     }
     /// The hand-over ended; `went` false saves the row back as off.
     fn end_hand_over(&self, _id: &str, _went: bool) {}
+    /// Whether safe mode holds the app (#1517): it can't be started, so an Allow only saves it
+    /// as on, and its own copy is left alone.
+    fn held(&self, _id: &str) -> bool {
+        false
+    }
+    /// [`Actions::held`] as a handle the Allow dialog asks. `None`: nothing is ever held.
+    fn held_lookup(&self) -> Option<crate::permission_actions::HeldLookup> {
+        None
+    }
     /// Turn on as a handle any thread can call, so a hand-over's worker can start the app itself
     /// when its copy has gone (the page may not be on screen then). `None`: the page starts it.
     fn starter(&self) -> Option<crate::permission_actions::Starter> {
@@ -182,6 +191,15 @@ impl Actions for hideout_supervisor::driver::Supervisor {
         let me = self.clone();
         Some(std::sync::Arc::new(move |id: &str| {
             hideout_supervisor::driver::Supervisor::turn_on(&me, id)
+        }))
+    }
+    fn held(&self, id: &str) -> bool {
+        hideout_supervisor::driver::Supervisor::held(self, id)
+    }
+    fn held_lookup(&self) -> Option<crate::permission_actions::HeldLookup> {
+        let me = self.clone();
+        Some(std::sync::Arc::new(move |id: &str| {
+            hideout_supervisor::driver::Supervisor::held(&me, id)
         }))
     }
     fn check_for_updates(&self, id: &str) {
@@ -656,7 +674,12 @@ impl ModulesPage {
             return;
         }
         let starter = self.actions.as_deref().and_then(|a| a.starter());
+        // Asked now, not when the dialog opened: this is what keeps a standalone copy open.
+        let held = self.actions.as_deref().is_some_and(|a| a.held(&done.id));
         match done.then {
+            // Safe mode holds the app (#1517): only "on" is saved. No hand-over and no look for
+            // a copy, so nothing is closed and no note with Start again shows.
+            Then::TurnOn if held => self.turn_on_now(&done.id),
             // FR5: the dialog said a standalone copy would be closed. It is asked to quit on a
             // worker; the app starts when that finishes well (`settle_hand_over`). If the copy
             // does not go (or anything is in doubt) the app is not started, a note with Start
@@ -928,6 +951,7 @@ impl ModulesPage {
             sharing_open: id == crate::keyboard_actions::MODULE
                 && self.grant.as_ref().is_some_and(|g| g.can_offer()),
             more,
+            search_stop: self.finder.as_ref().is_some_and(|f| f.active()),
         })
     }
 
@@ -1389,6 +1413,11 @@ pub fn pages(
     perm: Option<crate::permission_actions::PermUi>,
     discover: Option<crate::discover::DiscoverUi>,
 ) -> Vec<Box<dyn hideout_shell::Page>> {
+    // The Allow dialog asks which apps safe mode holds (#1517).
+    let perm = match actions.as_deref().and_then(|a| a.held_lookup()) {
+        Some(held) => perm.map(|p| p.with_held(held)),
+        None => perm,
+    };
     vec![Box::new(ModulesPage {
         installed,
         facts,

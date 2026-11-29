@@ -118,6 +118,8 @@ pub struct Inputs<'a> {
     pub sharing_open: bool,
     /// Other found apps not yet in Hideout: (id, name).
     pub more: Vec<(String, String)>,
+    /// The search bar offers Stop finding: a held app's line names it (#1517).
+    pub search_stop: bool,
 }
 
 /// The card's state: which app it is about and which offers the user put off.
@@ -154,7 +156,12 @@ impl Done {
         let module = self.module.as_deref()?;
         let state = (i.facts)(&format!("module.{module}.state"))
             .and_then(|v| v.as_str().map(str::to_string));
-        let status = status_line(i.name, state.as_deref(), i.facts);
+        let held =
+            (i.facts)(&format!("module.{module}.held")).and_then(|v| v.as_bool()) == Some(true);
+        let status = held
+            .then(|| held_status(i.name, state.as_deref(), i.search_stop))
+            .flatten()
+            .unwrap_or_else(|| status_line(i.name, state.as_deref(), i.facts));
         let running = state.as_deref() == Some("running");
         let show = if !running {
             None
@@ -200,6 +207,22 @@ impl Done {
             offers,
         })
     }
+}
+
+/// The line for an app safe mode holds (#1517), in place of "is starting", which would never
+/// end, and "Press Start again", whose button is not there. `None` where the plain line stays
+/// true (running, off).
+fn held_status(name: &str, state: Option<&str>, search_stop: bool) -> Option<Status> {
+    use hideout_supervisor::words as sup;
+    let head = match state {
+        Some("running") | Some("off") => return None,
+        Some("crash-stopped") | Some("crash-looped") => sup::held_stopped(name, search_stop),
+        _ => sup::held_turned_on(name, search_stop),
+    };
+    Some(Status {
+        head,
+        rest: String::new(),
+    })
 }
 
 /// The status line from the app's own facts (event driven: the page asks each frame it is
@@ -386,6 +409,7 @@ mod tests {
             has_page: true,
             sharing_open: true,
             more: vec![("vulpes".into(), "Vulpes".into())],
+            search_stop: false,
         }
     }
 
@@ -457,6 +481,46 @@ mod tests {
             c.status.head,
             "Foxglove stopped. Press Start again on its row below."
         );
+    }
+
+    #[test]
+    fn a_held_app_is_never_said_to_be_starting_or_to_have_a_start_button() {
+        use hideout_supervisor::words as sup;
+        for search in [false, true] {
+            for (state, head) in [
+                (None, sup::held_turned_on("Foxglove", search)),
+                (Some("starting"), sup::held_turned_on("Foxglove", search)),
+                (Some("crash-stopped"), sup::held_stopped("Foxglove", search)),
+                (Some("crash-looped"), sup::held_stopped("Foxglove", search)),
+                (Some("off"), words::off("Foxglove")),
+            ] {
+                let mut v = vec![("module.foxglove.held", json!(true))];
+                if let Some(s) = state {
+                    v.push(("module.foxglove.state", json!(s)));
+                }
+                let f = facts(&v);
+                let mut i = inputs(&f);
+                i.search_stop = search;
+                let c = done().card(&i).unwrap();
+                assert_eq!(c.status.head, head, "{state:?} {search}");
+                assert_eq!(c.status.rest, "");
+                assert_eq!((c.show, c.hint), (None, None));
+                assert!(c.offers.is_empty());
+                assert!(!head.contains("starting"), "{head}");
+                assert!(!head.contains("Start again on its row"), "{head}");
+            }
+        }
+        // Held but running (a fact still to be taken back): the card says what it sees.
+        let f = facts(&[
+            ("module.foxglove.held", json!(true)),
+            ("module.foxglove.state", json!("running")),
+        ]);
+        let c = done().card(&inputs(&f)).unwrap();
+        assert_eq!(c.status.head, "Foxglove is running.");
+        // Another app being held changes nothing here.
+        let f = facts(&[("module.other.held", json!(true))]);
+        let c = done().card(&inputs(&f)).unwrap();
+        assert_eq!(c.status.head, "Foxglove is starting\u{2026}");
     }
 
     #[test]

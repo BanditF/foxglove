@@ -195,6 +195,8 @@ struct Asked(
     std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     /// The hand-over holds only: `begin <id>` and `end <id> <went>`.
     std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    /// Safe mode holds every app (#1517).
+    std::rc::Rc<std::cell::Cell<bool>>,
 );
 
 impl Actions for Asked {
@@ -218,6 +220,9 @@ impl Actions for Asked {
     }
     fn check_for_updates(&self, _id: &str) {}
     fn force_update(&self, _id: &str) {}
+    fn held(&self, _id: &str) -> bool {
+        self.2.get()
+    }
 }
 
 // ---------------------------------------------------------------- the fixture apps
@@ -909,6 +914,52 @@ fn an_unverified_pipe_is_never_asked_and_never_called_a_copy() {
     fx.tick_sensitive(&mut clicks);
     fx.allow(&mut clicks);
     assert_eq!(*c.asked.lock().unwrap(), 0);
+}
+
+/// #1517: while safe mode holds the app, Allow only saves it as on. A copy that is open, then or
+/// by the time of the Allow, is never asked to quit: no hand-over, no look for a late copy, and
+/// no note with Start again.
+#[test]
+fn a_held_apps_own_copy_is_left_alone_by_allow() {
+    // The copy was open when the dialog opened, or it opened after it.
+    for open_first in [true, false] {
+        let mut fx = Fx::new(&format!("held-{open_first}"), "gizmo-keys", gizmo_manifest);
+        let c = Copy::new(open_first, true);
+        with_copy(&mut fx, &c);
+        fx.asked.2.set(true);
+        let p = fx.page.perm.take().unwrap();
+        fx.page.perm = Some(p.with_held(Arc::new(|_: &str| true)));
+        let mut clicks = Clicks::default();
+        fx.look();
+        fx.add(&mut clicks);
+        let d = fx.page.perm.as_ref().unwrap().dialog.as_ref().unwrap();
+        assert!(!d.view.starts && !d.view.handover);
+        assert_eq!(
+            d.handover_line(),
+            open_first.then(|| hideout_supervisor::words::held_copy_open("Gizmo Keys"))
+        );
+        fx.tick_sensitive(&mut clicks);
+        *c.open.lock().unwrap() = true;
+        fx.allow(&mut clicks);
+        assert_eq!(
+            *c.asked.lock().unwrap(),
+            0,
+            "the copy is never asked to quit"
+        );
+        assert!(*c.open.lock().unwrap());
+        // Saved as on (the supervisor starts nothing while it holds the app).
+        assert_eq!(fx.asked.0.borrow().as_slice(), ["turn-on gizmo-keys"]);
+        assert!(fx.asked.1.borrow().is_empty(), "no hand-over began");
+        let perm = fx.page.perm.as_ref().unwrap();
+        assert!(perm.handover_notes.is_empty() && perm.retry.is_none());
+        assert!(fx.page.installed.iter().any(|m| m.enabled));
+        // Start again on a note from before the app was held closes nothing either.
+        fx.page.perm.as_mut().unwrap().retry = Some(fx.id.clone());
+        fx.page.start_again_pending();
+        fx.page.settle_hand_over(true);
+        assert_eq!(*c.asked.lock().unwrap(), 0);
+        assert!(fx.asked.1.borrow().is_empty());
+    }
 }
 
 /// The wait is on a worker: Allow returns at once, nothing starts until the copy has gone, and
