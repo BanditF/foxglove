@@ -1015,7 +1015,7 @@ impl Policy {
             return;
         };
         s.checking = None;
-        let line = words::earlier_row(why, &s.name);
+        let line = words::earlier_row(why);
         self.set_state(id, State::InstallFailed, Some(line), out);
         for k in ["restart", "recovery", "previous"] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
@@ -2470,10 +2470,7 @@ mod earlier_copy_tests {
             let (mut p, cmds) = left(why, true);
             assert_eq!((launches(&cmds), checks(&cmds)), (0, 0), "{why:?}");
             assert_eq!(p.state(ID), Some(State::InstallFailed));
-            assert_eq!(
-                fact(&cmds, "reason"),
-                Some(json!(words::earlier_row(why, "Art")))
-            );
+            assert_eq!(fact(&cmds, "reason"), Some(json!(words::earlier_row(why))));
             assert_eq!(fact(&cmds, "earlier"), Some(json!(why.id())));
             assert_eq!(fact(&cmds, "failed"), Some(json!("earlier")));
             // No timer and no call starts it.
@@ -2499,7 +2496,7 @@ mod earlier_copy_tests {
         assert_eq!((launches(&cmds), checks(&cmds)), (0, 0));
         assert_eq!(
             fact(&cmds, "reason"),
-            Some(json!(words::earlier_row(Left::NotEnded, "Art")))
+            Some(json!(words::earlier_row(Left::NotEnded)))
         );
         // Gone: it starts, once.
         assert_eq!(checks(&p.handle(start_again(), t)), 1);

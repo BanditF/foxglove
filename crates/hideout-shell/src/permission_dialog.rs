@@ -237,9 +237,8 @@ pub fn row_not_limited(name: &str) -> String {
 }
 
 /// Under a row of an app that couldn't be checked (#1534).
-pub fn row_unchecked(name: &str) -> String {
-    format!("Couldn't check if this is limited. Turn {name} off and on again on the Apps page.")
-}
+pub const ROW_UNCHECKED: &str =
+    "Couldn't check if this is limited. Restart your PC so Hideout can check again.";
 
 /// Under a row of an app with an earlier copy that may still run (#1534).
 pub fn row_unchecked_earlier(name: &str) -> String {
@@ -251,7 +250,7 @@ pub fn row_mark(why: Open, name: &str) -> String {
     match why {
         Open::Own => row_not_limited(name),
         Open::Devices => item_mark(why).to_string(),
-        Open::Unchecked => row_unchecked(name),
+        Open::Unchecked => ROW_UNCHECKED.to_string(),
         Open::Earlier => row_unchecked_earlier(name),
     }
 }
@@ -855,7 +854,7 @@ impl PermDialog {
             Held::Unchecked => format!(
                 "Your choices limit what {name} does through Hideout. Hideout couldn't check \
                  whether what it does on its own (such as network, files, devices and sound) is \
-                 limited. Turn it off and on again on the Apps page."
+                 limited. Restart your PC so Hideout can check again."
             ),
             Held::UncheckedEarlier => format!(
                 "Your choices limit what {name} does through Hideout. Hideout couldn't check an \
@@ -1939,9 +1938,8 @@ mod tests {
             (
                 Held::Unchecked,
                 "Hideout couldn't check whether what it does on its own (such as network, \
-                 files, devices and sound) is limited. Turn it off and on again on the Apps page.",
-                "Couldn't check if this is limited. Turn Foxglove off and on again on the Apps \
-                 page.",
+                 files, devices and sound) is limited. Restart your PC so Hideout can check again.",
+                "Couldn't check if this is limited. Restart your PC so Hideout can check again.",
             ),
             (
                 Held::UncheckedEarlier,
@@ -2020,7 +2018,7 @@ mod tests {
             DEVICES_ITEM_SAID.to_string(),
             UNCHECKED_ITEM.to_string(),
             UNCHECKED_ITEM_SAID.to_string(),
-            row_unchecked("Gizmo"),
+            ROW_UNCHECKED.to_string(),
             row_unchecked_earlier("Gizmo"),
         ];
         let lists: [&[&str]; 2] = [&[], &["net"]];

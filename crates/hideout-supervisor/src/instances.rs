@@ -12,10 +12,14 @@
 //!   seen gone or the PC restarts. Nothing starts a second copy meanwhile.
 //! - A question that fails never reads as an answer: [`RunMode`] says so, and what a page shows
 //!   for it is never "limited".
+//! - While a file that couldn't be read leaves apps unaccounted for (until the PC restarts), no
+//!   app reads as limited or as not running, whatever was recorded since.
+//! - A file that couldn't be read is never written over before a copy of it is kept aside.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +98,30 @@ impl Left {
     }
 }
 
+/// How often a hub tries to read the file at its start before it counts as unreadable.
+const READ_TRIES: u32 = 4;
+
+/// Hub folders whose file couldn't be read at a hub's start and hasn't been written since: until
+/// then it counts as unreadable, and nothing is written over it before a copy is kept aside.
+static UNKEPT: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn unkept(home: &Path) -> bool {
+    UNKEPT.lock().unwrap().contains(home)
+}
+
+/// Keeps the file at `path` as `instances.json.bad`: moved there, or else copied. No file is
+/// nothing to keep.
+fn keep_aside(path: &Path) -> io::Result<()> {
+    let aside = path.with_extension("json.bad");
+    match std::fs::rename(path, &aside).or_else(|_| std::fs::copy(path, &aside).map(drop)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
+            e.kind(),
+            format!("the file that couldn't be read couldn't be kept aside: {e}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instances {
     pub modules: BTreeMap<String, Record>,
@@ -111,10 +139,59 @@ impl Instances {
     /// The file's records. No file is no records; a file that is there and can't be read or
     /// understood is an error, which is not the same answer.
     pub fn read(home: &Path) -> io::Result<Instances> {
+        if unkept(home) {
+            return Err(io::Error::other("not read when the hub started"));
+        }
+        Self::read_file(home)
+    }
+
+    fn read_file(home: &Path) -> io::Result<Instances> {
         match std::fs::read_to_string(Self::path(home)) {
             Ok(text) => serde_json::from_str(&text).map_err(io::Error::from),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Instances::default()),
             Err(e) => Err(e),
+        }
+    }
+
+    /// What a starting hub works from. The read is tried a few times, with `pause` between. A
+    /// file that still can't be read answers no records, marked unread at `now`; the next
+    /// [`Instances::save`] keeps it aside. The mark lasts until the PC, last started at
+    /// `booted`, starts again.
+    pub fn read_at_start(
+        home: &Path,
+        booted: Option<u64>,
+        now: u64,
+        mut pause: impl FnMut(),
+    ) -> Instances {
+        let mut read = Self::read_file(home);
+        for _ in 1..READ_TRIES {
+            if read.is_ok() {
+                break;
+            }
+            pause();
+            read = Self::read_file(home);
+        }
+        let mut held = UNKEPT.lock().unwrap();
+        match read {
+            Ok(mut all) => {
+                held.remove(home);
+                if !all.unread_since(booted) {
+                    all.unread = None;
+                }
+                all
+            }
+            Err(e) => {
+                // What it named may still run, and nothing can look for it: the pages say so
+                // until the PC restarts.
+                log::warn!(
+                    "supervisor: run\\instances.json not read ({e}); apps left running can't be looked for"
+                );
+                held.insert(home.to_path_buf());
+                Instances {
+                    unread: Some(now),
+                    ..Instances::default()
+                }
+            }
         }
     }
 
@@ -123,15 +200,31 @@ impl Instances {
         Self::read(home).unwrap_or_default()
     }
 
-    /// Writes the file atomically (temp file, then rename).
+    /// Writes the file atomically (temp file, then rename). A file that couldn't be read at the
+    /// hub's start is kept aside first; while it can't be, nothing is written.
     pub fn save(&self, home: &Path) -> io::Result<()> {
         let path = Self::path(home);
+        let aside = unkept(home);
+        if aside {
+            keep_aside(&path)?;
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, path)
+        std::fs::rename(tmp, path)?;
+        if aside {
+            UNKEPT.lock().unwrap().remove(home);
+        }
+        Ok(())
+    }
+
+    /// Drops `id`'s record when its app leaves the inventory. The record of an earlier copy that
+    /// may still run stays. Answers whether one was dropped.
+    pub fn forget(&mut self, id: &str) -> bool {
+        let ours = self.modules.get(id).is_some_and(|r| r.earlier.is_none());
+        ours && self.modules.remove(id).is_some()
     }
 
     /// Whether apps named by a file that couldn't be read may still run: it was found so since
@@ -269,14 +362,17 @@ pub fn run_mode(record: Option<&Record>, probe: &mut dyn Probe) -> RunMode {
 }
 
 /// [`run_mode`] for `id` in the file as it was read. A file that can't be read answers nothing.
+/// While apps are unread since the PC started, an earlier copy may run that no record names, so
+/// no app reads as limited or as not running.
 pub fn mode_of(read: &io::Result<Instances>, id: &str, probe: &mut dyn Probe) -> RunMode {
     let Ok(all) = read else {
         return RunMode::Unknown;
     };
-    match all.modules.get(id) {
-        Some(record) => run_mode(Some(record), probe),
-        None if all.unread_since(probe.booted()) => RunMode::Unknown,
-        None => RunMode::NotRunning,
+    match run_mode(all.modules.get(id), probe) {
+        RunMode::Contained | RunMode::NotRunning if all.unread_since(probe.booted()) => {
+            RunMode::Unknown
+        }
+        mode => mode,
     }
 }
 
@@ -649,21 +745,6 @@ mod tests {
             mode_of(&none, "a.b", &mut Fake(Seen::Gone)),
             RunMode::NotRunning
         );
-        // Found unreadable since the PC started: an app without a record may still run.
-        let mut all = Instances {
-            unread: Some(START),
-            ..Instances::default()
-        };
-        all.modules.insert("a.c".into(), record());
-        let all = Ok(all);
-        assert_eq!(
-            mode_of(&all, "a.b", &mut Fake(Seen::Gone)),
-            RunMode::Unknown
-        );
-        assert_eq!(
-            mode_of(&all, "a.c", &mut Fake(Seen::Gone)),
-            RunMode::NotRunning
-        );
         let before = Ok(Instances {
             unread: Some(BOOT - 1),
             ..Instances::default()
@@ -672,6 +753,123 @@ mod tests {
             mode_of(&before, "a.b", &mut Fake(Seen::Gone)),
             RunMode::NotRunning
         );
+    }
+
+    /// Found unreadable since the PC started: a copy no record names may run beside any app, so
+    /// none reads as limited or as not running. What says more than that stays.
+    #[test]
+    fn while_apps_are_unread_none_reads_as_limited_or_not_running() {
+        let mut marked = record();
+        marked.leave(Left::NotEnded, START);
+        for (record, left) in [(record(), false), (marked, true)] {
+            for (what, seen, _, _) in looks() {
+                let mut all = Instances {
+                    unread: Some(START),
+                    ..Instances::default()
+                };
+                all.modules.insert("a.c".into(), record.clone());
+                let all = Ok(all);
+                let want = match mode(&record, seen.clone()) {
+                    RunMode::Ordinary if !left => RunMode::Ordinary,
+                    RunMode::Earlier => RunMode::Earlier,
+                    _ => RunMode::Unknown,
+                };
+                let got = mode_of(&all, "a.c", &mut Fake(seen.clone()));
+                assert_eq!(got, want, "{what}");
+                // An app without a record, too.
+                assert_eq!(
+                    mode_of(&all, "a.b", &mut Fake(seen)),
+                    RunMode::Unknown,
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hideout-inst-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_is_kept_aside_and_stays_said_until_a_restart() {
+        let dir = folder("unread");
+        let path = Instances::path(&dir);
+        std::fs::write(&path, "not json").unwrap();
+        let mut pauses = 0;
+        let all = Instances::read_at_start(&dir, Some(BOOT), START, || pauses += 1);
+        assert_eq!(pauses, READ_TRIES - 1, "tried again before it counts");
+        assert!(all.modules.is_empty());
+        assert_eq!(all.unread, Some(START));
+        // Until it is written, nothing believes the file.
+        assert!(Instances::read(&dir).is_err());
+        all.save(&dir).unwrap();
+        let aside = path.with_extension("json.bad");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "not json");
+        assert_eq!(Instances::read(&dir).unwrap(), all);
+        // A later hub, the same PC start: still said. After a restart it is not.
+        let again = Instances::read_at_start(&dir, Some(BOOT), START + 5, || {});
+        assert_eq!(again.unread, Some(START));
+        let restarted = Instances::read_at_start(&dir, Some(START + 1), START + 5, || {});
+        assert_eq!(restarted.unread, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_that_works_when_tried_again_is_the_answer() {
+        let dir = folder("retry");
+        let path = Instances::path(&dir);
+        std::fs::write(&path, "not json").unwrap();
+        let mut good = Instances::default();
+        good.modules.insert("a.b".into(), record());
+        let text = serde_json::to_string(&good).unwrap();
+        let all = Instances::read_at_start(&dir, Some(BOOT), START, || {
+            std::fs::write(&path, &text).unwrap();
+        });
+        assert_eq!(all, good);
+        assert_eq!(Instances::read(&dir).unwrap(), good);
+        assert!(!path.with_extension("json.bad").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cant_be_kept_aside_is_never_written_over() {
+        let dir = folder("unkept");
+        let path = Instances::path(&dir);
+        std::fs::write(&path, "not json").unwrap();
+        // A folder with something in it where the copy would go: neither move nor copy works.
+        let aside = path.with_extension("json.bad");
+        std::fs::create_dir_all(aside.join("in the way")).unwrap();
+        let all = Instances::read_at_start(&dir, Some(BOOT), START, || {});
+        for _ in 0..2 {
+            assert!(all.save(&dir).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+        }
+        // Even if it reads again meanwhile, it isn't believed.
+        std::fs::write(&path, r#"{"modules":{}}"#).unwrap();
+        assert!(Instances::read(&dir).is_err());
+        std::fs::write(&path, "not json").unwrap();
+        // Once it can be kept, it is, and the records are written.
+        std::fs::remove_dir_all(&aside).unwrap();
+        all.save(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "not json");
+        assert_eq!(Instances::read(&dir).unwrap(), all);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_an_app_keeps_an_earlier_copys_record() {
+        let mut all = Instances::default();
+        all.modules.insert("a.ours".into(), record());
+        let mut left = record();
+        left.leave(Left::NotEnded, START);
+        all.modules.insert("a.left".into(), left.clone());
+        assert!(all.forget("a.ours"));
+        assert!(!all.forget("a.left"));
+        assert!(!all.forget("a.absent"));
+        assert_eq!(all.modules, BTreeMap::from([("a.left".to_string(), left)]));
     }
 
     #[test]

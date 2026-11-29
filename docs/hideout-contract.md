@@ -2343,17 +2343,21 @@ Rules:
   - The record outlives later hub restarts and removing the module, and is never written over.
   - It goes once the process is seen gone, or the PC restarts: a record from before the PC last
     started names nothing that still runs.
-  - The row says that the module wasn't started and the way out: restart the PC, or, for
-    `unidentified`, close the app.
-- **A record file that can't be read (#1534)** isn't an empty one. The hub sets it aside, and
-  until the PC restarts it says that it couldn't check for apps left running, and counts a module
-  without a record as not checked.
+  - The row says that the module wasn't started and the way out: restart the PC.
+- **A record file that can't be read (#1534)** isn't an empty one. A starting hub tries to read
+  it a few times before it counts as unreadable. The hub keeps it aside before it writes anything
+  in its place, and while it can't be kept, it is never written over. Until the PC restarts the
+  hub says that it couldn't check for apps left running; the way out is that restart.
 - **How an app runs (#1529, #1534)** is read from its record. Only a positively identified
   process says ordinary or limited by Windows, and "no such process" or another start time says
-  not running. A failed question, a marked record or an unreadable file is **not checked**: the
-  permissions the module could use on its own are then marked as not checked, never shown as
-  limited. Where they are already known not to be limited (the sandbox setting off, or a grant
-  that runs the module outside), they stay marked not limited.
+  not running. A record file found unreadable since the PC last started leaves modules
+  unaccounted for: an earlier copy may run that no record names. Until the PC restarts, only
+  ordinary and earlier are then said, and every other module, with a record or without, is not
+  checked, never limited and never not running. A failed question, a marked record or an
+  unreadable file is **not checked**: the permissions the module could use on its own are then
+  marked as not checked, never shown as limited. Where they are already known not to be limited
+  (the sandbox setting off, or a grant that runs the module outside), they stay marked not
+  limited.
 - **Job Objects across a restart.** Jobs are made without kill-on-close, so the hub going doesn't
   end its modules (they need the grace period). Only the hub holds a job's handle, so the job's
   name goes with the hub; its processes stay inside it, caps included. The restarted hub puts a

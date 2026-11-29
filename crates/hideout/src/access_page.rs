@@ -349,13 +349,69 @@ mod tests {
         };
         assert_eq!(
             said(Open::Unchecked),
-            "Turned off. Couldn't check if Art can still do this on its own. Turn it off and on \
-             again on the Apps page."
+            "Turned off. Couldn't check if Art can still do this on its own. Restart your PC so \
+             Hideout can check again."
         );
         assert_eq!(
             said(Open::Earlier),
             "Turned off. An earlier copy of Art may still do this. Restart your PC to end it."
         );
+    }
+
+    /// #1534: apps left running couldn't be looked for since the PC started: the page says so,
+    /// and a row of an app that would read as limited says it couldn't be checked.
+    #[cfg(windows)]
+    #[test]
+    fn the_page_says_when_apps_left_running_couldnt_be_looked_for() {
+        use hideout_supervisor::instances::Instances;
+        std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
+        let base =
+            std::env::temp_dir().join(format!("hideout-access-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let folder = base.join("manifest");
+        std::fs::create_dir_all(&folder).unwrap();
+        // The app's program file: plain text, never run.
+        std::fs::write(base.join("app.exe"), "placeholder, not a program").unwrap();
+        let exe = base
+            .join("app.exe")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        std::fs::write(
+            folder.join("module.toml"),
+            format!(
+                "id = \"example.lab.access\"\nname = \"Art\"\nversion = \"1.0.0\"\n\
+                 kind = \"adopted\"\nfamily = \"arete\"\nhub = \"1.0\"\nrun = [\"{exe}\"]\n\
+                 api = {{ arete = \"1.0\" }}\npermissions = [\"net\"]\n"
+            ),
+        )
+        .unwrap();
+        let home = base.join("home");
+        let mut reg = Registry::open(&home, true).unwrap();
+        reg.register_adopted(&folder, "2026-11-13T00:00:00Z", &|_, _| Ok(()))
+            .unwrap();
+        // The containment setting on: an app that doesn't run reads as limited.
+        let config = home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        let router = hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
+        let (events, _rx) = std::sync::mpsc::channel();
+        let hub = Hub::new(router, events);
+        let seen = || {
+            let p = AccessPage::new(home.clone(), hub.clone());
+            assert_eq!(p.contains, Some(true));
+            let unchecked: usize = p.groups.iter().map(ThingGroup::unchecked).sum();
+            (p.unread, unchecked)
+        };
+        assert_eq!(seen(), (false, 0));
+        let unread = Instances {
+            unread: Some(u64::MAX),
+            ..Instances::default()
+        };
+        unread.save(&home).unwrap();
+        assert_eq!(seen(), (true, 1));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// #1529: a registry that can't be read picks no card.

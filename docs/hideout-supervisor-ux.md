@@ -161,8 +161,8 @@ colour, and the words carry the meaning.
 | Looking again | "Checking for an earlier copy…" | Try again, disabled | nothing |
 
 - Where looking again can't succeed while the copy runs (Hideout can't tell that it is the
-  recorded one), "Restart your PC to end it." reads "Close <App>, or restart your PC to end it."
-  Hideout never ends such a copy.
+  recorded one), the way out is the same restart. No line says to close the app: an app may have
+  no window, and a name such as OBS reads as the outside program. Hideout never ends such a copy.
 - **Try again** looks once more: a copy that is gone lets the app start; one now positively
   identified is ended first; otherwise the same row returns. Nothing retries by itself, and no
   second copy starts meanwhile.

@@ -746,7 +746,7 @@ pub fn row_changed(
             if earlier.is_some() && (!m.enabled || state.as_deref() == Some("off")) =>
         {
             (
-                words::earlier_off_row(why, &m.name),
+                words::EARLIER_OFF_ROW.into(),
                 false,
                 primary(words::TURN_ON, Does::TurnOn),
             )
@@ -835,7 +835,7 @@ pub fn row_changed(
             if looking {
                 words::CHECKING_EARLIER.into()
             } else {
-                words::earlier_row(why, &m.name)
+                words::earlier_row(why)
             },
             true,
             primary(words::TRY_AGAIN, Does::TryAgain),
@@ -902,7 +902,7 @@ pub fn row_changed(
     };
     let shows_changed = matches!(&main, Some(p) if p.does == Does::UpdateInHideout);
     let checks = matches!(&main, Some(p) if p.does == Does::CheckUpdates);
-    let earlier_off = earlier.is_some() && words == words::earlier_off_row(why, &m.name);
+    let earlier_off = earlier.is_some() && words == words::EARLIER_OFF_ROW;
     let relaunch_shown = relaunched_line.as_ref() == Some(&words);
     let held = main
         .as_ref()
@@ -951,7 +951,7 @@ pub fn row_changed(
             Some(words::restarted_said(&m.name))
         } else if relaunch_shown {
             Some(words::relaunched_said(&m.name))
-        } else if not_started && words == words::earlier_row(why, &m.name) {
+        } else if not_started && words == words::earlier_row(why) {
             Some(words::earlier_said(why, &m.name))
         } else if state.as_deref() == Some("install-failed")
             && get("failed").as_deref() == Some("apply")
@@ -2093,12 +2093,9 @@ mod tests {
             ),
             (
                 "unidentified",
-                "Not started \u{b7} Couldn't check an earlier copy. Close PC sensors, or \
-                 restart your PC to end it.",
-                "PC sensors not started. Couldn't check an earlier copy. Close PC sensors, or \
-                 restart your PC to end it.",
-                "Off \u{b7} An earlier copy may still be running. Close PC sensors, or restart \
-                 your PC to end it.",
+                "Not started \u{b7} Couldn't check an earlier copy. Restart your PC to end it.",
+                "PC sensors not started. Couldn't check an earlier copy. Restart your PC to end it.",
+                "Off \u{b7} An earlier copy may still be running. Restart your PC to end it.",
             ),
         ] {
             let on = facts_of(&[

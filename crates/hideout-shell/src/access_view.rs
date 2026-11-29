@@ -664,7 +664,7 @@ mod tests {
         for (held, line) in [
             (
                 Held::Unchecked,
-                "Couldn't check if this is limited. Turn Alpha off and on again on the Apps page.",
+                "Couldn't check if this is limited. Restart your PC so Hideout can check again.",
             ),
             (
                 Held::UncheckedEarlier,

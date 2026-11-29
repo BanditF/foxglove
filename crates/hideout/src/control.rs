@@ -931,6 +931,66 @@ mod tests {
         assert!(state(&f).0.is_empty());
     }
 
+    /// #1534: a listing or a turn-off through the pipe claims no limit, and not that the app
+    /// isn't running, while apps left running couldn't be looked for or an earlier copy is on
+    /// record. That record names this test process and has no start time, so nothing takes it
+    /// for the app's own.
+    #[test]
+    fn the_pipe_claims_nothing_it_couldnt_check() {
+        use hideout_supervisor::instances::{Instances, Left, Record};
+        let mut earlier: Record = serde_json::from_value(serde_json::json!({
+            "instance": 1, "pid": std::process::id(), "token": "t",
+            "exe": "C:/m/a.exe", "sha256": "00",
+        }))
+        .unwrap();
+        earlier.leave(Left::Unidentified, u64::MAX);
+        let cases = [
+            ("checked", None, false, None),
+            ("unread", Some(Open::Unchecked), true, None::<Record>),
+            ("earlier", Some(Open::Earlier), false, Some(earlier)),
+        ];
+        for (name, why, unread, record) in cases {
+            let f = fx_asking(name, &own(), true, &["hub.notify", "net"]);
+            let config = f.paths.root.join("hideout.toml");
+            let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+            text.push_str("\n[supervisor]\nappcontainer = true\n");
+            std::fs::write(&config, text).unwrap();
+            let line = format!("grant {} --all-listed --listed {}", f.id, code(&f));
+            let (c, t) = ask(&f.pipe, &line);
+            assert_eq!(c, DONE, "{t}");
+            let records = Instances {
+                modules: record.map(|r| (f.id.clone(), r)).into_iter().collect(),
+                unread: unread.then_some(u64::MAX),
+            };
+            records.save(&f.paths.root).unwrap();
+
+            let (c, t) = ask(&f.pipe, &format!("revoke {} net", f.id));
+            assert_eq!(c, DONE, "{t}");
+            let (c, listed) = permissions(&f.paths.root, &f.id);
+            assert_eq!(c, DONE, "{listed}");
+            let Some(why) = why else {
+                // Nothing on record and nothing unread: the usual lines.
+                assert!(t.contains(words::PIPE_NOT_RUNNING), "{t}");
+                assert!(!listed.contains("couldn't check"), "{listed}");
+                continue;
+            };
+            let said = words::pipe_not_limited_turned_off(why, "net");
+            assert!(t.lines().any(|l| l == said), "{name}: {t}");
+            assert!(!t.contains(words::PIPE_NOT_RUNNING), "{name}: {t}");
+            // The listing names it with the same reason.
+            let (start, end) = words::pipe_not_limited_listed(why, "|")
+                .split_once('|')
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .unwrap();
+            assert!(
+                listed
+                    .lines()
+                    .any(|l| l.starts_with(&start) && l.ends_with(&end) && l.contains("net")),
+                "{name}: {listed}"
+            );
+        }
+    }
+
     /// #1529: one line per reason, the app's own first, then devices. A contained app's saved
     /// secrets get none; an ordinary app's are listed with its own (#1534).
     #[test]

@@ -21,7 +21,7 @@ use hideout_router::{ModuleEntry, Out};
 use serde_json::Value;
 
 use crate::contain::{Held, Open};
-use crate::instances::{self, Instances, Left, Match, Record, RunMode, TakeBack};
+use crate::instances::{self, Instances, Left, Match, Record, RunMode, Seen, TakeBack};
 use crate::policy::{Applied, Cmd, Ev, Policy};
 use crate::sha256_file;
 use crate::win::{self, Caps, Job, Process};
@@ -211,6 +211,9 @@ impl Live {
 /// How long a process just ended is waited for before it counts as not ended (#1534), in ms.
 const END_WAIT_MS: u32 = 5_000;
 
+/// The pause between a starting hub's tries to read `run\instances.json`.
+const READ_PAUSE: Duration = Duration::from_millis(50);
+
 /// Ends a process positively identified as a recorded one ([`instances::identify`]) through its
 /// own handle, never by name, and says what follows: only one seen to end loses its record.
 fn end_identified(p: Option<&Process>) -> TakeBack {
@@ -218,6 +221,148 @@ fn end_identified(p: Option<&Process>) -> TakeBack {
         p.kill(1);
         p.ended_within(END_WAIT_MS)
     }))
+}
+
+/// What settling the last hub's records asks of this PC's processes, so that every step of it
+/// is testable without one.
+trait Processes {
+    /// A handle on one process.
+    type Handle;
+    /// When this PC last started (FILETIME).
+    fn booted(&self) -> Option<u64>;
+    /// One look at a pid. The handle, when there is one, is on that very process and can end it.
+    fn look(&mut self, pid: u32) -> (Seen, Option<Self::Handle>);
+    /// Ends the process behind `p` and says what follows.
+    fn end(&mut self, p: Option<&Self::Handle>) -> TakeBack;
+}
+
+/// [`Processes`] on this PC.
+struct ThisPc;
+
+impl Processes for ThisPc {
+    type Handle = Arc<Process>;
+
+    fn booted(&self) -> Option<u64> {
+        Some(win::booted())
+    }
+
+    fn look(&mut self, pid: u32) -> (Seen, Option<Arc<Process>>) {
+        let (seen, handle) = instances::look(pid);
+        (seen, handle.map(Arc::new))
+    }
+
+    fn end(&mut self, p: Option<&Arc<Process>>) -> TakeBack {
+        end_identified(p.map(Arc::as_ref))
+    }
+}
+
+/// Settles every record the last hub left (§7.9), wanted or not: what it left is taken back
+/// (`adopt`) or ended, by its own pid only, never by name (#986). One that can be neither keeps
+/// its record, marked (#1534). Answers the instances taken back, and what the rows say of the
+/// others' copies.
+fn settle_left<P: Processes>(
+    records: &Mutex<Instances>,
+    left: BTreeMap<String, Record>,
+    runnable: &BTreeSet<String>,
+    procs: &mut P,
+    mut adopt: impl FnMut(&str, &Record, &P::Handle) -> Result<(), String>,
+) -> (Vec<Ev>, Vec<Ev>) {
+    let booted = procs.booted();
+    let mut adopted = Vec::new();
+    let mut told = Vec::new();
+    for (id, mut rec) in left {
+        let (seen, handle) = procs.look(rec.pid);
+        // A stdio module's pipes went with the last hub; it can't reconnect.
+        let wanted = runnable.contains(&id) && !rec.token.is_empty();
+        let found = instances::identify(&rec, &seen, booted);
+        let mut next = instances::take_back(found, rec.earlier.is_some(), handle.is_some(), wanted);
+        if let (TakeBack::Adopt, Some(p)) = (next, &handle) {
+            match adopt(&id, &rec, p) {
+                Ok(()) => {
+                    adopted.push(Ev::Adopted {
+                        id,
+                        instance: rec.instance,
+                    });
+                    continue;
+                }
+                Err(e) => {
+                    log::warn!("supervisor: {id} not taken back: {e}");
+                    next = TakeBack::End;
+                }
+            }
+        }
+        if next == TakeBack::End {
+            log::info!(
+                "supervisor: {id} (pid {}), left by the last hub, is being ended",
+                rec.pid
+            );
+            next = procs.end(handle.as_ref());
+            // An app that was to be taken back and starts again says so on its row.
+            if next == TakeBack::Drop && wanted {
+                told.push(Ev::Relaunched { id: id.clone() });
+            }
+        }
+        let mut records = records.lock().unwrap();
+        if let TakeBack::Keep(why) = next {
+            log::warn!(
+                "supervisor: {id}: pid {} may still be the copy the last hub started ({}); \
+                 neither taken back nor ended, its record is kept",
+                rec.pid,
+                why.id()
+            );
+            rec.leave(why, win::filetime_now());
+            records.modules.insert(id.clone(), rec);
+            told.push(Ev::Earlier { id, why: Some(why) });
+        } else {
+            if found == Match::No {
+                log::info!(
+                    "supervisor: {id} not taken back: what ran as pid {} has ended",
+                    rec.pid
+                );
+            }
+            records.modules.remove(&id);
+        }
+    }
+    (adopted, told)
+}
+
+/// One look at the copy `id`'s record was left for: one that is gone loses its record, one
+/// positively identified is ended, and any other stays on record (`Some`: why). A record that
+/// wasn't left behind is not touched, nor is one written since the look began.
+fn look_again<P: Processes>(records: &Mutex<Instances>, id: &str, procs: &mut P) -> Option<Left> {
+    let rec = records.lock().unwrap().modules.get(id).cloned()?;
+    rec.earlier?;
+    let (seen, handle) = procs.look(rec.pid);
+    let found = instances::identify(&rec, &seen, procs.booted());
+    let mut next = instances::take_back(found, true, handle.is_some(), false);
+    if next == TakeBack::End {
+        log::info!(
+            "supervisor: {id}: ending the earlier copy (pid {})",
+            rec.pid
+        );
+        next = procs.end(handle.as_ref());
+    }
+    let why = match next {
+        TakeBack::Keep(why) => Some(why),
+        _ => None,
+    };
+    let mut records = records.lock().unwrap();
+    let same = records
+        .modules
+        .get(id)
+        .is_some_and(|r| r.instance == rec.instance && r.pid == rec.pid);
+    match why {
+        Some(why) if same => {
+            if let Some(r) = records.modules.get_mut(id) {
+                r.leave(why, win::filetime_now());
+            }
+        }
+        None if same => {
+            records.modules.remove(id);
+        }
+        _ => {}
+    }
+    why
 }
 
 struct Inner {
@@ -574,25 +719,9 @@ impl Supervisor {
             .spawn(move || timer(weak, wake))
             .expect("supervisor timer thread");
 
-        let booted = Some(win::booted());
-        let mut old = Instances::read(home).unwrap_or_else(|e| {
-            // What it named may still run, and nothing can look for it: the pages say so until
-            // the PC restarts. The file is kept aside as it was.
-            log::warn!(
-                "supervisor: run\\instances.json not read ({e}); apps left running can't be looked for"
-            );
-            let path = Instances::path(home);
-            if let Err(e) = std::fs::rename(&path, path.with_extension("json.bad")) {
-                log::warn!("supervisor: run\\instances.json not set aside: {e}");
-            }
-            Instances {
-                unread: Some(win::filetime_now()),
-                ..Instances::default()
-            }
+        let old = Instances::read_at_start(home, Some(win::booted()), win::filetime_now(), || {
+            std::thread::sleep(READ_PAUSE)
         });
-        if !old.unread_since(booted) {
-            old.unread = None;
-        }
         // Every record stays on file until it is settled below.
         *sup.0.records.lock().unwrap() = old.clone();
         log::info!(
@@ -638,67 +767,15 @@ impl Supervisor {
             }
         }
         // Take back first, so `Known` never starts a second instance of a module still running
-        // (§7.9). Every record is settled, wanted or not: what the last hub left is taken back
-        // or ended, by its own pid only, never by name (#986). One that can be neither keeps
-        // its record, and nothing starts beside it (#1534).
-        let mut adopted = Vec::new();
-        // What the rows say of the last hub's copies, fed before `Known`.
-        let mut told = Vec::new();
-        for (id, mut rec) in old.modules {
-            let (seen, handle) = instances::look(rec.pid);
-            let handle = handle.map(Arc::new);
-            // A stdio module's pipes went with the last hub; it can't reconnect.
-            let wanted = runnable.contains(&id) && !rec.token.is_empty();
-            let found = instances::identify(&rec, &seen, booted);
-            let mut next =
-                instances::take_back(found, rec.earlier.is_some(), handle.is_some(), wanted);
-            if let (TakeBack::Adopt, Some(p)) = (next, &handle) {
-                match sup.adopt(&id, &rec, p.clone()) {
-                    Ok(()) => {
-                        adopted.push(Ev::Adopted {
-                            id,
-                            instance: rec.instance,
-                        });
-                        continue;
-                    }
-                    Err(e) => {
-                        log::warn!("supervisor: {id} not taken back: {e}");
-                        next = TakeBack::End;
-                    }
-                }
-            }
-            if next == TakeBack::End {
-                log::info!(
-                    "supervisor: {id} (pid {}), left by the last hub, is being ended",
-                    rec.pid
-                );
-                next = end_identified(handle.as_deref());
-                // An app that was to be taken back and starts again says so on its row.
-                if next == TakeBack::Drop && wanted {
-                    told.push(Ev::Relaunched { id: id.clone() });
-                }
-            }
-            let mut records = sup.0.records.lock().unwrap();
-            if let TakeBack::Keep(why) = next {
-                log::warn!(
-                    "supervisor: {id}: pid {} may still be the copy the last hub started ({}); \
-                     neither taken back nor ended, its record is kept",
-                    rec.pid,
-                    why.id()
-                );
-                rec.leave(why, win::filetime_now());
-                records.modules.insert(id.clone(), rec);
-                told.push(Ev::Earlier { id, why: Some(why) });
-            } else {
-                if found == Match::No {
-                    log::info!(
-                        "supervisor: {id} not taken back: what ran as pid {} has ended",
-                        rec.pid
-                    );
-                }
-                records.modules.remove(&id);
-            }
-        }
+        // (§7.9), and nothing starts beside a copy that couldn't be settled (#1534).
+        // `told`: what the rows say of the last hub's copies, fed before `Known`.
+        let (adopted, told) = settle_left(
+            &sup.0.records,
+            old.modules,
+            &runnable,
+            &mut ThisPc,
+            |id, rec, p| sup.adopt(id, rec, p.clone()),
+        );
         sup.save_records();
         for ev in told {
             sup.feed(ev);
@@ -923,44 +1000,9 @@ impl Supervisor {
         }
     }
 
-    /// One look at the copy `id`'s record was left for: one that is gone loses its record, one
-    /// positively identified is ended, and any other stays on record (`Some`: why). A record
-    /// that wasn't left behind is not touched.
+    /// One [`look_again`] at `id`'s earlier copy, written down.
     fn look_at_earlier(&self, id: &str) -> Option<Left> {
-        let rec = self.0.records.lock().unwrap().modules.get(id).cloned()?;
-        rec.earlier?;
-        let (seen, handle) = instances::look(rec.pid);
-        let found = instances::identify(&rec, &seen, Some(win::booted()));
-        let mut next = instances::take_back(found, true, handle.is_some(), false);
-        if next == TakeBack::End {
-            log::info!(
-                "supervisor: {id}: ending the earlier copy (pid {})",
-                rec.pid
-            );
-            next = end_identified(handle.as_ref());
-        }
-        let why = match next {
-            TakeBack::Keep(why) => Some(why),
-            _ => None,
-        };
-        {
-            let mut records = self.0.records.lock().unwrap();
-            let same = records
-                .modules
-                .get(id)
-                .is_some_and(|r| r.instance == rec.instance && r.pid == rec.pid);
-            match why {
-                Some(why) if same => {
-                    if let Some(r) = records.modules.get_mut(id) {
-                        r.leave(why, win::filetime_now());
-                    }
-                }
-                None if same => {
-                    records.modules.remove(id);
-                }
-                _ => {}
-            }
-        }
+        let why = look_again(&self.0.records, id, &mut ThisPc);
         self.save_records();
         why
     }
@@ -988,11 +1030,7 @@ impl Supervisor {
         self.0.prepared.lock().unwrap().remove(id);
         self.0.withdrawals.lock().unwrap().remove(id);
         self.0.applying.lock().unwrap().remove(id);
-        let recorded = {
-            let mut records = self.0.records.lock().unwrap();
-            let ours = records.modules.get(id).is_some_and(|r| r.earlier.is_none());
-            ours && records.modules.remove(id).is_some()
-        };
+        let recorded = self.0.records.lock().unwrap().forget(id);
         if recorded {
             self.save_records();
         }
@@ -3258,9 +3296,11 @@ fn turn_off(
         RunMode::NotRunning
     };
     let held = Held::of(contains, &left).as_run(now);
-    // With an earlier copy that may run, "not running" is not said.
+    // With an earlier copy that may run, or no check of that, "not running" is not said.
     let applies = match applies {
-        Applies::NotRunning if now == RunMode::Earlier => Applies::Unchanged,
+        Applies::NotRunning if matches!(now, RunMode::Earlier | RunMode::Unknown) => {
+            Applies::Unchanged
+        }
         applies => applies,
     };
     let secrets = |list: &[String]| list.iter().any(|g| g == "secrets");
@@ -3358,6 +3398,281 @@ mod path_tests {
         assert!(p(r"\\?\UNC\h\s\f.exe", r"\\h\s\f.exe"));
         assert!(!p(r"C:\Apps\fox.exe", r"C:\Other\fox.exe"));
         assert!(!p("", ""));
+    }
+}
+
+/// #1534: settling the last hub's records, and starting beside an earlier copy. The processes
+/// are made up: nothing is started, looked at or ended.
+#[cfg(test)]
+mod left_tests {
+    use super::*;
+    use crate::instances::Running;
+
+    const BOOT: u64 = 133_000_000_000_000_000;
+    const START: u64 = BOOT + 1_000;
+    const IMAGE: &str = r"\Device\HarddiskVolume3\m\a.exe";
+
+    fn record(pid: u32) -> Record {
+        Record {
+            instance: u64::from(pid),
+            pid,
+            started: Some(START),
+            token: "t".into(),
+            exe: "C:/m/a.exe".into(),
+            sha256: "00".into(),
+            job: String::new(),
+            image: Some(IMAGE.into()),
+            earlier: None,
+        }
+    }
+
+    fn left(pid: u32) -> Record {
+        let mut r = record(pid);
+        r.leave(Left::Unchecked, START);
+        r
+    }
+
+    /// The recorded process itself.
+    fn same() -> Seen {
+        Seen::Running(Running {
+            started: Some(START),
+            image: Some(IMAGE.into()),
+            path: None,
+            contained: Some(true),
+        })
+    }
+
+    /// The recorded pid and start time, running another program.
+    fn alike() -> Seen {
+        Seen::Running(Running {
+            started: Some(START),
+            image: Some(r"\Device\HarddiskVolume3\other\a.exe".into()),
+            path: None,
+            contained: Some(false),
+        })
+    }
+
+    /// A handle is the pid it was made for.
+    #[derive(Default)]
+    struct Fake<'a> {
+        seen: BTreeMap<u32, Seen>,
+        /// Pids that give no handle to end them with.
+        closed: BTreeSet<u32>,
+        /// Pids that don't end when ended.
+        stays: BTreeSet<u32>,
+        looked: Vec<u32>,
+        ended: Vec<u32>,
+        /// Run while a process is being ended.
+        meanwhile: Option<Box<dyn FnMut() + 'a>>,
+    }
+
+    impl<'a> Fake<'a> {
+        fn of(seen: impl IntoIterator<Item = (u32, Seen)>) -> Fake<'a> {
+            Fake {
+                seen: seen.into_iter().collect(),
+                ..Fake::default()
+            }
+        }
+    }
+
+    impl Processes for Fake<'_> {
+        type Handle = u32;
+
+        fn booted(&self) -> Option<u64> {
+            Some(BOOT)
+        }
+
+        fn look(&mut self, pid: u32) -> (Seen, Option<u32>) {
+            self.looked.push(pid);
+            let seen = self.seen[&pid].clone();
+            let handle = (seen != Seen::Gone && !self.closed.contains(&pid)).then_some(pid);
+            (seen, handle)
+        }
+
+        fn end(&mut self, p: Option<&u32>) -> TakeBack {
+            let pid = *p.expect("only a process with a handle is ended");
+            self.ended.push(pid);
+            if let Some(f) = &mut self.meanwhile {
+                f();
+            }
+            instances::after_end(!self.stays.contains(&pid))
+        }
+    }
+
+    fn on_file(all: &[(&str, Record)]) -> (Mutex<Instances>, BTreeMap<String, Record>) {
+        let modules: BTreeMap<String, Record> = all
+            .iter()
+            .map(|(id, r)| (id.to_string(), r.clone()))
+            .collect();
+        let records = Instances {
+            modules: modules.clone(),
+            unread: None,
+        };
+        (Mutex::new(records), modules)
+    }
+
+    fn why(records: &Mutex<Instances>, id: &str) -> Option<Left> {
+        let records = records.lock().unwrap();
+        records
+            .modules
+            .get(id)
+            .and_then(|r| r.earlier)
+            .map(|e| e.why)
+    }
+
+    fn earlier(id: &str, why: Left) -> Ev {
+        Ev::Earlier {
+            id: id.into(),
+            why: Some(why),
+        }
+    }
+
+    #[test]
+    fn a_copy_that_cant_be_settled_keeps_its_record_marked_and_is_told() {
+        let (records, all) = on_file(&[
+            ("a.adopt", record(1)),
+            ("b.alike", record(2)),
+            ("c.closed", record(3)),
+            ("d.stays", record(4)),
+            ("e.ends", record(5)),
+            ("f.gone", record(6)),
+            ("g.silent", record(7)),
+            ("h.refused", record(8)),
+        ]);
+        let mut procs = Fake::of([
+            (1, same()),
+            (2, alike()),
+            (3, same()),
+            (4, same()),
+            (5, same()),
+            (6, Seen::Gone),
+            (7, Seen::Unanswered),
+            (8, same()),
+        ]);
+        procs.closed.insert(3);
+        procs.stays.insert(4);
+        let runnable: BTreeSet<String> =
+            ["a.adopt", "b.alike", "h.refused"].map(String::from).into();
+        let mut asked = Vec::new();
+        let (adopted, told) = settle_left(&records, all, &runnable, &mut procs, |id, _, pid| {
+            asked.push((id.to_string(), *pid));
+            match id {
+                "a.adopt" => Ok(()),
+                _ => Err("not this one".into()),
+            }
+        });
+        // Only a positively identified process is taken back or ended.
+        assert_eq!(
+            asked,
+            [("a.adopt".to_string(), 1), ("h.refused".to_string(), 8)]
+        );
+        assert_eq!(procs.ended, [4, 5, 8]);
+        assert_eq!(
+            adopted,
+            [Ev::Adopted {
+                id: "a.adopt".into(),
+                instance: 1
+            }]
+        );
+        assert_eq!(
+            told,
+            [
+                earlier("b.alike", Left::Unidentified),
+                earlier("c.closed", Left::NotEnded),
+                earlier("d.stays", Left::NotEnded),
+                earlier("g.silent", Left::Unchecked),
+                Ev::Relaunched {
+                    id: "h.refused".into()
+                },
+            ]
+        );
+        assert_eq!(why(&records, "b.alike"), Some(Left::Unidentified));
+        assert_eq!(why(&records, "c.closed"), Some(Left::NotEnded));
+        assert_eq!(why(&records, "d.stays"), Some(Left::NotEnded));
+        assert_eq!(why(&records, "g.silent"), Some(Left::Unchecked));
+        let kept: Vec<String> = records.lock().unwrap().modules.keys().cloned().collect();
+        assert_eq!(
+            kept,
+            ["a.adopt", "b.alike", "c.closed", "d.stays", "g.silent"]
+        );
+    }
+
+    #[test]
+    fn looking_again_ends_only_the_identified_copy() {
+        let again = |seen: Seen, closed: bool, stays: bool| {
+            let (records, _) = on_file(&[("a.b", left(9))]);
+            let mut procs = Fake::of([(9, seen)]);
+            if closed {
+                procs.closed.insert(9);
+            }
+            if stays {
+                procs.stays.insert(9);
+            }
+            let answer = look_again(&records, "a.b", &mut procs);
+            assert_eq!(answer, why(&records, "a.b"), "the record says the answer");
+            (answer, procs.ended)
+        };
+        assert_eq!(again(same(), false, false), (None, vec![9]));
+        assert_eq!(again(Seen::Gone, false, false), (None, vec![]));
+        assert_eq!(
+            again(alike(), false, false),
+            (Some(Left::Unidentified), vec![])
+        );
+        assert_eq!(
+            again(Seen::Unanswered, false, false),
+            (Some(Left::Unchecked), vec![])
+        );
+        assert_eq!(again(same(), true, false), (Some(Left::NotEnded), vec![]));
+        assert_eq!(again(same(), false, true), (Some(Left::NotEnded), vec![9]));
+    }
+
+    #[test]
+    fn looking_again_leaves_other_records_alone() {
+        // One that wasn't left behind is not even looked at.
+        let (records, all) = on_file(&[("a.b", record(9))]);
+        let mut procs = Fake::default();
+        assert_eq!(look_again(&records, "a.b", &mut procs), None);
+        assert_eq!(look_again(&records, "a.absent", &mut procs), None);
+        assert!(procs.looked.is_empty() && procs.ended.is_empty());
+        assert_eq!(records.lock().unwrap().modules, all);
+        // One written while the copy was being ended stays as written.
+        for stays in [false, true] {
+            let (records, _) = on_file(&[("a.b", left(9))]);
+            let mut procs = Fake::of([(9, same())]);
+            if stays {
+                procs.stays.insert(9);
+            }
+            procs.meanwhile = Some(Box::new(|| {
+                let mut all = records.lock().unwrap();
+                all.modules.insert("a.b".into(), record(10));
+            }));
+            look_again(&records, "a.b", &mut procs);
+            drop(procs);
+            assert_eq!(records.lock().unwrap().modules["a.b"], record(10));
+        }
+    }
+
+    #[test]
+    fn nothing_is_launched_beside_an_earlier_copy() {
+        let home = std::env::temp_dir().join(format!("hideout-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let router = hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
+        let (events, _rx) = mpsc::channel();
+        let sup = Supervisor::start(&home, Hub::new(router, events));
+        let id = "example.lab.left";
+        sup.0
+            .records
+            .lock()
+            .unwrap()
+            .modules
+            .insert(id.into(), left(9));
+        assert_eq!(
+            sup.launch_checked(id, None, true),
+            Err("an earlier copy is on record".into())
+        );
+        assert_eq!(sup.0.records.lock().unwrap().modules[id], left(9));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
 
