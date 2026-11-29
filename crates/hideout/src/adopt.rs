@@ -7,18 +7,67 @@
 //! and which id is data in that file. The registry copies the manifest into the hub's own
 //! record and reads nothing at the external path beyond its existence ([`register_adopted`]). A
 //! running hub notices the new inventory (`inventory_watch`) and shows the module's tile and
-//! page; registering again updates the version and keeps the grants.
+//! page; registering again updates the version and keeps the grants. When the app is not the
+//! one listed under its id, the secrets saved earlier under that id are set aside first; if that
+//! fails, nothing is registered.
 //!
 //! [`register_adopted`]: hideout_registry::Registry::register_adopted
 
 use std::path::Path;
 
 use hideout_contract::module::{Context, Module};
-use hideout_registry::Registry;
+use hideout_registry::{secrets_addition, Failure, Registry, SetAside};
+
+/// [`run`]'s whole answer when secrets saved earlier under the app's id couldn't be set aside.
+pub const NOT_SET_ASIDE: &str = "Hideout couldn't set aside secrets saved earlier under this \
+    app's name, so nothing was added or updated. Run this again, then enter the app's secrets \
+    again. If you keep the earlier one, enter any it says aren't saved. If this keeps \
+    happening, restart the PC, then run it again.";
+
+/// [`run`]'s whole answer when those secrets were set aside but the list of apps couldn't be
+/// saved then.
+pub const ASIDE_NOT_SAVED: &str = "Hideout couldn't save its list of apps, so nothing was added \
+    or updated, but secrets saved earlier under this app's name may have been set aside. Run \
+    this again, then enter the app's secrets again. If you keep the earlier one, enter any it \
+    says aren't saved. If this keeps happening, restart the PC, then run it again.";
+
+/// [`command`]'s second line, for an app that was listed and won't be handed what was saved.
+pub const SECRETS_NOT_USED: &str = "If you saved secrets for this app, Hideout won't use them \
+    now. Enter them again, also if you go back to the earlier one.";
+
+/// What `--adopt` prints when it registers: [`run`]'s line, then [`SECRETS_NOT_USED`] when the
+/// app was listed already and now has another addition (`hideout_registry::secrets_addition`).
+pub fn command(
+    home: &Path,
+    folder: &Path,
+    now: &str,
+    set_aside: SetAside,
+) -> Result<Vec<String>, String> {
+    // The app the folder names and its addition, while it is listed.
+    let before = named_in(folder).and_then(|id| {
+        let addition = secrets_addition(home, &id).ok()?;
+        Some((id, addition))
+    });
+    let mut lines = vec![run(home, folder, now, set_aside)?];
+    let changed =
+        before.is_some_and(|(id, was)| secrets_addition(home, &id).is_ok_and(|is| is != was));
+    if changed {
+        lines.push(SECRETS_NOT_USED.to_string());
+    }
+    Ok(lines)
+}
+
+/// The id the app file in `folder` names, if it can be read.
+fn named_in(folder: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(folder.join("module.toml")).ok()?;
+    Module::parse(&text, &Context::default()).ok().map(|m| m.id)
+}
 
 /// Registers the adopted module in `folder` into the hub folder `home`. The answer is the line
-/// to print: the module's id and version, or why it was refused.
-pub fn run(home: &Path, folder: &Path, now: &str) -> Result<String, String> {
+/// to print: the module's id and version, or why it was refused. `set_aside` is how the secrets
+/// saved earlier under the id are set aside ([`SetAside`]); when it fails the answer is
+/// [`NOT_SET_ASIDE`], and [`ASIDE_NOT_SAVED`] when the list can't be saved right after.
+pub fn run(home: &Path, folder: &Path, now: &str, set_aside: SetAside) -> Result<String, String> {
     let text = std::fs::read_to_string(folder.join("module.toml"))
         .map_err(|e| format!("{}: {e}", folder.join("module.toml").display()))?;
     let module =
@@ -40,8 +89,12 @@ pub fn run(home: &Path, folder: &Path, now: &str) -> Result<String, String> {
     }
     let mut reg = Registry::open_from_env(home).map_err(|e| format!("registry not read: {e}"))?;
     let m = reg
-        .register_adopted(folder, now)
-        .map_err(|e| format!("not registered: {e}"))?;
+        .register_adopted(folder, now, set_aside)
+        .map_err(|e| match e {
+            Failure::SecretsNotSetAside(_) => NOT_SET_ASIDE.to_string(),
+            Failure::SecretsAsideNotSaved(_) => ASIDE_NOT_SAVED.to_string(),
+            e => format!("not registered: {e}"),
+        })?;
     Ok(format!(
         "registered {id} {} (installed separately)",
         m.version
@@ -83,32 +136,117 @@ mod tests {
         let exe = install.join("tool.exe");
         std::fs::write(&exe, b"x").unwrap();
         let ok = folder("ok", "adopted", &exe);
+        let aside: SetAside = &|_, _| Ok(());
         assert_eq!(
-            run(&home, &ok, NOW).unwrap(),
+            run(&home, &ok, NOW, aside).unwrap(),
             "registered vulpes 0.1.0 (installed separately)"
         );
         let reg = Registry::open_from_env(&home).unwrap();
         assert!(reg.inventory.modules.contains_key("vulpes"));
         drop(reg);
         // Again: an update, not an error.
-        assert!(run(&home, &ok, NOW).is_ok());
+        assert!(run(&home, &ok, NOW, aside).is_ok());
         // The program isn't there.
         let gone = folder("gone", "adopted", &install.join("missing.exe"));
-        let e = run(&temp("home2"), &gone, NOW).unwrap_err();
+        let e = run(&temp("home2"), &gone, NOW, aside).unwrap_err();
         assert!(e.starts_with("not registered: "), "{e}");
         // Not an adopted manifest.
         let svc = folder("svc", "service", &exe);
-        assert!(run(&temp("home3"), &svc, NOW).is_err());
+        assert!(run(&temp("home3"), &svc, NOW, aside).is_err());
         // A program on a share (or any drive that is not a local fixed one) is refused before
         // it is looked at, and nothing is recorded.
         let share = folder("share", "adopted", Path::new(r"\\srv\x\tool.exe"));
         let h = temp("home5");
-        let e = run(&h, &share, NOW).unwrap_err();
+        let e = run(&h, &share, NOW, aside).unwrap_err();
         assert!(e.contains("not on a local drive"), "{e}");
         let reg = Registry::open_from_env(&h).unwrap();
         assert!(reg.inventory.modules.is_empty());
         // No manifest in the folder.
-        let e = run(&temp("home4"), &temp("empty"), NOW).unwrap_err();
+        let e = run(&temp("home4"), &temp("empty"), NOW, aside).unwrap_err();
         assert!(e.contains("module.toml"), "{e}");
+    }
+
+    /// When the earlier secrets can't be set aside the answer is exactly the sentence that says
+    /// so and what to run again, and the list names no new app.
+    #[test]
+    fn a_failed_set_aside_is_refused_in_its_own_words() {
+        let home = temp("aside-home");
+        let install = temp("aside-install");
+        let exe = install.join("tool.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let ok = folder("aside-ok", "adopted", &exe);
+        let fails: SetAside = &|_, _| Err("the store can't be listed".to_string());
+        assert_eq!(run(&home, &ok, NOW, fails), Err(NOT_SET_ASIDE.to_string()));
+        assert_eq!(
+            command(&home, &ok, NOW, fails),
+            Err(NOT_SET_ASIDE.to_string())
+        );
+        let reg = Registry::open_from_env(&home).unwrap();
+        assert!(reg.inventory.modules.is_empty());
+        assert_eq!(
+            NOT_SET_ASIDE,
+            "Hideout couldn't set aside secrets saved earlier under this app's name, so \
+             nothing was added or updated. Run this again, then enter the app's secrets again. \
+             If you keep the earlier one, enter any it says aren't saved. If this keeps \
+             happening, restart the PC, then run it again."
+        );
+    }
+
+    /// When the list can't be saved once the earlier secrets are set aside, the answer says
+    /// they may have been, to enter them again and to run it again; the record stays.
+    #[test]
+    fn a_list_not_saved_after_setting_aside_is_refused_in_its_own_words() {
+        let home = temp("unsaved-home");
+        let install = temp("unsaved-install");
+        let (one, two) = (install.join("one.exe"), install.join("two.exe"));
+        std::fs::write(&one, b"1").unwrap();
+        std::fs::write(&two, b"2").unwrap();
+        let aside: SetAside = &|_, _| Ok(());
+        run(&home, &folder("unsaved-one", "adopted", &one), NOW, aside).unwrap();
+        let list = std::fs::read(home.join("inventory.json")).unwrap();
+        // A folder where the save writes its new file, so that the save fails.
+        let in_the_way = home.join("inventory.json.tmp");
+        let moves = |_: &str, _: &str| -> Result<(), String> {
+            std::fs::create_dir_all(&in_the_way).map_err(|e| e.to_string())
+        };
+        let other = folder("unsaved-two", "adopted", &two);
+        assert_eq!(
+            command(&home, &other, NOW, &moves),
+            Err(ASIDE_NOT_SAVED.to_string())
+        );
+        assert_eq!(std::fs::read(home.join("inventory.json")).unwrap(), list);
+        assert_eq!(
+            ASIDE_NOT_SAVED,
+            "Hideout couldn't save its list of apps, so nothing was added or updated, but \
+             secrets saved earlier under this app's name may have been set aside. Run this \
+             again, then enter the app's secrets again. If you keep the earlier one, enter any \
+             it says aren't saved. If this keeps happening, restart the PC, then run it again."
+        );
+    }
+
+    /// `--adopt` says saved secrets won't be used only for an app that was listed and now has
+    /// another addition: not for a first add, not for the same app again.
+    #[test]
+    fn the_second_line_is_for_a_listed_app_that_changed() {
+        let home = temp("line-home");
+        let install = temp("line-install");
+        let (one, two) = (install.join("one.exe"), install.join("two.exe"));
+        std::fs::write(&one, b"1").unwrap();
+        std::fs::write(&two, b"2").unwrap();
+        let aside: SetAside = &|_, _| Ok(());
+        let first = folder("line-one", "adopted", &one);
+        let line = "registered vulpes 0.1.0 (installed separately)";
+        assert_eq!(command(&home, &first, NOW, aside).unwrap(), [line]);
+        assert_eq!(command(&home, &first, NOW, aside).unwrap(), [line]);
+        let other = folder("line-two", "adopted", &two);
+        assert_eq!(
+            command(&home, &other, NOW, aside).unwrap(),
+            [line, SECRETS_NOT_USED]
+        );
+        assert_eq!(
+            SECRETS_NOT_USED,
+            "If you saved secrets for this app, Hideout won't use them now. Enter them again, \
+             also if you go back to the earlier one."
+        );
     }
 }

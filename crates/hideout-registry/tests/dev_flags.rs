@@ -60,7 +60,7 @@ fn enrolled(name: &str) -> (PathBuf, PathBuf) {
     .unwrap();
     let home = temp(&format!("{name}-home"));
     let mut reg = Registry::open_with(&home, DevFlags::both(true)).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.add_dev_folder(&out.display().to_string()).unwrap();
     let list = reg.permission_list(ID).unwrap();
     let chosen = vec!["hub.notify".to_string()];
@@ -77,7 +77,9 @@ fn unsigned_alone_allows_sideload_and_no_dev_folder() {
     let mut reg = Registry::open_with(&home, UNSIGNED_ONLY).unwrap();
     assert!(!reg.dev_folders_on());
     // Sideload works.
-    let m = reg.install(&sideload_folder(), NOW).unwrap();
+    let m = reg
+        .install(&sideload_folder(), NOW, &|_, _| Ok(()))
+        .unwrap();
     assert_eq!(m.source, "sideload");
     reg.set_enabled(SIDELOAD_ID, true).unwrap();
     assert!(reg.pre_launch(SIDELOAD_ID).is_ok());
@@ -99,11 +101,16 @@ fn dev_folders_alone_allow_dev_folders_and_no_sideload() {
     assert_eq!(reg.dev_folders().len(), 1);
     // Sideload does not: not at install, not at launch of one installed earlier.
     assert_eq!(
-        id_of(&reg.install(&sideload_folder(), NOW).unwrap_err()),
+        id_of(
+            &reg.install(&sideload_folder(), NOW, &|_, _| Ok(()))
+                .unwrap_err()
+        ),
         "install.dev-mode-required"
     );
     let mut earlier = Registry::open_with(&home, UNSIGNED_ONLY).unwrap();
-    earlier.install(&sideload_folder(), NOW).unwrap();
+    earlier
+        .install(&sideload_folder(), NOW, &|_, _| Ok(()))
+        .unwrap();
     earlier.set_enabled(SIDELOAD_ID, true).unwrap();
     let later = Registry::open_with(&home, FOLDERS_ONLY).unwrap();
     assert_eq!(
@@ -118,7 +125,10 @@ fn neither_switch_allows_either_path() {
     let mut reg = Registry::open_with(&home, DevFlags::OFF).unwrap();
     assert!(!reg.dev_folders_on());
     assert_eq!(
-        id_of(&reg.install(&sideload_folder(), NOW).unwrap_err()),
+        id_of(
+            &reg.install(&sideload_folder(), NOW, &|_, _| Ok(()))
+                .unwrap_err()
+        ),
         "install.dev-mode-required"
     );
     let out = temp("neither-out");

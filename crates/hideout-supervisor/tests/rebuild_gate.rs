@@ -49,7 +49,7 @@ fn fx(name: &str, by: &str) -> Fx {
     std::fs::write(folder.join("module.toml"), manifest(&exe, None)).unwrap();
     let home = temp(&format!("{name}-home"));
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.add_dev_folder(&out.display().to_string()).unwrap();
     let list = reg.permission_list(ID).unwrap();
     let chosen = vec!["hub.notify".to_string()];

@@ -1972,7 +1972,7 @@ mod tests {
         std::fs::write(folder.join("module.toml"), text(&exe)).unwrap();
         let home = base.join("home");
         let mut reg = Registry::open(&home, false).unwrap();
-        reg.register_adopted(&folder, NOW).unwrap();
+        reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
         let router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
         let (events, _rx) = mpsc::channel();
         let ui = PermUi::new(&home, Hub::new(router, events));
@@ -2238,7 +2238,7 @@ mod tests {
         .unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&f.folder, NOW)
+            .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
             .unwrap();
         f.ui.open_queued(ID);
         let d = f.ui.dialog.clone().unwrap();
@@ -2274,7 +2274,7 @@ mod tests {
         .unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&f.folder, NOW)
+            .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
             .unwrap();
         assert!(f.ui.answer(PermAnswer::Allow(shown.allowed())).is_none());
         assert!(view(&f).granted.is_empty(), "nothing was allowed");
@@ -2339,7 +2339,8 @@ mod tests {
         )
         .unwrap();
         let mut reg = Registry::open(&m.home, false).unwrap();
-        reg.register_adopted(&m.folder, NOW).unwrap();
+        reg.register_adopted(&m.folder, NOW, &|_, _| Ok(()))
+            .unwrap();
         reg.void_if_changed(ID, NOW).unwrap();
         m.ui.refresh();
         m.ui.open(ID, Opener::TurnOn);
@@ -2370,7 +2371,7 @@ mod tests {
         .unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&f.folder, NOW)
+            .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
             .unwrap();
         let a = shown.allowed();
         assert!(f.ui.answer(PermAnswer::Allow(a)).is_none());
@@ -2502,7 +2503,7 @@ mod tests {
         .unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&f.folder, NOW)
+            .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
             .unwrap();
         f.ui.refresh();
         f.ui.open(ID, Opener::Header);
@@ -2526,7 +2527,7 @@ mod tests {
         .unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&f.folder, NOW)
+            .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
             .unwrap();
         f.ui.refresh();
         assert!(!view(&f).same_place);
@@ -2593,7 +2594,7 @@ mod tests {
         std::fs::write(f.folder.join("module.toml"), text).unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&f.folder, NOW)
+            .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
             .unwrap();
     }
 
@@ -2733,7 +2734,7 @@ mod tests {
         .unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&other, NOW)
+            .register_adopted(&other, NOW, &|_, _| Ok(()))
             .unwrap();
         f.ui.refresh();
         f.ui.open("fennec", Opener::TurnOn);
@@ -3070,7 +3071,7 @@ appcontainer = true
         .unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&f.folder, NOW)
+            .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
             .unwrap();
         assert!(f.ui.answer(PermAnswer::Allow(shown.allowed())).is_none());
         let d = f.ui.dialog.clone().unwrap();
@@ -3099,7 +3100,8 @@ appcontainer = true
         perms.extend_from_slice(more);
         std::fs::write(f.folder.join("module.toml"), manifest(&f.exe, &perms)).unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
-        reg.register_adopted(&f.folder, NOW).unwrap();
+        reg.register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+            .unwrap();
         reg.attest_update(ID, "1.1.0", "updater", NOW).unwrap();
         f.ui.refresh();
         f
@@ -3304,7 +3306,8 @@ appcontainer = true
         )
         .unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
-        reg.register_adopted(&f.folder, NOW).unwrap();
+        reg.register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+            .unwrap();
         reg.attest_update(ID, "1.1.0", "updater", NOW).unwrap();
         f.ui.refresh();
         let v = view(&f);
@@ -3347,7 +3350,7 @@ appcontainer = true
         std::fs::write(f.folder.join("module.toml"), manifest(&f.exe, &perms)).unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&f.folder, NOW)
+            .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
             .unwrap();
         assert_ne!(view(&f).listing.code(), code);
         assert_eq!(shown(&f), Some(HeaderKind::More));
@@ -3532,7 +3535,8 @@ appcontainer = true
         )
         .unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
-        reg.register_adopted(&f.folder, NOW).unwrap();
+        reg.register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+            .unwrap();
         f.ui.answer_keep(KeepAnswer::Keep);
         assert!(f.ui.keep_confirm.is_none());
         assert!(follow_of(&f).is_none(), "nothing was changed");
@@ -3654,7 +3658,8 @@ appcontainer = true
             manifest(&moved, &["hub.notify", "ui.window"]),
         )
         .unwrap();
-        reg.register_adopted(&f.folder, NOW).unwrap();
+        reg.register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+            .unwrap();
         let v = view(&f);
         assert!(v.void.is_some());
         // Not saved yet: no line (the time would be the Allow time).
@@ -3794,7 +3799,7 @@ appcontainer = true
         std::fs::write(folder.join("module.toml"), text).unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&folder, NOW)
+            .register_adopted(&folder, NOW, &|_, _| Ok(()))
             .unwrap();
         f.ui.refresh();
     }
@@ -4439,7 +4444,7 @@ appcontainer = true
         std::fs::write(folder.join("module.toml"), text).unwrap();
         Registry::open(&f.home, false)
             .unwrap()
-            .register_adopted(&folder, NOW)
+            .register_adopted(&folder, NOW, &|_, _| Ok(()))
             .unwrap();
         let a = f.ui.first_run.as_ref().unwrap().allowed();
         let done = f.ui.answer_first_run(FirstRunAnswer::Allow(a));

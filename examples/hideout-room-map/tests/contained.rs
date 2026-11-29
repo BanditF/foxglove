@@ -40,7 +40,8 @@ fn the_room_maps_preview_streams_from_its_appcontainer() {
     std::fs::write(folder.join("module.toml"), include_str!("../module.toml")).unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&folder, NOW).unwrap();
+    // A temp hub with a new list: nothing is saved under this id, so nothing is set aside.
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     let list = reg.permission_list(ID).unwrap();
     let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
     reg.approve_listed(ID, list.code(), &all, &[], NOW, "dialog", false)

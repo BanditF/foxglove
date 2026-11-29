@@ -44,7 +44,7 @@ fn adopted_home(name: &str) -> (PathBuf, String) {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     (home, id)
 }
 

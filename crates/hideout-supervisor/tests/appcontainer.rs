@@ -57,7 +57,7 @@ fn lab_home(id: &str, contain: bool) -> (PathBuf, PathBuf) {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&folder, NOW).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     // The plan reads granted permissions: approve its device.hid as the dialog would.
     let list = reg.permission_list(id).unwrap();
     let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();

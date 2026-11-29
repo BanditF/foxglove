@@ -140,6 +140,12 @@ fn new_addition() -> String {
     format!("{n:016x}")
 }
 
+/// How the caller sets the values saved earlier under an app's id aside, to names no app is
+/// handed: the id, and the addition whose values stay. The registry asks before the list of
+/// apps or an app's file names a different app under the id, and registers nothing when it
+/// fails. The registry holds no secret store: the router's `set_aside_secrets` does it.
+pub type SetAside<'a> = &'a dyn Fn(&str, &str) -> Result<(), String>;
+
 /// The two developer switches, kept apart on purpose: neither implies the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DevFlags {
@@ -184,6 +190,12 @@ pub enum Failure {
     Running(String),
     /// A catalog source couldn't be read: not configured, offline, no root key (#1049).
     Source(String),
+    /// Secrets saved earlier under this id couldn't be set aside ([`SetAside`]), so the app
+    /// was not registered.
+    SecretsNotSetAside(String),
+    /// Secrets saved earlier under this id were set aside, but the list of apps couldn't be
+    /// saved then, so the app was not registered.
+    SecretsAsideNotSaved(String),
 }
 
 impl Failure {
@@ -205,6 +217,15 @@ impl fmt::Display for Failure {
             Failure::Disabled(id) => write!(f, "{id} is off"),
             Failure::Running(id) => write!(f, "{id} is running"),
             Failure::Source(why) => write!(f, "{why}"),
+            Failure::SecretsNotSetAside(id) => write!(
+                f,
+                "{id}: secrets saved earlier were not set aside, so it was not registered"
+            ),
+            Failure::SecretsAsideNotSaved(id) => write!(
+                f,
+                "{id}: secrets saved earlier were set aside, but the list of apps was not \
+                 saved, so it was not registered"
+            ),
         }
     }
 }
@@ -957,7 +978,14 @@ impl Registry {
     /// Installs the module folder `folder` into `modules\<id>\<version>\` (§7.2). The running
     /// version is never overwritten; the previous one is kept for rollback, older ones removed.
     /// Grants carry over; permissions not yet granted wait in `pending_permissions`.
-    pub fn install(&mut self, folder: &Path, now: &str) -> Result<Installed, Failure> {
+    /// Unless the record there is the same app, the values saved earlier under the id are set
+    /// aside first (`set_aside`); when that fails nothing is installed.
+    pub fn install(
+        &mut self,
+        folder: &Path,
+        now: &str,
+        set_aside: SetAside,
+    ) -> Result<Installed, Failure> {
         let m = self.read_manifest(folder)?;
         let found = hash_files(folder)?;
         let (source, anchor, channel) = self.provenance(&m, &found)?;
@@ -1003,25 +1031,6 @@ impl Registry {
             let _ = std::fs::remove_dir_all(&partial);
             return Err(Error::new(ErrorId::TrustFiles, "the folder changed while copying").into());
         }
-        if is_link(&dir) {
-            // Not the hub's own folder: only the link goes, nothing behind it is read.
-            unlink(&dir)?;
-        }
-        if dir.exists() {
-            // The app's data and settings are COPIED into the new tree (the originals stay
-            // until the swap has succeeded), over anything the archive ships under those names.
-            copy_kept(&dir, &partial)?;
-            std::fs::rename(&dir, &old_copy)?;
-            if let Err(e) = std::fs::rename(&partial, &dir) {
-                let _ = std::fs::rename(&old_copy, &dir);
-                return Err(e.into());
-            }
-            // Fully redundant now; if it cannot go, the next install retires it.
-            let _ = std::fs::remove_dir_all(&old_copy);
-        } else {
-            std::fs::rename(&partial, &dir)?;
-        }
-
         // A lab entry's grants never carry over into a real install (docs/hideout-lab.md).
         let old = self
             .inventory
@@ -1055,6 +1064,42 @@ impl Registry {
                 same_app = false;
             }
         }
+        // Kept over an update or repair; new for an app that was not added, and for one from
+        // another origin than the record's.
+        let (addition, fresh) = match old.as_ref().filter(|_| same_app) {
+            Some(o) => (o.addition.clone(), None),
+            None => {
+                let a = new_addition();
+                (Some(a.clone()), Some(a))
+            }
+        };
+        // Done while the list and the app's file still name what was there.
+        if let Some(keep) = &fresh {
+            if let Err(e) = self.set_earlier_secrets_aside(&m.id, keep, set_aside) {
+                // It holds only the new copy: the app's data is not carried into it yet.
+                let _ = std::fs::remove_dir_all(&partial);
+                return Err(e);
+            }
+        }
+        if is_link(&dir) {
+            // Not the hub's own folder: only the link goes, nothing behind it is read.
+            unlink(&dir)?;
+        }
+        if dir.exists() {
+            // The app's data and settings are COPIED into the new tree (the originals stay
+            // until the swap has succeeded), over anything the archive ships under those names.
+            copy_kept(&dir, &partial)?;
+            std::fs::rename(&dir, &old_copy)?;
+            if let Err(e) = std::fs::rename(&partial, &dir) {
+                let _ = std::fs::rename(&old_copy, &dir);
+                return Err(e.into());
+            }
+            // Fully redundant now; if it cannot go, the next install retires it.
+            let _ = std::fs::remove_dir_all(&old_copy);
+        } else {
+            std::fs::rename(&partial, &dir)?;
+        }
+
         let entry = Installed {
             version: m.version.clone(),
             kind: m.kind,
@@ -1086,12 +1131,7 @@ impl Registry {
             // The grant is for the adopted legacy module only; a catalog install never has one.
             keyboard: None,
             identity: None,
-            // Kept over an update or repair; new for an app that was not added, and for one
-            // from another origin than the record's.
-            addition: old
-                .as_ref()
-                .filter(|_| same_app)
-                .map_or_else(|| Some(new_addition()), |o| o.addition.clone()),
+            addition,
         };
         self.inventory.modules.insert(m.id.clone(), entry);
         self.inventory.ask(&m.id, &m.permissions);
@@ -1109,7 +1149,14 @@ impl Registry {
     /// the manifest is copied into the hub's own record (`modules\<id>\<version>\`); nothing at
     /// the external path is read beyond its existence, written or hashed. Registering again
     /// updates the version and keeps the grants. An id held by another kind of install is refused.
-    pub fn register_adopted(&mut self, folder: &Path, now: &str) -> Result<Installed, Failure> {
+    /// Unless the record there runs the same app, the values saved earlier under the id are set
+    /// aside first (`set_aside`); when that fails the app is not registered.
+    pub fn register_adopted(
+        &mut self,
+        folder: &Path,
+        now: &str,
+        set_aside: SetAside,
+    ) -> Result<Installed, Failure> {
         let m = self.read_manifest(folder)?;
         if m.kind != hideout_contract::module::Kind::Adopted {
             return Err(Error::new(
@@ -1139,6 +1186,8 @@ impl Registry {
         if self.running.contains_key(&m.id) {
             return Err(Failure::Running(m.id));
         }
+        // Read first: once values are set aside, only a write may still stop this.
+        let text = std::fs::read(folder.join("module.toml"))?;
         // Asked before the record's copy of the file is replaced.
         let mut same_app = old.as_ref().is_some_and(|o| self.same_program(&m, &exe, o));
         let mut old = old;
@@ -1150,20 +1199,19 @@ impl Registry {
         }
         // Kept when the same program is registered again (an update, a repair, a go-back);
         // new for an app that was not added, and for another program or other arguments.
-        let addition = match old.as_ref().filter(|_| same_app) {
-            Some(o) => o.addition.clone(),
-            None => Some(new_addition()),
+        let (addition, fresh) = match old.as_ref().filter(|_| same_app) {
+            Some(o) => (o.addition.clone(), None),
+            None => {
+                let a = new_addition();
+                (Some(a.clone()), Some(a))
+            }
         };
-        // Saved before the record's copy of the file is replaced: should anything after this
+        // Done before the record's copy of the file is replaced: should anything after this
         // stop, the record that stays no longer reads the earlier app's secrets, whatever its
         // copy then names (#1496).
-        if !same_app {
-            if let Some(o) = self.inventory.modules.get_mut(&m.id) {
-                o.addition = addition.clone();
-                self.save_inventory()?;
-            }
+        if let Some(keep) = &fresh {
+            self.set_earlier_secrets_aside(&m.id, keep, set_aside)?;
         }
-        let text = std::fs::read(folder.join("module.toml"))?;
         let dir = self.module_dir(&m.id, &m.version);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("module.toml"), text)?;
@@ -1213,6 +1261,38 @@ impl Registry {
             let _ = std::fs::remove_dir(prev);
         }
         Ok(self.inventory.modules[&m.id].clone())
+    }
+
+    /// Before the list or an app's file names a different app under `id`: the values saved
+    /// earlier are set aside, the record that is there (if any) is saved with the new
+    /// addition `keep`, and they are set aside once more, for a value saved in between. A
+    /// failure of the first pass leaves the list as it was; a failure of that save has its own
+    /// answer ([`Failure::SecretsAsideNotSaved`]), as values may have moved by then.
+    fn set_earlier_secrets_aside(
+        &mut self,
+        id: &str,
+        keep: &str,
+        set_aside: SetAside,
+    ) -> Result<(), Failure> {
+        let pass = || {
+            set_aside(id, keep).map_err(|e| {
+                log::warn!("registry: {id}: secrets saved earlier were not set aside: {e}");
+                Failure::SecretsNotSetAside(id.into())
+            })
+        };
+        pass()?;
+        let record = self.inventory.modules.get_mut(id);
+        if let Some(o) = record.filter(|o| o.source != LAB) {
+            o.addition = Some(keep.into());
+            self.save_inventory().map_err(|e| {
+                log::warn!(
+                    "registry: {id}: secrets saved earlier were set aside, but the list of apps \
+                     was not saved: {e}"
+                );
+                Failure::SecretsAsideNotSaved(id.into())
+            })?;
+        }
+        pass()
     }
 
     /// Whether `new`, whose program is `exe`, runs what the still-added record `old` runs, for

@@ -95,6 +95,7 @@ fn late_modules_read_needs_hub_and_waiting() {
     reg.install(
         &src.join(LAB_MODULES_DIR).join(OLD_HUB),
         "2026-11-10T00:00:00Z",
+        &|_, _| Ok(()),
     )
     .unwrap();
     reg.set_enabled(OLD_HUB, true).unwrap();

@@ -51,7 +51,7 @@ fn home_with(tag: &str) -> (PathBuf, PathBuf) {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, false).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.set_enabled(ID, true).unwrap();
     (home, exe)
 }

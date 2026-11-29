@@ -67,7 +67,7 @@ fn home_with(id: &str) -> (PathBuf, PathBuf) {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&folder, NOW).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.set_enabled(id, true).unwrap();
     let exe = reg.module_dir(id, "0.1.0").join("ping.exe");
     (home, exe)

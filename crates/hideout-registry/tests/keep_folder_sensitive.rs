@@ -59,7 +59,7 @@ fn fx_asking(name: &str, asks: &[&str]) -> Fx {
     .unwrap();
     let home = temp(&format!("{name}-home"));
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     let list = reg.permission_list(ID).unwrap();
     let mut all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
     all.sort();

@@ -168,6 +168,9 @@ pub enum Out {
         call: u64,
         params: Value,
     },
+    /// Secrets saved for this app may have moved or changed, other than through the hub's
+    /// form: the panel host asks again which are saved.
+    SecretsStale(String),
     /// A host-service call (§8.10, §8.11, v1.12), already checked, for the hub's services: they
     /// answer it with [`Router::service_answer`].
     Service(ServiceCall),
@@ -290,6 +293,12 @@ pub fn fresh_secret() -> String {
 const SECRETS_NOT_LISTED: &str = "This app is no longer in Hideout's list of apps, so no saved \
     secret was read or changed. Add the app again, then enter its secrets again.";
 
+/// Told to a connected app that asks for a saved secret when the list of apps does not hold the
+/// addition it held when that app connected, or didn't say which it held.
+const SECRETS_OLDER_CONNECTION: &str = "Hideout can't tell that this is the app added now, so no \
+    saved secret was read or changed. Turn the app off and on again. If it still says this, \
+    choose Quit Hideout in the tray menu, then open Hideout again.";
+
 /// Told when the list of apps can't be read, so the hub can't tell which saved secrets are an
 /// app's.
 fn secrets_list_not_read(folder: &std::path::Path) -> String {
@@ -357,6 +366,10 @@ struct Conn {
     /// The user pressed Forget for this program while the connection was open and it lost
     /// something: its refusals say so, until it is allowed again.
     forgotten: bool,
+    /// For an app's connection, the addition the list of apps held when it connected
+    /// (`initialize`); `None` when that couldn't be told. Its secret calls are served only
+    /// while the list still holds that one.
+    addition: Option<Option<String>>,
 }
 
 /// Who waits for an answer.
@@ -881,11 +894,39 @@ impl Router {
         Ok(move |name: &str| crate::secrets::target(&root, &module, addition.as_deref(), name))
     }
 
+    /// The name `module`'s secret `name` has for the app connected on `conn`. Refused when the
+    /// list of apps does not hold the addition it held when that app connected: an app
+    /// connected before another took its id neither reads nor writes what is the other's.
+    fn connected_target(&self, conn: ConnId, module: &str, name: &str) -> Result<String, String> {
+        let addition = self.secret_addition(module)?;
+        if self.conns[&conn].addition.as_ref() != Some(&addition) {
+            log::warn!(
+                "router: {module}: not the addition it connected with; its saved secrets are not \
+                 read or written"
+            );
+            return Err(SECRETS_OLDER_CONNECTION.to_string());
+        }
+        Ok(crate::secrets::target(
+            &self.secret_root,
+            module,
+            addition.as_deref(),
+            name,
+        ))
+    }
+
     /// The question of every name saved for `module`, also of earlier additions: what removing
     /// it deletes. Run the answer without the router's lock; Hideout does not look at any
     /// value.
     pub fn secret_listing(&self, module: &str) -> crate::secrets::Listing {
         self.secret_store.names(&self.secret_root, module)
+    }
+
+    /// Moves every value saved for `module` in this hub, but the addition `keep`'s, to a
+    /// retired name no app is handed ([`crate::secrets::SecretStore::set_aside`]). The
+    /// registry asks for it before the list of apps names a different app under the id; an
+    /// error means some may still be under a name that app would be handed.
+    pub fn set_aside_secrets(&mut self, module: &str, keep: &str) -> Result<(), String> {
+        self.secret_store.set_aside(&self.secret_root, module, keep)
     }
 
     /// For the hub's form: which declared secrets not in `saved` have a value saved that this
@@ -977,10 +1018,23 @@ impl Router {
         if !self.secret_declared(module, name) {
             return Err("This app has no such secret.".into());
         }
+        let target = self.secret_names(module).map(|target| target(name));
+        self.write_secret(module, name, target, value)
+    }
+
+    /// Writes (`None`: clears) the secret `name` of `module` under `target`, or answers why
+    /// there is none. A value over the limit is refused first.
+    fn write_secret(
+        &mut self,
+        module: &str,
+        name: &str,
+        target: Result<String, String>,
+        value: Option<&str>,
+    ) -> Result<(), String> {
         if value.is_some_and(|v| v.len() > crate::secrets::MAX_SECRET) {
             return Err("That is too long (at most 2048 bytes).".into());
         }
-        let target = self.secret_names(module)?(name);
+        let target = target?;
         self.secret_store.set(&target, value).map_err(|e| {
             log::warn!("router: {module}: secret {name} not saved: {e}");
             "Hideout couldn't save it in Windows' credential store.".to_string()
@@ -1141,6 +1195,7 @@ impl Router {
                 identity: None,
                 tool_asked: Vec::new(),
                 forgotten: false,
+                addition: None,
             },
         );
         id
@@ -3010,7 +3065,7 @@ impl Router {
                 let reply = if !self.secret_declared(m, name) {
                     denied(&id, Some("not one of this module's secrets"))
                 } else if method == "secrets.get" {
-                    match self.secret_names(m).map(|target| target(name)) {
+                    match self.connected_target(conn, m, name) {
                         Ok(t) => ok(&id, json!({ "value": self.secret_store.get(&t) })),
                         Err(r) => error(&id, code::INVALID_PARAMS, "invalid params", Some(&r)),
                     }
@@ -3019,7 +3074,8 @@ impl Router {
                         .get("value")
                         .and_then(Value::as_str)
                         .map(String::from);
-                    match self.store_secret(m, name, value.as_deref()) {
+                    let target = self.connected_target(conn, m, name);
+                    match self.write_secret(m, name, target, value.as_deref()) {
                         Ok(()) => ok(&id, json!({})),
                         Err(r) => error(&id, code::INVALID_PARAMS, "invalid params", Some(&r)),
                     }
@@ -3447,8 +3503,14 @@ impl Router {
             }
             let caps = Caps::parse(&entry.granted);
             let version = params.get("version").cloned().unwrap_or(Value::Null);
+            // Which addition's saved secrets this connection may be served.
+            let addition = match &self.secret_additions {
+                None => Some(None),
+                Some(of) => of(&mid).ok(),
+            };
             let c = self.conns.get_mut(&conn).unwrap();
             c.caps = caps.clone();
+            c.addition = addition;
             c.who = Who::Module {
                 id: mid.clone(),
                 ready: false,

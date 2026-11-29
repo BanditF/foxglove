@@ -69,12 +69,12 @@ fn same_sideload_folder_update_still_carries() {
     let home = temp("same-home");
     let a = sideload_folder("same-a", "0.1.0");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&a, NOW).unwrap();
+    reg.install(&a, NOW, &|_, _| Ok(())).unwrap();
     assert!(reg.inventory.modules[NOTES].sideload_folder.is_some());
     grant_all(&mut reg, &home, NOTES);
     // The same folder, a new version.
     let a2 = sideload_folder("same-a", "0.2.0");
-    reg.install(&a2, NOW).unwrap();
+    reg.install(&a2, NOW, &|_, _| Ok(())).unwrap();
     assert_carried(&reg, NOTES);
 }
 
@@ -84,15 +84,16 @@ fn sideload_folder_a_to_b_voids() {
     let a = sideload_folder("ab-a", "0.1.0");
     let b = sideload_folder("ab-b", "0.2.0");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&a, NOW).unwrap();
+    reg.install(&a, NOW, &|_, _| Ok(())).unwrap();
     grant_all(&mut reg, &home, NOTES);
-    reg.install(&b, NOW).unwrap();
+    reg.install(&b, NOW, &|_, _| Ok(())).unwrap();
     assert_voided(&reg, NOTES);
     let mut reg = Registry::open(&home, true).unwrap();
     assert_voided(&reg, NOTES);
     // Allowed again by the user, then an update from B carries.
     grant_all(&mut reg, &home, NOTES);
-    reg.install(&sideload_folder("ab-b", "0.3.0"), NOW).unwrap();
+    reg.install(&sideload_folder("ab-b", "0.3.0"), NOW, &|_, _| Ok(()))
+        .unwrap();
     assert_carried(&reg, NOTES);
 }
 
@@ -101,7 +102,7 @@ fn user_anchor_to_sideload_voids() {
     let home = temp("anchor-home");
     let a = sideload_folder("anchor-a", "0.1.0");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&a, NOW).unwrap();
+    reg.install(&a, NOW, &|_, _| Ok(())).unwrap();
     grant_all(&mut reg, &home, NOTES);
     {
         // What a user-anchored install of the same id left behind.
@@ -111,7 +112,7 @@ fn user_anchor_to_sideload_voids() {
         m.sideload_folder = None;
     }
     reg.inventory.save(&home.join("inventory.json")).unwrap();
-    reg.install(&sideload_folder("anchor-a", "0.2.0"), NOW)
+    reg.install(&sideload_folder("anchor-a", "0.2.0"), NOW, &|_, _| Ok(()))
         .unwrap();
     assert_eq!(reg.inventory.modules[NOTES].source, SIDELOAD);
     assert_voided(&reg, NOTES);
@@ -150,7 +151,7 @@ fn adopted_to_catalog_voids_and_same_origin_carries() {
     let folder = vectors.join("folders/foxglove.example-art-0.4.0");
     let id = "foxglove.example-art";
     let mut reg = signed(&home, &vectors);
-    reg.install(&folder, NOW).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
 
     // Same origin (catalog): nothing is voided. This catalog module asks for nothing, so the
     // install's own ask() drops `granted`; a sentinel in last_choice shows the void did not run
@@ -161,7 +162,7 @@ fn adopted_to_catalog_voids_and_same_origin_carries() {
         m.last_choice = vec!["sentinel".into()];
         m.version = "0.0.1".into();
     }
-    reg.install(&folder, NOW).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert_eq!(reg.inventory.modules[id].last_choice, ["sentinel"]);
 
     // The old entry was adopted: the carried grant is voided into the dialog default.
@@ -174,7 +175,7 @@ fn adopted_to_catalog_voids_and_same_origin_carries() {
         m.kind = Kind::Adopted;
         m.version = "0.0.1".into();
     }
-    reg.install(&folder, NOW).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     let m = &reg.inventory.modules[id];
     assert_eq!(m.source, "test-public");
     assert!(m.granted.is_empty());
@@ -206,7 +207,7 @@ fn adopted_kind_change_voids_the_keyboard_grant_too() {
     let home = temp("kb-home");
     write("1.0.0");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     grant_all(&mut reg, &home, "foxglove");
     reg.inventory.modules.get_mut("foxglove").unwrap().keyboard = Some(KeyboardGrant {
         state: GrantState::On,
@@ -219,7 +220,7 @@ fn adopted_kind_change_voids_the_keyboard_grant_too() {
 
     // Same origin: a re-register keeps the grants and the keyboard record.
     write("1.1.0");
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert_carried(&reg, "foxglove");
     assert_eq!(
         reg.inventory.modules["foxglove"]
@@ -233,7 +234,7 @@ fn adopted_kind_change_voids_the_keyboard_grant_too() {
     // The recorded entry was another kind: everything is voided.
     reg.inventory.modules.get_mut("foxglove").unwrap().kind = Kind::Service;
     write("1.2.0");
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert_voided(&reg, "foxglove");
     let k = reg.inventory.modules["foxglove"].keyboard.as_ref().unwrap();
     assert_eq!(k.state, GrantState::Void);
@@ -245,7 +246,7 @@ fn an_old_inventory_without_the_folder_loads_and_fails_closed_once() {
     let home = temp("old-home");
     let a = sideload_folder("old-a", "0.1.0");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&a, NOW).unwrap();
+    reg.install(&a, NOW, &|_, _| Ok(())).unwrap();
     grant_all(&mut reg, &home, NOTES);
     // Rewrite the file as an older build would have: no `sideload_folder` key.
     let path = home.join("inventory.json");
@@ -262,7 +263,7 @@ fn an_old_inventory_without_the_folder_loads_and_fails_closed_once() {
     assert_eq!(inv.format, "hideout-inventory-v1");
 
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&sideload_folder("old-a", "0.2.0"), NOW)
+    reg.install(&sideload_folder("old-a", "0.2.0"), NOW, &|_, _| Ok(()))
         .unwrap();
     assert_voided(&reg, NOTES);
     assert!(reg.inventory.modules[NOTES].sideload_folder.is_some());
@@ -294,11 +295,11 @@ fn bind(reg: &mut Registry, home: &Path, id: &str) {
 fn the_binding_and_keep_ok_are_cleared_on_void_and_kept_on_same_origin() {
     let home = temp("bind-home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&sideload_folder("bind-a", "0.1.0"), NOW)
+    reg.install(&sideload_folder("bind-a", "0.1.0"), NOW, &|_, _| Ok(()))
         .unwrap();
     grant_all(&mut reg, &home, NOTES);
     bind(&mut reg, &home, NOTES);
-    reg.install(&sideload_folder("bind-a", "0.2.0"), NOW)
+    reg.install(&sideload_folder("bind-a", "0.2.0"), NOW, &|_, _| Ok(()))
         .unwrap();
     assert!(reg.inventory.modules[NOTES]
         .bound
@@ -306,7 +307,7 @@ fn the_binding_and_keep_ok_are_cleared_on_void_and_kept_on_same_origin() {
         .unwrap()
         .follow
         .is_some());
-    reg.install(&sideload_folder("bind-b", "0.3.0"), NOW)
+    reg.install(&sideload_folder("bind-b", "0.3.0"), NOW, &|_, _| Ok(()))
         .unwrap();
     assert_voided(&reg, NOTES);
     assert!(reg.inventory.modules[NOTES].bound.is_none());
@@ -317,19 +318,19 @@ fn the_same_folder_spelled_differently_still_carries() {
     let home = temp("spell-home");
     let a = sideload_folder("spell-a", "0.1.0");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&a, NOW).unwrap();
+    reg.install(&a, NOW, &|_, _| Ok(())).unwrap();
     grant_all(&mut reg, &home, NOTES);
 
     // Another case.
     let upper = PathBuf::from(a.display().to_string().to_uppercase());
     sideload_folder("spell-a", "0.2.0");
-    reg.install(&upper, NOW).unwrap();
+    reg.install(&upper, NOW, &|_, _| Ok(())).unwrap();
     assert_carried(&reg, NOTES);
 
     // A trailing slash.
     sideload_folder("spell-a", "0.3.0");
     let slash = PathBuf::from(format!("{}\\", a.display()));
-    reg.install(&slash, NOW).unwrap();
+    reg.install(&slash, NOW, &|_, _| Ok(())).unwrap();
     assert_carried(&reg, NOTES);
 
     // A junction to the same folder; a junction to another folder voids.
@@ -344,7 +345,7 @@ fn the_same_folder_spelled_differently_still_carries() {
         .unwrap_or(false);
     if ok {
         sideload_folder("spell-a", "0.4.0");
-        reg.install(&link, NOW).unwrap();
+        reg.install(&link, NOW, &|_, _| Ok(())).unwrap();
         assert_carried(&reg, NOTES);
         let b = sideload_folder("spell-b", "0.5.0");
         let link_b = temp("spell-link-b-parent").join("link");
@@ -357,7 +358,7 @@ fn the_same_folder_spelled_differently_still_carries() {
             .map(|o| o.status.success())
             .unwrap_or(false);
         if ok_b {
-            reg.install(&link_b, NOW).unwrap();
+            reg.install(&link_b, NOW, &|_, _| Ok(())).unwrap();
             assert_voided(&reg, NOTES);
         }
     }
@@ -367,7 +368,7 @@ fn the_same_folder_spelled_differently_still_carries() {
 fn the_recorded_folder_has_no_verbatim_prefix() {
     let home = temp("prefix-home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&sideload_folder("prefix-a", "0.1.0"), NOW)
+    reg.install(&sideload_folder("prefix-a", "0.1.0"), NOW, &|_, _| Ok(()))
         .unwrap();
     let f = reg.inventory.modules[NOTES]
         .sideload_folder

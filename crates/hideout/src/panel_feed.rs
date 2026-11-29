@@ -308,6 +308,9 @@ impl RouterSide {
                 self.0.wake();
                 return;
             }
+            Out::SecretsStale(module) => Inbound::SecretsStale {
+                module: module.clone(),
+            },
             // `hub.show` (v1.19): a verified same-user peer asked for this module's page.
             Out::Show { module } => {
                 hideout_shell::open_module(module);

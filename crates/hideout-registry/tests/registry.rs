@@ -70,10 +70,13 @@ fn an_unsigned_module_runs_only_in_developer_mode() {
     let home = home("sideload");
     let folder = vectors().join("folders/example.private.notes-0.1.0");
     let mut reg = Registry::open(&home, false).unwrap();
-    assert_eq!(id(reg.install(&folder, NOW)), "install.dev-mode-required");
+    assert_eq!(
+        id(reg.install(&folder, NOW, &|_, _| Ok(()))),
+        "install.dev-mode-required"
+    );
 
     reg.dev_unsigned = true;
-    let m = reg.install(&folder, NOW).unwrap();
+    let m = reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert_eq!((m.source.as_str(), m.anchor), ("sideload", None));
     reg.set_enabled("example.private.notes", true).unwrap();
     assert!(reg.pre_launch("example.private.notes").is_ok());
@@ -92,7 +95,7 @@ fn every_launch_checks_the_files_again() {
     let home = home("files");
     let mut reg = signed(&home);
     let folder = vectors().join("folders/foxglove.example-art-0.4.0");
-    let m = reg.install(&folder, NOW).unwrap();
+    let m = reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert_eq!(m.anchor.as_deref(), Some(ROOT_ANCHOR));
     assert!(matches!(
         reg.pre_launch("foxglove.example-art"),
@@ -130,8 +133,12 @@ fn state_and_running_follow_the_hub() {
     let mut reg = signed(&home);
     let id_ = "foxglove.example-art";
     assert_eq!(reg.state(id_), State::NotInstalled);
-    reg.install(&vectors().join("folders/foxglove.example-art-0.4.0"), NOW)
-        .unwrap();
+    reg.install(
+        &vectors().join("folders/foxglove.example-art-0.4.0"),
+        NOW,
+        &|_, _| Ok(()),
+    )
+    .unwrap();
     assert_eq!(reg.state(id_), State::Off);
     reg.set_enabled(id_, true).unwrap();
     assert_eq!(reg.state(id_), State::Enabled);
@@ -140,7 +147,11 @@ fn state_and_running_follow_the_hub() {
     assert_eq!(reg.state(id_), State::Running);
     assert!(reg.revoked_running().is_empty());
     assert!(matches!(
-        reg.install(&vectors().join("folders/foxglove.example-art-0.4.0"), NOW),
+        reg.install(
+            &vectors().join("folders/foxglove.example-art-0.4.0"),
+            NOW,
+            &|_, _| Ok(())
+        ),
         Err(Failure::Running(_))
     ));
     assert!(matches!(reg.remove(id_), Err(Failure::Running(_))));
@@ -156,8 +167,12 @@ fn grants_wait_for_approval_and_skip_the_never_list() {
     let home = home("grants");
     let mut reg = Registry::open(&home, true).unwrap();
     let id_ = "example.private.notes";
-    reg.install(&vectors().join("folders/example.private.notes-0.1.0"), NOW)
-        .unwrap();
+    reg.install(
+        &vectors().join("folders/example.private.notes-0.1.0"),
+        NOW,
+        &|_, _| Ok(()),
+    )
+    .unwrap();
     let caps: Vec<Capability> = ["modules.manage", "hub.notify", "ui.window", "hub.notify"]
         .iter()
         .map(|c| Capability::parse(c).unwrap())
@@ -180,8 +195,12 @@ fn grants_wait_for_approval_and_skip_the_never_list() {
 
     // A reinstall (an update) whose manifest asks for nothing any more drops those grants (#1178:
     // a grant never outlives the ask); what it still asks for would stay.
-    reg.install(&vectors().join("folders/example.private.notes-0.1.0"), NOW)
-        .unwrap();
+    reg.install(
+        &vectors().join("folders/example.private.notes-0.1.0"),
+        NOW,
+        &|_, _| Ok(()),
+    )
+    .unwrap();
     let again = Registry::open(&home, true).unwrap();
     assert!(again.inventory.modules[id_].granted.is_empty());
     assert!(!again.inventory.holds(id_, &caps[1]));
@@ -213,12 +232,15 @@ run = [\"legacy.exe\"]
     };
     // Built for the API this Foxglove speaks: installs (it read as "this Foxglove speaks 1.1").
     write(&foxglove_plugin_api::API_VERSION.to_string());
-    let m = reg.install(&folder, NOW).unwrap();
+    let m = reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert_eq!(m.source, "sideload");
     // A newer minor than the plugin API serves is refused.
     let api = foxglove_plugin_api::API_VERSION;
     write(&format!("{}.{}", api.major, api.minor + 1));
-    assert_eq!(id(reg.install(&folder, NOW)), "lifecycle.api");
+    assert_eq!(
+        id(reg.install(&folder, NOW, &|_, _| Ok(()))),
+        "lifecycle.api"
+    );
     let _ = std::fs::remove_dir_all(home);
 }
 
@@ -228,8 +250,12 @@ fn a_revoked_running_version_carries_its_reason() {
     let home = home("revoked");
     let mut reg = signed(&home);
     let id_ = "foxglove.example-art";
-    reg.install(&vectors().join("folders/foxglove.example-art-0.4.0"), NOW)
-        .unwrap();
+    reg.install(
+        &vectors().join("folders/foxglove.example-art-0.4.0"),
+        NOW,
+        &|_, _| Ok(()),
+    )
+    .unwrap();
     reg.set_enabled(id_, true).unwrap();
     let mut launch = reg.pre_launch(id_).unwrap();
     reg.mark_running(&launch);
@@ -260,8 +286,12 @@ fn an_installed_revoked_version_is_withdrawn_running_or_not() {
     let home = home("withdrawn");
     let mut reg = signed(&home);
     let id_ = "foxglove.example-art";
-    reg.install(&vectors().join("folders/foxglove.example-art-0.4.0"), NOW)
-        .unwrap();
+    reg.install(
+        &vectors().join("folders/foxglove.example-art-0.4.0"),
+        NOW,
+        &|_, _| Ok(()),
+    )
+    .unwrap();
     assert_eq!(reg.revocation_of(id_), None);
     assert_eq!(reg.go_back_version(id_), None);
     // The catalog revokes 0.2.0 and yanks 0.1.0.
@@ -301,7 +331,7 @@ fn the_pinned_program_must_be_the_checked_file_of_run0() {
     let home = home("pinned-files");
     let mut reg = signed(&home);
     let folder = vectors().join("folders/foxglove.example-art-0.4.0");
-    reg.install(&folder, NOW).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.set_enabled("foxglove.example-art", true).unwrap();
     let launch = reg.pre_launch("foxglove.example-art").unwrap();
     let exe =

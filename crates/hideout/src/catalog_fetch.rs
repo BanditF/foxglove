@@ -388,7 +388,9 @@ mod tests {
         reg.refresh_source("mine", fetcher(&served).as_ref(), "2026-11-10T12:00:00Z")
             .unwrap();
         assert_eq!(
-            reg.install(&src, "2026-11-10T12:00:00Z").unwrap().source,
+            reg.install(&src, "2026-11-10T12:00:00Z", &|_, _| Ok(()))
+                .unwrap()
+                .source,
             "mine"
         );
         drop(reg);
@@ -495,7 +497,8 @@ mod tests {
         let mut reg = Registry::open(&home, false).unwrap();
         reg.refresh_source("mine", fetcher(&served).as_ref(), "2026-11-10T12:00:00Z")
             .unwrap();
-        reg.install(&src, "2026-11-10T12:00:00Z").unwrap();
+        reg.install(&src, "2026-11-10T12:00:00Z", &|_, _| Ok(()))
+            .unwrap();
         (home, src, k)
     }
 

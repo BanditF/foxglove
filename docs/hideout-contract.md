@@ -675,11 +675,11 @@ plug-ins** (no dylibs, no scripts in the hub).
   no vendor could detect it; the user's choice of folder is the control there. Plug-in, network
   and virtual drives are refused by drive kind whatever the tool.
 - **Remove from Hideout (#1293).** Stops the app, forgets its grants and deletes the secrets
-  stored for it in Hideout (every name saved under its id in this hub folder); an adopted app
-  keeps its own install and settings. A later app with the same id starts with none, also when
+  stored for it in Hideout (every name saved under its id in this hub folder, the ones set aside
+  included, §7.4, Retired names); an adopted app keeps its own install and settings. A later app with the same id starts with none, also when
   that deletion failed or the app was removed while the hub wasn't running (§7.4, Secret names).
 - **Finish removing (#1496).** Offered when a Remove from Hideout failed after the app's record
-  went. It deletes the secrets stored for the app, forgets the app's `hideout.toml` table and,
+  went. It deletes the secrets stored for the app, set-aside ones included, forgets the app's `hideout.toml` table and,
   for an app Hideout installed, deletes its folder under `modules` as Remove does (its data and
   settings stay). For an `adopted` app it deletes no files, so Hideout's copy of its manifest may
   stay. It is refused while the app runs or is listed, or while the list of apps can't be read.
@@ -1851,19 +1851,26 @@ error 5.
     is not known to be the same.
   - So an `adopted` app registered again with a changed program path or changed arguments, an
     update included (the dev folder case above aside), needs its secrets entered again in its
-    settings: the values saved before show as not saved.
-  - The person is told, in two places: the note after Update in Hideout, when the `addition`
-    changed and the new file declares secrets; and a line under an empty secret field in the
-    app's settings, when a value for that name is saved under a name other than the record's
-    current one: under another `addition`, or under none when the record has an `addition`.
+    settings: the values saved before show as not saved. Registering the earlier program again
+    needs them entered again too: a value set aside is never moved back.
+  - (#1541) Unless the record is there and is the same app, so also for an app that was not
+    added, the secrets saved under the id are set aside (§7.4, Retired names) before the list or
+    the record's copy of the file names the app being registered. If that fails, the app is not
+    registered, and the person is told why and what to try again.
+  - The person is told: by the note after Update in Hideout, when the `addition` changed and
+    the new file or the one before it declares secrets; by a second line from `--adopt`, when a
+    listed app's `addition` changed; and by a line under an empty secret field in the app's
+    settings, when a value for that name is saved under a name other than the record's current
+    one: set aside, under another `addition`, or under none when the record has an `addition`.
   - The new `addition` is saved before the record's copy of the file is replaced, so a
-    registration that fails part way and is tried again never keeps the earlier one.
+    registration that fails part way and is tried again never keeps the earlier one. The secrets
+    are set aside both before and after that save, so a value saved in between is set aside too.
   - A record without an `addition` was added by an earlier hub and keeps none while it stays the
     same app.
   - An earlier hub that rewrites `inventory.json` drops `addition`, a field it doesn't know.
     This hub then reads that app's secrets under `<root>/<id>/<name>`: values saved under the
-    dropped `addition` show as not saved, and a value left under the older name can show again.
-    The user enters the app's secrets again in its settings. Removing the app and adding it
+    dropped `addition` show as not saved, and a value under the older name that was never set
+    aside (§7.4, Retired names) can show again. The user enters the app's secrets again in its settings. Removing the app and adding it
     again deletes both and starts a new `addition`.
 - (#1155-B) An adopted `foxglove` may carry `"keyboard": {"state": "on" | "off" | "void", "path",
   "sha256", "at", "reason"}`, the user's keyboard grant (§6.3). Written only by the registry
@@ -1887,13 +1894,13 @@ the first failure, with its error id.
 
 | Step | What happens |
 |---|---|
-| **install** | (1) Fetch the archive from a configured source's accepted catalog (§12, §13), or a local folder or zip (private source or developer mode). (2) SHA-256 MUST match the catalog entry; not yanked or revoked (`trust.*`). (3) Unpack to `.staging\`; refuse `..`, absolute paths and Windows-reserved names. (4) Exactly the entry's files with their hashes (`trust.files`). (5) Parse the manifest; `id`, `version`, `kind` and `visibility` MUST match the entry (`trust.mismatch`). (6) Check `hub` (`manifest.hub`). (7) Runtime: download every pin, check `sha256` and `size`, unpack. (8) Move `.staging\` to `<version>\` atomically. (9) Record it, not enabled, with `pending_permissions` set to its permissions. |
+| **install** | (1) Fetch the archive from a configured source's accepted catalog (§12, §13), or a local folder or zip (private source or developer mode). (2) SHA-256 MUST match the catalog entry; not yanked or revoked (`trust.*`). (3) Unpack to `.staging\`; refuse `..`, absolute paths and Windows-reserved names. (4) Exactly the entry's files with their hashes (`trust.files`). (5) Parse the manifest; `id`, `version`, `kind` and `visibility` MUST match the entry (`trust.mismatch`). (6) Check `hub` (`manifest.hub`). (7) Runtime: download every pin, check `sha256` and `size`, unpack. (8) Move `.staging\` to `<version>\` atomically. (9) Record it, not enabled, with `pending_permissions` set to its permissions. Unless the record under the id is the same app (§7.3, for `adopted` registrations too), the secrets saved under the id are set aside before the app's folder or the list names the new one; if that fails, nothing is registered (Retired names, below). |
 | **verify** | **Shallow, before every launch:** the version is in an accepted catalog of its source and not revoked (yanked still runs), and the folder holds exactly the signed files (`data\` skipped). For `adopted`: `run[0]` exists; at connect, the `version` in `initialize` MUST equal the registered manifest's `version`, or the instance is stopped (`trust.mismatch`, state `install-failed`). **Deep, on demand** (`--deep`): every file hash, and runtimes' unpacked files. Never changes anything. A failed shallow verify MUST stop the launch. |
 | **enable** | Check `requires` and `api` (`lifecycle.*`). Show the permission dialog for `pending_permissions` (§6.4); stop if declined (`lifecycle.declined`). Record the grants in `inventory.json` (through `hideout-core`) and `enabled` in `hideout.toml`. Arm activation events. |
 | **disable** | Drain and stop the instance (§7.6). Its leases, holds and channels end; its panels hide. Files, data, settings, secrets and grants stay. |
 | **update** | Install the new version beside the old. If it adds permissions, wait (§6.4). Then hot swap (§7.6) at the right moment (§7.6, "when"). Record `previous`. |
 | **rollback** | Only if the previous folder exists: hot swap back to it, shallow verify first. A revoked version is refused (`trust.revoked`). |
-| **remove** | Stop it and end its Job Object. Delete its secrets, undo its `footprint`, delete its version folders, then `data\` per `[lifecycle] data` (`ask` without a terminal is `keep`). Remove the records. First-party modules installed by Hideout itself (not ones added from the `apps` folder next to hideout.exe, which are adopted) offer **Turn off**, not Remove (UX7). |
+| **remove** | Stop it and end its Job Object. Delete its secrets (set-aside ones too), undo its `footprint`, delete its version folders, then `data\` per `[lifecycle] data` (`ask` without a terminal is `keep`). Remove the records. First-party modules installed by Hideout itself (not ones added from the `apps` folder next to hideout.exe, which are adopted) offer **Turn off**, not Remove (UX7). |
 
 **Secret names (#1496).** In Credential Manager a secret is `<root>/<id>/@<addition>/<name>`,
 or `<root>/<id>/<name>` for an app whose record has no `addition` (§7.3); a declared name never
@@ -1905,7 +1912,10 @@ started with it redirected has its own names. Windows works the installed folder
 `USERPROFILE`, so a hub started with one that doesn't name the user's own profile folder uses
 `Hideout<suffix>` too, as does a hub that gets no answer from Windows. The hub reads
 `addition` from `inventory.json` each time it uses a secret, so an app added again reads nothing
-an earlier addition left behind. When it can't tell which addition an app has, `secrets.get` and
+an earlier addition left behind. It also notes the `addition` the list holds when an app connects
+(`initialize`) and serves that connection's `secrets.get` and `secrets.set` only while the list
+still holds the same one: a connection opened before another took the id neither reads nor
+writes the other's values, and is told to turn off and on again. When it can't tell which addition an app has, `secrets.get` and
 `secrets.set` are refused with what to do next, and nothing is read or changed: an app that is
 no longer in the list is added again; for a list that can't be read the user tries again or
 installs the latest Hideout (a newer hub may have written it). If it still fails, the user can
@@ -1913,8 +1923,40 @@ start a new list: choose Quit Hideout in the tray menu, move `inventory.json` ou
 folder (the refusal names it), open Hideout and add the apps. A new list costs what the old one
 held: each app is added again, its permissions allowed again and its secrets entered again, and
 the list forgets which versions were already seen (`seen`, the rollback memory, §7.3). An open
-settings form asks again which secrets are saved when its app gets a new `addition`. A lab app (in memory only) has no `addition`: its names are its lab folder's own
-and stay while that folder does.
+settings form asks again which secrets are saved when its app gets a new `addition`, and after
+each try of the running hub to set that app's secrets aside, failed or not. A lab app (in memory
+only) has no `addition`: its names are its lab folder's own and stay while that folder does.
+
+**Retired names (#1541).** Setting an app's secrets aside moves every credential under
+`<root>/<id>/`, except those of the `addition` being given, to
+`<root>-retired/<id>/<tag>/<rest>`: `<tag>` is 16 hex digits and `<rest>` is what followed
+`<root>/<id>/`. No version of the hub forms a name of that shape to read or write a secret, so no
+app is handed a set-aside value, also after an earlier hub dropped `addition`. Nothing is
+overwritten: a name that is taken gets another `<tag>`, and an identical copy already there is
+used. An original is removed only after its copy was read back byte for byte. When any step
+fails, or the names can't be listed, the registration is refused, for an app that declares no
+secrets too; values already moved stay under their retired names, so the earlier app may need
+some entered again. The names are set aside twice: before and after the record already under the
+id, if there is one, is saved with the new `addition`. When the list can't be saved there, the
+registration is refused as well, values may have moved by then, and the refusal says to try
+again and to enter them again. A hub moves names under its own `<root>` only. Remove and Finish removing
+delete the retired names as well, and report secrets kept when that fails. Not reached:
+
+- a change of app registered by an earlier hub, and later updates of that same app;
+- what an earlier hub saves after this one registered the app, and the retired names an earlier
+  hub's Remove leaves behind;
+- the names under `Hideout/<id>/` that hubs from before #1496 share between hub folders, for a
+  hub whose `<root>` is another;
+- an instance of the earlier app that is still running after `--adopt` registered another app
+  under its id: any connection it opens afterwards, including one a later hub takes back, is
+  served the new names until that instance ends; and a call already under way, or a value saved
+  in the settings form meanwhile, lands under the `addition` read for it, the earlier or the new
+  one;
+- `--adopt` run in an environment that gives another `<suffix>`: it moves that root's names, not
+  the hub's;
+- lab apps held in memory, which are never registered this way;
+- other programs of the same Windows user, which can read Credential Manager themselves: this
+  rule decides only what Hideout hands to an app.
 
 **Permission steps (#1178).** `hideout modules permissions <id>` (read-only, works without the hub)
 prints every item (group, raw string, plain line, state), the program path and hash and the **list
@@ -1939,7 +1981,7 @@ LSP-style: capabilities and versions are exchanged once.
 1. **Launch.** The hub shallow-verifies, then starts the exe in a Job Object (§7.7) with:
    - `HIDEOUT_PIPE`: the router pipe name, the one this hub serves (§8.2: a hub on another
      folder than the default serves a name of its own);
-   - `HIDEOUT_TOKEN`: a one-time launch token;
+   - `HIDEOUT_TOKEN`: a launch token;
    - `HIDEOUT_INSTANCE`: the instance id;
    - (v1.10, #983) `HIDEOUT_HUB_PID`: the hub's process id. Before it sends anything (the token
      least of all), a module checks that the pipe's server is that process

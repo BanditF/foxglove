@@ -701,7 +701,7 @@ mod tests {
         .unwrap();
         let root = base.join("home");
         let mut reg = Registry::open(&root, true).unwrap();
-        reg.register_adopted(&folder, NOW).unwrap();
+        reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
         let paths = hideout_shell::paths::HubPaths {
             root: root.clone(),
             overridden: true,

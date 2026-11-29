@@ -56,7 +56,7 @@ fn lab_home() -> PathBuf {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&folder, NOW).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.set_enabled(ID, true).unwrap();
     home
 }

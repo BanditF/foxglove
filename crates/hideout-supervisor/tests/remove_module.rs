@@ -46,7 +46,7 @@ fn home_with(id: &str, enabled: bool) -> PathBuf {
     .unwrap();
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.install(&folder, NOW).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.set_enabled(id, enabled).unwrap();
     home
 }
@@ -73,6 +73,9 @@ impl SecretStore for Saved {
             return Err("the store refused".into());
         }
         self.0.lock().unwrap().remove_all(root, module)
+    }
+    fn set_aside(&mut self, root: &str, module: &str, keep: &str) -> Result<(), String> {
+        self.0.lock().unwrap().set_aside(root, module, keep)
     }
 }
 
@@ -152,6 +155,60 @@ fn removing_a_module_deletes_the_secrets_stored_for_it_and_no_others() {
     sup.remove(&id).unwrap();
     assert!(!installed(&home, &id));
     assert_eq!(saved.names(), [target(&other, "token")]);
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// A secret saved for `id` and then set aside, as when another app takes the id: the retired
+/// name it is under now.
+fn set_aside_one(saved: &mut Saved, root: &str, id: &str, name: &str) -> String {
+    let current = hideout_router::secrets::target(root, id, None, name);
+    saved.set(&current, Some("earlier")).unwrap();
+    saved.set_aside(root, id, "keep").unwrap();
+    let retired = format!("{root}-retired/{id}/");
+    let names = saved.names();
+    assert!(!names.contains(&current), "{names:?}");
+    names
+        .into_iter()
+        .find(|n| n.starts_with(&retired) && n.ends_with(&format!("/{name}")))
+        .expect("a retired entry")
+}
+
+/// What must hold: Remove deletes the secrets set aside for the app too, and leaves another
+/// app's set-aside ones.
+#[test]
+fn removing_a_module_deletes_the_secrets_set_aside_for_it() {
+    let id = format!("example.lab.rm-retired-{}", std::process::id());
+    let other = format!("{id}x");
+    let home = home_with(&id, false);
+    let mut saved = Saved::default();
+    set_aside_one(&mut saved, "Hideout", &id, "token");
+    let theirs = set_aside_one(&mut saved, "Hideout", &other, "token");
+    saved.set(&target(&id, "token"), Some("v")).unwrap();
+    let sup = Supervisor::start(&home, hub_with(&saved));
+    sup.remove(&id).unwrap();
+    assert_eq!(saved.names(), [theirs]);
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: finishing a removal deletes the set-aside secrets too, and while they can't be
+/// deleted it says the secrets are kept.
+#[test]
+fn finishing_a_removal_deletes_the_secrets_set_aside() {
+    let id = format!("example.lab.rm-retired-finish-{}", std::process::id());
+    let (home, mut saved, _) = half_removed(&id);
+    let retired = set_aside_one(&mut saved, "Hideout", &id, "older");
+    let sup = Supervisor::start(&home, hub_with(&saved));
+    saved.1.store(true, Ordering::SeqCst);
+    assert_eq!(
+        sup.finish_removal(&id, false),
+        Err(NotFinished::SecretsKept("the store refused".into()))
+    );
+    assert!(saved.names().contains(&retired));
+    saved.1.store(false, Ordering::SeqCst);
+    assert_eq!(sup.finish_removal(&id, false), Ok(()));
+    assert!(saved.names().is_empty(), "{:?}", saved.names());
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

@@ -464,7 +464,7 @@ fn the_registry_carries_an_existing_grant_over_and_never_adds_one() {
     )
     .unwrap();
     let mut reg = Registry::open(&home, false).unwrap();
-    reg.register_adopted(&folder, "2026-11-12T10:00:00Z")
+    reg.register_adopted(&folder, "2026-11-12T10:00:00Z", &|_, _| Ok(()))
         .unwrap();
     let now = Instant::now();
 

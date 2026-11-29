@@ -54,7 +54,7 @@ fn fx(name: &str) -> Fx {
     .unwrap();
     let home = temp(&format!("{name}-home"));
     let mut reg = Registry::open(&home, true).unwrap();
-    reg.register_adopted(&folder, NOW).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     let list = reg.permission_list(ID).unwrap();
     let all: Vec<String> = ALL.iter().map(|a| a.to_string()).collect();
     reg.approve_listed(ID, list.code(), &all, &[], NOW, "dialog", true)
