@@ -721,6 +721,8 @@ pub fn every_string() -> Vec<String> {
         turned_off_still_can("Art"),
         turned_off_still_devices("Art"),
         turned_off_keeps_read("Art"),
+        turned_off_live_stream(None),
+        turned_off_live_stream(Some("Art")),
         NOT_SAVED_STOPPED.into(),
         NOT_SAVED.into(),
         STOPPED_UNSAVED.into(),
@@ -994,6 +996,14 @@ pub fn turned_off_still_devices(name: &str) -> String {
 /// answered, and what it read before stays with it.
 pub fn turned_off_keeps_read(name: &str) -> String {
     format!("Turned off. {name} keeps anything it already read until it stops.")
+}
+
+/// The status after turning off a permission to open or offer a live stream (#1534). A provider
+/// older than contract 1.24 is not told to end one, so it may stay open. `keeps_read` names the
+/// app when [`turned_off_keeps_read`] applies too.
+pub fn turned_off_live_stream(keeps_read: Option<&str>) -> String {
+    let first = keeps_read.map_or_else(|| "Turned off.".into(), turned_off_keeps_read);
+    format!("{first} A live stream already coming from an app may stay open until that app stops.")
 }
 
 /// The control pipe's closing line of a permission list: the raw `items`, comma-separated, that
@@ -1436,6 +1446,14 @@ mod tests {
             "Turned off. Foxglove keeps anything it already read until it stops."
         );
         assert_eq!(
+            turned_off_live_stream(None),
+            "Turned off. A live stream already coming from an app may stay open until that app stops."
+        );
+        assert_eq!(
+            turned_off_live_stream(Some("Foxglove")),
+            "Turned off. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
+        );
+        assert_eq!(
             pipe_not_limited_listed(Open::Own, "net, files"),
             "not limited by Hideout (the app can do these on its own): net, files"
         );
@@ -1451,6 +1469,7 @@ mod tests {
             turned_off_still_can("Foxglove"),
             turned_off_still_devices("Foxglove"),
             turned_off_keeps_read("Foxglove"),
+            turned_off_live_stream(Some("Foxglove")),
             PIPE_KEEPS_READ.to_string(),
         ];
         for why in [Open::Own, Open::Devices] {

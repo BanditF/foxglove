@@ -1436,7 +1436,22 @@ impl PermUi {
         self.narrow(id, None);
     }
 
+    /// Whether turning off `items` (everything, if none are named) takes from `id` a permission
+    /// to open or offer a live stream that it holds now.
+    fn takes_a_live_stream(&self, id: &str, items: Option<&[String]>) -> bool {
+        let mut held = self.hub.read(|r| r.module_grants(id));
+        if let Some(e) = self.entries.iter().find(|e| e.id == id) {
+            held.extend(granted_raws(&e.view));
+        }
+        held.iter().any(|g| {
+            (g.starts_with("channel.open:") || g.starts_with("channel.offer:"))
+                && items.is_none_or(|off| off.contains(g))
+        })
+    }
+
     fn narrow(&mut self, id: &str, items: Option<&[String]>) {
+        // Asked while it is still held (#1534).
+        let live_stream = self.takes_a_live_stream(id, items);
         let r = hideout_supervisor::driver::revoke_items_in(&self.home, &self.hub, id, items);
         // Cleared first: only a failure leaves a note; the status line comes from the state.
         if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
@@ -1445,14 +1460,20 @@ impl PermUi {
         self.refresh();
         // The router already closed it: the section says Off whatever the file says.
         match r {
-            Ok(off) if off.keeps_read => {
+            Ok(off) if off.keeps_read || live_stream => {
                 let name = self
                     .entries
                     .iter()
                     .find(|e| e.id == id)
                     .map(|e| e.view.listing.name.clone())
                     .unwrap_or_else(|| id.to_string());
-                self.note(id, hideout_supervisor::words::turned_off_keeps_read(&name));
+                let said = if live_stream {
+                    let keeps_read = off.keeps_read.then_some(name.as_str());
+                    hideout_supervisor::words::turned_off_live_stream(keeps_read)
+                } else {
+                    hideout_supervisor::words::turned_off_keeps_read(&name)
+                };
+                self.note(id, said);
             }
             Ok(_) => {}
             Err(e) => {
@@ -2930,6 +2951,65 @@ mod tests {
         f.ui.turn_off(ID, "secrets");
         assert!(!allowed(&f));
         assert_eq!(note(&f), None);
+    }
+
+    /// #1534: turning off a permission to open or offer a live stream says a stream already
+    /// coming may stay open; turning off anything else doesn't. When the app also keeps saved
+    /// secrets it read, one line says both.
+    #[test]
+    fn turning_a_live_stream_permission_off_says_a_stream_may_stay_open() {
+        const OPEN: &str = "channel.open:fennec/art";
+        const OFFER: &str = "channel.offer:previews";
+        const ALL: [&str; 4] = [OPEN, OFFER, "secrets", "hub.notify"];
+        const SAID: &str = "Turned off. A live stream already coming from an app may stay open until that app stops.";
+        let mut f = fx("live-stream", &ALL);
+        let again = |f: &mut Fx| {
+            f.ui.open(ID, Opener::Change);
+            let d = f.ui.dialog.as_mut().unwrap();
+            for raw in ALL {
+                d.set_checked(raw, true);
+            }
+            for i in &mut d.items {
+                i.confirmed = i.checked;
+            }
+            let a = d.allowed();
+            f.ui.answer(PermAnswer::Allow(a));
+            assert_eq!(view(f).granted.len(), ALL.len());
+        };
+        let note = |f: &Fx| {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            entry.note.clone()
+        };
+        allow_all(&mut f, Opener::TurnOn).unwrap();
+        again(&mut f);
+
+        f.ui.turn_off(ID, "hub.notify");
+        assert_eq!(note(&f), None);
+        for raw in [OPEN, OFFER] {
+            f.ui.turn_off(ID, raw);
+            assert_eq!(note(&f).as_deref(), Some(SAID), "{raw}");
+        }
+        again(&mut f);
+        assert_eq!(note(&f), None);
+        f.ui.turn_all_off(ID);
+        assert!(view(&f).granted.is_empty());
+        assert_eq!(note(&f).as_deref(), Some(SAID));
+        f.ui.turn_all_off(ID);
+        assert_eq!(note(&f), None);
+
+        let config = f.home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        again(&mut f);
+        let running = serde_json::Value::from("running");
+        f.ui.hub
+            .act(|r| r.publish(&format!("module.{ID}.state"), running));
+        f.ui.turn_all_off(ID);
+        assert_eq!(
+            note(&f).as_deref(),
+            Some("Turned off. Vulpes keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops.")
+        );
     }
 
     /// An app that only starts on demand goes Idle after Allow, so its button is plain "Allow".
