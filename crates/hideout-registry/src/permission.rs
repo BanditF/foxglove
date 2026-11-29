@@ -212,6 +212,13 @@ pub fn describe(raw: &str) -> (Group, String, bool) {
         };
         return (Group::ShareStatus, line, false);
     }
+    if raw.starts_with("net.connect:") || raw.starts_with("net.listen:") {
+        // The permission's own words (#1573), with the host whole: it is the app's text, and a
+        // cut line could say less than is allowed. One that does not parse is "Unknown" below.
+        if let Ok(p) = Permission::try_from(raw.to_string()) {
+            return (Group::Sensitive, capitalized(&p.describe()), true);
+        }
+    }
     if is_sensitive(raw) || Capability::parse(raw).is_err() {
         return (Group::Sensitive, format!("Unknown: {raw}"), true);
     }

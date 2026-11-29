@@ -2745,6 +2745,75 @@ mod tests {
         // The pre-check rule needs `!sensitive`, so such an item stays unchecked and unmarked.
     }
 
+    /// #1573: a network item reads the same in the dialog, in the pipe's list (which has only
+    /// what isn't allowed), and on the app's rows and the Access page, waiting or allowed. Each
+    /// accessible name carries the line.
+    #[test]
+    fn a_network_item_reads_the_same_in_every_place() {
+        const WANT: [(&str, &str); 4] = [
+            (
+                "net.connect:127.0.0.1:4000",
+                "Connect to 127.0.0.1 port 4000",
+            ),
+            ("net.connect:*.example.com:*", "Connect to *.example.com"),
+            (
+                "net.listen:tcp:127.0.0.1:4001",
+                "Accept connections from this PC on port 4001",
+            ),
+            (
+                "net.listen:udp:127.0.0.1:4002",
+                "Receive network messages from this PC on port 4002",
+            ),
+        ];
+        let raws: Vec<&str> = WANT.iter().map(|w| w.0).collect();
+        let mut f = fx("net-rows", &raws);
+        let check = |f: &Fx, word: ItemWord| {
+            let (_, pipe) = crate::control::permissions(&f.home, ID);
+            let s = section_for(ID, &view(f), false).unwrap();
+            let groups = hideout_shell::access_view::group(std::slice::from_ref(&s));
+            let rows: Vec<_> = groups.iter().flat_map(|g| &g.rows).collect();
+            assert_eq!((s.items.len(), rows.len()), (WANT.len(), WANT.len()));
+            for (raw, line) in WANT {
+                let listed = pipe.contains(&format!(" {line}\n"));
+                assert_eq!(listed, word == ItemWord::Waits, "{pipe}");
+                let i = s.items.iter().find(|i| i.raw == raw).unwrap();
+                assert_eq!((i.line.as_str(), i.word), (line, word), "{raw}");
+                assert!(s.row_said(i).contains(&format!(": {line}, ")), "{raw}");
+                let r = rows.iter().find(|r| r.raw == raw).unwrap();
+                assert_eq!(r.line, line);
+                assert!(r.sensitive, "{raw}");
+                let said = r.said(hideout_shell::access_view::thing_of(raw));
+                assert!(said.contains(&format!(", {line}, ")), "{said}");
+            }
+        };
+        check(&f, ItemWord::Waits);
+        f.ui.open(ID, Opener::TurnOn);
+        let mut d = f.ui.dialog.clone().unwrap();
+        for (raw, line) in WANT {
+            let i = item(&d, raw);
+            assert_eq!(i.line, line);
+            assert!(i.sensitive && !i.checked, "{raw}");
+            assert!(
+                i.said()
+                    .starts_with(&format!("Sensitive: {line}, sensitive")),
+                "{}",
+                i.said()
+            );
+            assert!(i.confirm_line("Vulpes").starts_with(&format!("{line}. ")));
+        }
+        for raw in &raws {
+            d.set_checked(raw, true);
+            d.items
+                .iter_mut()
+                .find(|i| i.raw == *raw)
+                .unwrap()
+                .confirmed = true;
+        }
+        let a = d.allowed();
+        f.ui.answer(PermAnswer::Allow(a));
+        check(&f, ItemWord::Allowed);
+    }
+
     #[test]
     fn another_module_at_the_same_exe_path_inherits_no_earlier_answer() {
         let mut f = fx("cut4-other", &["hub.notify", "lighting.lease"]);
