@@ -266,6 +266,71 @@ fn the_router_pipe_admits_a_container_only_once_allowed() {
     assert!(guests_after.is_empty());
 }
 
+/// #1516: the handle a contained app is handed on its job gets it nothing more, whatever rights
+/// it asks for on a duplicate. The same probe outside a container (a process of the user, who
+/// owns the job) is granted what it asks, so a refusal inside is the container's.
+#[test]
+fn a_contained_app_can_get_no_right_on_its_job() {
+    let id = uid("example.lab.ac-job");
+    let id = id.as_str();
+    let base = std::env::temp_dir().join(format!("hideout-ac-job-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let exe = base.join("probe.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_hideout-ac-probe"), &exe).unwrap();
+    let log = |name: &str| std::fs::File::create(base.join(name)).unwrap();
+    let c = sandbox::Container::for_module(id, &[]).unwrap();
+    c.grant(&base, false).unwrap();
+    let args = ["--job-rights".to_string()];
+    let job = |n: u64| Job::create(&Job::name_for("test", id, n), Caps::default()).unwrap();
+    let (inside, outside) = (job(1), job(2));
+    let (p, _) = c
+        .spawn(&inside, &exe, &args, &base, &[], Some(log("inside.log")))
+        .unwrap()
+        .resume()
+        .unwrap();
+    let contained = sandbox::is_app_container(&p);
+    let inside_code = p.wait();
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(&args).stderr(log("outside.log"));
+    let outside_code = outside.spawn(cmd).unwrap().wait();
+    let said = |name: &str| std::fs::read_to_string(base.join(name)).unwrap_or_default();
+    let (inside_log, outside_log) = (said("inside.log"), said("outside.log"));
+    inside.kill(1);
+    outside.kill(1);
+    drop(c);
+    sandbox::delete_profile(id);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(contained.unwrap(), "not in an AppContainer");
+    assert_eq!(inside_code.unwrap(), 0, "{inside_log}");
+    assert!(outside_code.unwrap().success(), "{outside_log}");
+    // The one handle the hub hands it, which duplicates as it is, with nothing.
+    assert!(inside_log.contains("probe: jobs held: 1"), "{inside_log}");
+    let mut asked = 0;
+    for line in inside_log
+        .lines()
+        .filter(|l| l.starts_with("probe: job 0x"))
+    {
+        if line.contains(" as held: ") {
+            assert!(line.ends_with(": granted 0x0"), "{inside_log}");
+        } else {
+            asked += 1;
+            assert!(
+                line.contains(": refused (") || line.ends_with(": granted 0x0"),
+                "a contained app got a right on its job: {inside_log}"
+            );
+        }
+    }
+    assert_eq!(asked, 17, "{inside_log}");
+    for right in [
+        "QUERY: granted 0x4",
+        "TERMINATE: granted 0x8",
+        "WRITE_DAC: granted 0x40000",
+    ] {
+        assert!(outside_log.contains(right), "{outside_log}");
+    }
+}
+
 /// A process of the user at Low integrity that isn't one of the hub's containers (a browser's
 /// or PDF reader's sandbox): while the pipe has guests (and so a Low label) Windows lets it
 /// open the pipe, and the router refuses it (#1089 review). The user's own Medium processes

@@ -13,6 +13,7 @@ lab-switches = ["hideout-registry/lab-switches", "hideout-router/lab-switches"]
 [dependencies]
 foxglove-plugin = { path = "../plugin-sdk" }
 foxglove-update = { path = "../foxglove-update" }
+hideout-acl = { path = "../hideout-acl" }
 hideout-contract = { path = "../hideout-contract" }
 hideout-registry = { path = "../hideout-registry", default-features = false }
 hideout-router = { path = "../hideout-router", default-features = false }

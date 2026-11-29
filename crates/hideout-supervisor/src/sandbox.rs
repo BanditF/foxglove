@@ -478,6 +478,7 @@ impl Container {
                 TerminateProcess(pi.hProcess, 1);
                 return Err(e);
             }
+            job.hand_at_start(pi.hProcess);
             Ok(Spawned {
                 process,
                 pid: pi.dwProcessId,

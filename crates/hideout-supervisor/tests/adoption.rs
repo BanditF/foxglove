@@ -108,12 +108,9 @@ fn a_restarted_hub_takes_the_module_back_and_starts_no_second_one() {
     assert!(rec.exe.ends_with("ping.exe") && rec.exe == exe);
 
     hub_dies(sup);
-    // The premise of #986: the job's name went with the last handle; the module runs on.
-    assert!(
-        Job::open(&rec.job).is_err(),
-        "the job name outlived the hub"
-    );
+    // The module runs on, and its job is still found by name: the module holds it (#1516).
     assert!(first.running());
+    assert!(Job::open(&rec.job).unwrap().holds(first).unwrap());
     // The state file survives the hub.
     assert_eq!(Instances::load(&home).modules[id], rec);
 
@@ -129,8 +126,8 @@ fn a_restarted_hub_takes_the_module_back_and_starts_no_second_one() {
         (now.pid, now.started, &now.token),
         (pid, rec.started, &rec.token)
     );
-    assert!(!now.job.is_empty(), "not put in a fresh Job Object");
-    // The fresh job holds it: ending the job ends the module.
+    assert_eq!(now.job, rec.job, "not taken back with its own Job Object");
+    // The job holds it: ending the job ends the module.
     let job = Job::open(&now.job).unwrap();
     drop(sup2);
     job.kill(5);

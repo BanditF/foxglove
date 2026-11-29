@@ -130,6 +130,22 @@ impl Descriptor {
         Self::from_sddl(&sddl)
     }
 
+    /// A module's job (contract §7.9, #1516): the current user and SYSTEM alone, protected,
+    /// under a mandatory label at the creator's level (Medium, or High when elevated) that lets
+    /// nothing below it read, write or execute. A contained or Low-integrity process gets no
+    /// right on the job, whatever it asks for on a handle it holds.
+    pub fn job() -> io::Result<Descriptor> {
+        let level = if own_peer()?.integrity >= HIGH_RID {
+            "HI"
+        } else {
+            "ME"
+        };
+        Self::from_sddl(&format!(
+            "D:P(A;;GA;;;{})(A;;GA;;;{SYSTEM_SID})S:(ML;;NWNRNX;;;{level})",
+            current_user_sid()?
+        ))
+    }
+
     /// The pointer for `SECURITY_ATTRIBUTES::lpSecurityDescriptor`.
     pub fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
         self.0
@@ -211,6 +227,8 @@ pub struct Peer {
 
 /// Medium integrity: a plain process of the signed-in user.
 pub const MEDIUM_RID: u32 = 0x2000;
+/// High integrity: an elevated process.
+const HIGH_RID: u32 = 0x3000;
 
 /// Reads process `pid`'s token: integrity level and AppContainer SID.
 pub fn peer(pid: u32) -> io::Result<Peer> {

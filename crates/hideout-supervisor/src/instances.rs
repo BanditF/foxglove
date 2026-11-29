@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `run\instances.json` (§7.9): the instances the hub started, so a restarted hub can take them
-//! back. One record per module; written on every launch and end.
+//! back. One record per module; written on every launch and end. Beside them, the jobs of ended
+//! instances that still hold processes ([`Listed`], #1516).
 //!
 //! A record names one process by its pid and start time, and the exe it runs by path and
 //! SHA-256: a restarted hub takes back only a process that matches all of them (#986).
@@ -37,8 +38,9 @@ pub struct Record {
     pub exe: PathBuf,
     /// SHA-256 of `exe` at launch, lowercase hex.
     pub sha256: String,
-    /// The Job Object's name; empty when the instance was taken back without one. Informational:
-    /// the name goes with the hub that made the job (see `win::Job`).
+    /// The Job Object's name; empty when the instance was taken back without one. A restarted
+    /// hub uses the job it opens by this name only when this record's process runs in it
+    /// (#1516).
     #[serde(default)]
     pub job: String,
     /// The program path the process was started from, as Windows names it at device level
@@ -57,6 +59,22 @@ impl Record {
         let at = self.earlier.map_or(now, |e| e.at);
         self.earlier = Some(Earlier { why, at });
     }
+}
+
+/// A Job Object an ended instance left with processes in it, still listed for its app (§7.9,
+/// #1516). A restarted hub lists it again only when one of `members` still runs in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub id: String,
+    pub job: String,
+    pub members: Vec<Member>,
+}
+
+/// One process of a [`Listed`] job: pid and start time, as in [`Record`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub pid: u32,
+    pub started: u64,
 }
 
 /// A copy from before that is still on record.
@@ -128,6 +146,9 @@ pub struct Instances {
     /// still run, until the PC restarts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<u64>,
+    /// The jobs ended instances left with processes in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<Listed>,
 }
 
 impl Instances {

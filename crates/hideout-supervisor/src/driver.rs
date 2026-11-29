@@ -22,7 +22,9 @@ use hideout_router::{ModuleEntry, Out};
 use serde_json::Value;
 
 use crate::contain::{Held, Open};
-use crate::instances::{self, Instances, Left, Match, Record, RunMode, Seen, TakeBack};
+use crate::instances::{
+    self, Instances, Left, Listed, Match, Member, Record, RunMode, Seen, TakeBack,
+};
 use crate::policy::{Applied, Cmd, Ev, Policy};
 use crate::sha256_file;
 use crate::win::{self, Caps, Job, Process};
@@ -233,14 +235,18 @@ trait Processes {
     fn booted(&self) -> Option<u64>;
     /// One look at a pid. The handle, when there is one, is on that very process and can end it.
     fn look(&mut self, pid: u32) -> (Seen, Option<Self::Handle>);
-    /// Ends the process behind `p` and says what follows.
-    fn end(&mut self, p: Option<&Self::Handle>) -> TakeBack;
+    /// Ends the process behind `p`, the one `id`'s record names, with everything in its job
+    /// when that job can be told to be the app's, and says what follows.
+    fn end(&mut self, id: &str, rec: &Record, p: Option<&Self::Handle>) -> TakeBack;
+    /// The process `id`'s record names has gone: says so if its job still holds processes,
+    /// which nothing can tell to be the app's.
+    fn gone(&mut self, _id: &str, _rec: &Record) {}
 }
 
-/// [`Processes`] on this PC.
-struct ThisPc;
+/// [`Processes`] on this PC, for the supervisor whose records are settled.
+struct ThisPc<'a>(&'a Supervisor);
 
-impl Processes for ThisPc {
+impl Processes for ThisPc<'_> {
     type Handle = Arc<Process>;
 
     fn booted(&self) -> Option<u64> {
@@ -252,9 +258,42 @@ impl Processes for ThisPc {
         (seen, handle.map(Arc::new))
     }
 
-    fn end(&mut self, p: Option<&Arc<Process>>) -> TakeBack {
-        end_identified(p.map(Arc::as_ref))
+    fn end(&mut self, id: &str, rec: &Record, p: Option<&Arc<Process>>) -> TakeBack {
+        let job = p.and_then(|p| self.0.own_job(id, rec, p));
+        match &job {
+            Some(job) => job.kill(1),
+            None => log::warn!(
+                "supervisor: {id}: its job can't be opened; only pid {} is ended, and anything \
+                 it started that still runs can't be identified",
+                rec.pid
+            ),
+        }
+        let next = end_identified(p.map(Arc::as_ref));
+        // Listed while anything in it lives, so a later stop or Remove ends it.
+        if let Some(job) = job {
+            self.0.retire(id, Arc::new(job));
+        }
+        next
     }
+
+    fn gone(&mut self, id: &str, rec: &Record) {
+        if self.0.lists(&rec.job) {
+            return;
+        }
+        let left = self.0.open_job_of(id, &rec.job);
+        let left = left.and_then(|j| j.active_processes().ok());
+        if let Some(n) = left.filter(|n| *n > 0) {
+            log::warn!(
+                "supervisor: {id}: {n} process(es) run in the job of an instance that ended \
+                 while Hideout was away; they can't be identified, so none is ended"
+            );
+        }
+    }
+}
+
+/// Whether `job` holds a process; one that can't be asked counts as holding some.
+fn alive(job: &Job) -> bool {
+    job.active_processes().map_or(true, |n| n > 0)
 }
 
 /// Settles every record the last hub left (§7.9), wanted or not: what it left is taken back
@@ -297,11 +336,16 @@ fn settle_left<P: Processes>(
                 "supervisor: {id} (pid {}), left by the last hub, is being ended",
                 rec.pid
             );
-            next = procs.end(handle.as_ref());
+            next = procs.end(&id, &rec, handle.as_ref());
             // An app that was to be taken back and starts again says so on its row.
             if next == TakeBack::Drop && wanted {
                 told.push(Ev::Relaunched { id: id.clone() });
             }
+        }
+        // Before `records` is locked: the question looks at the listed jobs (lock order:
+        // `retired`, then `records`).
+        if found == Match::No {
+            procs.gone(&id, &rec);
         }
         let mut records = records.lock().unwrap();
         if let TakeBack::Keep(why) = next {
@@ -341,7 +385,9 @@ fn look_again<P: Processes>(records: &Mutex<Instances>, id: &str, procs: &mut P)
             "supervisor: {id}: ending the earlier copy (pid {})",
             rec.pid
         );
-        next = procs.end(handle.as_ref());
+        next = procs.end(id, &rec, handle.as_ref());
+    } else if found == Match::No {
+        procs.gone(id, &rec);
     }
     let why = match next {
         TakeBack::Keep(why) => Some(why),
@@ -375,7 +421,9 @@ struct Inner {
     /// outlives its module is still a module process for the caller check (#1178), until the
     /// job is empty. Only a planned exit's helper hold leaves one running (#1159); every other
     /// end, and every stop of that module, ends the job (#1450).
-    retired: Mutex<Vec<(String, Arc<Job>)>>,
+    /// What each entry says is kept in `run\instances.json`, so a restarted hub lists the job
+    /// again (#1516).
+    retired: Mutex<Vec<(Listed, Arc<Job>)>>,
     expected: Arc<Mutex<BTreeMap<String, Expected>>>,
     /// The program hash of each app's latest start, kept after it ends: a rebuild that wrote the
     /// same bytes again is not a new build, even while the app is stopped after crashes.
@@ -788,6 +836,8 @@ impl Supervisor {
                 known.push(ev);
             }
         }
+        // Before anything is saved or settled, so a stop reaches them (#1516).
+        sup.list_again(old.jobs, |id| reg.is_some() && !runnable.contains(id));
         // Take back first, so `Known` never starts a second instance of a module still running
         // (§7.9), and nothing starts beside a copy that couldn't be settled (#1534).
         // `told`: what the rows say of the last hub's copies, fed before `Known`.
@@ -795,7 +845,7 @@ impl Supervisor {
             &sup.0.records,
             old.modules,
             &runnable,
-            &mut ThisPc,
+            &mut ThisPc(&sup),
             |id, rec, p| sup.adopt(id, rec, p.clone()),
         );
         sup.save_records();
@@ -1033,7 +1083,7 @@ impl Supervisor {
 
     /// One [`look_again`] at `id`'s earlier copy, written down.
     fn look_at_earlier(&self, id: &str) -> Option<Left> {
-        let why = look_again(&self.0.records, id, &mut ThisPc);
+        let why = look_again(&self.0.records, id, &mut ThisPc(self));
         self.save_records();
         why
     }
@@ -1329,6 +1379,24 @@ impl Supervisor {
         format!("{}{}", user(), self.0.hub.folder_suffix())
     }
 
+    /// Opens the job of this name, written down for `id`. `None` for a name this hub gives none
+    /// of `id`'s jobs (what is written alone doesn't make a job the app's), for one that doesn't
+    /// open, and for a job this hub runs in itself, which is never used (§7.9, #1516).
+    fn open_job_of(&self, id: &str, name: &str) -> Option<Job> {
+        if !Job::is_name_for(&self.job_user(), id, name) {
+            return None;
+        }
+        Job::open(name).ok().filter(|j| !j.holds_this_process())
+    }
+
+    /// The job `rec` names for `id`, opened again ([`Supervisor::open_job_of`]), if the
+    /// positively identified process `p` runs in it: it is the job `p` was started in, or one
+    /// nested in that, so it holds only the app's processes (§7.9, #1516).
+    fn own_job(&self, id: &str, rec: &Record, p: &Process) -> Option<Job> {
+        self.open_job_of(id, &rec.job)
+            .filter(|j| j.holds(p).unwrap_or(false))
+    }
+
     /// "Start again" (§7.8).
     pub fn start_again(&self, id: &str) {
         self.feed(Ev::StartAgain { id: id.into() });
@@ -1574,7 +1642,7 @@ impl Supervisor {
     pub fn process_in_module_job(&self, p: &Process) -> bool {
         {
             let mut retired = self.0.retired.lock().unwrap();
-            retired.retain(|(_, j)| j.active_processes().map_or(true, |n| n > 0));
+            retired.retain(|(_, j)| alive(j));
             if retired.iter().any(|(_, j)| j.holds(p).unwrap_or(true)) {
                 return true;
             }
@@ -1637,11 +1705,66 @@ impl Supervisor {
 
     /// Lists `job` as one an ended instance of `id` left, if it still holds processes (a job
     /// that can't be asked counts as holding some). Emptied jobs are dropped from the list.
+    /// The job's processes are handed the job and written down with it, so that it can be found
+    /// again after a hub restart (#1516). Listing one already listed writes its processes down
+    /// anew.
     fn retire(&self, id: &str, job: Arc<Job>) {
         let mut retired = self.0.retired.lock().unwrap();
-        retired.retain(|(_, j)| j.active_processes().map_or(true, |n| n > 0));
-        if job.active_processes().map_or(true, |n| n > 0) {
-            retired.push((id.to_string(), job));
+        retired.retain(|(l, j)| l.job != job.name && alive(j));
+        if alive(&job) {
+            let members = job
+                .keep_members()
+                .into_iter()
+                .map(|(pid, started)| Member { pid, started })
+                .collect();
+            let listed = Listed {
+                id: id.to_string(),
+                job: job.name.clone(),
+                members,
+            };
+            retired.push((listed, job));
+        }
+    }
+
+    /// Whether the job of this name is listed for an ended instance.
+    fn lists(&self, name: &str) -> bool {
+        let retired = self.0.retired.lock().unwrap();
+        retired.iter().any(|(l, _)| l.job == name)
+    }
+
+    /// Lists again the jobs the last hub still listed (§7.9, #1516): each one that opens and in
+    /// which one of its recorded processes still runs. One of an app that is `off` is ended. A
+    /// job that can't be told to be the app's is left alone, and the log says so.
+    fn list_again(&self, jobs: Vec<Listed>, off: impl Fn(&str) -> bool) {
+        for l in jobs {
+            let job = self.open_job_of(&l.id, &l.job);
+            let ours = |j: &Job| l.members.iter().any(|m| j.runs(m.pid, m.started));
+            match job {
+                Some(job) if ours(&job) => {
+                    let job = Arc::new(job);
+                    if off(&l.id) {
+                        log::info!(
+                            "supervisor: {}: ending what an earlier instance left running",
+                            l.id
+                        );
+                        job.kill(1);
+                    }
+                    self.retire(&l.id, job);
+                }
+                job => {
+                    let runs = |m: &Member| {
+                        Process::open_to_check(m.pid)
+                            .is_ok_and(|p| p.running() && p.started().is_ok_and(|s| s == m.started))
+                    };
+                    if job.is_some_and(|j| alive(&j)) || l.members.iter().any(runs) {
+                        log::warn!(
+                            "supervisor: {}: what an earlier instance left running can't be \
+                             identified any more; it is not ended",
+                            l.id
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1649,10 +1772,10 @@ impl Supervisor {
     /// the caller check until they are empty; the emptied ones are dropped.
     fn end_retired(&self, id: &str) {
         let mut retired = self.0.retired.lock().unwrap();
-        for (_, j) in retired.iter().filter(|(of, _)| of == id) {
+        for (_, j) in retired.iter().filter(|(l, _)| l.id == id) {
             j.kill(1);
         }
-        retired.retain(|(_, j)| j.active_processes().map_or(true, |n| n > 0));
+        retired.retain(|(_, j)| alive(j));
     }
 
     /// [`grant_listed_in`] on this hub's folder and router.
@@ -2588,9 +2711,10 @@ impl Supervisor {
     }
 
     /// Takes back a module the last hub started (§7.9), positively identified by the caller
-    /// ([`instances::identify`]): its program is still the recorded one, byte for byte; then a
-    /// fresh Job Object (the old one's name went with the last hub), or none if Windows refuses,
-    /// and its original token for the reconnect. An error leaves nothing of it taken back.
+    /// ([`instances::identify`]): its program is still the recorded one, byte for byte; then its
+    /// own Job Object ([`Supervisor::own_job`]), which holds everything it started (#1516), or
+    /// else a fresh one nested in it, or none if Windows refuses; and its original token for the
+    /// reconnect. An error leaves nothing of it taken back.
     fn adopt(&self, id: &str, rec: &Record, p: Arc<Process>) -> Result<(), String> {
         let image = p
             .image()
@@ -2604,19 +2728,41 @@ impl Supervisor {
             Err(e) => return Err(format!("hash of {}: {e}", image.display())),
         }
         let reg = Registry::open_from_env(&self.0.home).ok();
-        let job = Job::create_nested(
-            &Job::name_for(&self.job_user(), id, rec.instance),
-            self.caps_of(reg.as_ref(), id),
-        )
-        .and_then(|j| j.assign(&p).map(|()| j));
-        let job = match job {
-            Ok(j) => Some(Arc::new(j)),
-            Err(e) => {
+        let caps = self.caps_of(reg.as_ref(), id);
+        let job = match self.own_job(id, rec, &p) {
+            Some(j) => {
+                if let Err(e) = j.set_caps(caps) {
+                    log::warn!("supervisor: {id}: caps not set again on its job: {e}");
+                }
+                // Handed again to what runs in it: the next hub opens it only while one of
+                // them holds it.
+                j.keep_members();
+                Some(Arc::new(j))
+            }
+            None => {
                 log::warn!(
-                    "supervisor: {id} (pid {}) taken back without a Job Object ({e}); its first job's caps still hold",
+                    "supervisor: {id} (pid {}): its job can't be opened; what it started before \
+                     this hub can't be identified, and a stop won't end it",
                     rec.pid
                 );
-                None
+                // A name of its own: the old one may still be held.
+                let n = self.0.next_instance.fetch_add(1, Ordering::Relaxed);
+                let nested = Job::create_nested(&Job::name_for(&self.job_user(), id, n), caps)
+                    .and_then(|j| j.assign(&p).map(|()| j));
+                match nested {
+                    Ok(j) => {
+                        // Handed to it, so that the next hub opens this one.
+                        j.keep_members();
+                        Some(Arc::new(j))
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "supervisor: {id} (pid {}) taken back without a Job Object ({e}); its first job's caps still hold",
+                            rec.pid
+                        );
+                        None
+                    }
+                }
             }
         };
         // A contained survivor keeps its AppContainer: this hub's pipe lets its SID in before
@@ -2763,7 +2909,16 @@ impl Supervisor {
     }
 
     fn save_records(&self) {
-        if let Err(e) = self.0.records.lock().unwrap().save(&self.0.home) {
+        // Lock order: `retired`, then `records`.
+        let retired = self.0.retired.lock().unwrap();
+        let mut records = self.0.records.lock().unwrap();
+        records.jobs = retired
+            .iter()
+            .filter(|(_, j)| alive(j))
+            .map(|(l, _)| l.clone())
+            .collect();
+        drop(retired);
+        if let Err(e) = records.save(&self.0.home) {
             log::warn!("supervisor: run\\instances.json not written: {e}");
         }
     }
@@ -2947,6 +3102,10 @@ fn ended(me: Weak<Inner>, id: &str, instance: u64, code: i64) {
         while Instant::now() < give_up && job.active_processes().is_ok_and(|n| n > 0) {
             std::thread::sleep(Duration::from_millis(100));
         }
+        // What runs in it now may not be what ran when it was listed: written down anew, so a
+        // restarted hub finds it (#1516).
+        sup.retire(id, job.clone());
+        sup.save_records();
         // The helper finished, or the wait gave up. Giving up ends nothing: an installer that
         // takes longer than the cap runs on, and its job stays listed as this module's, so a
         // later stop or Remove ends it (`end_all`, `finish_remove`).
@@ -3586,7 +3745,7 @@ mod left_tests {
             (seen, handle)
         }
 
-        fn end(&mut self, p: Option<&u32>) -> TakeBack {
+        fn end(&mut self, _: &str, _: &Record, p: Option<&u32>) -> TakeBack {
             let pid = *p.expect("only a process with a handle is ended");
             self.ended.push(pid);
             if let Some(f) = &mut self.meanwhile {
@@ -3603,7 +3762,7 @@ mod left_tests {
             .collect();
         let records = Instances {
             modules: modules.clone(),
-            unread: None,
+            ..Instances::default()
         };
         (Mutex::new(records), modules)
     }

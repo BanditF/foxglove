@@ -15,6 +15,8 @@
 //! - `--stdio <file outside its folder>`: a bridged plugin (the Foxglove SDK's
 //!   `Plugin::connect` over stdin and stdout, §8.2): says whether it could read the file and
 //!   write `data\probe.txt`, then waits for the hub (60 s at most).
+//! - `--job-rights`: for each handle it holds on a job, asks for a duplicate with each right and
+//!   says refused, or what the new handle grants. Nothing is done to a job. Then it exits 0.
 
 use std::time::Duration;
 
@@ -34,6 +36,8 @@ fn main() {
         "--provide" => module(&arg(2), Mode::Provide),
         "--consume" => module(&arg(2), Mode::Consume(arg(3))),
         "--stdio" => stdio(&arg(2)),
+        #[cfg(windows)]
+        "--job-rights" => job_rights::report(),
         _ => {
             if let Some(p) = args.get(2).filter(|p| *p != "-") {
                 outside(p);
@@ -196,4 +200,153 @@ fn stdio(outside_file: &str) {
     eprintln!("probe: stdio ready");
     std::thread::sleep(Duration::from_secs(60));
     drop(plugin);
+}
+
+#[cfg(windows)]
+mod job_rights {
+    use std::ffi::c_void;
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, HANDLE,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryObject(h: HANDLE, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+    }
+
+    /// What is asked for: each job right, the standard and generic ones, and all there is.
+    const ASKED: [(&str, u32); 17] = [
+        ("ASSIGN_PROCESS", 0x1),
+        ("SET_ATTRIBUTES", 0x2),
+        ("QUERY", 0x4),
+        ("TERMINATE", 0x8),
+        ("SET_SECURITY_ATTRIBUTES", 0x10),
+        ("IMPERSONATE", 0x20),
+        ("DELETE", 0x0001_0000),
+        ("READ_CONTROL", 0x0002_0000),
+        ("WRITE_DAC", 0x0004_0000),
+        ("WRITE_OWNER", 0x0008_0000),
+        ("SYNCHRONIZE", 0x0010_0000),
+        ("ACCESS_SYSTEM_SECURITY", 0x0100_0000),
+        ("MAXIMUM_ALLOWED", 0x0200_0000),
+        ("GENERIC_ALL", 0x1000_0000),
+        ("GENERIC_EXECUTE", 0x2000_0000),
+        ("GENERIC_WRITE", 0x4000_0000),
+        ("GENERIC_READ", 0x8000_0000),
+    ];
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process: HANDLE,
+            class: u32,
+            info: *mut c_void,
+            len: u32,
+            ret: *mut u32,
+        ) -> i32;
+    }
+
+    /// The handles this process holds, from the kernel's list of them: trying values blindly
+    /// ends a contained process (it may not name a handle it doesn't have).
+    fn held() -> Vec<HANDLE> {
+        let mut buf = vec![0usize; 1 << 16];
+        // SAFETY: an aligned buffer of the size given, for ProcessHandleInformation.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                GetCurrentProcess(),
+                51,
+                buf.as_mut_ptr().cast(),
+                std::mem::size_of_val(buf.as_slice()) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(status >= 0, "handles not listed: {status:#x}");
+        // The count and a reserved word, then five words each, the handle's value first.
+        let entries = buf[2..].as_chunks::<5>().0.iter().take(buf[0]);
+        entries.map(|e| e[0] as HANDLE).collect()
+    }
+
+    /// Whether `h`, a handle this process holds, is on a job. Needs no right on it.
+    fn is_job(h: HANDLE) -> bool {
+        // PUBLIC_OBJECT_TYPE_INFORMATION: a UNICODE_STRING first, its text further in the buffer.
+        let mut buf = [0u64; 128];
+        // SAFETY: an aligned buffer of the size given, for ObjectTypeInformation.
+        let status = unsafe {
+            NtQueryObject(
+                h,
+                2,
+                buf.as_mut_ptr().cast(),
+                std::mem::size_of_val(&buf) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if status < 0 {
+            return false;
+        }
+        let bytes = (buf[0] & 0xffff) as usize;
+        let text = buf[1] as *const u16;
+        // SAFETY: the kernel pointed the string at `bytes` bytes inside `buf`.
+        let name = unsafe { std::slice::from_raw_parts(text, bytes / 2) };
+        name.iter().copied().eq("Job".encode_utf16())
+    }
+
+    /// The access `h` grants, as the kernel records it.
+    fn granted(h: HANDLE) -> Option<u32> {
+        // PUBLIC_OBJECT_BASIC_INFORMATION: 14 words, the second the granted access.
+        let mut info = [0u32; 14];
+        // SAFETY: a buffer of the size given, for ObjectBasicInformation.
+        let status = unsafe {
+            NtQueryObject(
+                h,
+                0,
+                info.as_mut_ptr().cast(),
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (status >= 0).then_some(info[1])
+    }
+
+    /// A duplicate of `h` in this process: what it grants, or why there is none.
+    fn duplicate(h: HANDLE, access: u32, options: u32) -> String {
+        let mut new: HANDLE = std::ptr::null_mut();
+        // SAFETY: this process's pseudo handle and a handle of it; a valid out-pointer.
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                h,
+                GetCurrentProcess(),
+                &mut new,
+                access,
+                0,
+                options,
+            )
+        };
+        if ok == 0 {
+            // SAFETY: read right after the call that set it.
+            return format!("refused ({})", unsafe { GetLastError() });
+        }
+        let said = match granted(new) {
+            Some(a) => format!("granted {a:#x}"),
+            None => "granted unknown".to_string(),
+        };
+        // SAFETY: the handle just made, closed once.
+        unsafe { CloseHandle(new) };
+        said
+    }
+
+    pub fn report() {
+        let jobs: Vec<HANDLE> = held().into_iter().filter(|&h| is_job(h)).collect();
+        for &h in &jobs {
+            let v = h as usize;
+            let held = duplicate(h, 0, DUPLICATE_SAME_ACCESS);
+            eprintln!("probe: job {v:#x} as held: {held}");
+            for (name, access) in ASKED {
+                eprintln!("probe: job {v:#x} {name}: {}", duplicate(h, access, 0));
+            }
+        }
+        eprintln!("probe: jobs held: {}", jobs.len());
+    }
 }
