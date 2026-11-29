@@ -10,7 +10,11 @@ A test app is a lab run: it opens no real device and puts nothing on the user's 
 
 ## Which app a case starts
 
-`App` takes only a lab build (#1449): otherwise `require_lab_build` prints BLOCKED and exits 2, before the user's Foxglove is stopped. Build one from the repo root with `cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab`; it is `app/target/lab/release/foxglove.exe` (`LAB_APP`). `connect` ends a case BLOCKED, naming every permission it asked for and wasn't given (the ones in `LAB_REFUSED` aside). `LAB_PERMISSIONS` is the same list as in `app/src/foxglove/pipe_run.rs`; `scripts/test_lab_permissions.py` holds it together with what the scripts ask for.
+`App` takes only a lab build (#1449): otherwise `require_lab_build` prints BLOCKED and exits 2, before the user's Foxglove is stopped. Build one from the repo root with `cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab`; it is `app/target/lab/release/foxglove.exe` (`LAB_APP`). `connect` ends a case BLOCKED, naming every permission it asked for and wasn't given (the ones in `LAB_REFUSED` and the case's `may_refuse` aside). A case that checks what a release refuses says `App(..., release=True)` instead: it then takes only a new release build (`require_release_build`; anything else is BLOCKED the same way). `LAB_PERMISSIONS` is the same list as in `app/src/foxglove/pipe_run.rs`; `scripts/test_lab_permissions.py` holds it together with what the scripts ask for.
+
+## The lights after a case
+
+No case may leave the lights changed without saying so. `underglow_kept` wraps a case that changes the underglow: it needs a reading first, puts it back once the case's app is left (also after a failure or an interrupt) and reports that as a check; `restore_lights` says one line with the way back when it can't. A case that changes a light calls `lights_changing` with the way back first and `lights_put_back` after, which keeps a note per run (`%TEMP%\foxglove-lab-lights-<pid>.txt`). A killed run restores nothing: `restore_guard.py` only adds what the note says, and what may be left changed, to `%LOCALAPPDATA%\Foxglove\lab-restore.log`. Read it after a run that was cut short.
 
 ## Running it from the CLI
 

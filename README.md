@@ -62,7 +62,8 @@ Optional integrations, each one off unless its program is there: Wallpaper Engin
   screen goes off; on battery the backlight idles and the halves sleep after 30 minutes.
 - **Firmware updates** from the app (both halves, left first, with checks) or the flasher script.
 - **Command line:** `foxglove-cli` for status, profiles, art, lights and the lighting sync, over
-  the local API.
+  the local API. For more than the version and your keyboards, click **Allow** for it once in
+  Settings, **Other apps on this PC** (and again after it is updated).
 
 The full list, with issue numbers, is in the [0.2 release notes](docs/release-notes/0.2.md).
 
