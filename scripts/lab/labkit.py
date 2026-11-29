@@ -1,7 +1,8 @@
 """Shared pieces for the app-level board checks in scripts/lab (stdlib only, Windows).
 
-Every check runs a Foxglove build on a temp FOXGLOVE_CONFIG_DIR; the user's real settings are never
-touched. Whatever Foxglove the user had running is stopped first and started again after, by path.
+Every check runs a Foxglove lab build (LAB_BUILD_COMMAND, #1449) on a temp FOXGLOVE_CONFIG_DIR; the
+user's real settings are never touched. Whatever Foxglove the user had running is stopped first and
+started again after, by path.
 """
 import ctypes, json, os, re, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager
@@ -19,6 +20,20 @@ import lab_env  # noqa: E402  (what a lab app is started with, #1528)
 TARGET = REPO / os.environ.get('CARGO_TARGET_DIR', 'target')
 REAL_CONFIG = Path(os.environ['APPDATA']) / 'Foxglove' / 'config'
 REAL_STORE = Path(os.environ['APPDATA']) / 'Foxglove' / 'foxglove.toml'
+
+# The app a lab case starts (#1449): a lab build, made from the repo root with this command, which
+# puts it at LAB_APP. No other build has the pipe's lab rule.
+LAB_BUILD_COMMAND = ('cargo build --release --manifest-path app/Cargo.toml --features lab-hooks '
+                     '--target-dir app/target/lab')
+LAB_APP = REPO / 'app' / 'target' / 'lab' / 'release' / 'foxglove.exe'
+# What a lab build in a lab run gives an outside tool beyond the permissions that read freely: the
+# same list as LAB_PERMISSIONS in app/src/foxglove/pipe_run.rs. A case that needs more adds it in
+# both; scripts/test_lab_permissions.py holds the two lists and the scripts' asks together.
+LAB_PERMISSIONS = ('devices.read', 'facts.read:*', 'facts.read:mic.*', 'audio.inputs.read',
+                   'audio.inputs.mute', 'lighting.write', 'art.write', 'app.windows')
+# Asked only so a case can check what an outside tool is refused: connect() does not end a case
+# over one of these not being given.
+LAB_REFUSED = ('secrets',)
 
 
 def tool(path, flag='--lab', kind='file'):
@@ -265,6 +280,17 @@ def require_app_ok():
     (BLOCKED) otherwise, before anything starts."""
     if os.environ.get('FOXGLOVE_APP_OK') != '1':
         print('BLOCKED: this case launches Foxglove; On-call runs it with FOXGLOVE_APP_OK=1', flush=True)
+        print('RESULT BLOCKED', flush=True)
+        sys.exit(2)
+
+
+def require_lab_build(exe):
+    """A test app must be a lab build (#1449): only that build gives the scripts what they ask for.
+    Exit 2 (BLOCKED) otherwise, before the user's Foxglove is stopped or anything starts. The file
+    is only read, never run."""
+    if not foxglove_build_mark.is_lab_file(exe):
+        print(f'BLOCKED: {exe} is not a lab build, or cannot be read. Build one from the repo root '
+              f'({LAB_BUILD_COMMAND}), then run this case with the app at {LAB_APP}', flush=True)
         print('RESULT BLOCKED', flush=True)
         sys.exit(2)
 
@@ -701,14 +727,16 @@ class Checks:
 
 
 class App:
-    """Runs the build under test with `env`; stops the user's Foxglove for the duration."""
+    """Runs the build under test, a lab build, with `env`; stops the user's Foxglove for the
+    duration."""
 
     def __init__(self, exe, cfg, env=None, plugins=(), real_mic=False, real_keyboard=False, real_lights=False,
                  real_windows=False, real_tray=False):
         self.exe, self.cfg, self.plugins = tool(exe, '--app'), cfg, plugins
         # The lab's launch marker (FOXGLOVE_APP_OK=1) rides with the temp settings folder: together they
-        # are a lab run to the app, whose pipe then grants the harness what it asks for without a dialog
-        # (docs/local-api.md, #1449). __enter__ refuses to start anything unless On-call set the marker.
+        # are a lab run to the app, and a lab build's pipe then gives the harness the free permissions
+        # and LAB_PERMISSIONS without a dialog (docs/local-api.md, #1449). __enter__ refuses to start
+        # anything unless On-call set the marker and the app is a lab build.
         # The environment is built, not copied (lab_env, #1528): an opt-in switch (the microphone
         # #1526, the keyboard, the PC's lights, windows, the tray icon) reaches the test app only
         # from a case that asked for it and only when On-call set it, whatever the shell or the
@@ -724,6 +752,7 @@ class App:
         # it were the user's, and share this run's API name with it.
         if os.environ.get('FOXGLOVE_PIPE') == PIPE:
             raise RuntimeError('a lab app of this run is still up: leave it before starting another')
+        require_lab_build(self.exe)  # before the user's app is stopped
         # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
         # sessions' work and must never be stopped.
         # Then a wait on those processes' own exit (an event, at most 20 s) in place of a fixed 2 s:
@@ -1109,11 +1138,13 @@ class Api:
 def connect(name, permissions, seconds=30, api='1.2'):
     """Waits for the app's pipe (it comes up a few seconds after start). An app that doesn't speak
     the client's API (`api`: the oldest version with the calls the script makes) ends the script
-    BLOCKED (exit 2), naming both versions."""
+    BLOCKED (exit 2), naming both versions. So does one that doesn't give every permission asked
+    for (LAB_REFUSED aside), naming those: the case could not check what it is there to check."""
     end = time.time() + seconds
     while True:
         try:
-            return Api(name, permissions, api)
+            client = Api(name, permissions, api)
+            break
         except ApiMismatch as e:
             print(f'BLOCKED {name}: {e}', flush=True)
             print('RESULT BLOCKED', flush=True)
@@ -1122,6 +1153,15 @@ def connect(name, permissions, seconds=30, api='1.2'):
             if time.time() > end:
                 raise
             time.sleep(0.5)
+    missing = [p for p in permissions if p not in client.granted and p not in LAB_REFUSED]
+    if missing:
+        client.close()
+        print(f'BLOCKED {name}: Foxglove did not give {", ".join(missing)}. Run the case with a lab build '
+              f'of this tree ({LAB_BUILD_COMMAND}); a permission the lab build still does not give goes into '
+              'LAB_PERMISSIONS (scripts/lab/labkit.py and app/src/foxglove/pipe_run.rs)', flush=True)
+        print('RESULT BLOCKED', flush=True)
+        raise SystemExit(2)
+    return client
 
 
 # The app's answer when a lighting write came before the keymap was read (#655, api.rs

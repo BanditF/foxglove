@@ -14,7 +14,7 @@ and `reset` to F14. Checks:
 The lights are put back through the app's API at the end (a hard-stopped app can't give a lease back).
 The key steps need an unlocked PC (BLOCKED otherwise; the rest still runs).
 
-    python scripts/lab/pomodoro.py --app <foxglove.exe>      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
+    python scripts/lab/pomodoro.py --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 Build first: cargo build --release -p plugin-focus-timer -p foxglove-cli -p foxglove-lab.
 """
 import argparse, re, shutil, subprocess, time

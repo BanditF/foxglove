@@ -23,7 +23,7 @@ lighting.set code 4, "keymap not read", no accent applied).
 The case only follows with its "Match keyboard" on (off in the user's store), so it isn't checked
 here; whether the colours look like the wallpaper is the sitting's one eyes step (H5).
 
-    FOXGLOVE_APP_OK=1 python scripts/lab/wallpaper_follow.py --app <foxglove.exe>   (exit 0 PASS, 1 FAIL, 2 BLOCKED)
+    FOXGLOVE_APP_OK=1 python scripts/lab/wallpaper_follow.py --app app/target/lab/release/foxglove.exe   (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, os, re, tempfile, time
 from pathlib import Path

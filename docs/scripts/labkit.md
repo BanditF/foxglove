@@ -8,6 +8,10 @@ Importing labkit raises `KeyError` if the APPDATA environment variable is unset 
 
 A test app is a lab run: it opens no real device and puts nothing on the user's desktop (#1519, #1528). A case asks for more with `App(..., real_keyboard=True, real_lights=True, real_mic=True, real_windows=True, real_tray=True)`, naming only what it needs. Each takes effect only when On-call also set the matching `FOXGLOVE_LAB_REAL_*=1` in the shell; `require_real_keyboard()`, `require_real_windows()` and the others print BLOCKED and exit 2 before anything is started. No switch lets a lab run show a notification or ask the published update or catalogue addresses. When the case ends, the user's own Foxglove is started again to the tray (`--tray`).
 
+## Which app a case starts
+
+`App` takes only a lab build (#1449): otherwise `require_lab_build` prints BLOCKED and exits 2, before the user's Foxglove is stopped. Build one from the repo root with `cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab`; it is `app/target/lab/release/foxglove.exe` (`LAB_APP`). `connect` ends a case BLOCKED, naming every permission it asked for and wasn't given (the ones in `LAB_REFUSED` aside). `LAB_PERMISSIONS` is the same list as in `app/src/foxglove/pipe_run.rs`; `scripts/test_lab_permissions.py` holds it together with what the scripts ask for.
+
 ## Running it from the CLI
 
     python scripts/lab/labkit.py idle [--min SECONDS]

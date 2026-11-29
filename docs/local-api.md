@@ -17,8 +17,18 @@ Plugins tab).
 What an outside tool is granted is decided in one place, by the run: a normal run or a lab run (#1449).
 A lab run is a test app started with `FOXGLOVE_APP_OK=1` and a `FOXGLOVE_CONFIG_DIR` outside your Foxglove
 settings folder, which is how the lab harness (`scripts/lab`) starts one; Foxglove says so once in its log at start.
-Only how Foxglove was started decides it, never anything a client sends, and a lab run never grants a
-sensitive permission. Today both runs grant the same.
+Only how Foxglove was started decides it, never anything a client sends.
+
+The lab rule exists only in a lab build (the `lab-hooks` feature), which is never released. In a lab run
+of a lab build, an outside tool is granted the permissions that read freely (`devices.read` and the free
+fact patterns) and the ones the lab scripts ask for: `facts.read:*`, `facts.read:mic.*`,
+`audio.inputs.read`, `audio.inputs.mute`, `lighting.write`, `art.write` and `app.windows`. Nothing else:
+no `secrets`, no `profiles.write`, nothing sensitive. Every other app, every release included, has no lab
+rule: its lab run grants what a normal run grants, and its log says so.
+
+A lab run is a test convenience, not a protection: anyone who can start a lab build can have a lab run.
+To build one, from the repo:
+`cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab`.
 
 There is no network listener. A localhost WebSocket for browser-based tools (Wallpaper Engine
 web wallpapers) can come later behind an opt-in toggle and a token file. It would speak the

@@ -5,7 +5,7 @@
 ## How to run
 
 ```
-FOXGLOVE_APP_OK=1 python scripts/lab/pc_away.py --app <foxglove.exe> [--lab <foxglove-lab.exe>] [--history]
+FOXGLOVE_APP_OK=1 python scripts/lab/pc_away.py --app app/target/lab/release/foxglove.exe [--lab <foxglove-lab.exe>] [--history]
 ```
 
 Needs both halves on firmware with PC_STATE (HELLO bit 26) and the left on USB. It launches the app (`FOXGLOVE_APP_OK=1`, On-call), requires the user to be idle, and the keyboard must stay untouched about 13 minutes (the user away 2 min first; a key pressed meanwhile makes the dark step BLOCKED, not FAIL).
@@ -14,7 +14,7 @@ Needs both halves on firmware with PC_STATE (HELLO bit 26) and the left on USB. 
 
 | Flag | Default | Description |
 |---|---|---|
-| `--app` (required) | — | Path to the Foxglove app executable. |
+| `--app` (required) | — | Path to the lab build of the Foxglove app (see [labkit](labkit.md)). |
 | `--lab` | `<TARGET>/release/foxglove-lab.exe` | Path to `foxglove-lab.exe`. |
 | `--edge-s <seconds>` | 2.0 | Dark or lit within this after the edge. |
 | `--dark-within-s <seconds>` | 700 | After the quit, dark within this. |

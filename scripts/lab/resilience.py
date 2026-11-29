@@ -9,7 +9,7 @@ tests/hil/resilience.toml.
 
 Typing through the sink needs an unlocked PC (BLOCKED otherwise); the layer-key check runs either way.
 
-    python scripts/lab/resilience.py --row 2a --app <foxglove.exe>      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
+    python scripts/lab/resilience.py --row 2a --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, subprocess, time
 from labkit import App, tool_arg, Checks, REPO, TARGET, locked, require_real_keyboard, temp_config

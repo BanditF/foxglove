@@ -17,7 +17,7 @@ Window-free. The test app runs on a temp FOXGLOVE_CONFIG_DIR with an EMPTY art l
 piece is "removed from the PC library" from the start) and the live feed on at a known token and port.
 The lab cases are tests/hil/slot-read.toml (the `art_slot` step).
 
-    FOXGLOVE_APP_OK=1 python scripts/lab/slot_read.py --app <foxglove.exe> [--lab <foxglove-lab.exe>] [--slot N] [--dry-run]
+    FOXGLOVE_APP_OK=1 python scripts/lab/slot_read.py --app app/target/lab/release/foxglove.exe [--lab <foxglove-lab.exe>] [--slot N] [--dry-run]
 Exit 0 PASS, 1 FAIL, 2 BLOCKED (no app OK, no kept place, the right not connected).
 Backups stay in <temp>/foxglove-slot-backups (this script never deletes them).
 On-call runs it; it launches Foxglove and (unless --dry-run) rewrites one flash place and restores it.

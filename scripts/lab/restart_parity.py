@@ -17,7 +17,7 @@ answer; bounded), add it to CASES; docs/agents.md "Restart parity" has the rule.
 Window-free (no window is looked at or clicked); it launches Foxglove twice on a temp
 FOXGLOVE_CONFIG_DIR with the live feed on at a known port and token. On-call runs it:
 
-    FOXGLOVE_APP_OK=1 python scripts/lab/restart_parity.py --app <foxglove.exe> [--case pushed_set]
+    FOXGLOVE_APP_OK=1 python scripts/lab/restart_parity.py --app app/target/lab/release/foxglove.exe [--case pushed_set]
 Exit 0 PASS, 1 FAIL, 2 BLOCKED (no app OK, no keyboard).
 """
 import argparse, sys

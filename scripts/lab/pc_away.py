@@ -34,7 +34,7 @@ Needs both halves on firmware with PC_STATE (HELLO bit 26) and the left on USB. 
 app (FOXGLOVE_APP_OK=1, On-call), and the keyboard must stay untouched about 13 minutes (the user
 away 2 min first; a key pressed meanwhile makes the dark step BLOCKED, not FAIL).
 
-    FOXGLOVE_APP_OK=1 python scripts/lab/pc_away.py --app <foxglove.exe> [--lab <foxglove-lab.exe>] [--history]
+    FOXGLOVE_APP_OK=1 python scripts/lab/pc_away.py --app app/target/lab/release/foxglove.exe [--lab <foxglove-lab.exe>] [--history]
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse

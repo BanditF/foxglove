@@ -18,7 +18,7 @@ off; Wallpaper Engine doesn't save it (config.json is not written, checked 10/27
         Wallpaper Engine dropped no -control command ("Windows is reentrant"); DXGI device-lost
         lines (a flicker that isn't Foxglove's); and from the devlog, each reload (a gap in the
         snapshots) and whether the wallpaper still had game mode after it.
-    python scripts/lab/wallpaper_check.py presets [--app <foxglove.exe>]
+    python scripts/lab/wallpaper_check.py presets [--app app/target/lab/release/foxglove.exe]
         The sitting's old H4 (#571), window-free: the running Foxglove's Presets card, through the
         local API's scenes.page (API 1.10), lists the installed wallpapers' looks, and tags "On
         screen" the ones Wallpaper Engine shows now. With --app it reads a test app of that build
@@ -550,7 +550,7 @@ def main(argv=None):
     g.add_argument('--wallpaper', default='Bandit HUD', help="the snapshots' wallpaper title")
     g.add_argument('--game-blocked', action='store_true', help='HA5 (the game) was BLOCKED: no game to tell')
     pr = sub.add_parser('presets')
-    pr.add_argument('--app', type=tool_arg('--app'), help='read a test app of this build (temp config, FOXGLOVE_APP_OK=1) instead of the running Foxglove')
+    pr.add_argument('--app', type=tool_arg('--app'), help='read a test app of this lab build (temp config, FOXGLOVE_APP_OK=1) instead of the running Foxglove')
     gd = sub.add_parser('gold')
     gd.add_argument('--tolerance', type=int, default=4, help='hue and saturation steps allowed (rounding)')
     args = ap.parse_args(argv)

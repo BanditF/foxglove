@@ -15,10 +15,12 @@ edition = "2021"
 # set, for the real-board test (docs/test-lab/via-writes-real-board.md).
 via-writes = ["foxglove-via/via-writes"]
 # Lab builds only (#1143, #1449): FOXGLOVE_LAB_PANIC=<key> makes a page or tray tile's draw panic,
-# to prove the page guard on the real app. A lab build says it is one (src/foxglove/build_mark.rs:
-# a marker in the program file, a log line and the version line). It makes no startup entry, Start
-# menu shortcut, package identity or notification identity, saves no Start with Windows switch and
-# doesn't update itself. Off by default and never in a release build.
+# to prove the page guard on the real app, and the pipe's lab rule (src/foxglove/pipe_run.rs: in a
+# lab run, outside tools get the free permissions and the lab scripts' list without asking), which
+# the app's lab cases need. A lab build says it is one (src/foxglove/build_mark.rs: a marker in the
+# program file, a log line and the version line). It makes no startup entry, Start menu shortcut,
+# package identity or notification identity, saves no Start with Windows switch and doesn't update
+# itself. Off by default and never in a release build.
 # It is built into its own target folder, so it never replaces an everyday build; from the repo:
 #   cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab
 lab-hooks = []

@@ -88,9 +88,11 @@ fn restore_on_connect() {
 }
 
 /// What a tool is granted when it connects: `pipe_run::grant` decides, by the run (normal or
-/// lab, #1449) and never by anything the client says about itself. No prompt yet (#1142): both
-/// runs grant what is asked for except the sensitive permissions (key events, raw HID), which
-/// stay off until the per-tool permission dialog (contract §6.4) asks. What that grants is what
+/// lab, #1449) and never by anything the client says about itself. No prompt yet (#1142): a
+/// normal run grants what is asked for except the sensitive permissions (key events, raw HID,
+/// any network), which stay off until the per-tool permission dialog (contract §6.4) asks. A
+/// lab run of a lab build gets `pipe_run`'s lab rule instead (the free permissions and its
+/// list); a lab run is a test convenience, not a protection. What the normal rule grants is what
 /// any process of this user can already do: read the same state, or (`wallpaper.control`) pause
 /// Wallpaper Engine, which its own `-control pause` does too. The pipe admits this user only,
 /// not remote clients and not their low-integrity (sandboxed) processes (`plugin-host` pipe

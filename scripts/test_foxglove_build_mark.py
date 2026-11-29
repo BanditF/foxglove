@@ -183,7 +183,7 @@ class RestorePaths(Fixtures):
 
     def test_a_lab_run_keeps_no_lab_build_to_start_again(self):
         app = labkit.App.__new__(labkit.App)
-        app.plugins = ()
+        app.plugins, app.exe = (), 'lab.exe'
         running = ['lab.exe', 'own.exe']
         with self.mocked() as (popen, out), \
                 mock.patch.object(labkit, 'require_app_ok'), \
@@ -195,6 +195,20 @@ class RestorePaths(Fixtures):
         launch.assert_called_once_with()
         popen.assert_not_called()
         self.assertIn(mark.refusal('lab.exe'), out.getvalue())
+
+    def test_a_lab_run_takes_only_a_lab_build_and_says_so_before_it_stops_anything(self):
+        for exe in (self.exe['off'], self.exe['unmarked'], self.missing):
+            app = labkit.App.__new__(labkit.App)
+            app.plugins, app.exe = (), exe
+            with self.mocked() as (popen, out),                     mock.patch.object(labkit, 'require_app_ok'),                     mock.patch.object(labkit, 'ps') as ps,                     mock.patch.object(labkit.App, '_launch') as launch,                     self.assertRaises(SystemExit) as ended:
+                app.__enter__()
+            self.assertEqual(ended.exception.code, 2, exe)
+            ps.assert_not_called()  # the user's app was not stopped
+            launch.assert_not_called()
+            popen.assert_not_called()
+            self.assertIn(f'BLOCKED: {exe} is not a lab build', out.getvalue())
+            self.assertIn(labkit.LAB_BUILD_COMMAND, out.getvalue())
+            self.assertIn('RESULT BLOCKED', out.getvalue())
 
     def failed_prints(self):
         """What a print raises with a closed pipe, and with a path its encoding cannot write."""
@@ -210,7 +224,7 @@ class RestorePaths(Fixtures):
     def enter(self, stopped, lab, print_error=None):
         """App.__enter__ where stopping Foxglove printed `stopped`; the App afterwards."""
         app = labkit.App.__new__(labkit.App)
-        app.plugins = ()
+        app.plugins, app.exe = (), lab
         with self.mocked() as (popen, _), \
                 mock.patch.object(labkit, 'require_app_ok'), \
                 mock.patch.object(labkit, 'ps', return_value=stopped), \

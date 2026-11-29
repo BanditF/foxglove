@@ -32,7 +32,9 @@ A test app touches no real device and puts nothing on the desktop without these 
 the steps that use the keyboard need the first, and IA1–IA3 all three. A step without its switch
 is BLOCKED.
 
-`-App <foxglove.exe>` (default `app\target\release\foxglove.exe`, built from this tree), `-Skip
+The test apps are a lab build of this tree (#1449): `-LabApp <foxglove.exe>`, by default
+`app\target\lab\release\foxglove.exe`; without one the sitting is BLOCKED. Build it from the repo
+root: `cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab`. `-Skip
 H,I,R,P` to leave batches out, `-Monitor SAM` for the HUD's monitor. After the release gate:
 `scripts\release-test.ps1 -Firmware <dir> -AllowApp -NonInteractive -Sitting`. Exit 0 PASS, 1
 FAIL, 2 BLOCKED; `RA5` alone BLOCKED (the right on USB power) is the expected gate, not a hole.
@@ -67,7 +69,7 @@ The report folder keeps every stage's output and HA5's frames (PNG) for a later 
 ## Batch H: wallpaper (#586, #527, #70, #571)
 
 - `HA0` `wallpaper_check.py state`: Wallpaper Engine runs, the HUD is on a monitor, the playback settings, the Presets card's expected names, "Lights follow the wallpaper", the Windows accent as Foxglove reads it, and what the lights follow now; `foxglove-lab --allow-app status` records RGB_STATE (the colour after the keyboard's calibration).
-- `HA3` `wallpaper_check.py presets --app <exe>` (old H4): the Presets card of a test app of this build, through the local API's `scenes.page` (API 1.10, the card's own rows), lists every installed wallpaper look and nothing else under "Wallpapers", and tags "On screen" exactly the wallpapers Wallpaper Engine shows.
+- `HA3` `wallpaper_check.py presets --app <lab build>` (old H4): the Presets card of a test app of this build, through the local API's `scenes.page` (API 1.10, the card's own rows), lists every installed wallpaper look and nothing else under "Wallpapers", and tags "On screen" exactly the wallpapers Wallpaper Engine shows.
 - `HA6` `wallpaper_check.py gold` (old H5): the running Foxglove's `lighting.state` (read back through the keyboard's calibration) is the hue/sat of what it follows now, the stars' `#d9a441` with "Lights follow the wallpaper" on, else the Windows accent: the user's calibration is their own match of the keyboard against the screen, so the same colour through it is the same gold to the eye.
 - `HA4` `wallpaper_follow.py` (a test app, temp config, wallpaper test hook): switching to FURY Pattern (3/78), then Cauldron Corner (29/82), then FURY Forest (no palette: the Windows accent as accent.rs reads it, 42/97 on this PC) puts each colour on both halves within the bounds, one "Foxglove accent: applied" line each; each expectation names its source. The lights are put back.
 - `HA1` the devlog listener (bounded), the HUD's Diagnostics on through `-control applyProperties` (`wallpaper_check.py debug on --monitor SAM`), and the GAME layer on (`sitting/game-layer-on`): the log says "game mode on".

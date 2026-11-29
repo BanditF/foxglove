@@ -1,26 +1,39 @@
 //! What an outside tool is granted on the app's own pipe (#1449), decided in one place
-//! ([`grant`]) with two named arms: a normal run and a lab run.
+//! ([`grant`]) by one of two rules: the normal rule and the lab rule.
 //!
-//! What must hold for the lab arm:
+//! The lab rule exists only in a lab build (the `lab-hooks` feature, never released) and is
+//! used only in a lab run. A build without the feature has no lab rule: it grants a lab run
+//! what it grants a normal run, and says so at start. A lab run is a test convenience, not a
+//! protection: anyone who can start a lab build can have a lab run.
+//!
+//! What must hold for a lab run:
 //!
 //! - It comes only from how this process was started: the lab's launch marker
 //!   (`FOXGLOVE_APP_OK=1`, [`super::away::LAB_ENV`], which labkit's `App` runs every test app
 //!   under) together with a `FOXGLOVE_CONFIG_DIR` outside the user's Foxglove settings folder
-//!   ([`in_settings_tree`]). It is read once at start. Nothing a pipe client sends (its name, its `initialize`, any
-//!   call) is looked at, so a client can't turn it on.
+//!   ([`in_settings_tree`]). It is read once at start. Nothing a pipe client sends (its name,
+//!   its `initialize`, any call) is looked at, so a client can't turn it on.
 //! - It is off by default: a normal install has neither variable, and the marker alone (or on
 //!   a folder in the user's settings) is refused and said in the log.
-//! - It never grants a sensitive permission (`Permission::sensitive`).
-//! - When on, it is said once in the log at start, without a path, a name or a secret.
+//! - It is said once in the log at start, without a path, a name or a secret.
 //!
-//! Both arms grant the same today (everything not sensitive, the rule the pipe has had since
-//! #1142). They are kept apart so the normal arm can move to the hub's free / ask / never
-//! classes (`hideout_contract::capability::tool_class`) without the lab harness
-//! (`scripts/lab`, which connects as an outside tool) losing what it asks for.
+//! What must hold for the lab rule:
+//!
+//! - It grants what an outside tool may have for free
+//!   (`hideout_contract::capability::tool_class` says `Free`) and the permissions in
+//!   `LAB_PERMISSIONS`, nothing else. The list is what the lab scripts (`scripts/lab`, which
+//!   connect as outside tools) ask for; `scripts/test_lab_permissions.py` holds the two
+//!   together.
+//! - It never grants a sensitive permission (`Permission::sensitive`) or `secrets`.
+//!
+//! The normal rule grants everything not sensitive (#1142). The two are apart so it can move to
+//! the free / ask / never classes without the lab scripts losing what they ask for.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path};
 
+#[cfg(feature = "lab-hooks")]
+use foxglove_plugin_api::hideout::capability::{tool_class, Capability, ToolClass};
 use foxglove_plugin_api::permission::Permission;
 
 /// Which rule the pipe's approver follows in this run.
@@ -128,13 +141,22 @@ pub fn at_start() -> PipeRun {
     decided.run()
 }
 
+/// What a lab run's start line says this build's pipe does with it.
+#[cfg(feature = "lab-hooks")]
+const LAB_RULE: &str =
+    "this lab build grants outside tools the free permissions and the lab list without asking";
+
+/// See the `lab-hooks` variant: every other build's words.
+#[cfg(not(feature = "lab-hooks"))]
+const LAB_RULE: &str = "this build has no lab rule, so outside tools get the normal rule";
+
 /// The log line of a run, if it has one. No path, no client name, nothing secret.
 pub fn start_line(decided: Decided) -> Option<String> {
     let lab = super::away::LAB_ENV;
     match decided {
         Decided::Normal => None,
         Decided::Lab => Some(format!(
-            "Foxglove API: lab run ({lab}=1 and its own settings folder): outside tools keep the lab rule, everything not sensitive is granted without asking"
+            "Foxglove API: lab run ({lab}=1 and its own settings folder): {LAB_RULE}"
         )),
         Decided::Refused(why) => Some(format!(
             "Foxglove API: {lab}=1 is set but this isn't a lab run ({why}); outside tools get the normal rule"
@@ -146,12 +168,16 @@ pub fn start_line(decided: Decided) -> Option<String> {
 pub fn grant(run: PipeRun, asked: &[Permission]) -> Vec<Permission> {
     let allows: fn(&Permission) -> bool = match run {
         PipeRun::Normal => normal_allows,
+        #[cfg(feature = "lab-hooks")]
         PipeRun::Lab => lab_allows,
+        // No lab rule in this build.
+        #[cfg(not(feature = "lab-hooks"))]
+        PipeRun::Lab => normal_allows,
     };
     asked.iter().filter(|p| allows(p)).cloned().collect()
 }
 
-/// The normal arm. No prompt yet (#1142): a tool is granted what it asks for when it connects,
+/// The normal rule. No prompt yet (#1142): a tool is granted what it asks for when it connects,
 /// except the sensitive permissions (key events, raw HID, any network), which stay off until a
 /// per-tool permission dialog (contract §6.4) asks. The pipe admits this user only, not remote
 /// clients and not their low-integrity (sandboxed) processes (`plugin-host` pipe tests).
@@ -159,10 +185,28 @@ fn normal_allows(p: &Permission) -> bool {
     !p.sensitive()
 }
 
-/// The lab arm: what the lab harness needs to drive a test app without a window to answer in.
-/// Never a sensitive permission.
+/// What the lab scripts ask for beyond the free permissions, as the contract spells them. Each
+/// entry is granted as written: nothing wider or narrower comes with it. A lab case that needs
+/// more adds it here and in `scripts/lab/labkit.py` (`LAB_PERMISSIONS`).
+#[cfg(feature = "lab-hooks")]
+const LAB_PERMISSIONS: &[&str] = &[
+    "devices.read",
+    "facts.read:*",
+    "facts.read:mic.*",
+    "audio.inputs.read",
+    "audio.inputs.mute",
+    "lighting.write",
+    "art.write",
+    "app.windows",
+];
+
+/// The lab rule: what the lab scripts need to drive a test app that nobody answers for. The
+/// free permissions and [`LAB_PERMISSIONS`], never a sensitive one.
+#[cfg(feature = "lab-hooks")]
 fn lab_allows(p: &Permission) -> bool {
     !p.sensitive()
+        && (tool_class(&Capability::Kept(p.clone()), None) == ToolClass::Free
+            || LAB_PERMISSIONS.contains(&String::from(p.clone()).as_str()))
 }
 
 #[cfg(test)]
@@ -223,25 +267,96 @@ mod tests {
         assert!(grant(PipeRun::Normal, &[]).is_empty());
     }
 
-    /// What the lab harness asks for (`scripts/lab` through labkit's `connect`, `foxglove-cli`
-    /// and `foxglove-lab`'s app API): a lab run grants all of it.
+    /// A build without the `lab-hooks` feature (every release) has no lab rule (#1449): whatever
+    /// is asked, a lab run is granted what a normal run is, the build mark says `off`, and the
+    /// start line says there is no lab rule.
+    #[cfg(not(feature = "lab-hooks"))]
     #[test]
-    fn a_lab_run_grants_what_the_harness_asks_for() {
-        let harness = [
-            "devices.read",
-            "facts.read:*",
-            "facts.read:mic.*",
-            "lighting.write",
-            "art.write",
-            "profiles.write",
-            "app.windows",
-            "audio.inputs.read",
-            "audio.inputs.mute",
+    fn a_release_build_has_no_lab_arm() {
+        let every = perms(EVERY);
+        for p in &every {
+            let one = std::slice::from_ref(p);
+            assert_eq!(
+                grant(PipeRun::Lab, one),
+                grant(PipeRun::Normal, one),
+                "{}",
+                String::from(p.clone())
+            );
+        }
+        assert_eq!(grant(PipeRun::Lab, &every), grant(PipeRun::Normal, &every));
+        assert!(crate::foxglove::build_mark::BUILD_MARK.ends_with("lab=off"));
+        let line = start_line(Decided::Lab).unwrap();
+        assert!(line.contains("this build has no lab rule"), "{line}");
+    }
+
+    /// A lab build's lab rule is the free permissions and the list, exactly (#1449): `secrets`,
+    /// every sensitive permission and every other one are left out. The build mark says `on`.
+    #[cfg(feature = "lab-hooks")]
+    #[test]
+    fn a_lab_run_grants_the_free_permissions_and_the_list_exactly() {
+        // Free ones, and fact patterns that are neither free nor listed.
+        let more = [
+            "facts.read:keyboard.connected",
+            "facts.read:keyboard.lighting.*",
+            "facts.read:volume.*",
+            "facts.read:mic.state",
+            "facts.read:keyboard.*",
+            "facts.read:focus.*",
+            "facts.read:mic.name",
         ];
+        let asked: Vec<&str> = EVERY.iter().chain(&more).copied().collect();
         assert_eq!(
-            texts(&grant(PipeRun::Lab, &perms(&harness))),
-            harness.map(String::from)
+            texts(&grant(PipeRun::Lab, &perms(&asked))),
+            [
+                "facts.read:*",
+                "facts.read:mic.*",
+                "devices.read",
+                "lighting.write",
+                "art.write",
+                "audio.inputs.read",
+                "audio.inputs.mute",
+                "app.windows",
+                "facts.read:keyboard.connected",
+                "facts.read:keyboard.lighting.*",
+                "facts.read:volume.*",
+                "facts.read:mic.state",
+            ]
         );
+        for refused in ["secrets", "behaviors.invoke", "profiles.write"]
+            .iter()
+            .chain(SENSITIVE)
+        {
+            let granted = grant(PipeRun::Lab, &perms(&[refused]));
+            assert!(granted.is_empty(), "{refused}");
+        }
+        // Every entry of the list is a permission, and none of them is sensitive.
+        assert!(perms(LAB_PERMISSIONS).iter().all(|p| !p.sensitive()));
+        assert!(crate::foxglove::build_mark::BUILD_MARK.ends_with("lab=on"));
+        let line = start_line(Decided::Lab).unwrap();
+        assert!(!line.contains("no lab rule"), "{line}");
+    }
+
+    /// A lab build uses the lab rule in a lab run only: nothing set, a settings folder alone,
+    /// the marker alone or the marker on the user's own settings all get the normal rule.
+    #[cfg(feature = "lab-hooks")]
+    #[test]
+    fn a_lab_build_outside_a_lab_run_follows_the_normal_rule() {
+        let one = Some(OsStr::new("1"));
+        let real = Path::new("C:/Users/someone/AppData/Roaming/Foxglove/config");
+        let own = Path::new("C:/Temp/foxglove-lab-x");
+        let every = perms(EVERY);
+        let normal = grant(PipeRun::Normal, &every);
+        for decided in [
+            decide(None, None, Some(real)),
+            decide(None, Some(own), Some(real)),
+            decide(one, None, Some(real)),
+            decide(one, Some(real), Some(real)),
+        ] {
+            assert_eq!(grant(decided.run(), &every), normal, "{decided:?}");
+        }
+        // With both, the lab rule: not what the normal rule gives.
+        let lab = decide(one, Some(own), Some(real));
+        assert_ne!(grant(lab.run(), &every), normal);
     }
 
     /// No run grants a sensitive permission, a lab run included, whatever else is asked with it.

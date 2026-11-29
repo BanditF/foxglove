@@ -11,10 +11,14 @@
 #    suite's own pushes and floods, and passed alone (986 ms) (#618 follow-up).
 # 5. The release suite on the keyboard (foxglove-lab run --suite release), with the app started
 #    again: its idle CPU case runs first and measures once the app has run 2 minutes (settle_s).
-# 6. With -App <foxglove.exe> (default: app\target\release\foxglove.exe, built from this tree, so
-#    the app speaks this tree's API, #669) and FOXGLOVE_APP_OK=1: the app-level lab cases of the stability pass
-#    (scripts/lab/overlay_tray.py: #612/#620, #601/#622, #618 agent controls; api_tools.py: #617/
-#    #623). They launch that build on a temp FOXGLOVE_CONFIG_DIR. Without them the stage is BLOCKED.
+# 6. With a lab build of this tree (#1449; -LabApp, default app\target\lab\release\foxglove.exe,
+#    so the app speaks this tree's API, #669) and FOXGLOVE_APP_OK=1: the app-level lab cases of the
+#    stability pass (scripts/lab/overlay_tray.py: #612/#620, #601/#622, #618 agent controls;
+#    api_tools.py: #617/#623; lights_page.py). They launch that build on a temp FOXGLOVE_CONFIG_DIR.
+#    Without them the stage is BLOCKED. Build the lab app from the repo root:
+#      cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab
+#    -App is the release build (default: app\target\release\foxglove.exe): no stage starts it, and
+#    summary.txt names both. The release suite (5) runs against the app the user has running.
 #    A lab app touches no real device and puts nothing on the desktop without On-call's switches
 #    (#1528): overlay_tray.py needs FOXGLOVE_LAB_REAL_KEYBOARD=1, FOXGLOVE_LAB_REAL_WINDOWS=1 and
 #    FOXGLOVE_LAB_REAL_TRAY=1, lights_page.py the keyboard switch (BLOCKED without them), and
@@ -38,6 +42,7 @@ param(
     [Parameter(Mandatory)][string]$Firmware,
     [string]$Suite = 'release',
     [string]$App,
+    [string]$LabApp,
     [switch]$AllowApp,
     [switch]$NonInteractive,
     [switch]$Sitting
@@ -63,13 +68,17 @@ function Resolve-RepoPath([string]$Path, [string]$What, [switch]$Folder) {
 $Firmware = Resolve-RepoPath $Firmware '-Firmware' -Folder
 if ($App) { $App = Resolve-RepoPath $App '-App' }
 else {
-    # The app built from this tree by default (#669's gate): its local API is the version this
-    # tree's lab and scripts speak. A lab/app pair from different trees is BLOCKED by name
-    # (foxglove-lab asks for the oldest API with its calls; labkit's connect ends BLOCKED on
-    # "version not served"), never a FAIL mid-run.
     $own = Join-Path $root 'app\target\release\foxglove.exe'
     if (Test-Path -LiteralPath $own -PathType Leaf) { $App = $own }
 }
+# The app lab cases and the sitting start a lab build (#1449): no other build gives their scripts
+# what they ask for. By default the one built from this tree (#669's gate): its local API is the
+# version this tree's lab and scripts speak. A lab/app pair from different trees is BLOCKED by name
+# (foxglove-lab asks for the oldest API with its calls; labkit's connect ends BLOCKED on "version
+# not served"), never a FAIL mid-run.
+$wanted = if ($LabApp) { $LabApp } else { 'app\target\lab\release\foxglove.exe' }
+try { $LabApp = Resolve-RepoPath $wanted '-LabApp' } catch { $LabApp = $null }
+$noLabApp = "no lab build at $wanted; build it from the repo root (cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab), then run again"
 
 # A lab build (#1449) is never started again as the user's app. Exit 0 says it is one; when it
 # can't be asked, the app is given back.
@@ -203,13 +212,13 @@ try {
     if ($LASTEXITCODE -eq 2) { $blocked += "suite $Suite" } elseif ($LASTEXITCODE) { $failed += "suite $Suite" }
 
     Write-Host '== App lab cases (overlay, tray, re-apply, API)' -ForegroundColor Cyan
-    if (-not $App) { $blocked += 'app lab cases (no -App <foxglove.exe>, and no app\target\release\foxglove.exe built from this tree)' }
+    if (-not $LabApp) { $blocked += "app lab cases ($noLabApp)" }
     elseif (-not $appOk) { $blocked += 'app lab cases (they launch the app: FOXGLOVE_APP_OK=1, On-call)' }
     else {
         $cases = @(
-            @{ Name = 'overlay_tray'; Args = @('scripts/lab/overlay_tray.py', '--app', $App, '--lab', $lab) },
-            @{ Name = 'api_tools'; Args = @('scripts/lab/api_tools.py', '--app', $App) },
-            @{ Name = 'lights_page'; Args = @('scripts/lab/lights_page.py', '--app', $App, '--lab', $lab) }
+            @{ Name = 'overlay_tray'; Args = @('scripts/lab/overlay_tray.py', '--app', $LabApp, '--lab', $lab) },
+            @{ Name = 'api_tools'; Args = @('scripts/lab/api_tools.py', '--app', $LabApp) },
+            @{ Name = 'lights_page'; Args = @('scripts/lab/lights_page.py', '--app', $LabApp, '--lab', $lab) }
         )
         foreach ($c in $cases) {
             $name = $c.Name
@@ -220,12 +229,12 @@ try {
 
     if ($Sitting) {
         # The 0.2 sitting's former user steps, hands-free (scripts/lab/sitting.ps1, #618): after
-        # the gate, with the same app and lab, in this report folder.
+        # the gate, with the same lab build and foxglove-lab, in this report folder.
         Write-Host '== The sitting (scripts/lab/sitting.ps1)' -ForegroundColor Cyan
-        if (-not $App) { $blocked += 'sitting (no -App <foxglove.exe>)' }
+        if (-not $LabApp) { $blocked += "sitting ($noLabApp)" }
         elseif (-not $appOk) { $blocked += 'sitting (it launches the app and takes the focus: FOXGLOVE_APP_OK=1, On-call)' }
         else {
-            & powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\lab\sitting.ps1" -App $App -Lab $lab -Out (Join-Path $out 'sitting')
+            & powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\lab\sitting.ps1" -LabApp $LabApp -Lab $lab -Out (Join-Path $out 'sitting')
             if ($LASTEXITCODE -eq 2) { $blocked += 'sitting' } elseif ($LASTEXITCODE) { $failed += 'sitting' }
         }
     }
@@ -233,7 +242,9 @@ try {
     $summary = if ($failed) { "RELEASE GATE: FAIL ($($failed -join ', '))" }
                elseif ($blocked) { "RELEASE GATE: BLOCKED ($($blocked -join '; '))" }
                else { 'RELEASE GATE: PASS' }
-    @($summary, "firmware: $Firmware", "repo: $sha", "report: $out\report.html") |
+    $builds = @("release build: $(if ($App) { $App } else { 'none' })",
+        "lab build: $(if ($LabApp) { $LabApp } else { 'none' })")
+    @($summary, "firmware: $Firmware", "repo: $sha") + $builds + @("report: $out\report.html") |
         Out-File -Encoding utf8 (Join-Path $out 'summary.txt')
     Write-Host $summary -ForegroundColor $(if ($failed) { 'Red' } elseif ($blocked) { 'Yellow' } else { 'Green' })
     Write-Host "Report: $out\report.html"
