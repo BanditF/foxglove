@@ -229,7 +229,10 @@ pub const TOOL_SCRIPT_RUNNERS: &[&str] = &[
     "electron",
     "nw",
     "autoit3",
+    "autoit3_x64",
     "autohotkey",
+    "ipy",
+    "ipyw",
     // Loaders: they run code from a file or an argument they are given.
     "rundll32",
     "regsvr32",
@@ -237,6 +240,7 @@ pub const TOOL_SCRIPT_RUNNERS: &[&str] = &[
     "msbuild",
     "installutil",
     "regasm",
+    "regsvcs",
     "msiexec",
     "dllhost",
 ];
@@ -282,6 +286,32 @@ pub enum OneRun {
     Scripts,
     /// The program file is inside the Windows folder.
     Windows,
+}
+
+/// Why the app whose program is at `path` gets a one-run OK, or `None` when its OK is bound to
+/// the program file as usual. `path` is canonical (links resolved, long names). `windows_folder`
+/// is the Windows folder as the system reports it; containment is by whole path components, letter
+/// case ignored ([`crate::path::path_within`]), so `C:\WindowsApps\x.exe` is not inside
+/// `C:\Windows`.
+///
+/// A program inside the Windows folder answers [`OneRun::Windows`] whatever its name; any other
+/// answers [`OneRun::Scripts`] when its file name is a script runner's ([`tool_runs_scripts`]). A
+/// renamed copy of a runner outside the Windows folder is not caught by its name.
+///
+/// With no Windows folder to compare with (`None` or empty) no program can be shown to be
+/// outside it, so every program gets a one-run OK ([`OneRun::Scripts`]): the rule fails closed.
+pub fn one_run_rule(path: &str, windows_folder: Option<&str>) -> Option<OneRun> {
+    if path.is_empty() {
+        return None;
+    }
+    let Some(windows) = windows_folder.filter(|w| !w.is_empty()) else {
+        return Some(OneRun::Scripts);
+    };
+    if crate::path::path_within(windows, path) {
+        return Some(OneRun::Windows);
+    }
+    let file = path.rsplit(['\\', '/']).next().unwrap_or("");
+    tool_runs_scripts(file).then_some(OneRun::Scripts)
 }
 
 /// Whether the fact pattern `pattern` (as asked in `facts.read:<pattern>`) lies wholly inside
@@ -843,6 +873,12 @@ mod tests {
             "AutoHotkey64.exe",
             "AutoHotkeyU32.exe",
             "AutoIt3.exe",
+            "AutoIt3_x64.exe",
+            "regsvcs.exe",
+            "ipy.exe",
+            "IPY64.EXE",
+            "ipyw.exe",
+            "ipyw64.exe",
             "Rscript.exe",
             "julia.exe",
             "tclsh86.exe",

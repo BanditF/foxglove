@@ -8,38 +8,13 @@
 //! not cover those, so for such an app nothing is remembered: the user's Allow holds for the
 //! next start, Hideout asks again at every start after it, and "Keep my OK" is never offered.
 //!
-//! The rule is judged here from the program's canonical path, and the registry enforces it
-//! wherever an OK is stored ([`crate::Registry::approve_listed`]), so no caller (the window, the
-//! control pipe) can store a remembered OK for such an app.
+//! The rule is [`one_run_rule`], kept in the contract so an app can apply the same one. The hub
+//! judges it from the program's canonical path ([`crate::keyboard::canonical_path`]); a renamed
+//! copy of a runner outside the Windows folder is still bound by its arguments. The registry
+//! enforces it wherever an OK is stored ([`crate::Registry::approve_listed`]), so no caller (the
+//! window, the control pipe) can store a remembered OK for such an app.
 
-pub use hideout_contract::permission::OneRun;
-
-/// Why the app whose program is at `path` gets a one-run OK, or `None` when its OK is bound to
-/// the program file as usual. `path` is canonical (links resolved, long names), as
-/// [`crate::keyboard::canonical_path`] gives it. `windows_folder` is the Windows folder as the
-/// system reports it; containment is by whole path components, letter case ignored, so
-/// `C:\WindowsApps\x.exe` is not inside `C:\Windows`.
-///
-/// A program inside the Windows folder answers [`OneRun::Windows`] whatever its name; any other
-/// answers [`OneRun::Scripts`] when its file name is a script runner's
-/// ([`hideout_contract::permission::tool_runs_scripts`]). A renamed copy of a runner outside the
-/// Windows folder is not caught by its name: its arguments are still part of what was allowed.
-///
-/// With no Windows folder to compare with (`None` or empty) no program can be shown to be
-/// outside it, so every program gets a one-run OK ([`OneRun::Scripts`]): the rule fails closed.
-pub fn one_run_rule(path: &str, windows_folder: Option<&str>) -> Option<OneRun> {
-    if path.is_empty() {
-        return None;
-    }
-    let Some(windows) = windows_folder.filter(|w| !w.is_empty()) else {
-        return Some(OneRun::Scripts);
-    };
-    if crate::dev_folder::path_within(windows, path) {
-        return Some(OneRun::Windows);
-    }
-    let file = path.rsplit(['\\', '/']).next().unwrap_or("");
-    hideout_contract::permission::tool_runs_scripts(file).then_some(OneRun::Scripts)
-}
+pub use hideout_contract::permission::{one_run_rule, OneRun};
 
 /// The Windows folder of this PC (`C:\Windows`), canonical. Asked of the system first; the
 /// environment's `SystemRoot` (whatever the parent process set) is used only when the system

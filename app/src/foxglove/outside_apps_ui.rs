@@ -16,9 +16,9 @@ use super::outside_apps::{self, is_red, shown_text, Apps, Done, Waiting};
 use super::theme;
 use foxglove_plugin_api::permission::Permission;
 
-const LEAD: &str = "Apps on this PC can read your keyboard's state. To change anything, you allow \
-                    each app here. Foxglove knows each app by its file, and asks again if the file \
-                    changes.";
+const LEAD: &str = "Apps on this PC can read basic state, like whether your keyboard is \
+                    connected. To see more or change anything, you allow each app here. Foxglove \
+                    knows each app by its file, and asks again if the file changes.";
 const EMPTY: &str = "No app is waiting. When one asks, it shows up here.";
 const WANTS: &str = "It wants to:";
 const OTHERS_TOO: &str = "Other apps that start this one can use what you allow too.";
@@ -26,6 +26,8 @@ const SCRIPT: &str = "This app runs scripts, so you can allow it only until Foxg
 const NOT_NOW: &str = "Not now";
 const ALLOW: &str = "Allow";
 const ALLOW_SCRIPT: &str = "Allow until Foxglove closes";
+/// The allowed row of an app whose yes isn't saved.
+const UNTIL_CLOSE: &str = "Allowed until Foxglove closes";
 const FORGET: &str = "Forget";
 const ALLOWED: &str = "Allowed. Run the app again.";
 const FORGOTTEN: &str = "Forgotten.";
@@ -34,8 +36,8 @@ const NOT_SAVED: &str =
                          then try again.";
 const FULL: &str = "The list is full. Forget one, then try again.";
 const UNREADABLE: &str =
-    "Foxglove couldn't read what you allowed. Check that its settings file can \
-                          be read, then try again.";
+    "Foxglove couldn't read your saved apps, so for now they can only read basic \
+     state. Check that its settings file can be read, then open this page again.";
 
 /// How long a waiting row is drawn in place before it can be allowed, in seconds.
 const ARM_S: f64 = 1.0;
@@ -87,6 +89,12 @@ fn items(ui: &mut egui::Ui, items: &[Permission]) {
     });
 }
 
+/// Whether `pass` is the pass `last` or the next one, so what was drawn then is still being
+/// drawn. A window closed and opened again counts its passes from zero.
+fn follows(pass: u64, last: u64) -> bool {
+    pass.checked_sub(last).is_some_and(|passed| passed <= 1)
+}
+
 /// The card's content.
 fn draw(ui: &mut egui::Ui, apps: &Apps) {
     let notice_id = egui::Id::new("outside-apps-notice");
@@ -95,9 +103,9 @@ fn draw(ui: &mut egui::Ui, apps: &Apps) {
     let seen: Option<(u64, u64)> = ui.data(|d| d.get_temp(seen_id));
     // `visit` is the pass the page was last opened in.
     let visit = match seen {
-        Some((last, visit)) if pass <= last + 1 => visit,
+        Some((last, visit)) if follows(pass, last) => visit,
         _ => {
-            apps.reload();
+            apps.opened();
             ui.data_mut(|d| d.remove::<&'static str>(notice_id));
             pass
         }
@@ -138,7 +146,9 @@ fn draw(ui: &mut egui::Ui, apps: &Apps) {
         ui.push_id(("outside-app-allowed", &app.file, app.script), |ui| {
             line(ui, shown_text(&app.file));
             items(ui, &app.items);
-            if !app.date.is_empty() {
+            if app.script {
+                line(ui, UNTIL_CLOSE);
+            } else if !app.date.is_empty() {
                 line(ui, format!("Allowed on {}", shown_text(&app.date)));
             }
             if ui.button(FORGET).clicked() {
@@ -227,7 +237,7 @@ fn armed(ui: &mut egui::Ui, place: u64) -> bool {
     let (now, pass) = (ui.input(|i| i.time), ui.ctx().cumulative_pass_nr());
     let since = ui
         .data(|d| d.get_temp::<Armed>(id))
-        .filter(|a| a.place == place && pass <= a.pass + 1)
+        .filter(|a| a.place == place && follows(pass, a.pass))
         .map_or(now, |a| a.since);
     ui.data_mut(|d| d.insert_temp(id, Armed { place, since, pass }));
     let left = ARM_S - (now - since);
@@ -412,7 +422,7 @@ mod tests {
         assert!(page.has(ALLOWED), "{:?}", page.texts());
         assert!(page.has(EMPTY));
         assert!(page.has(APP));
-        assert!(page.has("Allowed on 2026-01-02"));
+        assert!(page.has("Allowed on 2026-01-02") && !page.has(UNTIL_CLOSE));
         assert_eq!(peer.closed.load(Ordering::SeqCst), 0);
 
         page.click(FORGET);
@@ -458,6 +468,37 @@ mod tests {
         assert_eq!(page.apps.view().allowed.len(), 1);
     }
 
+    /// Not now keeps the app off the card while the page stays open; opened anew, from another
+    /// page or in a window opened again, it shows up when it next asks.
+    #[test]
+    fn a_dismissed_app_shows_again_after_the_page_is_opened_anew() {
+        let mut page = Page::new("outside_apps_ui_not_now");
+        page.ask("Example", APP, &lights());
+        page.settle();
+        for another_window in [false, true] {
+            page.click(NOT_NOW);
+            page.ask("Example", APP, &lights());
+            page.settle();
+            assert!(page.has(EMPTY) && !page.has(NOT_NOW), "{:?}", page.texts());
+            if another_window {
+                // What was last drawn is then ahead of the new window's count.
+                let seen = egui::Id::new("outside-apps-seen");
+                page.ctx
+                    .data_mut(|d| d.insert_temp(seen, (u64::MAX - 1, 0_u64)));
+            } else {
+                page.frame_of(1.0, Vec::new(), false);
+                page.frame_of(1.0, Vec::new(), false);
+            }
+            page.settle();
+            assert!(!page.has(NOT_NOW), "it asks again first");
+            page.ask("Example", APP, &lights());
+            page.settle();
+            assert!(page.has(NOT_NOW), "{:?}", page.texts());
+        }
+        assert!(page.apps.view().allowed.is_empty());
+        assert!(follows(7, 7) && follows(8, 7) && !follows(9, 7) && !follows(0, 7));
+    }
+
     #[test]
     fn an_app_that_runs_scripts_says_how_long() {
         let mut page = Page::new("outside_apps_ui_script");
@@ -468,6 +509,9 @@ mod tests {
         page.click(ALLOW_SCRIPT);
         assert!(page.has(ALLOWED), "{:?}", page.texts());
         assert!(page.apps.view().allowed[0].script);
+        // Its allowed row says how long it lasts, not the day.
+        assert!(page.has(UNTIL_CLOSE), "{:?}", page.texts());
+        assert!(!page.has("Allowed on 2026-01-02"));
     }
 
     /// A yes that can't be saved allows nothing, keeps the row and says what to do.
@@ -513,6 +557,7 @@ mod tests {
             NOT_NOW,
             ALLOW,
             ALLOW_SCRIPT,
+            UNTIL_CLOSE,
             FORGET,
             ALLOWED,
             FORGOTTEN,
@@ -530,7 +575,7 @@ mod tests {
             all.extend(words(Some(&refusal), &Permission::LightingWrite));
         }
         all.extend(words(None, &Permission::KeyEvents));
-        assert_eq!(all.len(), 18);
+        assert_eq!(all.len(), 19);
         for text in all {
             let lower = text.to_lowercase();
             for banned in [

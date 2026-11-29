@@ -12,9 +12,13 @@
 //! - only the user, in Settings, adds to what is allowed ([`Apps::allow`]), and only what that
 //!   app asked for and the row showed;
 //! - a changed file is asked about again, and allowing it replaces the record of that path;
-//! - an app that runs scripts is allowed until Foxglove closes, and never written down;
+//! - an app that runs scripts, or whose file is inside the Windows folder, is allowed until
+//!   Foxglove closes, and never written down: the hub's rule (`permission::one_run_rule`), so
+//!   with the Windows folder unknown that is every app;
 //! - a record that can't be read allows nothing, and nothing is saved over it (#741);
 //! - forgetting an app ends its open connections;
+//! - an app just said **Not now** to gets no new row until the page is opened anew, so it can't
+//!   take the place straight back from another app that is asking;
 //! - the one app that needs no row: Hideout, verified by its process, may ask this app to quit
 //!   (`app.windows`, [`super::hand_over`]) and gets nothing else that way.
 
@@ -22,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use foxglove_plugin_api::hideout::capability::{tool_ask_is_red, Capability, ToolClass};
 use foxglove_plugin_api::hideout::module::{hidden_in_argument, QUOTE_MARKS};
-use foxglove_plugin_api::permission::{Grant, Permission};
+use foxglove_plugin_api::permission::{one_run_rule, Grant, Permission};
 use foxglove_plugin_host::{Closer, ToolId};
 use serde::{Deserialize, Serialize};
 
@@ -71,7 +75,8 @@ pub struct Waiting {
     fingerprint: String,
     /// What it asks for that isn't allowed, the risky ones first.
     pub items: Vec<Permission>,
-    /// It runs scripts, so an answer lasts until Foxglove closes.
+    /// It runs whatever it is handed (see the module's notes), so an answer lasts until
+    /// Foxglove closes.
     pub script: bool,
     /// Moves on with every change to what the row shows or would allow.
     pub version: u64,
@@ -111,7 +116,8 @@ pub enum Done {
 /// Why something an app asked for was left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It is in the waiting list.
+    /// It is in the waiting list; or the user just said **Not now** to its file, and it can be
+    /// listed again once the page has been opened anew.
     Waiting,
     /// The app's file couldn't be checked.
     Unknown,
@@ -164,6 +170,8 @@ impl Peer for ThisPeer {
 #[derive(Default)]
 struct State {
     waiting: Vec<Waiting>,
+    /// Files said **Not now** to since the page was last opened. Only a click adds one.
+    put_off: Vec<String>,
     /// Allowed until Foxglove closes.
     session: Vec<Record>,
     /// Connections that asked for something needing a yes, by app file.
@@ -177,6 +185,8 @@ struct State {
 pub struct Apps {
     section: Section,
     today: fn() -> String,
+    /// This PC's Windows folder; `None` when the system names none.
+    windows: Option<String>,
     state: Mutex<State>,
     /// Repaints Settings when a row appears or changes.
     wake: OnceLock<UiWake>,
@@ -219,14 +229,6 @@ fn shown_name(raw: &str) -> String {
 
 fn same_file(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
-}
-
-fn runs_scripts(file: &str) -> bool {
-    let id = ToolId {
-        image_path: file.into(),
-        image_sha256: String::new(),
-    };
-    !id.remembered()
 }
 
 fn red_first(items: &mut Vec<Permission>) {
@@ -272,20 +274,51 @@ fn row(record: &Record, script: bool) -> Allowed {
     }
 }
 
+/// This PC's Windows folder as the system names it, links resolved; `None` when it names none,
+/// and every app is then allowed until Foxglove closes.
+#[cfg(windows)]
+fn system_windows_folder() -> Option<String> {
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buf = [0u16; 512];
+    // SAFETY: the call writes at most `buf.len()` UTF-16 units into `buf`.
+    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let named = String::from_utf16(&buf[..n]).ok()?;
+    Some(match std::fs::canonicalize(&named) {
+        Ok(real) => real.to_string_lossy().into_owned(),
+        Err(_) => named,
+    })
+}
+
+#[cfg(not(windows))]
+fn system_windows_folder() -> Option<String> {
+    None
+}
+
 impl Apps {
     fn new(section: Section, today: fn() -> String) -> Apps {
         Apps {
             section,
             today,
+            windows: system_windows_folder(),
             state: Mutex::default(),
             wake: OnceLock::new(),
         }
     }
 
-    /// A list of a test's own: its own section, a fixed date.
+    /// A list of a test's own: its own section, a fixed date and Windows folder.
     #[cfg(test)]
     pub fn for_test(section: &'static str) -> Apps {
-        Apps::new(store::test_section(section), || "2026-01-02".into())
+        let mut apps = Apps::new(store::test_section(section), || "2026-01-02".into());
+        apps.windows = Some(r"C:\Windows".into());
+        apps
+    }
+
+    /// Whether a yes to the app file `file` is written down: not when it is one run's only.
+    fn lasting(&self, file: &str) -> bool {
+        !file.is_empty() && one_run_rule(file, self.windows.as_deref()).is_none()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -314,8 +347,10 @@ impl Apps {
         read
     }
 
-    /// Reads the saved record again, for a page that is opened anew.
-    pub fn reload(&self) {
+    /// The page is opened anew: reads the saved record again, and an app said **Not now** to
+    /// can be listed again.
+    pub fn opened(&self) {
+        self.lock().put_off.clear();
         let _ = self.read();
     }
 
@@ -351,7 +386,7 @@ impl Apps {
             state.open.retain(|(_, c)| !c.ended());
             state.open.push((id.image_path.clone(), closer));
         }
-        let records = if id.remembered() {
+        let records = if self.lasting(&id.image_path) {
             self.read().unwrap_or_default()
         } else {
             self.lock().session.clone()
@@ -379,6 +414,9 @@ impl Apps {
     fn queue(&self, name: &str, id: &ToolId, missing: &[Permission]) -> Why {
         let name = shown_name(name);
         let mut state = self.lock();
+        if state.put_off.iter().any(|f| same_file(f, &id.image_path)) {
+            return Why::Waiting;
+        }
         let serial = state.serial + 1;
         let found = state
             .waiting
@@ -400,7 +438,7 @@ impl Apps {
             file: id.image_path.clone(),
             fingerprint: id.image_sha256.clone(),
             items,
-            script: !id.remembered(),
+            script: !self.lasting(&id.image_path),
             version: serial,
         };
         match found {
@@ -459,17 +497,22 @@ impl Apps {
         Done::Allowed
     }
 
-    /// Takes `file`'s row out of the waiting list until it asks again.
+    /// Takes `file`'s row out of the waiting list. It gets no new one before the page is opened
+    /// anew ([`Apps::opened`]) and it asks again.
     pub fn not_now(&self, file: &str) {
-        self.lock().waiting.retain(|w| w.file != file);
+        {
+            let mut state = self.lock();
+            state.waiting.retain(|w| w.file != file);
+            state.put_off.push(file.to_owned());
+        }
         self.changed();
     }
 
     /// Forgets what was allowed to `file` and ends its open connections. `false`, with nothing
     /// changed, when that can't be saved.
     pub fn forget(&self, file: &str) -> bool {
-        // An app that runs scripts is in no file.
-        if !runs_scripts(file) {
+        // An app allowed only until Foxglove closes is in no file.
+        if self.lasting(file) {
             let saved = self
                 .section
                 .update::<Saved>(|saved| saved.app.retain(|r| !same_file(&r.file, file)));
@@ -502,16 +545,16 @@ impl Apps {
     pub fn view(&self) -> View {
         let unread = self.lock().kept.is_none();
         if unread {
-            self.reload();
+            let _ = self.read();
         }
         let state = self.lock();
         let kept = state.kept.as_ref();
         let saved = kept.and_then(|k| k.as_ref().ok()).into_iter().flatten();
         View {
             waiting: state.waiting.clone(),
-            // A record of an app that runs scripts allows nothing, so it isn't listed.
+            // A record of an app whose yes isn't written down allows nothing, so it isn't listed.
             allowed: saved
-                .filter(|r| !runs_scripts(&r.file))
+                .filter(|r| self.lasting(&r.file))
                 .map(|r| row(r, false))
                 .chain(state.session.iter().map(|r| row(r, true)))
                 .collect(),
@@ -524,8 +567,8 @@ impl Apps {
 /// and what was left out of that app's connection. `None`: the host's own words (nothing the
 /// user could allow was asked for).
 pub fn words(refusal: Option<&Refusal>, need: &Permission) -> Option<String> {
-    let does = need.describe();
     if class(need) == ToolClass::Never {
+        let does = need.describe();
         return Some(format!(
             "Foxglove doesn't let apps outside it {does}. Use Foxglove itself for that."
         ));
@@ -540,6 +583,16 @@ pub fn words(refusal: Option<&Refusal>, need: &Permission) -> Option<String> {
     if !covered {
         return None;
     }
+    // A read names what the row lists, which may be wider than the one pattern called for.
+    let does = match need {
+        Permission::FactsRead(pattern) => refusal
+            .pending
+            .iter()
+            .find(|p| Grant(vec![(*p).clone()]).can_subscribe(pattern))
+            .unwrap_or(need)
+            .describe(),
+        _ => need.describe(),
+    };
     Some(match refusal.why {
         Why::Waiting => format!(
             "Foxglove didn't let this app {does}. To allow it, open Foxglove, Settings, Other \
@@ -640,6 +693,11 @@ mod tests {
             app: &'static str,
         }
         apps.section.save(&Broken { app: "not a list" }).unwrap();
+    }
+
+    /// The Windows folder a list made as the app makes it compares with.
+    fn apps_windows_folder() -> Option<String> {
+        Apps::new(store::test_section("outside_apps_t_real"), String::new).windows
     }
 
     fn record(file: &str, allowed: &[&str]) -> Record {
@@ -816,6 +874,7 @@ mod tests {
         assert_eq!(saved(&apps).len(), ALLOWED_MAX);
         // Room again after one is forgotten.
         assert!(apps.forget(r"C:\Apps\0.exe"));
+        apps.opened();
         ask_and_allow(&apps, &peer, &perms(&["art.write"]));
         assert_eq!(saved(&apps).len(), ALLOWED_MAX);
     }
@@ -850,6 +909,54 @@ mod tests {
         assert!(apps.forget(python));
         assert!(apps.view().allowed.is_empty());
         assert!(apps.answer("Script", &asked, &peer).allowed.is_empty());
+    }
+
+    /// A program inside the Windows folder, and every program when that folder is not known, is
+    /// allowed until Foxglove closes: the hub's rule. A written record of one allows nothing.
+    #[test]
+    fn an_app_in_the_windows_folder_is_never_written_down() {
+        let asked = perms(&["art.write"]);
+        let windows = r"C:\Windows\notepad.exe";
+        for (section, file, folder) in [
+            ("outside_apps_t_windows", windows, Some(r"C:\Windows")),
+            ("outside_apps_t_no_folder", APP, None),
+        ] {
+            let mut apps = Apps::for_test(section);
+            apps.windows = folder.map(String::from);
+            let by_hand = record(file, &["art.write"]);
+            apps.section
+                .save(&Saved {
+                    app: vec![by_hand.clone()],
+                })
+                .unwrap();
+            let peer = app(file, "aa");
+            assert!(apps.answer("Example", &asked, &peer).allowed.is_empty());
+            assert!(apps.view().allowed.is_empty(), "{file}");
+            let row = apps.view().waiting.remove(0);
+            assert!(row.script, "{file}");
+            assert_eq!(apps.allow(&row.file, row.version), Done::Allowed);
+            assert_eq!(saved(&apps), [by_hand], "the file is untouched");
+            assert_eq!(apps.answer("Example", &asked, &peer).allowed, asked);
+            assert!(apps.view().allowed[0].script);
+            assert!(apps.forget(file));
+            assert!(apps.answer("Example", &asked, &peer).allowed.is_empty());
+        }
+        // A folder whose name only starts the same is another folder.
+        let apps = Apps::for_test("outside_apps_t_near_windows");
+        let near = app(r"C:\Windows.old\tool.exe", "aa");
+        apps.answer("Example", &asked, &near);
+        assert!(!apps.view().waiting[0].script);
+        // The app's own list asks the system, and a program in the folder it names is one run's.
+        #[cfg(windows)]
+        {
+            let folder = apps_windows_folder().expect("the system names its Windows folder");
+            assert!(std::path::Path::new(&folder).is_dir(), "{folder}");
+            let inside = format!(r"{folder}\System32\notepad.exe");
+            assert!(
+                !Apps::new(store::test_section("outside_apps_t_real"), String::new)
+                    .lasting(&inside)
+            );
+        }
     }
 
     /// One row per app file, five rows, thirty-two things; a full list keeps the rows it has.
@@ -894,11 +1001,44 @@ mod tests {
         let changed = app(r"C:\Apps\0.exe", "bb");
         apps.answer("Example", &asked, &changed);
         assert_eq!(apps.view().waiting[0].items, asked);
-        // Not now takes the row out until it asks again.
+        // Not now takes the row out, and the place is free for another app.
         apps.not_now(r"C:\Apps\0.exe");
         assert_eq!(apps.view().waiting.len(), WAITING_MAX - 1);
         apps.answer("Example", &asked, &sixth);
         assert_eq!(apps.view().waiting.last().unwrap().file, r"C:\Apps\six.exe");
+    }
+
+    /// An app just said Not now to can't take a place straight back: not asking again, not in
+    /// another case, not rebuilt. It is still told what to do, and once the page has been opened
+    /// anew it can be listed again.
+    #[test]
+    fn a_dismissed_app_cannot_take_its_place_straight_back() {
+        let apps = Apps::for_test("outside_apps_t_not_now");
+        let asked = perms(&["lighting.write"]);
+        let first = r"C:\Apps\0.exe";
+        for n in 0..WAITING_MAX {
+            let peer = app(&format!(r"C:\Apps\{n}.exe"), "aa");
+            apps.answer("Example", &asked, &peer);
+        }
+        apps.not_now(first);
+        for (file, hash) in [(first, "aa"), (r"C:\APPS\0.EXE", "bb")] {
+            let answer = apps.answer("Example", &asked, &app(file, hash));
+            assert!(answer.allowed.is_empty(), "{file}");
+            assert_eq!(answer.refusal.unwrap().why, Why::Waiting, "{file}");
+            assert_eq!(apps.view().waiting.len(), WAITING_MAX - 1, "{file}");
+        }
+        // The place goes to another app.
+        apps.answer("Example", &asked, &app(APP, "aa"));
+        assert_eq!(apps.view().waiting.last().unwrap().file, APP);
+        apps.not_now(APP);
+        apps.opened();
+        assert_eq!(
+            apps.view().waiting.len(),
+            WAITING_MAX - 1,
+            "it asks again first"
+        );
+        apps.answer("Example", &asked, &app(first, "aa"));
+        assert_eq!(apps.view().waiting.last().unwrap().file, first);
     }
 
     /// Forgetting an app ends every connection of that file and no other's, and it asks again.
@@ -979,9 +1119,21 @@ mod tests {
                      itself for that.";
         assert_eq!(words(None, &Permission::KeyEvents).unwrap(), never);
         assert_eq!(say(Why::Waiting, &Permission::KeyEvents).unwrap(), never);
-        // What was left out covers the fact a call names.
+        // What was left out covers the fact a call names, and is what the words name.
         let mic = Permission::FactsRead("mic.name".into());
-        assert!(say(Why::Waiting, &mic).unwrap().contains(&mic.describe()));
+        assert!(say(Why::Waiting, &mic)
+            .unwrap()
+            .contains(&Permission::AudioInputsRead.describe()));
+        let everything = Refusal {
+            pending: perms(&["facts.read:*"]),
+            why: Why::Waiting,
+        };
+        let one_device = Permission::FactsRead("device.0123abcd.*".into());
+        assert_eq!(
+            words(Some(&everything), &one_device).unwrap(),
+            "Foxglove didn't let this app see every status any app shares. To allow it, open \
+             Foxglove, Settings, Other apps on this PC, then run the app again."
+        );
         // Nothing left out that the user could allow: the host's own words.
         assert_eq!(words(None, &lights), None);
         assert_eq!(say(Why::Waiting, &Permission::ArtWrite), None);

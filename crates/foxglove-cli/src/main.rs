@@ -1,6 +1,6 @@
 //! `foxglove-cli`: talks to the running Foxglove app over its local API (docs/local-api.md).
 //!
-//! Changing anything, and reading most state, needs your yes once (#1449). The first such
+//! Changing anything, and reading facts, needs your yes once (#1449). The first such
 //! command is refused and the CLI shows in Foxglove under Settings, Other apps on this PC: choose
 //! Allow there, then run it again. One Allow covers every command; a rebuilt `foxglove-cli.exe`
 //! asks again.

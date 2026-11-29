@@ -149,16 +149,7 @@ pub fn canonical_path(path: &Path) -> io::Result<String> {
     ))
 }
 
-/// `\\?\C:\x` becomes `C:\x`, `\\?\UNC\h\s` becomes `\\h\s`.
-pub fn strip_verbatim(p: &str) -> String {
-    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = p.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        p.to_string()
-    }
-}
+pub use hideout_contract::path::strip_verbatim;
 
 /// Whether two canonical paths name the same file as Windows sees names: either slash, case
 /// folded. The hash is what binds the content; this only decides "same place".

@@ -51,14 +51,7 @@ fn norm(p: &str) -> String {
     strip_verbatim(p).replace('/', "\\").to_lowercase()
 }
 
-/// Whether `path` is strictly inside `folder`, compared by whole components (case folded, either
-/// slash). `C:\Dev` does not contain `C:\Dev2\x.exe`, and a folder does not contain itself.
-pub fn path_within(folder: &str, path: &str) -> bool {
-    let f = norm(folder);
-    let f = f.trim_end_matches('\\');
-    let p = norm(path);
-    !f.is_empty() && p.len() > f.len() + 1 && p.starts_with(f) && p.as_bytes()[f.len()] == b'\\'
-}
+pub use hideout_contract::path::path_within;
 
 /// Rights that let a trustee change what is in a folder (add a file or subfolder, delete, rewrite
 /// the ACL, take ownership, and the generic write and all bits).

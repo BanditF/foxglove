@@ -29,7 +29,7 @@ In a normal run:
 | Permissions | Given |
 |---|---|
 | Free: `devices.read` and the free `facts.read` patterns | at once |
-| Everything else Foxglove can give: other `facts.read` patterns, `facts.write`, the microphone's mute state and muting it, lighting, behaviors, screens, art, profiles, focus, app windows, wallpaper control, watching apps | only where you allowed that app file; until then it is left out of `granted` and the app waits in Settings |
+| Everything else Foxglove can give: other `facts.read` patterns, `facts.write`, `audio.inputs.read` (every `mic.*` fact, the microphone's name included; `facts.read:mic.state` alone is free), `audio.inputs.mute`, lighting, behaviors, screens, art, profiles, focus, app windows, wallpaper control, `apps.watch` (listed, but the call serves plugins only) | only where you allowed that app file; until then it is left out of `granted` and the app waits in Settings |
 | Key events, raw HID, the network, files, `secrets`, writes to a device's own facts | never |
 
 - **Allowing an app:** Settings, **Other apps on this PC**. An app that asked for something it
@@ -39,12 +39,15 @@ In a normal run:
 - **An app is its file.** Foxglove reads the program file of the process on the other end of the
   connection and its fingerprint. A changed file (an update, a new build) asks again. Where the
   file can't be checked (a network folder, for one), the app gets the free reads only.
-- **Apps that run scripts** (`python.exe` and the like) can be allowed only until Foxglove
-  closes; nothing is saved for them.
+- **Apps that run scripts** (`python.exe` and the like), and any program inside the Windows folder,
+  can be allowed only until Foxglove closes; nothing is saved for them.
 - **Forget** removes what an app was allowed and closes its open connections.
 - What you allowed is saved in `foxglove.toml` `[outside_apps]`, 64 apps at most. If it can't be
   read, nothing in it is allowed and nothing is saved over it.
-- A refused call answers error 5 (DENIED), and its message says what to do next.
+- A refused call answers error 5 (DENIED). When it needs something the app asked for in
+  `initialize` and you haven't allowed, or something outside apps never get, the message says what
+  to do next. A call needing a permission the app didn't ask for answers `not permitted: needs …`:
+  ask for it in `initialize`.
 - Hideout, checked by its process, may ask a standalone Foxglove to quit for a hand-over
   (`app.windows`) with no step of yours; it gets nothing else that way.
 
@@ -55,7 +58,7 @@ network folder) outside your Foxglove settings folder, which is how the lab harn
 Foxglove says so once in its log at start. Only how Foxglove was started decides it, never anything a client sends.
 
 The lab rule exists only in a lab build (the `lab-hooks` feature), which is never released. In a lab run
-of a lab build, an outside tool is granted the permissions that read freely (`devices.read` and the free
+of a lab build, an outside app is granted the permissions that read freely (`devices.read` and the free
 fact patterns) and the ones the lab scripts ask for, with nobody clicking Allow: `facts.read:*`, `facts.read:mic.*`,
 `audio.inputs.read`, `audio.inputs.mute`, `lighting.write`, `art.write` and `app.windows`. Nothing else:
 no `secrets`, no `profiles.write`, nothing sensitive. Every other Foxglove build, every release included,
