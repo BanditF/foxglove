@@ -420,12 +420,7 @@ fn main() {
                 // Through the router, under its lock, as saving a secret is: never called
                 // while that lock is already held.
                 Box::new(move |id: &str, keep: &str| {
-                    let mut done = Err("the router did not answer".to_string());
-                    hub.act(|router| {
-                        done = router.set_aside_secrets(id, keep);
-                        Vec::new()
-                    });
-                    done
+                    router_start::set_earlier_aside(&hub, id, keep)
                 }),
             )
         }),

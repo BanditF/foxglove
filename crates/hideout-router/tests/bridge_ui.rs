@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use hideout_contract::capability::{Holder, Source};
 use hideout_contract::module::{Context, Module};
 use hideout_router::server::Hub;
-use hideout_router::{ModuleEntry, Origin, Out, Router, Settings};
+use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
 use serde_json::{json, Value};
 
 const ID: &str = "example.bridged";
@@ -386,10 +386,15 @@ fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
         ask(&mut router, 2, "secrets.get", pw.clone())["result"],
         json!({"value": "first"})
     );
-    // Removed and added again, the old value still in the store.
+    // Removed and added again, the old value still in the store: the app that was connected
+    // is refused, and one that connects now reads none of it.
     *addition.lock().unwrap() = Ok(Some("a2".into()));
+    let refused = ask(&mut router, 3, "secrets.get", pw.clone());
+    assert!(refused.get("error").is_some(), "{refused}");
+    let next = router.connect(Origin::Bridged(ID.into()));
+    router.receive(next, &initialize().to_string(), now);
     assert_eq!(
-        ask(&mut router, 3, "secrets.get", pw.clone())["result"],
+        asked(&mut router, next, 3, "secrets.get", pw.clone())["result"],
         json!({"value": null})
     );
     assert!(router.secrets_saved(ID).is_empty());
@@ -449,6 +454,91 @@ fn a_modules_secrets_are_those_of_the_addition_it_has_now() {
         ask(&mut router, 7, "secrets.get", pw)["result"],
         json!({"value": "first"})
     );
+}
+
+/// The answer to one call of the connection `conn`.
+fn asked(router: &mut Router, conn: ConnId, n: i64, method: &str, params: Value) -> Value {
+    let line = json!({"jsonrpc":"2.0","id": n,"method": method,"params": params});
+    router
+        .receive(conn, &line.to_string(), Instant::now())
+        .into_iter()
+        .find_map(|o| match o {
+            Out::Send(_, v) if v["id"] == n => Some(v),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// What must hold: an app connected before another was added under its id neither reads nor
+/// writes the other's secrets; and a connection made while the hub couldn't tell which
+/// addition was listed is refused until the app connects again.
+#[test]
+fn an_app_connected_before_another_took_its_id_is_refused_its_secrets() {
+    use hideout_registry::NoAddition;
+    use hideout_router::secrets::MemorySecrets;
+    let addition = std::sync::Arc::new(std::sync::Mutex::new(Ok(Some("a1".to_string()))));
+    let now_added = addition.clone();
+    let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
+    router.keep_secrets(
+        Box::new(MemorySecrets::default()),
+        std::path::Path::new(r"C:\test\hub folder"),
+        "",
+        Box::new(move |_| now_added.lock().unwrap().clone()),
+    );
+    router.add_module(entry());
+    let text = format!(
+        "{}\n[[secrets]]\nname = \"pw\"\nlabel = \"Password\"\n",
+        MANIFEST.replace(
+            "description =",
+            "permissions = [\"secrets\"]\ndescription ="
+        )
+    );
+    router.apply_manifest(&Module::parse(&text, &Context::default()).unwrap());
+    let connect = |r: &mut Router| {
+        let conn = r.connect(Origin::Bridged(ID.into()));
+        r.receive(conn, &initialize().to_string(), Instant::now());
+        conn
+    };
+    let get =
+        |r: &mut Router, conn: ConnId| asked(r, conn, 2, "secrets.get", json!({"name": "pw"}));
+    let set = |r: &mut Router, conn: ConnId, value: Value| {
+        let params = json!({"name": "pw", "value": value});
+        asked(r, conn, 3, "secrets.set", params)
+    };
+    let refused = |answer: Value| {
+        let reason = answer["error"]["data"]["reason"].as_str().unwrap_or("");
+        assert!(
+            reason.contains("no saved secret was read or changed")
+                && reason.contains("Turn the app off and on again"),
+            "{answer}"
+        );
+    };
+
+    let earlier = connect(&mut router);
+    assert_eq!(set(&mut router, earlier, json!("old"))["result"], json!({}));
+    // Another app under the id; the user types its value into the form.
+    *addition.lock().unwrap() = Ok(Some("a2".into()));
+    router.set_secret(ID, "pw", Some("new".into()), 1);
+    refused(get(&mut router, earlier));
+    refused(set(&mut router, earlier, json!("theirs")));
+    refused(set(&mut router, earlier, Value::Null));
+    // None of that changed the new app's value, which it reads once it connects.
+    let present = connect(&mut router);
+    assert_eq!(get(&mut router, present)["result"], json!({"value": "new"}));
+    refused(get(&mut router, earlier));
+
+    // Connected while the list couldn't say: refused also once it can, until it reconnects.
+    for why in [
+        NoAddition::NotListed,
+        NoAddition::ListNotRead("unreadable".into()),
+    ] {
+        *addition.lock().unwrap() = Err(why);
+        let unknown = connect(&mut router);
+        *addition.lock().unwrap() = Ok(Some("a2".into()));
+        refused(get(&mut router, unknown));
+        refused(set(&mut router, unknown, json!("x")));
+    }
+    assert_eq!(get(&mut router, present)["result"], json!({"value": "new"}));
 }
 
 /// #1013: a real SDK plugin over the bridge, whose loop is busy ticking a timer (as the focus

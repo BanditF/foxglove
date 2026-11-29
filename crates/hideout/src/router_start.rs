@@ -243,6 +243,18 @@ fn keep_secrets(
     router.keep_secrets(store, home, suffix, Box::new(additions));
 }
 
+/// Sets the secrets saved earlier under `id` aside through the running hub, all but the
+/// addition `keep`'s ([`hideout_registry::SetAside`]). After every try, whatever it came to,
+/// the settings form asks again which secrets are saved: a try that failed may have moved some.
+pub fn set_earlier_aside(hub: &Hub, id: &str, keep: &str) -> Result<(), String> {
+    let mut done = Err("the router did not answer".to_string());
+    hub.act(|router| {
+        done = router.set_aside_secrets(id, keep);
+        vec![Out::SecretsStale(id.to_string())]
+    });
+    done
+}
+
 /// Starts the router and the supervisor; the panel feed is for the shell (§5): every module's
 /// manifest is loaded into the router (`ui.register` checked against its panels and actions)
 /// and handed to the panel host (tiles, `when`, Keys and Settings). The pipes and the modules'
@@ -851,23 +863,9 @@ mod tests {
         watch_inventory(&home, side, hub.clone(), sup, fresh.clone(), no_apps(&home));
         hub.act(|r| r.set_secret(VAULT, "token", Some("one".into()), 1));
 
-        // The form's draws until it shows `want`: each asks, then sends what was queued.
         let mut host = PanelHost::default();
-        let shows = |host: &mut PanelHost, feed: &mut panel_feed::HubFeed, want: bool| {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while std::time::Instant::now() < until {
-                let _ = host.pump(feed, std::time::Instant::now());
-                let saved = host.secret_saved(VAULT, "token");
-                host.send_out(feed);
-                if saved == want {
-                    return true;
-                }
-                let _ = wakes.recv_timeout(std::time::Duration::from_millis(200));
-            }
-            false
-        };
         assert!(
-            shows(&mut host, &mut feed, true),
+            form_shows(&mut host, &mut feed, &wakes, true),
             "the form never showed it"
         );
 
@@ -890,7 +888,75 @@ mod tests {
         // Added from another folder: another app under the same id.
         add_vault(&home, &base.join("other"), "0.3.0");
         assert!(
-            shows(&mut host, &mut feed, false),
+            form_shows(&mut host, &mut feed, &wakes, false),
+            "the form still says saved"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The settings form's draws until it shows `want` for the vault's secret: each asks, then
+    /// sends what was queued. Stop event: the feed's wake; 10 s is the fallback only.
+    #[cfg(windows)]
+    fn form_shows(
+        host: &mut hideout_shell::hideout_panels::PanelHost,
+        feed: &mut panel_feed::HubFeed,
+        wakes: &mpsc::Receiver<()>,
+        want: bool,
+    ) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            let _ = host.pump(feed, std::time::Instant::now());
+            let saved = host.secret_saved(VAULT, "token");
+            host.send_out(feed);
+            if saved == want {
+                return true;
+            }
+            let _ = wakes.recv_timeout(std::time::Duration::from_millis(200));
+        }
+        false
+    }
+
+    /// #1541, window-free: after a try at setting aside, also one that stopped part-way, the
+    /// settings form asks again which secrets are saved.
+    #[cfg(windows)]
+    #[test]
+    fn a_form_asks_about_secrets_again_after_a_try_at_setting_aside() {
+        use hideout_shell::hideout_panels::PanelHost;
+        let base = std::env::temp_dir().join(format!("hideout-rs-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        add_vault(&home, &base.join("app"), "0.1.0");
+        let saved = Saved::default();
+        let mut router = Router::new(Settings::default(), approver(false));
+        keep_secrets(&mut router, &home, "", Box::new(saved.clone()));
+        router.load_registry(&hideout_registry::Registry::open_from_env(&home).unwrap());
+        let (events, rx) = mpsc::channel();
+        let hub = Hub::new(router, events);
+        let (side, mut feed) = panel_feed::feed(hub.clone());
+        let (woke, wakes) = mpsc::channel::<()>();
+        let woke = std::sync::Mutex::new(woke);
+        feed.set_waker(Box::new(move || {
+            let _ = woke.lock().unwrap().send(());
+        }));
+        std::thread::spawn(move || {
+            for o in rx {
+                side.on_router(&o);
+            }
+        });
+        hub.act(|r| r.set_secret(VAULT, "token", Some("one".into()), 1));
+        let mut host = PanelHost::default();
+        assert!(
+            form_shows(&mut host, &mut feed, &wakes, true),
+            "the form never showed it"
+        );
+
+        // What a try that stops part-way leaves: the value gone from its name, the app's record
+        // as it was. This store can set nothing aside, so the try itself fails.
+        let moved = saved.names().remove(0);
+        hideout_router::secrets::SecretStore::set(&mut saved.clone(), &moved, None).unwrap();
+        assert!(set_earlier_aside(&hub, VAULT, "another").is_err());
+        assert!(
+            form_shows(&mut host, &mut feed, &wakes, false),
             "the form still says saved"
         );
         let _ = std::fs::remove_dir_all(&base);
