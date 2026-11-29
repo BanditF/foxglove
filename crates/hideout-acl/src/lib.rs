@@ -6,6 +6,7 @@
 //!   (the channel and router pipes, #929).
 //! - [`Descriptor::private_tree`]: the current user, SYSTEM and Administrators, protected, and
 //!   inherited by what is created inside (the hub's config folder).
+//! - [`Descriptor::job`]: the current user and SYSTEM, closed to lower integrity (a module's job).
 //! - [`ensure_private_dir`] fixes an existing folder (returns whether it changed anything),
 //!   [`create_private_dir_all`] makes a missing one private on creation, [`dacl`] reads a DACL.
 //!

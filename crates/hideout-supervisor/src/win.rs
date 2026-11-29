@@ -17,6 +17,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, FILETIME,
     HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
@@ -136,7 +137,7 @@ impl Default for Caps {
 /// module keeps running for its grace period when the hub goes (§7.9).
 ///
 /// Windows keeps a job's name only while a handle on it is open, so the job's processes are
-/// given one that allows nothing ([`Job::hand_to`]): a restarted hub opens the job again, and
+/// given one with no access ([`Job::hand_to`]): a restarted hub opens the job again, and
 /// ending it ends everything in it, what started before the restart too (#1516). A job none of
 /// whose processes holds such a handle loses its name with the hub; its processes stay in it
 /// with its caps, and can only be nested into a fresh job ([`Job::assign`], #986).
@@ -164,8 +165,16 @@ impl Job {
 
     fn create_with(name: &str, caps: Caps, ui_limits: bool) -> io::Result<Job> {
         let w = wide(name);
-        // SAFETY: a valid wide string; default security (the creator's).
-        let h = unsafe { CreateJobObjectW(std::ptr::null(), w.as_ptr()) };
+        // Its own security, not the token's defaults: it is all that limits what a holder of a
+        // handle on the job can ask for ([`Job::hand_to`]).
+        let security = hideout_acl::Descriptor::job()?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: security.as_ptr(),
+            bInheritHandle: 0,
+        };
+        // SAFETY: a valid wide string; attributes and a descriptor that outlive the call.
+        let h = unsafe { CreateJobObjectW(&attributes, w.as_ptr()) };
         // SAFETY: read right after the call that set it.
         let found = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         let job = Job {
@@ -417,9 +426,11 @@ impl Job {
     }
 
     /// Gives `process`, one of the job's (a handle with the right to duplicate into it), a
-    /// handle on the job. The handle allows its holder nothing. It is inheritable, so what the
-    /// process starts with handle inheritance holds one too. While one is open the job keeps its
-    /// name. Answers the handle's value in that process.
+    /// handle on the job. The handle as given allows nothing; what its holder can get by asking
+    /// again is limited by the job's security descriptor ([`hideout_acl::Descriptor::job`]),
+    /// which gives an AppContainer or Low-integrity process nothing. It is inheritable, so what
+    /// the process starts with handle inheritance holds one too. While one is open the job keeps
+    /// its name. Answers the handle's value in that process.
     pub(crate) fn hand_to(&self, process: HANDLE) -> io::Result<HANDLE> {
         let mut theirs: HANDLE = std::ptr::null_mut();
         // SAFETY: an owned job handle and a process handle; a valid out-pointer. No access and
@@ -843,6 +854,61 @@ mod tests {
         assert_eq!(j.active_processes().unwrap(), 1);
         j.kill(1);
         child.wait().unwrap();
+    }
+
+    /// The DACL and mandatory label of `j`, in SDDL.
+    fn security(j: &Job) -> String {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION};
+        let what = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+        // SAFETY: an owned job handle; the descriptor and its text are read and freed once.
+        unsafe {
+            let mut sd = std::ptr::null_mut();
+            let rc = GetSecurityInfo(
+                j.handle.0,
+                SE_KERNEL_OBJECT,
+                what,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            assert_eq!(rc, 0);
+            let (mut text, mut len): (*mut u16, u32) = (std::ptr::null_mut(), 0);
+            let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd, 1, what, &mut text, &mut len,
+            );
+            assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+            let said = std::slice::from_raw_parts(text, len as usize);
+            let said = String::from_utf16_lossy(said);
+            LocalFree(text.cast());
+            LocalFree(sd);
+            said.trim_end_matches('\0').to_string()
+        }
+    }
+
+    /// #1516: both kinds of job carry their own security: two allows, the user's and SYSTEM's,
+    /// under a label nothing lower may read, write or execute through.
+    #[test]
+    fn a_job_has_its_own_security_descriptor() {
+        let nested = format!("{}-nested", job("security").name);
+        for j in [
+            job("security-plain"),
+            Job::create_nested(&nested, Caps::default()).unwrap(),
+        ] {
+            let said = security(&j);
+            assert!(said.starts_with("D:P(A;;"), "{said}");
+            assert_eq!(said.matches("(A;").count(), 2, "{said}");
+            assert!(said.contains(";;;SY)"), "{said}");
+            let elevated = hideout_acl::own_peer().unwrap().integrity >= 0x3000;
+            let level = if elevated { "HI" } else { "ME" };
+            let label = format!("(ML;;NWNRNX;;;{level})");
+            assert!(said.ends_with(&label), "{said}");
+        }
     }
 
     #[test]

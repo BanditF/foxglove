@@ -2432,7 +2432,12 @@ Rules:
 - **Job Objects across a restart (v1.28 clarification, #1516).** Jobs are made without
   kill-on-close, so the hub going doesn't end its modules (they need the grace period). Windows
   keeps a job's name only while a handle on it is open, so the hub gives a job's processes a
-  handle that allows its holder nothing; what they start with handle inheritance holds one too.
+  handle with no access; what they start with handle inheritance holds one too.
+  - What a holder can ask for beyond that handle is limited by the job's own security
+    descriptor: the hub's user and SYSTEM only, under a mandatory label at the hub's level
+    (Medium; High for an elevated hub) with no read, write or execute from below. A process in an
+    AppContainer or at Low integrity gets no right on the job: it can do no more than keep it. An
+    app outside a container runs as the user, and this does not keep it out.
   - A restarted hub takes a survivor back with the job it was started in, its caps set again, and
     ending a module ends everything in that job: a later stop, turn-off or Remove ends all the
     module started, before the restart too.

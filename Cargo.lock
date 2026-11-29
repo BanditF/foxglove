@@ -2185,6 +2185,7 @@ dependencies = [
  "base64",
  "foxglove-plugin",
  "foxglove-update",
+ "hideout-acl",
  "hideout-contract",
  "hideout-registry",
  "hideout-router",
