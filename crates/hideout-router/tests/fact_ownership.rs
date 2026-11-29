@@ -644,18 +644,19 @@ fn asked_and_off_holds_after_an_update_and_a_reload() {
     assert!(set(&mut r, c, TEMP, now)["result"].is_object());
 
     // Turned off here, then a record read before that is applied: it stays off until allowed.
+    let seq = r.asked_seq();
     let earlier = Asked::read(&Registry::open(&home, false).unwrap());
     let write = vec![WRITE.to_string()];
     r.set_module_grants(ARETE, write.clone());
     r.drop_module_grants(ARETE, Some(&write));
-    r.set_asked(earlier);
+    r.set_asked(earlier, seq);
     assert_eq!(code(&set(&mut r, c, TEMP, now)), 5);
     r.set_module_grants(ARETE, write);
     assert!(set(&mut r, c, TEMP, now)["result"].is_object());
 
     // The update asks. Both wait, so neither declaration counts, and what was written goes.
     let mut reg = update(true);
-    r.set_asked(Asked::read(&reg));
+    r.set_asked(Asked::read(&reg), r.asked_seq());
     let files = reg
         .inventory
         .modules

@@ -5,8 +5,9 @@
 //! notification made at start reaches the notifier set after it), and a second hub start shows
 //! the state again without a second notification. Turn on is refused with `trust.revoked`;
 //! Check for updates without a catalog fetch reads `failed`; once the file no longer names the
-//! version, Check for updates clears it and the hub tries to start it. Windowless: the module's
-//! exe doesn't exist, so no process is ever started.
+//! version, Check for updates clears it and the hub tries to start it. A connection the module
+//! makes while the version is withdrawn gets no channel; one made after it is restored does
+//! (#1534). Windowless: the module's exe doesn't exist, so no process is ever started.
 #![cfg(windows)]
 // It turns on lab mode, developer mode or unsigned sideload from the environment, which only a
 // build with `lab-switches` reads: the installed build (no feature) has no such test.
@@ -17,10 +18,11 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use hideout_contract::capability::Holder;
 use hideout_registry::lab::{LAB_MODULES_DIR, LAB_WITHDRAWN_FILE};
 use hideout_registry::Registry;
 use hideout_router::server::{folder_suffix, Hub};
-use hideout_router::{Out, Router, Settings};
+use hideout_router::{ModuleEntry, Origin, Out, Router, Settings};
 use hideout_supervisor::driver::Supervisor;
 use serde_json::{json, Value};
 
@@ -39,7 +41,7 @@ fn lab_home() -> PathBuf {
         format!(
             "id = \"{ID}\"\nname = \"Lab art\"\nversion = \"0.5.0\"\nkind = \"service\"\n\
              family = \"third-party\"\nhub = \"1.0\"\nvisibility = \"private\"\n\
-             run = [\"missing.exe\"]\n"
+             provides = [\"channel:previews\"]\nrun = [\"missing.exe\"]\n"
         ),
     )
     .unwrap();
@@ -72,6 +74,55 @@ fn hub(home: &std::path::Path) -> (Hub, mpsc::Receiver<Out>) {
 fn fact(hub: &Hub, k: &str) -> Value {
     hub.read(|r| r.fact(&format!("module.{ID}.{k}")).cloned())
         .unwrap_or(Value::Null)
+}
+
+const VIEWER: &str = "example.lab.viewer";
+
+/// Whether a connection the module makes now is asked for a channel: a viewer allowed to open
+/// its declared channel asks for it. Both leave again.
+fn gets_channel(hub: &Hub) -> bool {
+    let mut asked = false;
+    hub.act(|r| {
+        r.add_module(ModuleEntry {
+            id: VIEWER.into(),
+            name: "Lab viewer".into(),
+            holder: Holder::FirstParty,
+            granted: vec![format!("channel.open:{ID}/previews")],
+            catalog_provide: None,
+            channel_risk: Default::default(),
+            activate_on_call: false,
+            panels: None,
+            settings_dir: String::new(),
+            data_dir: String::new(),
+            registered_version: None,
+        });
+        let now = Instant::now();
+        let join = |r: &mut Router, id: &str, channels: &[&str]| {
+            r.set_token(id, "tok");
+            let c = r.connect(Origin::Bridged(id.to_string()));
+            let init = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+                "id":id,"version":"0.5.0","instance":"i","token":"tok","hub":"1.5"}});
+            r.receive(c, &init.to_string(), now);
+            let lists = json!({"jsonrpc":"2.0","id":1,"method":"module.register","params":{
+                "methods":[],"facts":[],"channels":channels,"apis":{}}});
+            r.receive(c, &lists.to_string(), now);
+            let ready = r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#;
+            r.receive(c, ready, now);
+            c
+        };
+        let provider = join(r, ID, &["previews"]);
+        let viewer = join(r, VIEWER, &[]);
+        let open = json!({"jsonrpc":"2.0","id":7,"method":"channel.open","params":{
+            "module":ID,"channel":"previews"}});
+        let out = r.receive(viewer, &open.to_string(), now);
+        asked = out.iter().any(
+            |o| matches!(o, Out::Send(to, v) if *to == provider && v["method"] == "channel.create"),
+        );
+        r.disconnect(viewer);
+        r.disconnect(provider);
+        Vec::new()
+    });
+    asked
 }
 
 type Notes = Arc<Mutex<Vec<String>>>;
@@ -126,6 +177,8 @@ fn a_withdrawn_lab_module_is_stopped_shown_and_notified_once() {
     assert!(d.contains("withdrawn version: 0.5.0"), "{d}");
     assert!(d.contains("\\u{202e}") && !d.contains('\u{202e}'), "{d}");
 
+    assert!(!gets_channel(&h), "a withdrawn version got a channel");
+
     // Turn on is refused with trust.revoked, and nothing starts.
     let e = sup.turn_on(ID).unwrap_err();
     assert!(e.starts_with("trust.revoked"), "{e}");
@@ -167,6 +220,7 @@ fn a_withdrawn_lab_module_is_stopped_shown_and_notified_once() {
         fact(&h, "state")
     );
     assert_eq!(fact(&h, "check"), Value::Null);
+    assert!(gets_channel(&h), "the restored version gets no channel");
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
