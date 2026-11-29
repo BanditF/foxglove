@@ -4,6 +4,7 @@
 //! nothing outside the hub's own `modules\<id>` is deleted, and adopting it again asks again.
 //! Window-free; the "install" is a fake exe in a temp folder.
 
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 
@@ -607,4 +608,108 @@ fn a_stuck_prune_is_not_a_failed_install() {
     put(&base.join("0.2.0"), "data.carry-tmp/x", "x");
     reg.install(&pkg, NOW).unwrap();
     assert!(!base.join("0.2.0").join("data.carry-tmp").exists());
+}
+
+/// Opens `path` so that it can be read but not replaced or deleted while the handle lives.
+fn hold(path: &Path) -> std::fs::File {
+    const SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ)
+        .open(path)
+        .expect("a file to hold")
+}
+
+/// What must hold: finishing a removal never touches a listed app.
+#[test]
+fn finishing_a_removal_is_refused_for_a_listed_app() {
+    let home = temp("finish-listed-home");
+    let src = temp("finish-listed-src");
+    let mut reg = hub_copy(&home, &src, "example.rm.listed");
+    reg.set_enabled("example.rm.listed", true).unwrap();
+    for adopted in [false, true] {
+        assert!(reg.finish_removal("example.rm.listed", adopted).is_err());
+    }
+    let again = Registry::open(&home, true).unwrap();
+    assert!(again.hub.enabled("example.rm.listed"));
+    assert!(home.join("modules/example.rm.listed/0.1.0/a.exe").is_file());
+    assert_eq!(
+        hideout_registry::listed_now(&home, "example.rm.listed"),
+        Some(true)
+    );
+}
+
+/// What must hold: after a Remove that failed past the record, finishing it fails while the
+/// file is still held, succeeds after, deletes what Remove deletes and nothing else, and can
+/// run again.
+#[test]
+fn finishing_a_removal_deletes_the_installed_copy_and_keeps_data_and_settings() {
+    let id = "example.rm.finish";
+    let home = temp("finish-home");
+    let src = temp("finish-src");
+    let mut reg = hub_copy(&home, &src, id);
+    let version = home.join("modules").join(id).join("0.1.0");
+    put(&version, "data/d.txt", "d");
+    put(&version, "settings/s.json", "s");
+    let held = hold(&version.join("a.exe"));
+    assert!(reg.remove(id).is_err());
+    assert_eq!(hideout_registry::listed_now(&home, id), Some(false));
+
+    let mut reg = Registry::open(&home, true).unwrap();
+    assert!(reg.finish_removal(id, false).is_err(), "still held");
+    drop(held);
+    reg.finish_removal(id, false).unwrap();
+    assert_eq!(names(&version), ["data", "settings"]);
+    assert!(version.join("data/d.txt").is_file());
+    assert!(version.join("settings/s.json").is_file());
+    reg.finish_removal(id, false).unwrap();
+    assert_eq!(names(&version), ["data", "settings"]);
+}
+
+/// What must hold: an adopted app's removal is finished by saving the settings file; no file
+/// under `modules\<id>` or in its install is deleted.
+#[test]
+fn finishing_an_adopted_removal_saves_the_settings_and_deletes_no_file() {
+    let mut f = adopted("finish-adopted");
+    f.reg.set_enabled(ID, true).unwrap();
+    let held = hold(&f.home.join("hideout.toml"));
+    assert!(f.reg.remove(ID).is_err(), "the settings file was held");
+    assert_eq!(hideout_registry::listed_now(&f.home, ID), Some(false));
+    let own = f.home.join("modules").join(ID);
+    put(&own, "1.0.0/module.toml", "left over");
+    put(&own, "1.0.0/other.txt", "other");
+    put(&own, "1.0.0/data/d.txt", "d");
+    put(&own, "0.9.0/a.bin", "an older file");
+
+    let mut reg = Registry::open(&f.home, true).unwrap();
+    assert!(reg.hub.enabled(ID), "the settings were not saved yet");
+    assert!(reg.finish_removal(ID, true).is_err(), "still held");
+    drop(held);
+    let mut reg = Registry::open(&f.home, true).unwrap();
+    reg.finish_removal(ID, true).unwrap();
+    reg.finish_removal(ID, true).unwrap();
+    assert!(!Registry::open(&f.home, true).unwrap().hub.enabled(ID));
+    for kept in [
+        "1.0.0/module.toml",
+        "1.0.0/other.txt",
+        "1.0.0/data/d.txt",
+        "0.9.0/a.bin",
+    ] {
+        assert!(own.join(kept).is_file(), "{kept}");
+    }
+    assert_eq!(names(&f.install), ["hub.exe", "settings.json"]);
+}
+
+/// What must hold: a list that can't be read, or is in an unknown format, never reads as "not
+/// listed".
+#[test]
+fn a_list_that_cant_be_trusted_says_nothing_about_an_app() {
+    let home = temp("listed-unknown");
+    assert_eq!(hideout_registry::listed_now(&home, ID), Some(false));
+    std::fs::write(home.join("inventory.json"), "not json").unwrap();
+    assert_eq!(hideout_registry::listed_now(&home, ID), None);
+    std::fs::write(home.join("inventory.json"), r#"{"format":"later"}"#).unwrap();
+    assert_eq!(hideout_registry::listed_now(&home, ID), None);
+    let mut reg = Registry::open(&home, true).unwrap();
+    assert!(reg.finish_removal(ID, false).is_err());
 }

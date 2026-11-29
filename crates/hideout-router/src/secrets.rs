@@ -25,6 +25,22 @@ pub trait SecretStore: Send {
     /// older version declared, and names of an earlier addition). Other modules' and other
     /// roots' secrets are never touched.
     fn remove_all(&mut self, root: &str, module: &str) -> Result<(), String>;
+    /// The names saved under `root` for `module`: the same names [`Self::remove_all`] deletes.
+    /// Names only: Hideout does not look at any value or keep one. The question is the
+    /// returned closure, so a caller runs it without the lock it holds the store under. An
+    /// error means unknown, never "none"; a store that can't list answers one.
+    fn names(&self, _root: &str, _module: &str) -> Listing {
+        unlisted("this store can't list its names")
+    }
+}
+
+/// A question for one module's saved names ([`SecretStore::names`]).
+pub type Listing = Box<dyn FnOnce() -> Result<Vec<String>, String> + Send>;
+
+/// A [`Listing`] that answers "unknown", with why.
+pub fn unlisted(why: &str) -> Listing {
+    let why = why.to_string();
+    Box::new(move || Err(why))
 }
 
 /// How the hub's list of apps says which addition of an app it holds now
@@ -46,6 +62,29 @@ pub fn target(root: &str, module: &str, addition: Option<&str>, name: &str) -> S
         Some(a) => format!("{p}@{a}/{name}"),
         None => format!("{p}{name}"),
     }
+}
+
+/// Whether `listed` holds a value saved under `name` for this app that the addition `current`
+/// does not use: one saved for another addition, or before additions were recorded.
+pub fn saved_earlier(
+    listed: &[String],
+    root: &str,
+    module: &str,
+    current: Option<&str>,
+    name: &str,
+) -> bool {
+    let p = prefix(root, module);
+    let now = target(root, module, current, name);
+    listed.iter().any(|t| {
+        *t != now
+            && t.strip_prefix(&p).is_some_and(|rest| {
+                rest == name
+                    || rest
+                        .strip_prefix('@')
+                        .and_then(|r| r.split_once('/'))
+                        .is_some_and(|(_, saved)| saved == name)
+            })
+    })
 }
 
 /// What every credential name of `module` under `root` starts with, and no other module's or
@@ -84,6 +123,20 @@ impl SecretStore for MemorySecrets {
         let p = prefix(root, module);
         self.0.retain(|k, _| !k.starts_with(&p));
         Ok(())
+    }
+
+    fn names(&self, root: &str, module: &str) -> Listing {
+        if !whole(root) || !whole(module) {
+            return unlisted("not a module id");
+        }
+        let p = prefix(root, module);
+        let found: Vec<String> = self
+            .0
+            .keys()
+            .filter(|k| k.starts_with(&p))
+            .cloned()
+            .collect();
+        Box::new(move || Ok(found))
     }
 }
 
@@ -156,51 +209,96 @@ impl SecretStore for CredentialSecrets {
 
     fn remove_all(&mut self, root: &str, module: &str) -> Result<(), String> {
         use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
-        use windows_sys::Win32::Security::Credentials::{
-            CredDeleteW, CredEnumerateW, CredFree, CREDENTIALW, CRED_TYPE_GENERIC,
-        };
+        use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
         if !whole(root) || !whole(module) {
             return Err("not a module id".into());
         }
-        let p = prefix(root, module);
-        let filter = wide(&format!("{p}*"));
-        let mut count = 0u32;
-        let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
-        // SAFETY: `filter` is NUL-terminated and outlives the call; `list` is freed below.
-        if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut list) } == 0 {
-            // SAFETY: read right after the failed call on this thread.
-            return if unsafe { GetLastError() } == ERROR_NOT_FOUND {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error().to_string())
-            };
-        }
         let mut failed = None;
-        // SAFETY: CredEnumerateW succeeded, so `list` holds `count` valid credential pointers
-        // until CredFree; each TargetName is a NUL-terminated string inside that block.
-        unsafe {
-            for c in std::slice::from_raw_parts(list, count as usize) {
-                let c = &**c;
-                if c.Type != CRED_TYPE_GENERIC || c.TargetName.is_null() {
-                    continue;
-                }
-                let len = (0..).take_while(|&i| *c.TargetName.add(i) != 0).count();
-                let name = String::from_utf16_lossy(std::slice::from_raw_parts(c.TargetName, len));
-                // Only this module's own names, checked again here rather than trusting the
-                // filter alone.
-                if !name.starts_with(&p) {
-                    continue;
-                }
-                if CredDeleteW(c.TargetName, CRED_TYPE_GENERIC, 0) == 0
-                    && GetLastError() != ERROR_NOT_FOUND
+        each_name(&prefix(root, module), |name, _| {
+            // SAFETY: `name` is the NUL-terminated name `each_name` holds for this call; the
+            // error is read right after the failed call on this thread.
+            unsafe {
+                if CredDeleteW(name, CRED_TYPE_GENERIC, 0) == 0 && GetLastError() != ERROR_NOT_FOUND
                 {
                     failed = Some(std::io::Error::last_os_error().to_string());
                 }
             }
-            CredFree(list as *const _);
-        }
+        })?;
         failed.map_or(Ok(()), Err)
     }
+
+    fn names(&self, root: &str, module: &str) -> Listing {
+        if !whole(root) || !whole(module) {
+            return unlisted("not a module id");
+        }
+        let p = prefix(root, module);
+        Box::new(move || {
+            let mut found = Vec::new();
+            each_name(&p, |_, name| found.push(name.to_string()))?;
+            Ok(found)
+        })
+    }
+}
+
+/// Calls `each` for every generic credential of the current user whose name starts with `p`,
+/// with the name as the store holds it (NUL-terminated, valid during the call) and as text.
+/// The store hands every value back with its name; Hideout does not look at them, and wipes
+/// them before the list is freed. Nothing found is `Ok`.
+#[cfg(windows)]
+fn each_name(p: &str, mut each: impl FnMut(*const u16, &str)) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+    use windows_sys::Win32::Security::Credentials::{
+        CredEnumerateW, CredFree, CREDENTIALW, CRED_TYPE_GENERIC,
+    };
+    let filter = wide(&format!("{p}*"));
+    let mut count = 0u32;
+    let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: `filter` is NUL-terminated and outlives the call; `list` is freed below.
+    if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut list) } == 0 {
+        // SAFETY: read right after the failed call on this thread.
+        return if unsafe { GetLastError() } == ERROR_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().to_string())
+        };
+    }
+    // SAFETY: CredEnumerateW succeeded, so `list` holds `count` valid credential pointers
+    // until CredFree; each TargetName is a NUL-terminated string inside that block, and each
+    // blob is `CredentialBlobSize` writable bytes of it.
+    unsafe {
+        for c in std::slice::from_raw_parts(list, count as usize) {
+            let c = &**c;
+            if c.Type == CRED_TYPE_GENERIC && !c.TargetName.is_null() {
+                let len = (0..).take_while(|&i| *c.TargetName.add(i) != 0).count();
+                let name = String::from_utf16_lossy(std::slice::from_raw_parts(c.TargetName, len));
+                // Only names under this prefix, checked again here rather than trusting the
+                // filter alone.
+                if name.starts_with(p) {
+                    each(c.TargetName, &name);
+                }
+            }
+            wipe(c.CredentialBlob, c.CredentialBlobSize as usize);
+        }
+        CredFree(list as *const _);
+    }
+    Ok(())
+}
+
+/// Overwrites `len` bytes at `blob` with zeros, in writes the compiler may not drop. A null
+/// `blob` is left alone.
+///
+/// # Safety
+/// `blob` is null or valid for writes of `len` bytes.
+#[cfg(windows)]
+unsafe fn wipe(blob: *mut u8, len: usize) {
+    if blob.is_null() {
+        return;
+    }
+    for i in 0..len {
+        // SAFETY: `i` is below `len`, so inside what the caller vouched for.
+        unsafe { std::ptr::write_volatile(blob.add(i), 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The user's own store, which the running hub gives its router: Credential Manager on
@@ -286,6 +384,80 @@ mod tests {
         let mut s = store(&["Hideout/a.b/token", "Hideout.00/a.b/token"]);
         s.remove_all("Hideout.00", "a.b").unwrap();
         assert_eq!(left(&s), ["Hideout/a.b/token"]);
+    }
+
+    /// What must hold: a listing names exactly one app's own prefix under one root, and a
+    /// store that can't answer says so rather than "none".
+    #[test]
+    fn a_listing_stays_inside_one_modules_prefix_and_an_error_is_unknown() {
+        let s = store(&[
+            "Hideout/a.b/token",
+            "Hideout/a.b/@0f/token",
+            "Hideout/a.bc/token",
+            "Hideout/a/token",
+            "Hideout.00/a.b/token",
+            "Other/a.b/token",
+        ]);
+        let mut found = s.names("Hideout", "a.b")().unwrap();
+        found.sort();
+        assert_eq!(found, ["Hideout/a.b/@0f/token", "Hideout/a.b/token"]);
+        assert_eq!(s.names("Hideout", "a.none")(), Ok(Vec::new()));
+        for bad in ["", "*", "a*", "a/b", "a\\b", "a\0"] {
+            assert!(s.names("Hideout", bad)().is_err(), "{bad:?}");
+            assert!(s.names(bad, "a.b")().is_err(), "{bad:?}");
+        }
+        struct Blind;
+        impl SecretStore for Blind {
+            fn get(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: &str, _: Option<&str>) -> Result<(), String> {
+                Ok(())
+            }
+            fn remove_all(&mut self, _: &str, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        assert!(Blind.names("Hideout", "a.b")().is_err());
+    }
+
+    #[test]
+    fn an_earlier_value_is_the_same_name_under_another_or_no_addition() {
+        let has = |names: &[&str], current: Option<&str>| {
+            let listed: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            saved_earlier(&listed, "Hideout", "a.b", current, "token")
+        };
+        // Another addition, and no addition.
+        assert!(has(&["Hideout/a.b/@0f/token"], Some("1e")));
+        assert!(has(&["Hideout/a.b/@0f/token"], None));
+        assert!(has(&["Hideout/a.b/token"], Some("1e")));
+        // The current one only is not an earlier one.
+        assert!(!has(&["Hideout/a.b/@1e/token"], Some("1e")));
+        assert!(!has(&["Hideout/a.b/token"], None));
+        // Other names, other apps, other roots.
+        assert!(!has(
+            &[
+                "Hideout/a.b/other",
+                "Hideout/a.b/@0f/token2",
+                "Hideout/a.b/@0f/x/token",
+                "Hideout/a.bc/token",
+                "Hideout.00/a.b/token",
+            ],
+            Some("1e")
+        ));
+        assert!(!has(&[], Some("1e")));
+    }
+
+    /// What must hold: a wiped copy is all zeros over the length given and no further.
+    #[cfg(windows)]
+    #[test]
+    fn a_wipe_zeroes_exactly_the_bytes_it_is_given() {
+        let mut blob = [7u8; 6];
+        // SAFETY: four of the six bytes of a live local buffer.
+        unsafe { wipe(blob.as_mut_ptr(), 4) };
+        assert_eq!(blob, [0, 0, 0, 0, 7, 7]);
+        // SAFETY: a null pointer is left alone.
+        unsafe { wipe(std::ptr::null_mut(), 4) };
     }
 
     #[test]

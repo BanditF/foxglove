@@ -2859,12 +2859,16 @@ fn renders_the_search_for_review() {
                 }),
                 locked: false,
                 remove: None,
+                stored: None,
+                leftovers: None,
                 can_remove: true,
             },
             Some(s) => Top {
                 banner: None,
                 locked: s.active(),
                 remove: None,
+                stored: None,
+                leftovers: None,
                 can_remove: true,
             },
         };

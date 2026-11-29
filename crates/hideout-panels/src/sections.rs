@@ -99,12 +99,24 @@ pub fn page_sections_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) {
                 }
             });
             // Secrets are kept by the hub, so they can be set while the module is down.
+            let unread = host
+                .secrets_unread_reason(module)
+                .filter(|_| !m.secrets.is_empty())
+                .map(str::to_string);
+            if let Some(why) = &unread {
+                ui.label(RichText::new(why).color(ui.visuals().error_fg_color));
+            }
             for s in &m.secrets {
                 if let Some(v) = secret_row(ui, host, module, &s.name, &s.label) {
                     host.set_secret(module, &s.name, v);
                 }
             }
-            if let Some(n) = host.settings_notice.get(module) {
+            // A refused save can give the reason shown above the rows: it is said once.
+            if let Some(n) = host
+                .settings_notice
+                .get(module)
+                .filter(|n| unread.as_ref() != Some(*n))
+            {
                 ui.label(RichText::new(n).color(ui.visuals().error_fg_color));
             }
         });
@@ -260,6 +272,10 @@ fn setting_row(
     }
 }
 
+/// Under a secret with no saved value, when one saved earlier exists and isn't used.
+pub const SECRET_USED_BEFORE: &str = "Hideout can't be sure this is the same app (for example, \
+     an update put it in a new folder), so it doesn't use the value saved before. Enter it again.";
+
 /// One `[[secrets]]` row: a masked field, never filled with the stored value. Once saved it
 /// reads "Saved" with **Change**; then **Cancel** goes back to "Saved". The typed text is sent
 /// on Enter or **Save**.
@@ -305,6 +321,12 @@ fn secret_row(
             (r, save, cancel)
         })
         .inner;
+    if host.secret_used_before(module, name) {
+        ui.ctx().accesskit_node_builder(r.id, |n| {
+            n.set_description(SECRET_USED_BEFORE);
+        });
+        ui.label(RichText::new(SECRET_USED_BEFORE).weak());
+    }
     if cancel {
         ui.data_mut(|d| {
             d.remove::<String>(id);

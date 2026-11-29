@@ -350,12 +350,10 @@ impl RouterSide {
                         reason: reason(e),
                     },
                     (Tag::SettingsSet(_), Ok(_)) => return,
-                    (Tag::SecretsStatus(module), r) => Inbound::SecretsSaved {
+                    (Tag::SecretsStatus(module), Ok(v)) => Inbound::SecretsSaved {
                         module,
-                        names: r
-                            .as_ref()
-                            .ok()
-                            .and_then(|v| v.get("saved"))
+                        names: v
+                            .get("saved")
                             .and_then(Value::as_array)
                             .map(|a| {
                                 a.iter()
@@ -363,6 +361,10 @@ impl RouterSide {
                                     .collect()
                             })
                             .unwrap_or_default(),
+                    },
+                    (Tag::SecretsStatus(module), Err(e)) => Inbound::SecretsUnread {
+                        module,
+                        reason: reason(e),
                     },
                     (Tag::SetSecret(module), Err(e)) => Inbound::SecretRefused {
                         module,
@@ -397,11 +399,37 @@ impl HubFeed {
         self.shared.tags.lock().unwrap().insert(n, t);
         n
     }
+
+    /// After the answer that `saved` are the module's saved secrets: asks, on a thread of its
+    /// own and only when a declared one is missing, which of those have an earlier saved value.
+    fn ask_earlier(&self, module: &str, saved: &[String]) {
+        let Some(ask) = self.hub.read(|r| r.secrets_before(module, saved)) else {
+            return;
+        };
+        let (shared, module) = (self.shared.clone(), module.to_string());
+        let spawned = std::thread::Builder::new()
+            .name("secret-names".into())
+            .spawn(move || {
+                let names = ask();
+                if !names.is_empty() {
+                    shared.push(Inbound::SecretsBefore { module, names });
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("panels: earlier secret names not asked: {e}");
+        }
+    }
 }
 
 impl PanelFeed for HubFeed {
     fn drain(&mut self) -> Vec<Inbound> {
-        self.rx.try_iter().collect()
+        let items: Vec<Inbound> = self.rx.try_iter().collect();
+        for item in &items {
+            if let Inbound::SecretsSaved { module, names } = item {
+                self.ask_earlier(module, names);
+            }
+        }
+        items
     }
 
     /// A bound key (#991): `action.invoke {action, source: "key"}` from the hotkey thread; a

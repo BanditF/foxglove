@@ -341,3 +341,159 @@ fn the_restart_strip_never_reads_zero_seconds_or_brackets() {
     }
     assert_eq!(restart_words(0, 2, 5), "Restarting, try 3 of 5");
 }
+
+/// What must hold: when the saved secrets can't be told, the form keeps the reason and asks
+/// nothing by itself; a later answer clears it. The line about an earlier value shows only for
+/// a secret with none saved.
+#[test]
+fn the_secret_form_says_why_it_cant_tell_and_which_earlier_value_isnt_used() {
+    use hideout_panels::Inbound;
+    let status = || HubCall::SecretsStatus {
+        module: "m.six".into(),
+    };
+    let mut host = PanelHost::default();
+    assert!(!host.secret_saved("m.six", "pw"));
+    assert_eq!(host.take_hub_calls(), [status()]);
+    let unread = Inbound::SecretsUnread {
+        module: "m.six".into(),
+        reason: "Hideout couldn't read it.".into(),
+    };
+    let before = Inbound::SecretsBefore {
+        module: "m.six".into(),
+        names: vec!["pw".into(), "key".into()],
+    };
+    let saved = Inbound::SecretsSaved {
+        module: "m.six".into(),
+        names: vec!["key".into()],
+    };
+    apply(&mut host, vec![unread.clone(), before.clone()]);
+    assert_eq!(
+        host.secrets_unread_reason("m.six"),
+        Some("Hideout couldn't read it.")
+    );
+    assert!(!host.secret_used_before("m.six", "pw"), "unknown says none");
+    for _ in 0..3 {
+        assert!(!host.secret_saved("m.six", "pw"));
+    }
+    assert_eq!(host.take_hub_calls(), []);
+    // Saving asks again, so an answer that works takes the reason away.
+    host.set_secret("m.six", "pw", "v".into());
+    assert_eq!(host.take_hub_calls().last(), Some(&status()));
+    apply(&mut host, vec![saved.clone(), before.clone()]);
+    assert_eq!(host.secrets_unread_reason("m.six"), None);
+    assert!(host.secret_used_before("m.six", "pw"));
+    assert!(!host.secret_used_before("m.six", "key"), "it is saved");
+    assert!(!host.secret_used_before("m.other", "pw"));
+    host.set_secret("m.six", "pw", "v".into());
+    assert!(!host.secret_used_before("m.six", "pw"));
+    // Each of these forgets the line: a good answer, a new addition, the app's removal.
+    for forget in [
+        saved.clone(),
+        Inbound::SecretsStale {
+            module: "m.six".into(),
+        },
+        Inbound::ModuleRemoved {
+            module: "m.six".into(),
+        },
+    ] {
+        apply(&mut host, vec![saved.clone(), before.clone()]);
+        assert!(host.secret_used_before("m.six", "pw"));
+        apply(&mut host, vec![forget]);
+        assert!(!host.secret_used_before("m.six", "pw"));
+    }
+    apply(
+        &mut host,
+        vec![
+            unread,
+            Inbound::ModuleRemoved {
+                module: "m.six".into(),
+            },
+        ],
+    );
+    assert_eq!(host.secrets_unread_reason("m.six"), None);
+}
+
+/// Hands `items` to the host as its feed would.
+fn apply(host: &mut PanelHost, items: Vec<hideout_panels::Inbound>) {
+    struct Once(Vec<hideout_panels::Inbound>);
+    impl hideout_panels::PanelFeed for Once {
+        fn drain(&mut self) -> Vec<hideout_panels::Inbound> {
+            std::mem::take(&mut self.0)
+        }
+        fn send(&mut self, _: hideout_panels::Outbound) {}
+        fn set_waker(&mut self, _: hideout_panels::feed::Waker) {}
+    }
+    let _ = host.pump(&mut Once(items), Instant::now());
+}
+
+/// What must hold: the reason and the earlier-value line are drawn as they read, and the line
+/// is also the empty field's description.
+#[test]
+fn the_drawn_secret_form_reads_its_lines_as_shown() {
+    use hideout_panels::sections::SECRET_USED_BEFORE;
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    let text = r#"
+id = "m.six"
+name = "Six"
+version = "1.0.0"
+kind = "service"
+family = "third-party"
+hub = "1.0"
+visibility = "private"
+run = ["x.exe"]
+permissions = ["secrets"]
+[[secrets]]
+name = "pw"
+label = "Password"
+"#;
+    let mut host = PanelHost::default();
+    host.set_manifest(Module::parse(text, &Context::default()).expect("manifest parses"));
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    ctx.enable_accesskit();
+    let draw = |host: &mut PanelHost| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = None;
+        // Two frames: the section opens in the first.
+        for _ in 0..2 {
+            out = Some(ctx.run(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page_sections_ui(host, ui, &PanelKey::new("m.six", "page"));
+                });
+            }));
+        }
+        let tree = out.unwrap().platform_output.accesskit_update;
+        let nodes = tree.expect("accesskit is on").nodes;
+        // A label's text runs repeat its text: only the widgets are counted.
+        let said: Vec<String> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() != egui::accesskit::Role::TextRun)
+            .filter_map(|(_, n)| n.value().or(n.label()).map(String::from))
+            .collect();
+        let described: Vec<String> = nodes
+            .iter()
+            .filter_map(|(_, n)| n.description().map(String::from))
+            .collect();
+        (said, described)
+    };
+    host.secrets_before("m.six", ["pw".to_string()].into());
+    let (said, described) = draw(&mut host);
+    assert!(said.iter().any(|s| s == SECRET_USED_BEFORE), "{said:?}");
+    assert_eq!(described, [SECRET_USED_BEFORE]);
+    host.secrets_unread("m.six", "Hideout couldn't read it.".into());
+    host.setting_refused("m.six", "Hideout couldn't read it.".into());
+    let (said, described) = draw(&mut host);
+    let times = said.iter().filter(|s| *s == "Hideout couldn't read it.");
+    assert_eq!(times.count(), 1, "{said:?}");
+    assert!(!said.iter().any(|s| s == SECRET_USED_BEFORE), "{said:?}");
+    assert!(described.is_empty(), "{described:?}");
+}

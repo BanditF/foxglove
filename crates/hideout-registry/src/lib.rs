@@ -119,6 +119,14 @@ pub fn secrets_addition(home: &Path, id: &str) -> Result<Option<String>, NoAddit
     }
 }
 
+/// Whether the saved list of apps of the hub folder `home` holds `id`, read from
+/// `inventory.json` alone. None: it can't be read, or is in a format this hub doesn't know. A
+/// missing file is an empty list. It writes nothing.
+pub fn listed_now(home: &Path, id: &str) -> Option<bool> {
+    let saved = Inventory::load(&home.join("inventory.json")).ok()?;
+    (saved.format == inventory::FORMAT).then(|| saved.modules.contains_key(id))
+}
+
 /// A value no earlier addition of any app had: the clock and this process under an OS-seeded
 /// hash.
 fn new_addition() -> String {
@@ -1449,6 +1457,37 @@ impl Registry {
         self.change_hub(|h| h.forget(id))?;
         if let Some(dir) = own {
             remove_own_dir(&modules, dir)?;
+        }
+        Ok(())
+    }
+
+    /// The rest of a [`Registry::remove`] that failed after the app's record went: its hub
+    /// table is forgotten and, for a copy the hub installed (not `adopted`), `modules\<id>` is
+    /// deleted as Remove deletes it. An adopted app's files are never deleted here (with no
+    /// record, the hub can't tell its own leftover there from anything else), so its copy of
+    /// the manifest may stay. Refused while the app is listed, running, or the list is in a
+    /// format this hub doesn't know. Running it again changes nothing.
+    pub fn finish_removal(&mut self, id: &str, adopted: bool) -> Result<(), Failure> {
+        if self.running.contains_key(id) {
+            return Err(Failure::Running(id.into()));
+        }
+        let refused = if self.inventory.format != inventory::FORMAT {
+            Some("the list of apps is in a format this hub doesn't know".to_string())
+        } else if self.inventory.modules.contains_key(id) {
+            Some(format!("{id} is still in the list of apps"))
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            return Err(Failure::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                why,
+            )));
+        }
+        self.change_hub(|h| h.forget(id))?;
+        if !adopted && plain_id(id) {
+            let modules = self.home.join("modules");
+            remove_own_dir(&modules, &modules.join(id))?;
         }
         Ok(())
     }

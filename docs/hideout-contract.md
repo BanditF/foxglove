@@ -675,6 +675,12 @@ plug-ins** (no dylibs, no scripts in the hub).
   stored for it in Hideout (every name saved under its id in this hub folder); an adopted app
   keeps its own install and settings. A later app with the same id starts with none, also when
   that deletion failed or the app was removed while the hub wasn't running (§7.4, Secret names).
+- **Finish removing (#1496).** Offered when a Remove from Hideout failed after the app's record
+  went. It deletes the secrets stored for the app, forgets the app's `hideout.toml` table and,
+  for an app Hideout installed, deletes its folder under `modules` as Remove does (its data and
+  settings stay). For an `adopted` app it deletes no files, so Hideout's copy of its manifest may
+  stay. It is refused while the app runs or is listed, or while the list of apps can't be read.
+  It reports success only when every one of those secrets was deleted too.
 - **Sign-in fact (#1307).** `module.<id>.starts_at_sign_in` (read-only) says whether the hub starts
   at sign-in.
 - A `runtime`'s processes belong to the service that launched them, inside that service's Job
@@ -1835,6 +1841,10 @@ error 5.
   - So an `adopted` app registered again with a changed program path or changed arguments, an
     update included (the dev folder case above aside), needs its secrets entered again in its
     settings: the values saved before show as not saved.
+  - The person is told, in two places: the note after Update in Hideout, when the `addition`
+    changed and the new file declares secrets; and a line under an empty secret field in the
+    app's settings, when a value for that name is saved under a name other than the record's
+    current one: under another `addition`, or under none when the record has an `addition`.
   - The new `addition` is saved before the record's copy of the file is replaced, so a
     registration that fails part way and is tried again never keeps the earlier one.
   - A record without an `addition` was added by an earlier hub and keeps none while it stays the
