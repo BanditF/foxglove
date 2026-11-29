@@ -26,7 +26,8 @@ function Restore-BuildPriority($was) {
 }
 
 function Enter-BuildSlot {
-    $priority = Set-BuildPriority    if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = [math]::Max(1, [int][math]::Floor([Environment]::ProcessorCount / 2)) }
+    $priority = Set-BuildPriority
+    if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = [math]::Max(1, [int][math]::Floor([Environment]::ProcessorCount / 2)) }
     # A nested call (check.ps1 running build-slot.ps1) already holds a slot.
     if ($env:FOXGLOVE_BUILD_SLOT) { return $null }
     $slots = [Threading.Mutex[]](0..1 | ForEach-Object { [Threading.Mutex]::new($false, "Local\Foxglove.CargoBuild.$_") })

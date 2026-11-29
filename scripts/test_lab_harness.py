@@ -350,6 +350,90 @@ class Lab678(unittest.TestCase):
         self.assertIn("Windows sent a display change of its own", text)
         self.assertEqual(text.count('hit_check('), 4)  # the def and its three WindowFromPoint checks
 
+class ApiRestore(unittest.TestCase):
+    """#1542: overlay.restore is checked after the display change's settles, and only its own
+    "restored to ... (api)" line counts. A fake app and clock; no window, no app."""
+
+    OWN = 'Foxglove: overlay window minimized at [..], restored to [0, 0, 100, 99] (api)'
+    CHANGE = 'Foxglove: overlay window minimized at [..], restored to [0, 0, 100, 99] (display change)'
+    NOTHING = 'Foxglove: overlay window shown at [0, 0, 100, 99] on A, nothing to restore (api)'
+
+    def setUp(self):
+        self.k = labkit()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.log = Path(self.dir.name) / 'logs' / 'foxglove.log'
+        self.log.parent.mkdir()
+        # Earlier lines of the run: they must not count.
+        self.log.write_text(f'{self.OWN}\n{self.CHANGE}\n', encoding='utf-8')
+        self.now, self.iconic, self.slept = 100.0, False, []
+
+    def write(self, line):
+        with self.log.open('a', encoding='utf-8') as f:
+            f.write(line + '\n')
+
+    def run_case(self, posted_at, windows_change=False, restore_line=None):
+        """The app as overlay_restore.rs has it: it acted on the change DISPLAY_SETTLE_S after the
+        post, and a minimize within RESTORE_SETTLE_S of that is restored as "(display change)"."""
+        k, test = self.k, self
+        acted = posted_at + k.DISPLAY_SETTLE_S
+
+        class Win:
+            def minimize(self, hwnd):
+                test.iconic = True
+                if windows_change or test.now - acted <= k.RESTORE_SETTLE_S:
+                    test.iconic = False
+                    test.write(test.CHANGE)
+
+        def restore():
+            line = restore_line or (self.OWN if self.iconic else self.NOTHING)
+            if line == self.OWN:
+                self.iconic = False
+            self.write(line)
+            return {'iconic': self.iconic, 'on_screen': not self.iconic}
+
+        def sleep(s):
+            self.slept.append(s)
+            self.now += s
+
+        check = k.Checks()
+        # The fake window is read once: no real wait for a minimize that was undone at once.
+        with unittest.mock.patch.object(k, 'wait', lambda read, pred, s: (bool(pred(read())), None)), \
+                unittest.mock.patch('sys.stdout', io.StringIO()):
+            k.api_restore_case(check, Win(), 1, self.dir.name, lambda: {'iconic': self.iconic}, restore,
+                               posted_at, clock=lambda: self.now, sleep=sleep)
+        return check.results
+
+    def test_it_waits_out_both_settles_then_its_own_line_passes(self):
+        self.assertEqual(self.run_case(posted_at=97.0), ['PASS', 'PASS'])
+        self.assertEqual(self.slept, [10.5])  # 97 + 2.5 + 10 + 1 - 100
+
+    def test_no_wait_once_the_settles_passed(self):
+        self.assertEqual(self.run_case(posted_at=50.0), ['PASS', 'PASS'])
+        self.assertEqual(self.slept, [])
+
+    def test_nothing_to_restore_fails_both(self):
+        self.assertEqual(self.run_case(posted_at=50.0, restore_line=self.NOTHING), ['FAIL', 'FAIL'])
+
+    def test_a_display_change_that_restored_first_is_blocked(self):
+        self.assertEqual(self.run_case(posted_at=50.0, windows_change=True), ['BLOCKED', 'BLOCKED'])
+
+    def test_labkit_and_the_app_agree_on_the_settles(self):
+        src = REPO / 'app' / 'src' / 'foxglove'
+        settle = re.search(r'pub const SETTLE: Duration = Duration::from_millis\((\d+)\);',
+                           (src / 'display_settle.rs').read_text(encoding='utf-8')).group(1)
+        restore = re.search(r'pub const SETTLE: Duration = Duration::from_secs\((\d+)\);',
+                            (src / 'overlay_restore.rs').read_text(encoding='utf-8')).group(1)
+        self.assertEqual(self.k.DISPLAY_SETTLE_S, int(settle) / 1000)
+        self.assertEqual(self.k.RESTORE_SETTLE_S, int(restore))
+
+    def test_overlay_tray_runs_the_case_from_the_post(self):
+        text = (LAB / 'overlay_tray.py').read_text(encoding='utf-8')
+        posted = text.index('posted_at = time.monotonic()')
+        self.assertLess(text.index("check('lab display change posted"), posted)
+        self.assertLess(posted, text.index('api_restore_case(check, win, hwnd, cfg,'))
+
+
 class LabDisplayChange(unittest.TestCase):
     """The display watcher's lab hook (#1189: an unchanged posted WM_DISPLAYCHANGE does nothing)."""
 

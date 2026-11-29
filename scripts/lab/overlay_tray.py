@@ -18,7 +18,10 @@ and the re-apply hooks, read back through the local API (API 1.6) and the test a
   change restored the overlay first (the app does that within SETTLE, as designed), or when the PC
   is away (locked or display off, `foxglove-lab away`): the app then holds display changes until
   it is back (#683).
-- agent controls (#618): tray.set_panel open/close and overlay.restore, one log line each; the
+- agent controls (#618): tray.set_panel open/close and overlay.restore, one log line each.
+  overlay.restore runs only after the display change's settles (labkit api_restore_case: until
+  then the app restores a minimize itself) and needs its own "restored to ... (api)" line (#1542);
+  BLOCKED when another display change restored the overlay first. The
   tray's Next › and ‹ through art.select, read back with art.status, one "art … (api)" line each.
   The firmware has one built-in since #671, so the run first shows a bundled piece from this PC
   (fury.bin): Next › then shows the built-in, and ‹ from it shows the last kept piece, or with
@@ -67,8 +70,8 @@ test app ends mid-run the run stops with one FAIL saying how (exit code, its log
     FOXGLOVE_APP_OK=1 python scripts/lab/overlay_tray.py --app <foxglove.exe> [--focus] [--real-clicks]  (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, ctypes, json, subprocess, time
-from labkit import (App, AppGone, tool_arg, Checks, LAB_DISPLAY_CHANGE_LINE, REPO, TARGET, Windows, art_reapply_lines,
-                    away, centre, click_through, connect, covering, injecting, log_lines, outside, require_app_ok,
+from labkit import (App, AppGone, tool_arg, Checks, LAB_DISPLAY_CHANGE_LINE, REPO, TARGET, Windows, api_restore_case,
+                    art_reapply_lines, away, centre, click_through, connect, covering, injecting, log_lines, outside, require_app_ok,
                     require_real_keyboard, require_real_tray, require_real_windows, require_user_idle, same_box,
                     temp_config, users_keyboard, wait)
 
@@ -176,6 +179,7 @@ def overlay_cases(api, win, cfg):
     before = len(log_lines(cfg, '(display change)'))
     taken = len(log_lines(cfg, LAB_DISPLAY_CHANGE_LINE))
     check('lab display change posted to the display watcher', win.display_change(), 'FoxgloveOverlayDisplays')
+    posted_at = time.monotonic()
     ok, n = wait(lambda: len(log_lines(cfg, LAB_DISPLAY_CHANGE_LINE)), lambda n: n > taken, 5)
     check('display change: the app took the lab hook', ok and n == taken + 1, f'{n - taken} "lab hook" line(s)')
     if gone:
@@ -200,11 +204,8 @@ def overlay_cases(api, win, cfg):
     p = call(api, 'tray.set_panel', {'open': False})
     check('tray.set_panel close again', p == {'open': False, 'rect': None}, p)
     check('one log line per panel write', len(log_lines(cfg, '(api asked ')) >= 3, log_lines(cfg, '(api asked ')[-3:])
-    win.minimize(hwnd)
-    o = call(api, 'overlay.restore')
-    check('overlay.restore: back on screen', bool(o and o['on_screen'] and not o['iconic']), o)
-    check('overlay.restore: its log line', bool(log_lines(cfg, 'restored to') and log_lines(cfg, '(api)')),
-          log_lines(cfg, '(api)')[-1:])
+    api_restore_case(check, win, hwnd, cfg, lambda: call(api, 'overlay.window'),
+                     lambda: call(api, 'overlay.restore'), posted_at)
 
 
 def hit_check(name, win, hwnd, at, ok, detail):
