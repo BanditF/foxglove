@@ -205,11 +205,20 @@ pub const DEVICES_ITEM: &str =
 pub const DEVICES_ITEM_SAID: &str =
     ", not limited while any device permission is allowed: Windows treats them as one";
 
-/// The line under an item of the dialog whose switch doesn't limit it.
+/// Under an item the app can do on its own, when whether that is limited couldn't be checked
+/// (#1534).
+pub const UNCHECKED_ITEM: &str =
+    "Couldn't check if the app can do this even if you don't allow it.";
+/// [`UNCHECKED_ITEM`] at the end of the item's accessible name.
+pub const UNCHECKED_ITEM_SAID: &str =
+    ", couldn't check if the app can do this even if you don't allow it";
+
+/// The line under an item of the dialog whose switch isn't said to limit it.
 pub fn item_mark(why: Open) -> &'static str {
     match why {
         Open::Own => NOT_LIMITED_ITEM,
         Open::Devices => DEVICES_ITEM,
+        Open::Unchecked | Open::Earlier => UNCHECKED_ITEM,
     }
 }
 
@@ -218,6 +227,7 @@ pub fn item_mark_said(why: Open) -> &'static str {
     match why {
         Open::Own => NOT_LIMITED_ITEM_SAID,
         Open::Devices => DEVICES_ITEM_SAID,
+        Open::Unchecked | Open::Earlier => UNCHECKED_ITEM_SAID,
     }
 }
 
@@ -226,11 +236,22 @@ pub fn row_not_limited(name: &str) -> String {
     format!("Not limited: {name} can do this on its own.")
 }
 
+/// Under a row of an app that couldn't be checked (#1534).
+pub const ROW_UNCHECKED: &str =
+    "Couldn't check if this is limited. Restart your PC so Hideout can check again.";
+
+/// Under a row of an app with an earlier copy that may still run (#1534).
+pub fn row_unchecked_earlier(name: &str) -> String {
+    format!("Couldn't check if this is limited. Restart your PC to end an earlier copy of {name}.")
+}
+
 /// The line under such a row, for each reason.
 pub fn row_mark(why: Open, name: &str) -> String {
     match why {
         Open::Own => row_not_limited(name),
         Open::Devices => item_mark(why).to_string(),
+        Open::Unchecked => ROW_UNCHECKED.to_string(),
+        Open::Earlier => row_unchecked_earlier(name),
     }
 }
 
@@ -830,6 +851,15 @@ impl PermDialog {
                 "Windows also keeps {name} off the network and away from your files, apart \
                  from its own folder."
             ),
+            Held::Unchecked => format!(
+                "Your choices limit what {name} does through Hideout. Hideout couldn't check \
+                 whether what it does on its own (such as network, files, devices and sound) is \
+                 limited. Restart your PC so Hideout can check again."
+            ),
+            Held::UncheckedEarlier => format!(
+                "Your choices limit what {name} does through Hideout. Hideout couldn't check an \
+                 earlier copy of it, so that copy may not be limited. Restart your PC to end it."
+            ),
         })
     }
 
@@ -1416,7 +1446,7 @@ pub struct Section {
     pub can_change: bool,
     /// A line under the section (a turn-off's consequence, or a failure).
     pub note: Option<String>,
-    /// How the app runs (#1529): which rows are marked not limited.
+    /// How the app runs (#1529, #1534): which rows are marked not limited or not checked.
     pub held: Held,
 }
 
@@ -1432,7 +1462,7 @@ impl Section {
         format!("{} \u{b7} {SECTION_LABEL}", self.name)
     }
 
-    /// The line under a row whose switch doesn't limit it (#1529).
+    /// The line under a row whose switch isn't said to limit it (#1529, #1534).
     pub fn not_limited_line(&self, i: &SectionItem) -> Option<String> {
         self.held.open(&i.raw).map(|why| row_mark(why, &self.name))
     }
@@ -1898,6 +1928,84 @@ mod tests {
         }
     }
 
+    /// #1534: an app that couldn't be checked says so, in the exact words, and nothing in the
+    /// dialog or its rows reads as limited.
+    #[test]
+    fn an_unchecked_app_is_never_said_to_be_limited() {
+        const ITEM: &str = "Couldn't check if the app can do this even if you don't allow it.";
+        const THROUGH: &str = "Your choices limit what Foxglove does through Hideout.";
+        for (held, line, row) in [
+            (
+                Held::Unchecked,
+                "Hideout couldn't check whether what it does on its own (such as network, \
+                 files, devices and sound) is limited. Restart your PC so Hideout can check again.",
+                "Couldn't check if this is limited. Restart your PC so Hideout can check again.",
+            ),
+            (
+                Held::UncheckedEarlier,
+                "Hideout couldn't check an earlier copy of it, so that copy may not be limited. \
+                 Restart your PC to end it.",
+                "Couldn't check if this is limited. Restart your PC to end an earlier copy of \
+                 Foxglove.",
+            ),
+        ] {
+            let lists: [&[&str]; 3] = [&[], &["net"], &["device.hid:keyboard"]];
+            for items in lists {
+                let mut d = held_dialog(held, items);
+                assert_eq!(d.held(), held);
+                assert_eq!(d.limits_line(), Some(format!("{THROUGH} {line}")));
+                assert!(!d.stays_local());
+                assert!(!d.said().contains("Windows") && !d.said().contains("leaves this PC"));
+                assert_eq!(d.keep_more(), None);
+                d.items.clear();
+                assert_eq!(d.limits_line(), Some(format!("{THROUGH} {line}")));
+            }
+            for raw in [
+                "net",
+                "files",
+                "secrets",
+                "device.hid:keyboard",
+                "key.events",
+            ] {
+                let i = item(raw, Group::Sensitive, true, false);
+                assert_eq!(i.sub_line_with(held), Some(ITEM), "{raw}");
+                assert_eq!(
+                    i.said_with(held),
+                    format!(
+                        "{}, couldn't check if the app can do this even if you don't allow it",
+                        i.said()
+                    )
+                );
+            }
+            // Only Hideout does this one: no mark.
+            let i = item("provide:a.set", Group::MakeChanges, false, false);
+            assert_eq!(i.sub_line_with(held), i.sub_line());
+            let entry = |raw: &str| SectionItem {
+                raw: raw.into(),
+                line: "Go online".into(),
+                group: Group::Sensitive,
+                word: ItemWord::Allowed,
+            };
+            let s = Section {
+                id: "x".into(),
+                name: "Foxglove".into(),
+                items: vec![entry("net"), entry("provide:a.set")],
+                allowed_on: None,
+                history: Vec::new(),
+                kept_void: None,
+                keep: None,
+                can_change: false,
+                note: None,
+                held,
+            };
+            assert_eq!(s.not_limited_line(&s.items[0]).as_deref(), Some(row));
+            assert!(s
+                .row_said(&s.items[0])
+                .ends_with(&format!(", Allowed. {row}")));
+            assert_eq!(s.not_limited_line(&s.items[1]), None);
+        }
+    }
+
     /// #1529: the new words keep to the window's vocabulary.
     #[test]
     fn the_not_limited_words_use_app_and_name_no_mechanism() {
@@ -1908,6 +2016,10 @@ mod tests {
             row_not_limited("Gizmo"),
             DEVICES_ITEM.to_string(),
             DEVICES_ITEM_SAID.to_string(),
+            UNCHECKED_ITEM.to_string(),
+            UNCHECKED_ITEM_SAID.to_string(),
+            ROW_UNCHECKED.to_string(),
+            row_unchecked_earlier("Gizmo"),
         ];
         let lists: [&[&str]; 2] = [&[], &["net"]];
         for held in [
@@ -1915,6 +2027,8 @@ mod tests {
             Held::Outside,
             Held::Contained,
             Held::ContainedDevices,
+            Held::Unchecked,
+            Held::UncheckedEarlier,
         ] {
             for items in lists {
                 let mut d = held_dialog(held, items);

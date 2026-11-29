@@ -32,12 +32,13 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
     JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
 };
+use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenThread,
     QueryFullProcessImageNameW, ResumeThread, TerminateProcess, WaitForSingleObject,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    THREAD_SUSPEND_RESUME,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_NAME_FORMAT, PROCESS_NAME_NATIVE,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, THREAD_SUSPEND_RESUME,
 };
 
 /// An owned kernel handle.
@@ -447,6 +448,35 @@ impl Process {
         Ok(Process(check(h)?))
     }
 
+    /// Like [`Process::open`], with only the rights to ask what it is: it can't be ended.
+    pub(crate) fn open_to_check(pid: u32) -> io::Result<Process> {
+        // SAFETY: plain call; the handle is checked.
+        let h = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        Ok(Process(check(h)?))
+    }
+
+    /// Whether it has ended; `None` when Windows doesn't say.
+    pub fn ended(&self) -> Option<bool> {
+        // SAFETY: a process handle with SYNCHRONIZE.
+        match unsafe { WaitForSingleObject(self.0 .0, 0) } {
+            WAIT_OBJECT_0 => Some(true),
+            WAIT_TIMEOUT => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Waits at most `ms` for it to end; whether it did.
+    pub fn ended_within(&self, ms: u32) -> bool {
+        // SAFETY: a process handle with SYNCHRONIZE.
+        unsafe { WaitForSingleObject(self.0 .0, ms) == WAIT_OBJECT_0 }
+    }
+
     /// When it started: a FILETIME (100 ns since 1601). With the pid, this names one process;
     /// a reused pid has another start time.
     pub fn started(&self) -> io::Result<u64> {
@@ -474,7 +504,14 @@ impl Process {
 
     /// The full path of its exe.
     pub fn image(&self) -> io::Result<PathBuf> {
-        image_of(self.0 .0)
+        image_of(self.0 .0, PROCESS_NAME_WIN32)
+            .map(|name| PathBuf::from(OsString::from_wide(&name)))
+    }
+
+    /// The program path it was started from, as Windows names it at device level. Renaming the
+    /// file under the running process doesn't change it.
+    pub fn native_image(&self) -> io::Result<String> {
+        native_image_of(self.0 .0)
     }
 
     /// Blocks until it ends; its exit code.
@@ -492,16 +529,20 @@ impl Process {
     }
 }
 
-fn image_of(h: HANDLE) -> io::Result<PathBuf> {
+fn image_of(h: HANDLE, format: PROCESS_NAME_FORMAT) -> io::Result<Vec<u16>> {
     let mut buf = vec![0u16; 32768];
     let mut len = buf.len() as u32;
     // SAFETY: `buf` holds `len` u16s.
-    let ok =
-        unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
+    let ok = unsafe { QueryFullProcessImageNameW(h, format, buf.as_mut_ptr(), &mut len) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(PathBuf::from(OsString::from_wide(&buf[..len as usize])))
+    buf.truncate(len as usize);
+    Ok(buf)
+}
+
+fn native_image_of(h: HANDLE) -> io::Result<String> {
+    image_of(h, PROCESS_NAME_NATIVE).map(|name| String::from_utf16_lossy(&name))
 }
 
 fn started_of(h: HANDLE) -> io::Result<u64> {
@@ -517,6 +558,26 @@ fn started_of(h: HANDLE) -> io::Result<u64> {
 /// The start time of a process the hub just started (see [`Process::started`]).
 pub fn child_started(child: &Child) -> io::Result<u64> {
     started_of(child.as_raw_handle() as HANDLE)
+}
+
+/// The program path of a process the hub just started (see [`Process::native_image`]).
+pub fn child_image(child: &Child) -> io::Result<String> {
+    native_image_of(child.as_raw_handle() as HANDLE)
+}
+
+/// Now, as a FILETIME (100 ns since 1601).
+pub fn filetime_now() -> u64 {
+    let mut t = FILETIME::default();
+    // SAFETY: a valid out-pointer.
+    unsafe { GetSystemTimeAsFileTime(&mut t) };
+    (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+}
+
+/// When this PC last started, as a FILETIME.
+pub fn booted() -> u64 {
+    // SAFETY: plain call.
+    let up_ms = unsafe { GetTickCount64() };
+    filetime_now().saturating_sub(up_ms.saturating_mul(10_000))
 }
 
 /// Takes the named mutex `name` for the life of the process. `None` when another process holds

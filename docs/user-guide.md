@@ -698,6 +698,18 @@ An app with no page in Hideout has no **Settings** there: set its secrets up aga
 
 Removing the app from Hideout deletes its saved secrets.
 
+## Hideout: after it restarts
+
+Hideout takes back the apps it left running, or ends them and starts them again. It ends only
+what it can tell it started. When it couldn't reconnect to an app, the app's row on **Apps**
+says when it was started again.
+
+If a row says **Not started** and names an earlier copy, Hideout starts no second one. Restart
+your PC to end that copy.
+
+A permission that says **Couldn't check** may not be limited: Hideout couldn't see how the app
+runs. Restart your PC so Hideout can check again.
+
 ## Where things are kept
 
 | what | where |

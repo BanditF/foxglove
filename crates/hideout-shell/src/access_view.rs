@@ -10,7 +10,8 @@
 //! permission strings, so the page names no app and no vendor.
 //!
 //! Over the list, a card says what these switches limit and what they don't (#1529), and a row
-//! whose switch doesn't limit it says so under its line.
+//! whose switch doesn't limit it says so under its line. A row that couldn't be checked says that
+//! instead and never reads as limited (#1534).
 
 use crate::permission_dialog::{row_mark, Group, ItemWord, Section, CHANGE, TURN_OFF};
 use crate::theme::{Rgb, Tokens};
@@ -30,6 +31,10 @@ pub const LIMITS_TITLE: &str = "What these switches limit";
 pub const LIMITS_THROUGH: &str = "What an app does through Hideout, such as your keyboard and \
      lights. Turning one off takes effect at once, except on rows that say “Not limited”; a \
      connection already open can stay open until the app stops.";
+/// [`LIMITS_THROUGH`] while a row couldn't be checked (#1534).
+pub const LIMITS_THROUGH_UNCHECKED: &str = "What an app does through Hideout, such as your \
+     keyboard and lights. Turning one off takes effect at once, except on rows that say “Not \
+     limited” or “Couldn't check”; a connection already open can stay open until the app stops.";
 /// [`LIMITS_THROUGH`] on a page with no rows to point at.
 pub const LIMITS_THROUGH_EMPTY: &str = "What an app does through Hideout, such as your keyboard \
      and lights. Turning one off takes effect at once; a connection already open can stay open \
@@ -47,6 +52,12 @@ pub const LIMITS_KEPT: &str = "Windows also keeps each app off the network, away
 /// The sentences of [`LIMITS_OWN`] and [`LIMITS_KEPT`] that point at rows.
 const OWN_ROWS: &str = " Rows we know this about say “Not limited”.";
 const KEPT_ROWS: &str = " Rows we know are not limited say “Not limited”.";
+/// Added to the card's second line while a row couldn't be checked (#1534).
+const UNCHECKED_ROWS: &str = " Rows Hideout couldn't check say “Couldn't check”.";
+/// Over the list while the record of apps left running couldn't be read at the hub's start
+/// (#1534).
+pub const UNREAD: &str = "Hideout couldn't check for apps left running before it restarted. \
+     Restart your PC to end any.";
 /// The card's last line.
 pub const LIMITS_STOP: &str = "To stop an app completely, turn it off in Apps.";
 pub const SENSITIVE: &str = "Sensitive";
@@ -60,18 +71,22 @@ fn c(rgb: Rgb) -> egui::Color32 {
 }
 
 /// The card's lines under [`LIMITS_TITLE`]. `contains`: the containment setting. `rows`: the
-/// page lists any, so the lines may point at them.
-pub fn limits_lines(contains: bool, rows: bool) -> [&'static str; 3] {
+/// page lists any, so the lines may point at them. `unchecked`: one of them couldn't be checked.
+pub fn limits_lines(contains: bool, rows: bool, unchecked: bool) -> [String; 3] {
     let (own, pointer) = if contains {
         (LIMITS_KEPT, KEPT_ROWS)
     } else {
         (LIMITS_OWN, OWN_ROWS)
     };
-    if rows {
-        return [LIMITS_THROUGH, own, LIMITS_STOP];
-    }
-    let own = own.strip_suffix(pointer).unwrap_or(own);
-    [LIMITS_THROUGH_EMPTY, own, LIMITS_STOP]
+    let (through, own) = match (rows, unchecked) {
+        (true, true) => (LIMITS_THROUGH_UNCHECKED, format!("{own}{UNCHECKED_ROWS}")),
+        (true, false) => (LIMITS_THROUGH, own.into()),
+        (false, _) => (
+            LIMITS_THROUGH_EMPTY,
+            own.strip_suffix(pointer).unwrap_or(own).into(),
+        ),
+    };
+    [through.into(), own, LIMITS_STOP.into()]
 }
 
 /// A thing on the PC that an app can touch, in the page's order.
@@ -163,12 +178,12 @@ pub struct AccessRow {
     pub line: String,
     pub word: ItemWord,
     pub sensitive: bool,
-    /// Why the switch doesn't limit this, when it doesn't (#1529).
+    /// Why the switch isn't said to limit this, when it isn't (#1529, #1534).
     pub open: Option<Open>,
 }
 
 impl AccessRow {
-    /// The line under the permission line of a row whose switch doesn't limit it.
+    /// The line under the permission line of a row whose switch isn't said to limit it.
     pub fn not_limited_line(&self) -> Option<String> {
         self.open.map(|why| row_mark(why, &self.name))
     }
@@ -217,11 +232,23 @@ impl ThingGroup {
     }
 
     pub fn not_limited(&self) -> usize {
-        self.rows.iter().filter(|r| r.open.is_some()).count()
+        self.marked(false)
     }
 
-    /// "2 apps, 3 allowed", then ", 1 not limited" while a row is, so a folded group says it
-    /// too (also the fold's accessible name, after the thing's title).
+    /// The rows that couldn't be checked (#1534).
+    pub fn unchecked(&self) -> usize {
+        self.marked(true)
+    }
+
+    fn marked(&self, unchecked: bool) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.open.is_some_and(|o| o.unchecked() == unchecked))
+            .count()
+    }
+
+    /// "2 apps, 3 allowed", then ", 1 not limited" and ", 1 not checked" while a row is, so a
+    /// folded group says it too (also the fold's accessible name, after the thing's title).
     pub fn summary(&self) -> String {
         let apps = match self.apps() {
             1 => "1 app".to_string(),
@@ -234,6 +261,10 @@ impl ThingGroup {
         let open = self.not_limited();
         if open > 0 {
             s.push_str(&format!(", {open} not limited"));
+        }
+        let unchecked = self.unchecked();
+        if unchecked > 0 {
+            s.push_str(&format!(", {unchecked} not checked"));
         }
         s
     }
@@ -379,11 +410,12 @@ fn row_ui(ui: &mut egui::Ui, t: &Tokens, g: &ThingGroup, r: &AccessRow) -> Optio
 }
 
 /// The card that says what the switches limit: plain text, no action, nothing folded.
-fn limits_ui(ui: &mut egui::Ui, t: &Tokens, contains: bool, rows: bool) {
+fn limits_ui(ui: &mut egui::Ui, t: &Tokens, contains: bool, groups: &[ThingGroup]) {
+    let unchecked = groups.iter().any(|g| g.unchecked() > 0);
     crate::kit::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(LIMITS_TITLE).strong().color(c(t.text)));
-        for line in limits_lines(contains, rows) {
+        for line in limits_lines(contains, !groups.is_empty(), unchecked) {
             ui.add(egui::Label::new(RichText::new(line).color(c(t.text))).wrap());
         }
     });
@@ -392,23 +424,28 @@ fn limits_ui(ui: &mut egui::Ui, t: &Tokens, contains: bool, rows: bool) {
 
 /// Draws the page. `contains`: the containment setting, `None` when it wasn't read (no card, so
 /// nothing is claimed). `note` is a line about the last action (a turn-off that couldn't be
-/// saved).
+/// saved). `unread`: apps left running couldn't be looked for ([`UNREAD`]).
 pub fn access_ui(
     ui: &mut egui::Ui,
     t: &Tokens,
     groups: &[ThingGroup],
     contains: Option<bool>,
     note: Option<&str>,
+    unread: bool,
 ) -> Option<AccessAsk> {
     let mut out = None;
     ui.set_max_width(crate::kit::COLUMN);
     ui.add(egui::Label::new(RichText::new(INTRO).color(c(t.text_muted))).wrap());
     ui.add_space(crate::kit::GAP);
     if let Some(contains) = contains {
-        limits_ui(ui, t, contains, !groups.is_empty());
+        limits_ui(ui, t, contains, groups);
     }
     if let Some(n) = note {
         ui.label(RichText::new(n).color(c(t.attention)));
+        ui.add_space(crate::kit::GAP);
+    }
+    if unread {
+        ui.add(egui::Label::new(RichText::new(UNREAD).color(c(t.attention))).wrap());
         ui.add_space(crate::kit::GAP);
     }
     if groups.is_empty() {
@@ -616,12 +653,69 @@ mod tests {
         assert_eq!(own.summary(), "1 app, 1 allowed, 1 not limited");
     }
 
+    /// #1534: a row that couldn't be checked says so in the row and its name, and a folded group
+    /// counts it apart from the rows not limited; what only Hideout does has no mark.
+    #[test]
+    fn the_rows_that_could_not_be_checked_say_so() {
+        let items = [
+            ("net", Group::Sensitive, ItemWord::Allowed),
+            ("lighting.write", Group::MakeChanges, ItemWord::Allowed),
+        ];
+        for (held, line) in [
+            (
+                Held::Unchecked,
+                "Couldn't check if this is limited. Restart your PC so Hideout can check again.",
+            ),
+            (
+                Held::UncheckedEarlier,
+                "Couldn't check if this is limited. Restart your PC to end an earlier copy of \
+                 Alpha.",
+            ),
+        ] {
+            let mut a = section("m.a", "Alpha", &items);
+            a.held = held;
+            let mut b = section("m.b", "Beta", &items[..1]);
+            b.held = Held::Off;
+            let g = group(&[a, b]);
+            let net = g.iter().find(|g| g.thing == Thing::Network).unwrap();
+            assert_eq!(
+                net.summary(),
+                "2 apps, 2 allowed, 1 not limited, 1 not checked"
+            );
+            let row = net.rows.iter().find(|r| r.app == "m.a").unwrap();
+            assert_eq!(row.not_limited_line().as_deref(), Some(line));
+            assert_eq!(
+                row.said(Thing::Network),
+                format!("Network: Alpha, line net, Allowed. {line}")
+            );
+            let light = g.iter().find(|g| g.thing == Thing::Keyboard).unwrap();
+            assert_eq!(light.summary(), "1 app, 1 allowed");
+        }
+        let [through, own, _] = limits_lines(true, true, true);
+        assert!(through.contains(
+            "except on rows that say \u{201c}Not limited\u{201d} or \u{201c}Couldn't \
+             check\u{201d};"
+        ));
+        assert!(own.ends_with(" Rows Hideout couldn't check say \u{201c}Couldn't check\u{201d}."));
+        for contains in [false, true] {
+            for line in limits_lines(contains, true, false) {
+                assert!(!line.contains("Couldn't check"), "{line:?}");
+            }
+        }
+        assert_eq!(
+            UNREAD,
+            "Hideout couldn't check for apps left running before it restarted. Restart your PC \
+             to end any."
+        );
+    }
+
     /// #1529: the card says which way apps run, points at rows only when there are some, and
     /// its words name no setting, file or Windows feature.
     #[test]
     fn the_card_says_how_far_the_switches_reach() {
-        let (off, on) = (limits_lines(false, true), limits_lines(true, true));
-        assert_eq!((off[0], off[2]), (on[0], on[2]));
+        let lines = |contains, rows| limits_lines(contains, rows, false);
+        let (off, on) = (lines(false, true), lines(true, true));
+        assert_eq!((&off[0], &off[2]), (&on[0], &on[2]));
         assert!(off[0].contains("except on rows that say \u{201c}Not limited\u{201d}"));
         assert!(!off[0].contains("Everything"));
         assert!(off[1].starts_with("Not limited: what an app does on its own."));
@@ -629,17 +723,20 @@ mod tests {
         assert!(on[1].contains("it treats all device permissions as one"));
         assert_eq!(off[2], "To stop an app completely, turn it off in Apps.");
         assert!(!INTRO.contains("can touch"));
-        let (none_off, none_on) = (limits_lines(false, false), limits_lines(true, false));
+        let (none_off, none_on) = (lines(false, false), lines(true, false));
         assert!(none_off[1].ends_with("whatever is set here."));
         assert!(none_on[1].ends_with("from its next start."));
         for line in none_off.iter().chain(&none_on) {
             assert!(!line.to_lowercase().contains("rows"), "{line:?}");
         }
+        let unchecked = limits_lines(true, true, true);
         for line in off
             .iter()
             .chain(&on)
             .chain(&none_off)
-            .chain([&LIMITS_TITLE, &INTRO])
+            .chain(&unchecked)
+            .map(String::as_str)
+            .chain([LIMITS_TITLE, INTRO, UNREAD])
         {
             let l = line.to_lowercase();
             for bad in [

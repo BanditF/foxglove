@@ -4,6 +4,7 @@
 //! words ("Never shown"); those go to the log and Copy diagnostics.
 
 use crate::contain::Open;
+use crate::instances::Left;
 
 /// The stopped card's title, the Modules row and the panel header for `crash-stopped`.
 pub const STOPPED: &str = "Stopped after 5 crashes";
@@ -743,11 +744,24 @@ pub fn every_string() -> Vec<String> {
         not_carried(NotCarried::AllowedFromCommandLine, ""),
         not_carried(NotCarried::OutsideDevFolders, ""),
     ]);
-    for why in [Open::Own, Open::Devices] {
+    for why in [Open::Own, Open::Devices, Open::Unchecked, Open::Earlier] {
         v.push(pipe_not_limited_listed(why, "net, files"));
         v.push(pipe_not_limited_allowed(why, "net, files"));
         v.push(pipe_not_limited_turned_off(why, "net, files"));
     }
+    // A copy from before a Hideout restart (#1534).
+    for why in [Left::Unchecked, Left::Unidentified, Left::NotEnded] {
+        v.extend([earlier_row(why), earlier_said(why, "Art")]);
+    }
+    v.extend([
+        EARLIER_OFF_ROW.into(),
+        CHECKING_EARLIER.into(),
+        relaunched_row(Some("20:41")),
+        relaunched_row(None),
+        relaunched_said("Art"),
+        turned_off_unchecked("Art"),
+        turned_off_earlier("Art"),
+    ]);
     for w in [
         NewBuild::Kept,
         NewBuild::AsksMore(1),
@@ -897,6 +911,71 @@ pub fn turned_off_unreached(name: &str) -> String {
     format!("Turned off. If {name} is running, turn it off and on again to apply.")
 }
 
+// ---- A copy from before a Hideout restart (#1534) ----------------------------------------------
+// One that was neither taken back nor ended may still run. Nothing starts a second copy beside
+// it, and every line says the way out. `module.<id>.failed` is "earlier".
+
+/// The row's state line while Hideout looks for it; Try again is disabled meanwhile.
+pub const CHECKING_EARLIER: &str = "Checking for an earlier copy\u{2026}";
+
+/// The way out, whatever the reason: an app may have no window to close, and a name can read as
+/// an outside program's.
+macro_rules! restart_to_end {
+    () => {
+        "Restart your PC to end it."
+    };
+}
+
+fn earlier_body(why: Left) -> String {
+    let what = match why {
+        Left::NotEnded => "end",
+        Left::Unchecked | Left::Unidentified => "check",
+    };
+    format!("Couldn't {what} an earlier copy. {}", restart_to_end!())
+}
+
+/// `module.<id>.reason` and the row's state line for an app that is on and not started because
+/// of it; its button is [`TRY_AGAIN`].
+pub fn earlier_row(why: Left) -> String {
+    format!("Not started \u{b7} {}", earlier_body(why))
+}
+
+/// What a screen reader is told, once, when that happens.
+pub fn earlier_said(why: Left, name: &str) -> String {
+    format!("{name} not started. {}", earlier_body(why))
+}
+
+/// The row's state line of such an app that is off.
+pub const EARLIER_OFF_ROW: &str = concat!(
+    "Off \u{b7} An earlier copy may still be running. ",
+    restart_to_end!()
+);
+
+/// The row's state line after an app that couldn't be taken back after a Hideout restart was
+/// ended and started again, until the next state change. `at` as in [`restarted_row`].
+pub fn relaunched_row(at: Option<&str>) -> String {
+    match at.filter(|t| !t.is_empty()) {
+        Some(at) => format!("On \u{b7} Restarted at {at}: Hideout couldn't reconnect to it"),
+        None => "On \u{b7} Restarted: Hideout couldn't reconnect to it".to_string(),
+    }
+}
+
+/// What a screen reader is told, once per such restart.
+pub fn relaunched_said(name: &str) -> String {
+    format!("{name} restarted. Hideout couldn't reconnect to it.")
+}
+
+/// The status after a turn-off of an item the app does on its own, when Hideout couldn't check
+/// whether the running app is limited.
+pub fn turned_off_unchecked(name: &str) -> String {
+    format!("Turned off. Couldn't check if {name} can still do this on its own. Restart your PC so Hideout can check again.")
+}
+
+/// The same, when an earlier copy may run.
+pub fn turned_off_earlier(name: &str) -> String {
+    format!("Turned off. An earlier copy of {name} may still do this. Restart your PC to end it.")
+}
+
 // ---- What a switch does not limit (#1529) -------------------------------------------------------
 // An app that runs as an ordinary program does some things on its own, and a contained app with
 // a device allowed has them all. The noun is "app".
@@ -925,6 +1004,12 @@ pub fn pipe_not_limited_listed(why: Open, items: &str) -> String {
         Open::Devices => format!(
             "not limited while any device permission is allowed (Windows treats them as one): {items}"
         ),
+        Open::Unchecked => format!(
+            "couldn't check whether these are limited: {items}; restart the PC so Hideout can check again"
+        ),
+        Open::Earlier => format!(
+            "couldn't check whether these are limited: {items}; restart the PC to end an earlier copy"
+        ),
     }
 }
 
@@ -934,7 +1019,7 @@ pub fn pipe_not_limited_allowed(why: Open, items: &str) -> String {
         Open::Own => format!(
             "not limited by Hideout: {items}; the app can do these even if you don't allow them"
         ),
-        Open::Devices => pipe_not_limited_listed(why, items),
+        Open::Devices | Open::Unchecked | Open::Earlier => pipe_not_limited_listed(why, items),
     }
 }
 
@@ -946,6 +1031,12 @@ pub fn pipe_not_limited_turned_off(why: Open, items: &str) -> String {
         ),
         Open::Devices => format!(
             "turned off in Hideout; not limited while any device permission is allowed (Windows treats them as one): {items}"
+        ),
+        Open::Unchecked => format!(
+            "turned off in Hideout; couldn't check whether the app can still do these: {items}; restart the PC so Hideout can check again"
+        ),
+        Open::Earlier => format!(
+            "turned off in Hideout; an earlier copy may still do these: {items}; restart the PC to end it"
         ),
     }
 }
@@ -1380,6 +1471,71 @@ mod tests {
                 assert!(!s.contains(bad), "{bad:?} in {s:?}");
             }
         }
+    }
+
+    /// #1534: the lines for a copy from before a Hideout restart, and for what Hideout couldn't
+    /// check, as the plan words them. The way out is a restart; no line says to close an app.
+    #[test]
+    fn the_earlier_copy_lines_read_as_the_plan_words_them() {
+        for why in [Left::Unchecked, Left::Unidentified] {
+            assert_eq!(
+                earlier_row(why),
+                "Not started \u{b7} Couldn't check an earlier copy. Restart your PC to end it."
+            );
+            assert_eq!(
+                earlier_said(why, "Art"),
+                "Art not started. Couldn't check an earlier copy. Restart your PC to end it."
+            );
+        }
+        assert_eq!(
+            earlier_row(Left::NotEnded),
+            "Not started \u{b7} Couldn't end an earlier copy. Restart your PC to end it."
+        );
+        assert_eq!(
+            earlier_said(Left::NotEnded, "Art"),
+            "Art not started. Couldn't end an earlier copy. Restart your PC to end it."
+        );
+        assert_eq!(
+            EARLIER_OFF_ROW,
+            "Off \u{b7} An earlier copy may still be running. Restart your PC to end it."
+        );
+        assert_eq!(CHECKING_EARLIER, "Checking for an earlier copy\u{2026}");
+        assert_eq!(
+            relaunched_row(Some("20:41")),
+            "On \u{b7} Restarted at 20:41: Hideout couldn't reconnect to it"
+        );
+        assert_eq!(
+            relaunched_row(Some("")),
+            "On \u{b7} Restarted: Hideout couldn't reconnect to it"
+        );
+        assert_eq!(
+            relaunched_said("Art"),
+            "Art restarted. Hideout couldn't reconnect to it."
+        );
+        assert_eq!(
+            turned_off_unchecked("Art"),
+            "Turned off. Couldn't check if Art can still do this on its own. Restart your PC so Hideout can check again."
+        );
+        assert_eq!(
+            turned_off_earlier("Art"),
+            "Turned off. An earlier copy of Art may still do this. Restart your PC to end it."
+        );
+        assert_eq!(
+            pipe_not_limited_listed(Open::Unchecked, "net, files"),
+            "couldn't check whether these are limited: net, files; restart the PC so Hideout can check again"
+        );
+        assert_eq!(
+            pipe_not_limited_allowed(Open::Earlier, "net"),
+            "couldn't check whether these are limited: net; restart the PC to end an earlier copy"
+        );
+        assert_eq!(
+            pipe_not_limited_turned_off(Open::Unchecked, "net"),
+            "turned off in Hideout; couldn't check whether the app can still do these: net; restart the PC so Hideout can check again"
+        );
+        assert_eq!(
+            pipe_not_limited_turned_off(Open::Earlier, "net"),
+            "turned off in Hideout; an earlier copy may still do these: net; restart the PC to end it"
+        );
     }
 
     /// #1517: the held lines as the plan words them, with the house noun and no jargon.

@@ -192,6 +192,8 @@ fn a_reused_pid_is_left_alone_and_the_module_starts_fresh() {
             exe: exe.clone(),
             sha256: hideout_supervisor::sha256_file(&exe).unwrap(),
             job: String::new(),
+            image: None,
+            earlier: None,
         },
     );
     inst.save(&home).unwrap();
@@ -236,6 +238,8 @@ fn a_restarted_hub_ends_a_stdio_copy_it_finds_and_starts_a_new_one() {
             exe: exe.clone(),
             sha256: hideout_supervisor::sha256_file(&exe).unwrap(),
             job: String::new(),
+            image: None,
+            earlier: None,
         },
     );
     inst.save(&home).unwrap();

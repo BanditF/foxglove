@@ -21,7 +21,7 @@ use std::time::Duration;
 use hideout_registry::permission::{ItemState, Listing};
 use hideout_registry::Registry;
 use hideout_supervisor::contain::{Held, Open};
-use hideout_supervisor::instances::runs_ordinary;
+use hideout_supervisor::instances::running_as;
 use hideout_supervisor::words;
 
 pub const DONE: i32 = 0;
@@ -116,10 +116,11 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) 
 /// How far the switches of app `id`, allowed `granted`, reach: from the containment setting
 /// and how the app runs now. Reads only.
 fn held(reg: &Registry, home: &Path, id: &str, granted: &[String]) -> Held {
-    Held::of(reg.hub.appcontainer(), granted).as_run(runs_ordinary(home, id))
+    Held::of(reg.hub.appcontainer(), granted).as_run(running_as(home, id))
 }
 
-/// Those of `items` whose switch doesn't limit an app held as `held` (#1529), each with why.
+/// Those of `items` whose switch isn't said to limit an app held as `held` (#1529, #1534),
+/// each with why.
 fn open_of<'a>(
     held: Held,
     items: impl Iterator<Item = &'a str>,
@@ -176,9 +177,14 @@ fn exit_for(e: &str) -> i32 {
 /// its saved secrets (#1534); and, when the turn-off changes how the app is
 /// contained (#1451), one more line saying how that reached the app that runs. It waits for a
 /// restart's outcome for at most `wait` (the pipe serves one request at a time: no request may
-/// hold it), so the line is what is known; the exit code is the same either way.
+/// hold it), so the line is what is known; the exit code is the same either way. Where how the
+/// app runs couldn't be checked, a restart is not said to have applied it (#1534).
 fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -> String {
     let mut out = format!("turned off; still allowed: {}\n", off.left.len());
+    let unchecked = off
+        .not_limited
+        .iter()
+        .any(|(_, why)| *why == Open::Unchecked);
     out.push_str(&open_lines(
         off.not_limited
             .iter()
@@ -189,7 +195,8 @@ fn turned_off_text(off: hideout_supervisor::driver::TurnedOff, wait: Duration) -
         out.push_str(words::PIPE_KEEPS_READ);
         out.push('\n');
     }
-    if let Some(line) = off.applies.pipe_line_within(wait) {
+    let line = off.applies.pipe_line_within(wait);
+    if let Some(line) = line.filter(|l| !(unchecked && *l == words::PIPE_RESTARTED)) {
         out.push_str(line);
         out.push('\n');
     }
@@ -930,6 +937,66 @@ mod tests {
         assert!(state(&f).0.is_empty());
     }
 
+    /// #1534: a listing or a turn-off through the pipe claims no limit, and not that the app
+    /// isn't running, while apps left running couldn't be looked for or an earlier copy is on
+    /// record. That record names this test process and has no start time, so nothing takes it
+    /// for the app's own.
+    #[test]
+    fn the_pipe_claims_nothing_it_couldnt_check() {
+        use hideout_supervisor::instances::{Instances, Left, Record};
+        let mut earlier: Record = serde_json::from_value(serde_json::json!({
+            "instance": 1, "pid": std::process::id(), "token": "t",
+            "exe": "C:/m/a.exe", "sha256": "00",
+        }))
+        .unwrap();
+        earlier.leave(Left::Unidentified, u64::MAX);
+        let cases = [
+            ("checked", None, false, None),
+            ("unread", Some(Open::Unchecked), true, None::<Record>),
+            ("earlier", Some(Open::Earlier), false, Some(earlier)),
+        ];
+        for (name, why, unread, record) in cases {
+            let f = fx_asking(name, &own(), true, &["hub.notify", "net"]);
+            let config = f.paths.root.join("hideout.toml");
+            let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+            text.push_str("\n[supervisor]\nappcontainer = true\n");
+            std::fs::write(&config, text).unwrap();
+            let line = format!("grant {} --all-listed --listed {}", f.id, code(&f));
+            let (c, t) = ask(&f.pipe, &line);
+            assert_eq!(c, DONE, "{t}");
+            let records = Instances {
+                modules: record.map(|r| (f.id.clone(), r)).into_iter().collect(),
+                unread: unread.then_some(u64::MAX),
+            };
+            records.save(&f.paths.root).unwrap();
+
+            let (c, t) = ask(&f.pipe, &format!("revoke {} net", f.id));
+            assert_eq!(c, DONE, "{t}");
+            let (c, listed) = permissions(&f.paths.root, &f.id);
+            assert_eq!(c, DONE, "{listed}");
+            let Some(why) = why else {
+                // Nothing on record and nothing unread: the usual lines.
+                assert!(t.contains(words::PIPE_NOT_RUNNING), "{t}");
+                assert!(!listed.contains("couldn't check"), "{listed}");
+                continue;
+            };
+            let said = words::pipe_not_limited_turned_off(why, "net");
+            assert!(t.lines().any(|l| l == said), "{name}: {t}");
+            assert!(!t.contains(words::PIPE_NOT_RUNNING), "{name}: {t}");
+            // The listing names it with the same reason.
+            let (start, end) = words::pipe_not_limited_listed(why, "|")
+                .split_once('|')
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .unwrap();
+            assert!(
+                listed
+                    .lines()
+                    .any(|l| l.starts_with(&start) && l.ends_with(&end) && l.contains("net")),
+                "{name}: {listed}"
+            );
+        }
+    }
+
     /// #1529: one line per reason, the app's own first, then devices. A contained app's saved
     /// secrets get none; an ordinary app's are listed with its own (#1534).
     #[test]
@@ -1019,6 +1086,30 @@ mod tests {
             format!("{usual}still restarting to apply; check the Apps page\n")
         );
         assert!(began.elapsed() < Duration::from_secs(5));
+        // #1534: how the app runs couldn't be checked: the restart isn't said to have applied
+        // it, and one that failed is still said.
+        let unchecked = |answer: bool| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(answer).unwrap();
+            turned_off_text(
+                TurnedOff {
+                    left: vec!["hub.notify".into()],
+                    not_limited: vec![("net".into(), Open::Unchecked)],
+                    applies: Applies::Restarting(rx),
+                    keeps_read: false,
+                },
+                brief,
+            )
+        };
+        let said = words::pipe_not_limited_turned_off(Open::Unchecked, "net");
+        assert_eq!(unchecked(true), format!("{usual}{said}\n"));
+        assert_eq!(
+            unchecked(false),
+            format!(
+                "{usual}{said}\nstopped: couldn't restart to apply; start it again from the Apps \
+                 page\n"
+            )
+        );
         // Nothing could tell whether it runs: never "not running".
         let unreached = text(Applies::Unreached);
         assert!(unreached.starts_with(usual) && unreached.contains("if it is, turn it off"));
