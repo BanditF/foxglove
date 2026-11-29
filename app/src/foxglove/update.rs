@@ -45,8 +45,8 @@ mod ed_key {
 /// What a lab run's update requests answer (#1528).
 const LAB_REFUSAL: &str = "This lab run doesn't ask the published update address";
 /// What a lab build shows in Settings, and answers outside a lab run (#1449).
-const LAB_BUILD_REFUSAL: &str = "A lab build doesn't update itself. Start your own Foxglove from \
-                                 the Start menu to check for updates.";
+const LAB_BUILD_REFUSAL: &str = "A lab build doesn't update itself. Quit it, then start your own \
+                                 Foxglove from the Start menu to check for updates.";
 
 /// Why this process asks for no update; `None` when it may. A lab run's reason comes first.
 fn off(lab_run: bool, lab_build: bool) -> Option<&'static str> {
@@ -475,8 +475,8 @@ mod tests {
         assert_eq!(super::off(true, true), Some(super::LAB_REFUSAL));
         assert_eq!(
             super::LAB_BUILD_REFUSAL,
-            "A lab build doesn't update itself. Start your own Foxglove from the Start menu \
-             to check for updates."
+            "A lab build doesn't update itself. Quit it, then start your own Foxglove from the \
+             Start menu to check for updates."
         );
     }
 
