@@ -185,10 +185,18 @@ fn start_app(hub: &Hub, port: u16) -> ConnId {
     conn
 }
 
-/// What must hold: allowing it doesn't reach the copy of the app that is running; the copy
-/// started when Hideout is opened again reads the saved password and connects.
-#[test]
-fn an_allow_reaches_the_app_when_it_is_started_again() {
+/// A hub with the app added and OBS open.
+struct Fixture {
+    hideout: Hideout,
+    hub: Hub,
+    /// Where the stand-in for OBS listens.
+    port: u16,
+    /// Everything the app asks for.
+    all: Vec<String>,
+}
+
+/// `allowed`: whether the app has "Keep its own secrets" from the start.
+fn fixture(allowed: bool) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     stand_in_obs(listener);
@@ -204,7 +212,11 @@ fn an_allow_reaches_the_app_when_it_is_started_again() {
     ]
     .map(String::from)
     .to_vec();
-    let without: Vec<String> = all.iter().filter(|p| *p != "secrets").cloned().collect();
+    let granted = all
+        .iter()
+        .filter(|p| allowed || *p != "secrets")
+        .cloned()
+        .collect();
 
     let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
     // As Hideout installs it: no image is recorded for an app on a stdio connection.
@@ -213,7 +225,7 @@ fn an_allow_reaches_the_app_when_it_is_started_again() {
         id: ID.into(),
         name: "OBS".into(),
         holder: Holder::FirstParty,
-        granted: without,
+        granted,
         catalog_provide: Some(vec![]),
         channel_risk: BTreeMap::new(),
         activate_on_call: false,
@@ -229,14 +241,32 @@ fn an_allow_reaches_the_app_when_it_is_started_again() {
         net: Some(Broker::default()),
         mic: None,
     }));
-    // The user saved the password; OBS is open.
-    hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
     hub.act(|r| r.publish("apps.running.obs64", json!(true)));
-    let mut hideout = Hideout {
+    let hideout = Hideout {
         hub: hub.clone(),
         events: rx,
         tag: 1,
     };
+    Fixture {
+        hideout,
+        hub,
+        port,
+        all,
+    }
+}
+
+/// What must hold: allowing it doesn't reach the copy of the app that is running; the copy
+/// started when Hideout is opened again reads the saved password and connects.
+#[test]
+fn an_allow_reaches_the_app_when_it_is_started_again() {
+    let Fixture {
+        mut hideout,
+        hub,
+        port,
+        all,
+    } = fixture(false);
+    // The user saved the password.
+    hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
 
     let running = start_app(&hub, port);
 
@@ -257,5 +287,26 @@ fn an_allow_reaches_the_app_when_it_is_started_again() {
     hub.act(|_| vec![Out::Close(running)]);
     assert_eq!(hideout.access(), SecretsAccess::Allowed);
     start_app(&hub, port);
+    hideout.shows("Off air");
+}
+
+/// What must hold: with the permission and no password saved, "Try again" after saving it is
+/// what brings the next connection.
+#[test]
+fn try_again_connects_once_the_password_is_saved() {
+    let Fixture {
+        mut hideout,
+        hub,
+        port,
+        ..
+    } = fixture(true);
+    start_app(&hub, port);
+
+    // The panels are sent before the loop has gone idle; a press during a try counts too.
+    let page = hideout.shows("Needs password");
+    assert!(page.contains("Try again"), "{page}");
+
+    hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
+    assert_eq!(hideout.press(), Ok(json!({})));
     hideout.shows("Off air");
 }
