@@ -15,7 +15,7 @@ Plugins tab).
 | **foxglove-cli** | the same pipe | as an outside tool |
 
 What an outside tool is granted is decided in one place, by the run: a normal run or a lab run (#1449).
-A lab run is a test app started with `FOXGLOVE_APP_OK=1` and a `FOXGLOVE_CONFIG_DIR` that is not your real
+A lab run is a test app started with `FOXGLOVE_APP_OK=1` and a `FOXGLOVE_CONFIG_DIR` outside your Foxglove
 settings folder, which is how the lab harness (`scripts/lab`) starts one; Foxglove says so once in its log at start.
 Only how Foxglove was started decides it, never anything a client sends, and a lab run never grants a
 sensitive permission. Today both runs grant the same.
@@ -488,7 +488,7 @@ To withdraw a version: `plugin-catalog yank|revoke <catalog.json> <id> [versionâ
 - `FOXGLOVE_DEV_UNSIGNED_PLUGINS=1` turns developer mode on for one run (the Test lab), and the switch shows it held on.
 - **Before the signing key exists:** while `root.pub` is still the placeholder, the plugins that were installed when this policy first ran (`[plugins.grandfather]`, by id and version) keep running as before, and a health row warns "plugin signing key not set; installed plugins allowed". New installs from a file get the unsigned flow anyway, and installing one of them again from a file ends its grandfathering. Once a build ships the real key, the normal policy applies, and the Plugins page says once: "Plugin signing is on now: plugins nobody has signed only run in developer mode." That it was shown is kept in `[plugins.grandfather]`.
 
-**Test hook:** with `FOXGLOVE_DEV_UNSIGNED_PLUGINS=1` and a test `FOXGLOVE_CONFIG_DIR` (never the real settings folder), `FOXGLOVE_PLUGINS_AUTOINSTALL=<zip or folder>` installs and enables that plugin at start with all its declared permissions, without the approval dialog. It writes a warning to stderr and to `autoinstall.log` in the config dir. It is meant for the Test lab only.
+**Test hook:** with `FOXGLOVE_DEV_UNSIGNED_PLUGINS=1` and a test `FOXGLOVE_CONFIG_DIR` (never your Foxglove settings folder or a folder inside it), `FOXGLOVE_PLUGINS_AUTOINSTALL=<zip or folder>` installs and enables that plugin at start with all its declared permissions, without the approval dialog. It writes a warning to stderr and to `autoinstall.log` in the config dir. It is meant for the Test lab only.
 
 ## Writing a plugin (Rust)
 

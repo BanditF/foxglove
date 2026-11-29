@@ -30,6 +30,11 @@
 //! private window message counted as a change of monitors.
 //!
 //! A normal run (no `FOXGLOVE_CONFIG_DIR`, or it names the real folder) is unchanged.
+//!
+//! "Isn't the real one" means exactly that here: not the real settings folder and not the folder
+//! that holds it. A folder inside either is still a lab run. The pipe's approver and the plugin
+//! auto-install hook refuse those folders too (`pipe_run::in_settings_tree`); this rule must not,
+//! because a normal run would reach the user's own pipe name, keyboard, lights and audio.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -89,8 +94,7 @@ pub const NOTICES_OFF: &str = "Foxglove: notifications: off for this run (a lab 
 pub const ONLINE_OFF: &str = "Foxglove: updates and the plugin catalogue: the published ones aren't asked in this run (a lab or test run)";
 
 /// Whether this process was started as a lab or test run: its settings folder is set and isn't
-/// the real one. The same rule as the plugin auto-install hook (`plugin_install`), asked there.
-/// Read once.
+/// the real one (see the module's words). Read once.
 pub fn lab_run() -> bool {
     static LAB: OnceLock<bool> = OnceLock::new();
     *LAB.get_or_init(|| {
@@ -107,7 +111,18 @@ pub fn lab_run() -> bool {
 /// [`lab_run`]'s rule: `config_dir` is the folder the run was pointed at (if any), `real` the
 /// user's own.
 fn lab_run_as(config_dir: Option<&Path>, real: Option<&Path>) -> bool {
-    super::plugin_install::autoinstall_allowed(true, config_dir, real).is_ok()
+    config_dir.is_some_and(|dir| !real.is_some_and(|real| real_settings_folder(dir, real)))
+}
+
+/// `dir` is the real settings folder `real` or the folder that holds it: equal, nothing wider.
+fn real_settings_folder(dir: &Path, real: &Path) -> bool {
+    let same = |a: &Path, b: &Path| {
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        canon(a) == canon(b)
+            || a.to_string_lossy()
+                .eq_ignore_ascii_case(&b.to_string_lossy())
+    };
+    same(dir, real) || real.parent().is_some_and(|p| same(dir, p))
 }
 
 /// Says, once and before anything follows the audio, what this run may do with the PC's real
@@ -257,6 +272,39 @@ mod tests {
         assert!(normal.allows(Target::Output) && normal.allows(Target::Mic));
         let lab = audio_reach::decide(lab_run_as(Some(Path::new(r"C:\lab")), Some(real)), false);
         assert_eq!(lab, Reach::Off);
+    }
+
+    /// A folder inside the user's settings tree stays a lab run here, so it keeps its hands off
+    /// the user's pipe name and devices, while the pipe's approver and the auto-install hook
+    /// give it nothing a test folder gets. Both rules are pinned.
+    #[test]
+    fn a_folder_inside_the_settings_tree_is_still_a_lab_run() {
+        use crate::foxglove::pipe_run::{decide, Decided};
+        use crate::foxglove::plugin_install::autoinstall_allowed;
+        use std::ffi::OsStr;
+        // Built with joins, so the paths are real ones on Linux too (CI).
+        let tree = std::env::temp_dir()
+            .join(format!("foxglove-lab-run-{}", std::process::id()))
+            .join("Foxglove");
+        let real = tree.join("config");
+        let real = real.as_path();
+        for dir in [
+            real.join("lab"),
+            real.join("a").join("b").join("c"),
+            tree.join("lab"),
+        ] {
+            assert!(lab_run_as(Some(&dir), Some(real)), "{dir:?}");
+            assert!(
+                matches!(
+                    decide(Some(OsStr::new("1")), Some(&dir), Some(real)),
+                    Decided::Refused(_)
+                ),
+                "{dir:?}"
+            );
+            assert!(autoinstall_allowed(true, Some(&dir), Some(real)).is_err());
+        }
+        // A real folder that isn't known leaves a pointed-at run a lab run, as before.
+        assert!(lab_run_as(Some(Path::new(r"C:\lab")), None));
     }
 
     /// Every test build is a lab run, and saying so at start leaves the real audio out of reach:

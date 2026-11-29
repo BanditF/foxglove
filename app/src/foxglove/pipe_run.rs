@@ -5,11 +5,11 @@
 //!
 //! - It comes only from how this process was started: the lab's launch marker
 //!   (`FOXGLOVE_APP_OK=1`, [`super::away::LAB_ENV`], which labkit's `App` runs every test app
-//!   under) together with a `FOXGLOVE_CONFIG_DIR` that is not the user's real settings folder.
-//!   It is read once at start. Nothing a pipe client sends (its name, its `initialize`, any
+//!   under) together with a `FOXGLOVE_CONFIG_DIR` outside the user's Foxglove settings folder
+//!   ([`in_settings_tree`]). It is read once at start. Nothing a pipe client sends (its name, its `initialize`, any
 //!   call) is looked at, so a client can't turn it on.
 //! - It is off by default: a normal install has neither variable, and the marker alone (or on
-//!   the real settings folder) is refused and said in the log.
+//!   a folder in the user's settings) is refused and said in the log.
 //! - It never grants a sensitive permission (`Permission::sensitive`).
 //! - When on, it is said once in the log at start, without a path, a name or a secret.
 //!
@@ -19,7 +19,7 @@
 //! (`scripts/lab`, which connects as an outside tool) losing what it asks for.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Component, Path};
 
 use foxglove_plugin_api::permission::Permission;
 
@@ -52,16 +52,49 @@ impl Decided {
     }
 }
 
-/// `dir` is the real settings folder `real` or the folder that holds it.
-pub fn real_settings_folder(dir: &Path, real: &Path) -> bool {
-    let same = |a: &Path, b: &Path| {
-        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        canon(a) == canon(b)
-            || a.to_string_lossy()
-                .eq_ignore_ascii_case(&b.to_string_lossy())
+/// `dir` is part of the user's Foxglove settings: the real settings folder `real`, the folder
+/// that holds it (the settings tree), or anything inside either. Compared name by name,
+/// ignoring case, after [`comparable`]. A folder that can't be compared counts as part of it:
+/// what must hold is that only a folder known to be elsewhere is taken as a test's own.
+pub fn in_settings_tree(dir: &Path, real: &Path) -> bool {
+    let Some(dir) = comparable(dir) else {
+        return true;
     };
-    same(dir, real) || real.parent().is_some_and(|p| same(dir, p))
+    [Some(real), real.parent()]
+        .into_iter()
+        .flatten()
+        .filter(|root| !root.as_os_str().is_empty())
+        .any(|root| comparable(root).is_none_or(|root| dir.starts_with(&root)))
 }
+
+/// `path` as a list of names to compare: made absolute, its longest existing part resolved
+/// (links, junctions, short names) with the rest put back, without the `\\?\` prefix, in lower
+/// case. None when it can't be made absolute, or still holds a `..` after that.
+fn comparable(path: &Path) -> Option<Vec<String>> {
+    let absolute = std::path::absolute(path).ok()?;
+    let resolved = absolute
+        .ancestors()
+        .find_map(|part| {
+            let found = std::fs::canonicalize(part).ok()?;
+            Some(found.join(absolute.strip_prefix(part).ok()?))
+        })
+        .unwrap_or(absolute);
+    let text = resolved.to_string_lossy().to_lowercase();
+    let plain = match text.strip_prefix(r"\\?\unc\") {
+        Some(share) => format!(r"\\{share}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    };
+    Path::new(&plain)
+        .components()
+        .map(|c| match c {
+            Component::ParentDir => None,
+            other => Some(other.as_os_str().to_string_lossy().into_owned()),
+        })
+        .collect()
+}
+
+/// Why a folder in the user's own settings makes no lab run.
+const IN_SETTINGS: &str = "FOXGLOVE_CONFIG_DIR is in your Foxglove settings folder";
 
 /// The run, given the lab marker, `FOXGLOVE_CONFIG_DIR` and the user's real settings folder.
 /// Anything short of all three reading as a lab run is a normal run.
@@ -75,8 +108,8 @@ pub fn decide(marker: Option<&OsStr>, config_dir: Option<&Path>, real: Option<&P
     let Some(real) = real else {
         return Decided::Refused("the real settings folder isn't known");
     };
-    if real_settings_folder(dir, real) {
-        return Decided::Refused("FOXGLOVE_CONFIG_DIR is the real settings folder");
+    if in_settings_tree(dir, real) {
+        return Decided::Refused(IN_SETTINGS);
     }
     Decided::Lab
 }
@@ -240,7 +273,7 @@ mod tests {
             let d = decide(Some(s(marker)), Some(own), Some(real));
             assert_eq!(d, Decided::Normal, "{marker:?}");
         }
-        // The marker alone, or on the real folder (or the folder that holds it), is refused.
+        // The marker alone, or on a folder in the user's settings, is refused.
         for dir in [
             None,
             Some(Path::new("")),
@@ -249,6 +282,9 @@ mod tests {
                 "c:/users/someone/appdata/roaming/foxglove/CONFIG",
             )),
             Some(Path::new("C:/Users/someone/AppData/Roaming/Foxglove")),
+            Some(Path::new(
+                "C:/Users/someone/AppData/Roaming/Foxglove/config/lab",
+            )),
         ] {
             let d = decide(Some(s("1")), dir, Some(real));
             assert!(matches!(d, Decided::Refused(_)), "{dir:?}");
@@ -265,6 +301,133 @@ mod tests {
         assert_eq!(Decided::Normal.run(), PipeRun::Normal);
     }
 
+    /// An empty folder of this test's own under the temp folder, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("foxglove-pipe-run-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("a temp folder");
+            Scratch(dir)
+        }
+
+        /// A stand-in for the real settings folder, `Foxglove/config`, made on disk if asked.
+        fn real(&self, made: bool) -> std::path::PathBuf {
+            let real = self.0.join("Foxglove").join("config");
+            if made {
+                std::fs::create_dir_all(&real).expect("a stand-in settings folder");
+            }
+            real
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The settings folder, the tree that holds it and everything inside are the user's,
+    /// whether or not the folders are there yet, however the path is written.
+    #[test]
+    fn everything_in_the_settings_tree_is_the_users() {
+        for made in [true, false] {
+            let scratch = Scratch::new(if made { "made" } else { "missing" });
+            let real = scratch.real(made);
+            let tree = real.parent().unwrap().to_path_buf();
+            let trailing = |p: &Path| {
+                let mut s = p.as_os_str().to_os_string();
+                s.push(std::path::MAIN_SEPARATOR_STR);
+                std::path::PathBuf::from(s)
+            };
+            let upper = |p: &Path| {
+                let below = p.strip_prefix(&scratch.0).unwrap();
+                scratch.0.join(below.to_string_lossy().to_uppercase())
+            };
+            for dir in [
+                real.clone(),
+                tree.clone(),
+                // Inside, one and three deep, and beside the real folder inside the tree.
+                real.join("lab"),
+                real.join("a").join("b").join("c"),
+                tree.join("lab"),
+                // Case alone, a trailing separator alone, and both.
+                upper(&real),
+                upper(&tree),
+                trailing(&real),
+                trailing(&tree),
+                trailing(&upper(&real)),
+                trailing(&upper(&tree)),
+                // A way round through `..` and `.`.
+                tree.join("config").join("..").join("config"),
+                real.join(".").join("lab"),
+            ] {
+                // Off Windows `..` after a folder that isn't there can't be resolved: refused too.
+                assert!(in_settings_tree(&dir, &real), "{made} {dir:?}");
+            }
+        }
+    }
+
+    /// A folder beside the tree is somebody else's, names that only start alike included.
+    #[test]
+    fn a_folder_beside_the_settings_tree_is_not_the_users() {
+        let scratch = Scratch::new("beside");
+        let real = scratch.real(true);
+        std::fs::create_dir_all(scratch.0.join("other")).unwrap();
+        for dir in [
+            scratch.0.join("lab"),
+            scratch.0.join("lab").join("config"),
+            scratch.0.join("Foxglove-lab"),
+            scratch.0.join("Foxglovex").join("config"),
+            scratch.0.join("other").join("..").join("lab"),
+            // The folder above the tree isn't in it.
+            scratch.0.clone(),
+        ] {
+            assert!(!in_settings_tree(&dir, &real), "{dir:?}");
+        }
+    }
+
+    /// A relative path is read from the current folder; one that can't be read at all is refused.
+    #[test]
+    fn a_relative_or_unreadable_folder_is_compared_or_refused() {
+        // Nothing is made: the names alone are compared.
+        let name = format!("foxglove-no-such-{}", std::process::id());
+        let here = std::env::current_dir().unwrap();
+        let real = here.join(&name).join("Foxglove").join("config");
+        let relative = Path::new(&name).join("Foxglove");
+        assert!(in_settings_tree(&relative, &real));
+        assert!(in_settings_tree(&relative.join("config").join("x"), &real));
+        assert!(!in_settings_tree(&Path::new(&name).join("lab"), &real));
+        assert!(in_settings_tree(Path::new(""), &real));
+    }
+
+    /// A junction into the settings tree is the folder it leads to.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_into_the_settings_tree_is_in_it() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let scratch = Scratch::new("junction");
+        let real = scratch.real(true);
+        let link = scratch.0.join("elsewhere");
+        // `mklink /J` needs no admin rights; cmd reads `/` as a switch, so backslashes only.
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(real.parent().unwrap())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .expect("cmd");
+        assert!(made.status.success(), "mklink failed: {made:?}");
+        let inside = [link.clone(), link.join("config"), link.join("not-yet")];
+        let found: Vec<bool> = inside.iter().map(|d| in_settings_tree(d, &real)).collect();
+        // The link first, so removing the scratch folder never follows it.
+        std::fs::remove_dir(&link).expect("remove the junction");
+        assert_eq!(found, [true, true, true]);
+    }
+
     /// A normal run says nothing; a lab run and a refused marker say one line each, and no line
     /// carries a path.
     #[test]
@@ -274,7 +437,8 @@ mod tests {
         assert!(lab.contains("lab run") && lab.contains("FOXGLOVE_APP_OK=1"));
         let refused = start_line(Decided::Refused("FOXGLOVE_CONFIG_DIR isn't set")).unwrap();
         assert!(refused.contains("isn't a lab run") && refused.contains("normal rule"));
-        for line in [lab, refused] {
+        let inside = start_line(Decided::Refused(IN_SETTINGS)).unwrap();
+        for line in [lab, refused, inside] {
             assert!(!line.contains('\\') && !line.contains(":/"), "{line}");
             assert_eq!(line.lines().count(), 1);
         }
