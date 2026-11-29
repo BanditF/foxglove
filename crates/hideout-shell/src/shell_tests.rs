@@ -4825,12 +4825,7 @@ fn first_run_realistic_dialog() -> crate::permission_dialog::FirstRun {
             Group::MakeChanges,
             false,
         ),
-        it(
-            "ui.window",
-            "Open a window",
-            Group::MakeChanges,
-            false,
-        ),
+        it("ui.window", "Open a window", Group::MakeChanges, false),
     ];
     fox.keyboard = Some(KeyboardChoice {
         on: false,
@@ -6809,12 +6804,7 @@ fn the_dialog_lists_items_with_no_switch_as_plain_text() {
         "{texts:?}"
     );
 
-    let nodes = &out
-        .platform_output
-        .accesskit_update
-        .as_ref()
-        .unwrap()
-        .nodes;
+    let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
     let top = |heading: &str| {
         nodes
             .iter()

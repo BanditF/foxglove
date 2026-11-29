@@ -1602,6 +1602,10 @@ mod tests {
             assert_eq!(column(&listed, raw), "waiting", "{raw}: {listed}");
         }
         assert_eq!(named_without_switch(&listed), NO_SWITCH, "{listed}");
+        let waiting = Registry::open_from_env(&f.paths.root)
+            .unwrap()
+            .permission_list(&f.id)
+            .unwrap();
         // A waiting item: nothing to say but that it is not allowed.
         let (c, t) = ask(&f.pipe, &format!("revoke {} ui.window", f.id));
         assert_ne!(c, DONE, "{t}");
@@ -1613,12 +1617,14 @@ mod tests {
         );
         assert_eq!(c, DONE, "{t}");
         assert_eq!(state(&f).0.len(), 3);
-        let (_, listed) = permissions(&f.paths.root, &f.id);
-        assert_eq!(column(&listed, "hub.notify"), "allowed", "{listed}");
+        // `permissions` lists what waits or is off, so an allowed item isn't in it. A list that
+        // does carry one says it has no switch.
+        let drawn = render(&waiting, &state(&f).0, &[], Held::Unsaid);
+        assert_eq!(column(&drawn, "hub.notify"), "allowed", "{drawn}");
         for raw in NO_SWITCH {
-            assert_eq!(column(&listed, raw), "no switch", "{raw}: {listed}");
+            assert_eq!(column(&drawn, raw), "no switch", "{raw}: {drawn}");
         }
-        assert_eq!(named_without_switch(&listed), NO_SWITCH, "{listed}");
+        assert_eq!(named_without_switch(&drawn), NO_SWITCH, "{drawn}");
 
         let before = (saved_bytes(&f), f.hub.read(|r| r.module_grants(&f.id)));
         let one = words::pipe_no_switch_revoke(&["ui.window"]);

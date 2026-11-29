@@ -3386,7 +3386,11 @@ appcontainer = true
             .map(|i| &i.raw[..])
             .collect();
         assert_eq!(new, ["lighting.lease"]);
-        let gone = shown.items.iter().find(|i| i.raw == "screens.write").unwrap();
+        let gone = shown
+            .items
+            .iter()
+            .find(|i| i.raw == "screens.write")
+            .unwrap();
         assert_eq!(d.removed.len(), 1);
         assert_eq!(d.removed[0], gone.line);
         assert!(d
@@ -3649,7 +3653,12 @@ appcontainer = true
         };
         assert_eq!(shown(&f), None);
         // The next update asks for one more: a new list code, the header is back.
-        let perms = ["hub.notify", "screens.write", "provide:a.read", "provide:a.set"];
+        let perms = [
+            "hub.notify",
+            "screens.write",
+            "provide:a.read",
+            "provide:a.set",
+        ];
         std::fs::write(f.folder.join("module.toml"), manifest(&f.exe, &perms)).unwrap();
         Registry::open(&f.home, false)
             .unwrap()
@@ -5377,7 +5386,14 @@ appcontainer = true
         assert_eq!(granted_of(&f, ID), [SCHEME, "ui.window"]);
         assert_eq!(view(&f).declined, ["hub.notify"]);
         assert_eq!(live(&f), [SCHEME, "ui.window"]);
-        let note = |f: &Fx| f.ui.entries.iter().find(|e| e.id == ID).unwrap().note.clone();
+        let note = |f: &Fx| {
+            f.ui.entries
+                .iter()
+                .find(|e| e.id == ID)
+                .unwrap()
+                .note
+                .clone()
+        };
         assert_eq!(note(&f), None);
         // Again, with nothing left to turn off: nothing changes.
         f.ui.turn_all_off(ID);

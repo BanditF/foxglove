@@ -776,11 +776,7 @@ mod tests {
                 let thing = thing_of(&r.raw);
                 assert_eq!(
                     r.said(thing),
-                    format!(
-                        "{}: Alpha, {}, No switch. {under}",
-                        thing.title(),
-                        r.line
-                    )
+                    format!("{}: Alpha, {}, No switch. {under}", thing.title(), r.line)
                 );
             }
         }
@@ -805,7 +801,11 @@ mod tests {
             "1 app, 1 with no switch, 1 not limited"
         );
         for (held, items, summary) in [
-            (Held::Contained, vec![secret(NoSwitch)], "1 app, 1 with no switch"),
+            (
+                Held::Contained,
+                vec![secret(NoSwitch)],
+                "1 app, 1 with no switch",
+            ),
             (
                 Held::Contained,
                 vec![secret(NoSwitch), files(Off)],
@@ -828,7 +828,11 @@ mod tests {
             ),
             (Held::Contained, vec![files(Off)], "1 app, nothing allowed"),
             // Still waiting: it doesn't read "No switch" yet.
-            (Held::Contained, vec![secret(Waits)], "1 app, nothing allowed"),
+            (
+                Held::Contained,
+                vec![secret(Waits)],
+                "1 app, nothing allowed",
+            ),
         ] {
             assert_eq!(of(held, &items), summary, "{held:?} {items:?}");
         }
