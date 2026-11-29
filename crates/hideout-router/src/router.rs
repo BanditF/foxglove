@@ -55,6 +55,8 @@ mod activation;
 pub use activation::Triggers;
 
 mod apps;
+mod asked;
+pub use asked::Asked;
 mod hub_queue;
 pub use hub_queue::{MAX_HUB_QUEUED, NOT_STARTED};
 mod services;
@@ -590,6 +592,18 @@ pub struct Router {
     grant_seq: HashMap<String, u64>,
     /// The `facts:<pattern>` each module's manifest provides (§4.5): what it may register.
     facts_decl: HashMap<String, Vec<String>>,
+    /// What each app's installed manifest asks for ([`Router::apply_manifest`],
+    /// [`Router::set_asked`]).
+    asked_manifest: HashMap<String, Vec<Capability>>,
+    /// What each app's record holds as waiting or turned down: asked for too, also once the
+    /// manifest no longer names it.
+    asked_record: HashMap<String, Vec<Capability>>,
+    /// What was turned off here and not allowed since: asked for too, whatever a record read
+    /// says.
+    turned_off: HashMap<String, Vec<Capability>>,
+    /// The app that wrote each fact an app wrote, so a write permission that goes off takes its
+    /// values with it (§8.8).
+    fact_writers: HashMap<String, String>,
     /// Method areas the accepted root-signed catalogs assign, with the module id (§6.3, §13.6):
     /// an adopted module never provides one of another module's, installed or not (#1118).
     root_areas: Vec<(String, String)>,
@@ -738,6 +752,10 @@ impl Router {
             allow_seq: 0,
             grant_seq: HashMap::new(),
             facts_decl: HashMap::new(),
+            asked_manifest: HashMap::new(),
+            asked_record: HashMap::new(),
+            turned_off: HashMap::new(),
+            fact_writers: HashMap::new(),
             root_areas: Vec::new(),
             // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
             // made anywhere else never reaches the user's own store.
@@ -796,6 +814,7 @@ impl Router {
             .flat_map(|e| e.provide.iter().map(|p| (e.id.clone(), p.clone())))
             .collect();
         self.set_root_areas(areas);
+        self.set_asked(Asked::read(reg));
     }
 
     /// The method areas the accepted root-signed catalogs assign, `(module id, pattern)` (§6.3):
@@ -846,6 +865,8 @@ impl Router {
             .map(String::from)
             .collect();
         self.facts_decl.insert(m.id.clone(), facts);
+        self.asked_manifest
+            .insert(m.id.clone(), m.permissions.clone());
     }
 
     /// Where module secrets live (memory until set), under the default folder's names.
@@ -1639,6 +1660,7 @@ impl Router {
     pub fn set_module_grants_for(&mut self, id: &str, granted: Vec<String>, tag: &str) -> Vec<Out> {
         self.allow_seq += 1;
         self.grant_seq.insert(id.to_string(), self.allow_seq);
+        self.note_allowed(id, &granted);
         let mut added = Vec::new();
         match self.modules.get_mut(id) {
             Some(e) => {
@@ -1903,6 +1925,10 @@ impl Router {
     /// Turn off (§6.4): drops `items` (all for `None`) from what `id` holds in memory at once,
     /// before any file is written. Routes through them go, leases through them end `revoked`.
     pub fn drop_module_grants(&mut self, id: &str, items: Option<&[String]>) -> Vec<Out> {
+        match items {
+            Some(w) => self.note_turned_off(id, w),
+            None => self.note_turned_off(id, &self.module_grants(id)),
+        }
         if let Some(e) = self.modules.get_mut(id) {
             e.granted.retain(|g| items.is_some_and(|w| !w.contains(g)));
         }
@@ -1984,6 +2010,7 @@ impl Router {
         // Before routes come back: it settles which instances an Allow widens.
         self.sync_conn_caps(&mut out);
         self.end_lost_channels(&mut out);
+        self.clear_lost_facts(&mut out);
         self.restore_wanted();
         self.publish_changed_provides(&before, &mut out);
         self.end_unrouted_leases(
@@ -2644,6 +2671,10 @@ impl Router {
         self.channels_decl.remove(id);
         self.methods_decl.remove(id);
         self.facts_decl.remove(id);
+        self.asked_manifest.remove(id);
+        self.asked_record.remove(id);
+        self.turned_off.remove(id);
+        self.fact_writers.retain(|_, m| m != id);
         self.triggers.remove(id);
         self.routes.retain(|r| r.module != id);
         self.fact_owners.retain(|r| r.module != id);
@@ -3339,8 +3370,7 @@ impl Router {
                 None,
             ))),
             m => {
-                if !may_call(&caps, m, &params) {
-                    let need = needed_capability(m, &params);
+                if let Some(need) = self.refused_need(&who, &caps, m, &params) {
                     let reason = self.needs_permission(conn, &who, m, need.as_ref());
                     out.push(answer(denied(&id, Some(&reason))));
                     return;
@@ -3413,6 +3443,24 @@ impl Router {
         self.last_show = Some(now);
         out.push(Out::Show { module });
         ok(id, json!({}))
+    }
+
+    /// Whether a routed call is refused for a permission the caller doesn't hold, and then
+    /// which one ([`needed_capability`] names none for a call no single permission covers).
+    fn refused_need(
+        &self,
+        who: &Who,
+        caps: &Caps,
+        method: &str,
+        params: &Value,
+    ) -> Option<Option<Capability>> {
+        if !may_call(caps, method, params) {
+            return Some(needed_capability(method, params));
+        }
+        let Who::Module { id, .. } = who else {
+            return None;
+        };
+        self.lease_off(id, caps, method).map(Some)
     }
 
     /// The refusal text for a call the caller has no permission for: names the module the call
@@ -4161,8 +4209,11 @@ impl Router {
                 && m.catalog_provide.is_none()
                 && !matches!(m.holder, Holder::FirstParty | Holder::ModulesModule)
                 && self.facts_decl.get(&m.id).is_some_and(|d| {
-                    d.iter()
-                        .any(|d| overlap(d, area) && self.may_own_fact_in(&m.id, d, false))
+                    d.iter().any(|d| {
+                        overlap(d, area)
+                            && !self.write_off(&m.id, &self.held(&m.id), d)
+                            && self.may_own_fact_in(&m.id, d, false)
+                    })
                 })
         })
     }
@@ -4232,10 +4283,12 @@ impl Router {
         let mut facts = Vec::new();
         for p in list("facts") {
             let bad = !self.may_own_fact(module, &p)
-                || self
-                    .fact_owners
-                    .iter()
-                    .any(|r| others(r) && overlap(&r.pattern, &p));
+                // A registration whose write permission is off holds nothing against another.
+                || self.fact_owners.iter().any(|r| {
+                    others(r)
+                        && overlap(&r.pattern, &p)
+                        && !self.write_off(&r.module, &self.held(&r.module), &r.pattern)
+                });
             if bad {
                 reject(&p, "permission.provider");
             } else {
@@ -4244,10 +4297,14 @@ impl Router {
         }
         let mut channels = Vec::new();
         for ch in list("channels") {
-            if self.may_offer(module, caps, &ch) {
-                channels.push(ch);
-            } else {
+            let allowed = self.may_offer(module, caps, &ch);
+            if !allowed {
                 reject(&ch, "permission.provider");
+            }
+            // Kept also while its permission is off: every use asks again
+            // ([`Router::still_offers`]), so an Allow needs no second registration.
+            if allowed || self.could_offer(module, &ch) {
+                channels.push(ch);
             }
         }
         // A new registration replaces the module's old one. What the legacy module held of
@@ -4365,9 +4422,8 @@ impl Router {
                 // again, and the provider never sees a call the caller may no longer make
                 // (§8.5).
                 if let Some(c) = self.conns.get(&q.caller) {
-                    if !may_call(&c.caps, &q.method, &q.params) {
+                    if let Some(need) = self.refused_need(&c.who, &c.caps, &q.method, &q.params) {
                         let who = c.who.clone();
-                        let need = needed_capability(&q.method, &q.params);
                         let reason =
                             self.needs_permission(q.caller, &who, &q.method, need.as_ref());
                         out.push(Out::Send(q.caller, denied(&q.id, Some(&reason))));
@@ -4510,7 +4566,7 @@ impl Router {
                         module: module.clone(),
                         channel: channel.clone(),
                     };
-                    self.no_channel(waiter, &module, &channel, out);
+                    self.no_channel(waiter, conn, &module, &channel, out);
                     return;
                 }
                 let r = crate::channels::grant(result, &nonce, &self.provider(conn));
@@ -4542,7 +4598,7 @@ impl Router {
                         channel: channel.clone(),
                         nonce,
                     };
-                    self.no_channel(waiter, &module, &channel, out);
+                    self.no_channel(waiter, conn, &module, &channel, out);
                     return;
                 }
                 let r = crate::channels::grant(result, &nonce, &self.provider(conn));
@@ -4766,6 +4822,9 @@ impl Router {
         params: &Value,
     ) -> Vec<Capability> {
         let mut needs: Vec<Capability> = needed_capability(method, params).into_iter().collect();
+        if let Some(c) = self.conns.get(&caller) {
+            needs.extend(Self::lease_need(&c.caps, method));
+        }
         let held = match (
             self.conns.get(&provider).map(|c| &c.who),
             named_lease(params),
@@ -5071,22 +5130,26 @@ impl Router {
             _ => {
                 let key = s("key");
                 // §8.8: `facts.write:<pattern>`, or `facts:` in `provides` (the registered pattern
-                // the manifest declares): registering alone writes nothing (#1150).
-                let declares = |m: &str| {
-                    self.facts_decl
+                // the manifest declares): registering alone writes nothing (#1150). Nor does
+                // the declaration of an app that asks for the permission and isn't allowed it
+                // (v1.26).
+                let declares = |m: &str, held: &Caps| {
+                    (self
+                        .facts_decl
                         .get(m)
                         .is_some_and(|d| d.iter().any(|d| key_matches(d, &key)))
                         // The first-party link owns `device.*`, which `facts.write` never
                         // covers (§6.6); its registration was checked by `may_own_fact`.
                         || self.modules.get(m).is_some_and(|e| {
                             matches!(e.holder, Holder::FirstParty | Holder::ModulesModule)
-                        })
+                        }))
+                        && !self.write_off(m, held, &key)
                 };
                 let owned = module.is_some_and(|m| {
                     self.fact_owners
                         .iter()
                         .any(|r| r.module == m && key_matches(&r.pattern, &key))
-                        && declares(m)
+                        && declares(m, caps)
                 });
                 // The app watch's facts are the hub's too (§4.6, v1.7).
                 // (v1.12) So are the microphone's `mic.*` (§8.11).
@@ -5099,7 +5162,7 @@ impl Router {
                 let foreign = self.fact_owners.iter().any(|r| {
                     module != Some(r.module.as_str())
                         && key_matches(&r.pattern, &key)
-                        && declares(&r.module)
+                        && declares(&r.module, &self.held(&r.module))
                 });
                 // A fact a program outside Hideout reads without asking is trusted as the hub's
                 // or an app's word, so no such program writes it, whatever it was allowed
@@ -5134,6 +5197,14 @@ impl Router {
                     return self.fact_denied(conn, id, false, &key, set_by);
                 }
                 let value = params.get("value").cloned().unwrap_or(Value::Null);
+                match module {
+                    Some(m) if !value.is_null() => {
+                        self.fact_writers.insert(key.clone(), m.into());
+                    }
+                    _ => {
+                        self.fact_writers.remove(&key);
+                    }
+                }
                 self.set_fact(&key, value, out);
                 ok(id, json!({}))
             }
@@ -5269,7 +5340,7 @@ impl Router {
                 let deadline = now + self.settings.call_timeout;
                 self.forward(p, waiter, "channel.create", params, deadline, out);
             }
-            Some(_) => self.no_channel(waiter, module, channel, out),
+            Some(p) => self.no_channel(waiter, p, module, channel, out),
             None => {
                 let name = self.modules.get(module).map_or(module, |m| m.name.as_str());
                 let reason = format!("Waiting for {name}");
@@ -5285,20 +5356,46 @@ impl Router {
     }
 
     /// Whether app `module`, holding `caps`, may offer `channel` (§8.4). The manifest's
-    /// `provides = ["channel:<name>"]` offers it as the grant `channel.offer:<name>` does: a
-    /// channel is always under the app's own id, and the catalog still decides for an app that
-    /// has an entry (§6.2). Asked at registration and again at every use.
+    /// `provides = ["channel:<name>"]` offers it as the grant `channel.offer:<name>` does,
+    /// unless the app asks for that permission and isn't allowed it (v1.26): a channel is
+    /// always under the app's own id, and the catalog still decides for an app that has an
+    /// entry (§6.2). Asked at registration and again at every use.
     fn may_offer(&self, module: &str, caps: &Caps, channel: &str) -> bool {
-        let Some(entry) = self.modules.get(module) else {
-            return false;
-        };
-        let catalog_ok =
-            entry.catalog_provide.is_none() || entry.channel_risk.contains_key(channel);
-        let declared = self
-            .channels_decl
+        let declared =
+            self.declares_channel(module, channel) && !self.offer_off(module, caps, channel);
+        (caps.offers(channel) || declared) && self.catalog_allows(module, channel)
+    }
+
+    /// Whether `module`, holding `caps`, asks to offer `channel` and isn't allowed it.
+    fn offer_off(&self, module: &str, caps: &Caps, channel: &str) -> bool {
+        self.asked_but_off(
+            module,
+            caps,
+            |c| matches!(c, Capability::ChannelOffer(n) if n == channel),
+        )
+    }
+
+    /// Whether some Allow could let `module` offer `channel`: it declares or asks for it.
+    fn could_offer(&self, module: &str, channel: &str) -> bool {
+        let offer = Capability::ChannelOffer(channel.into());
+        let asks = self
+            .asked_manifest
             .get(module)
-            .is_some_and(|d| d.iter().any(|d| d == channel));
-        (caps.offers(channel) || declared) && catalog_ok
+            .is_some_and(|a| a.contains(&offer));
+        (asks || self.declares_channel(module, channel)) && self.catalog_allows(module, channel)
+    }
+
+    fn declares_channel(&self, module: &str, channel: &str) -> bool {
+        self.channels_decl
+            .get(module)
+            .is_some_and(|d| d.iter().any(|d| d == channel))
+    }
+
+    /// Whether the app is known and its catalog entry, if it has one, lists `channel`.
+    fn catalog_allows(&self, module: &str, channel: &str) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|e| e.catalog_provide.is_none() || e.channel_risk.contains_key(channel))
     }
 
     /// [`Router::may_offer`] for what the provider connection `conn` holds now. A revoked one
@@ -5309,12 +5406,32 @@ impl Router {
             .is_some_and(|c| !c.revoked && self.may_offer(module, &c.caps, channel))
     }
 
-    /// Refuses a channel open the provider can't serve.
-    fn no_channel(&mut self, waiter: Waiter, module: &str, channel: &str, out: &mut Vec<Out>) {
+    /// Refuses a channel open the provider connection `provider` can't serve. The reason names
+    /// the Allow when that is what is missing; otherwise it is a channel the app doesn't have.
+    fn no_channel(
+        &mut self,
+        waiter: Waiter,
+        provider: ConnId,
+        module: &str,
+        channel: &str,
+        out: &mut Vec<Out>,
+    ) {
+        let not_allowed = self.conns.get(&provider).is_some_and(|c| {
+            !c.revoked
+                && self.could_offer(module, channel)
+                && self.offer_off(module, &c.caps, channel)
+        });
         let name = self.modules.get(module).map_or(module, |m| m.name.as_str());
-        let reason = format!(
-            "{name} has no channel called {channel}. Check the channel name, or update {name}."
-        );
+        let reason = if not_allowed {
+            format!(
+                "{name} isn't allowed to offer {channel}. Allow it in Hideout's permissions for \
+                 {name}."
+            )
+        } else {
+            format!(
+                "{name} has no channel called {channel}. Check the channel name, or update {name}."
+            )
+        };
         self.fail(
             waiter,
             code::METHOD_NOT_FOUND,

@@ -617,7 +617,13 @@ fn watch_inventory(
                 .iter()
                 .map(|(k, m)| (k.clone(), m.granted.clone()))
                 .collect();
-            hub.act(|r| r.narrow_module_grants_read_at(&files, allow_seq));
+            // What each app asks for comes from the same read: an update that newly asks for a
+            // permission takes the matching declaration back until it is allowed (#1534).
+            let asked = hideout_router::Asked::read(&reg);
+            hub.act(|r| {
+                r.set_asked(asked);
+                r.narrow_module_grants_read_at(&files, allow_seq)
+            });
             // Joined after the start (#1076): the router and the supervisor learn it, so an
             // enabled module starts now; the panel host gets its manifest. Taken from this read,
             // not from the watch's ids: those came from a read a moment earlier, which a write
@@ -1128,6 +1134,113 @@ mod tests {
         assert!(!hub.read(|r| r.knows_module("b.beat")));
         assert!(hub.read(|r| r.knows_module("a.art")));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #1534, window-free, the hub's own watch on a temp folder: an update that newly asks
+    /// to write what the app declares takes that back in the running hub, with no restart.
+    /// Start event: the second install; stop event: the feed's wake; 10 s is the fallback
+    /// only.
+    #[cfg(windows)]
+    #[test]
+    fn an_update_that_newly_asks_takes_the_declaration_back_in_a_running_hub() {
+        use hideout_router::{ConnId, Origin, Out};
+        use hideout_shell::hideout_panels::PanelFeed;
+        use serde_json::{json, Value};
+        use std::time::{Duration, Instant};
+        const ID: &str = "example.side.weather";
+        const KEY: &str = "weather.temp";
+        let base = std::env::temp_dir().join(format!("hideout-rs-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let src = base.join("src");
+        // Installed and never turned on, so nothing is started; its program does not exist.
+        let install = |version: &str, permissions: &str| {
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(
+                src.join("module.toml"),
+                format!(
+                    "id = \"{ID}\"\nname = \"Weather\"\nversion = \"{version}\"\n\
+                     kind = \"service\"\nfamily = \"third-party\"\nhub = \"1.0\"\n\
+                     visibility = \"private\"\nrun = [\"missing.exe\"]\n\
+                     provides = [\"facts:weather.*\"]\n{permissions}"
+                ),
+            )
+            .unwrap();
+            hideout_registry::Registry::open(&home, true)
+                .unwrap()
+                .install(&src, "2026-11-28T00:00:00Z", &|_, _| Ok(()))
+                .unwrap();
+        };
+        install("0.1.0", "");
+        let mut router = Router::new(Settings::default(), approver(false));
+        router.load_registry(&hideout_registry::Registry::open_from_env(&home).unwrap());
+        let (events, _rx) = mpsc::channel();
+        let hub = Hub::new(router, events);
+        hub.set_folder_suffix(&hideout_router::server::folder_suffix(&home));
+        let (side, mut feed) = panel_feed::feed(hub.clone());
+        let (woke, wakes) = mpsc::channel::<()>();
+        let woke = std::sync::Mutex::new(woke);
+        feed.set_waker(Box::new(move || {
+            let _ = woke.lock().unwrap().send(());
+        }));
+        let sup = Supervisor::start(&home, hub.clone());
+        let fresh = crate::modules_page::Fresh::default();
+        watch_inventory(&home, side, hub.clone(), sup, fresh, no_apps(&home));
+
+        // The app, connected in this process: it writes what it declares.
+        let mut conn = None;
+        // The supervisor's launch check is for a program it started; this one it did not.
+        hub.act(|r| {
+            r.set_launch_check(Box::new(|_, _| Ok(())));
+            r.set_token(ID, "token");
+            conn = Some(r.connect(Origin::Pipe));
+            Vec::new()
+        });
+        let conn: ConnId = conn.unwrap();
+        let say = |message: Value| -> Vec<Value> {
+            let mut got = Vec::new();
+            hub.act(|r| {
+                let out = r.receive(conn, &message.to_string(), Instant::now());
+                got = out
+                    .iter()
+                    .filter_map(|o| match o {
+                        Out::Send(c, v) if *c == conn => Some(v.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                out
+            });
+            got
+        };
+        let hello = say(
+            json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+            "id":ID,"version":"0.1.0","instance":"i","token":"token","hub":"1.3",
+            "api":{"foxglove":"1.13"}}}),
+        );
+        assert!(hello[0].get("result").is_some(), "{hello:?}");
+        let registered = say(json!({"jsonrpc":"2.0","id":1,"method":"module.register",
+            "params":{"methods":[],"facts":["weather.*"],"channels":[],"apis":{}}}));
+        assert_eq!(registered[0]["result"]["rejected"], json!([]));
+        say(json!({"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}));
+        let set = || {
+            say(json!({"jsonrpc":"2.0","id":9,"method":"facts.set",
+                "params":{"key":KEY,"value":true}}))
+            .remove(0)
+        };
+        assert!(set()["result"].is_object());
+        let written = || hub.read(|r| r.fact(KEY).is_some());
+        assert!(written());
+
+        // The update asks to write it, and nobody allowed that.
+        install("0.2.0", "permissions = [\"facts.write:weather.*\"]\n");
+        let until = Instant::now() + Duration::from_secs(10);
+        while written() && Instant::now() < until {
+            let _ = wakes.recv_timeout(Duration::from_secs(1));
+            let _ = feed.drain();
+        }
+        assert!(!written(), "what it wrote is still read");
+        assert_eq!(set()["error"]["code"], 5);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// #1076, window-free, on a normal hub's real files (`inventory.json`, `hideout.toml`,

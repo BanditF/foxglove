@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use hideout_contract::capability::{Holder, Source};
 use hideout_contract::module::{Context, Module};
-use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
+use hideout_router::{Asked, ConnId, ModuleEntry, Origin, Out, Router, Settings};
 use serde_json::{json, Value};
 
 const FOX: &str = "foxglove";
@@ -476,4 +476,204 @@ fn a_registry_reload_revokes_a_fact_route_that_is_no_longer_allowed() {
     r.apply_manifest(&manifest("example.rival", r#""facts:keyboard.*""#));
     r.set_root_areas(vec![]);
     assert_eq!(code(&set(&mut r, c, "keyboard.game_mode", now)), 5);
+}
+
+// Asked and off means off (§6.4, v1.26).
+
+const WRITE: &str = "facts.write:weather.*";
+const TEMP: &str = "weather.temp";
+
+/// [`manifest`] for an app that also asks for `permissions`.
+fn asking(id: &str, provides: &str, permissions: &[&str]) -> Module {
+    let asks: Vec<String> = permissions.iter().map(|p| format!("\"{p}\"")).collect();
+    let asks = asks.join(", ");
+    let text = format!(
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\nkind = \"adopted\"\nfamily = \"arete\"\nhub = \"1.0\"\nrun = [\"C:\\\\x\\\\x.exe\", \"hub\"]\nprovides = [{provides}]\npermissions = [{asks}]\n"
+    );
+    Module::parse(&text, &Context::default()).expect("manifest")
+}
+
+/// An app providing `weather.*`, asking for `asks` and allowed `granted`, registered.
+fn weather(asks: &[&str], granted: &[&str], now: Instant) -> (Router, ConnId) {
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    r.add_module(adopted(ARETE, granted));
+    r.apply_manifest(&asking(ARETE, r#""facts:weather.*""#, asks));
+    let c = module(&mut r, ARETE, now);
+    assert_eq!(register(&mut r, c, &["weather.*"], now), json!([]));
+    (r, c)
+}
+
+#[test]
+fn an_app_that_never_asked_to_write_keeps_writing_what_it_provides() {
+    let now = Instant::now();
+    // It asks for something else, which is not allowed.
+    let (mut r, c) = weather(&["facts.read:keyboard.*"], &[], now);
+    assert!(set(&mut r, c, TEMP, now)["result"].is_object());
+    r.set_module_grants(ARETE, Vec::new());
+    assert_eq!(r.fact(TEMP), Some(&json!(true)));
+    assert!(set(&mut r, c, TEMP, now)["result"].is_object());
+}
+
+#[test]
+fn an_app_that_asks_to_write_writes_only_while_allowed() {
+    let now = Instant::now();
+    // Allowed: as before.
+    let (mut r, c) = weather(&[WRITE], &[WRITE], now);
+    assert!(set(&mut r, c, TEMP, now)["result"].is_object());
+    // Waiting or turned down (neither is allowed): the declaration is not the permission.
+    let (mut r, c) = weather(&[WRITE], &[], now);
+    assert_eq!(code(&set(&mut r, c, TEMP, now)), 5);
+    assert_eq!(r.fact(TEMP), None);
+    // Allow: at once, with no second registration.
+    r.set_module_grants(ARETE, vec![WRITE.into()]);
+    assert!(set(&mut r, c, TEMP, now)["result"].is_object());
+    // Turned off: what it wrote goes with the permission, and it writes no more.
+    r.drop_module_grants(ARETE, Some(&[WRITE.to_string()]));
+    assert_eq!(r.fact(TEMP), None);
+    assert_eq!(code(&set(&mut r, c, TEMP, now)), 5);
+    r.set_module_grants(ARETE, vec![WRITE.into()]);
+    assert!(set(&mut r, c, TEMP, now)["result"].is_object());
+}
+
+#[test]
+fn a_permission_turned_off_counts_as_asked_also_when_the_manifest_does_not_name_it() {
+    let now = Instant::now();
+    let (mut r, c) = weather(&[], &[WRITE], now);
+    assert!(set(&mut r, c, TEMP, now)["result"].is_object());
+    r.drop_module_grants(ARETE, None);
+    assert_eq!(r.fact(TEMP), None);
+    assert_eq!(code(&set(&mut r, c, TEMP, now)), 5);
+}
+
+#[test]
+fn only_what_the_switched_off_permission_covers_is_cleared() {
+    let now = Instant::now();
+    let both = [WRITE, "facts.write:tide.*"];
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    r.add_module(adopted(ARETE, &both));
+    let provides = r#""facts:weather.*", "facts:tide.*""#;
+    r.apply_manifest(&asking(ARETE, provides, &both));
+    let c = module(&mut r, ARETE, now);
+    assert_eq!(
+        register(&mut r, c, &["weather.*", "tide.*"], now),
+        json!([])
+    );
+    r.publish("hub.safe_mode", json!(false));
+    for key in [TEMP, "tide.height"] {
+        assert!(set(&mut r, c, key, now)["result"].is_object(), "{key}");
+    }
+    r.drop_module_grants(ARETE, Some(&[WRITE.to_string()]));
+    assert_eq!(r.fact(TEMP), None);
+    assert_eq!(r.fact("tide.height"), Some(&json!(true)));
+    assert_eq!(r.fact("hub.safe_mode"), Some(&json!(false)));
+}
+
+#[test]
+fn a_registration_whose_write_is_off_holds_nothing_against_another_app() {
+    let now = Instant::now();
+    let other = "example.other";
+    let (mut r, c) = weather(&[WRITE], &[], now);
+    r.add_module(adopted(other, &[]));
+    r.apply_manifest(&asking(other, r#""facts:weather.*""#, &[]));
+    let o = module(&mut r, other, now);
+    assert_eq!(register(&mut r, o, &["weather.*"], now), json!([]));
+    assert!(set(&mut r, o, TEMP, now)["result"].is_object());
+    assert_eq!(code(&set(&mut r, c, TEMP, now)), 5);
+}
+
+/// Through the registry: an update that starts asking takes the declaration back in a running
+/// hub, and a "no" outlasts an update that stops asking, and a restart.
+#[cfg(windows)]
+#[test]
+fn asked_and_off_holds_after_an_update_and_a_reload() {
+    use hideout_registry::Registry;
+    const AT: &str = "2026-11-28T10:00:00Z";
+    let tmp = std::env::temp_dir().join(format!("hideout-router-asked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (home, install, folder) = (tmp.join("home"), tmp.join("install"), tmp.join("manifest"));
+    for d in [&home, &install, &folder] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let exe = install.join("example.exe");
+    std::fs::write(&exe, b"fake").unwrap();
+    let run = exe.display().to_string().replace('\\', "/");
+    let asks = [WRITE, "channel.offer:previews"];
+    let update = |asking: bool| {
+        let permissions = if asking {
+            format!("permissions = [\"{}\", \"{}\"]\n", asks[0], asks[1])
+        } else {
+            String::new()
+        };
+        std::fs::write(
+            folder.join("module.toml"),
+            format!(
+                "id = \"{ARETE}\"\nname = \"Example\"\nversion = \"0.1.0\"\nkind = \"adopted\"\n\
+                 family = \"arete\"\nhub = \"1.0\"\nrun = ['{run}']\n\
+                 provides = [\"facts:weather.*\", \"channel:previews\"]\n{permissions}"
+            ),
+        )
+        .unwrap();
+        let mut reg = Registry::open(&home, false).unwrap();
+        reg.register_adopted(&folder, AT, &|_, _| Ok(())).unwrap();
+        reg
+    };
+    let now = Instant::now();
+    let load = |reg: &Registry| {
+        let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+        r.set_launch_check(Box::new(|_, _| Ok(())));
+        r.load_registry(reg);
+        r
+    };
+    let start = |r: &mut Router| {
+        let c = module(r, ARETE, now);
+        let reg = json!({"jsonrpc":"2.0","id":1,"method":"module.register","params":
+            {"methods":[],"facts":["weather.*"],"channels":["previews"],"apis":{}}});
+        let out = r.receive(c, &reg.to_string(), now);
+        r.receive(
+            c,
+            r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#,
+            now,
+        );
+        (c, sends(&out, c)[0]["result"]["rejected"].clone())
+    };
+
+    // It asks for neither: both declarations count.
+    let mut r = load(&update(false));
+    let (c, rejected) = start(&mut r);
+    assert_eq!(rejected, json!([]));
+    assert!(set(&mut r, c, TEMP, now)["result"].is_object());
+
+    // Turned off here, then a record read before that is applied: it stays off until allowed.
+    let earlier = Asked::read(&Registry::open(&home, false).unwrap());
+    let write = vec![WRITE.to_string()];
+    r.set_module_grants(ARETE, write.clone());
+    r.drop_module_grants(ARETE, Some(&write));
+    r.set_asked(earlier);
+    assert_eq!(code(&set(&mut r, c, TEMP, now)), 5);
+    r.set_module_grants(ARETE, write);
+    assert!(set(&mut r, c, TEMP, now)["result"].is_object());
+
+    // The update asks. Both wait, so neither declaration counts, and what was written goes.
+    let mut reg = update(true);
+    r.set_asked(Asked::read(&reg));
+    let files = reg
+        .inventory
+        .modules
+        .iter()
+        .map(|(id, m)| (id.clone(), m.granted.clone()))
+        .collect();
+    r.narrow_module_grants(&files);
+    assert_eq!(r.fact(TEMP), None);
+    assert_eq!(code(&set(&mut r, c, TEMP, now)), 5);
+
+    // Turned down, then an update that stops asking, then a restart.
+    let list = reg.permission_list(ARETE).unwrap();
+    let no: Vec<String> = asks.iter().map(|a| a.to_string()).collect();
+    reg.deny_listed(ARETE, &list.list_hash, &no, AT, "dialog")
+        .unwrap();
+    let mut r = load(&update(false));
+    let (c, rejected) = start(&mut r);
+    assert_eq!(rejected, json!([rej("previews")]));
+    assert_eq!(code(&set(&mut r, c, TEMP, now)), 5);
+    let _ = std::fs::remove_dir_all(&tmp);
 }

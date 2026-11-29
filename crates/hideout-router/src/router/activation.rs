@@ -86,7 +86,8 @@ impl Router {
     }
 
     /// Modules (`id`, or every module for `None`) whose activation fact is already set, true by
-    /// the `when` rule: for the moment a module is armed (hub start, after the supervisor knows
+    /// the `when` rule, counting only facts [`Router::fact_activations`] would start them on:
+    /// for the moment a module is armed (hub start, after the supervisor knows
     /// its modules; Turn on). A fact set while it was off counts once it is on.
     pub fn activation_due(&self, id: Option<&str>) -> Vec<Out> {
         self.triggers
@@ -95,9 +96,9 @@ impl Router {
             .filter(|(m, t)| {
                 self.cold(m)
                     && t.facts.iter().any(|p| {
-                        self.facts
-                            .iter()
-                            .any(|(k, v)| key_matches(p, k) && fact_true(v))
+                        self.facts.iter().any(|(k, v)| {
+                            key_matches(p, k) && fact_true(v) && !self.trigger_off(m, k)
+                        })
                     })
             })
             .map(|(m, _)| {
@@ -109,12 +110,14 @@ impl Router {
 
     /// A fact changed to `value` (§4.6 `fact:`, and `app:` and `device:` through their facts):
     /// every cold module waiting for a matching fact starts, once per change to a true value.
+    /// Not one that asks for a permission to read the fact and isn't allowed it (v1.26).
     pub(super) fn fact_activations(&self, key: &str, value: &Value, out: &mut Vec<Out>) {
         if !fact_true(value) {
             return;
         }
         for (m, t) in &self.triggers {
-            if t.facts.iter().any(|p| key_matches(p, key)) && self.cold(m) {
+            let waits = t.facts.iter().any(|p| key_matches(p, key));
+            if waits && !self.trigger_off(m, key) && self.cold(m) {
                 log::info!("router: {m}: activated by {}", Self::log_text(key));
                 out.push(Out::Activate(m.clone()));
             }
