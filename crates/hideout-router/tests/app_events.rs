@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use hideout_contract::capability::Holder;
+use hideout_contract::capability::{Holder, Source};
+use hideout_contract::module::{Context, Module};
 use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
 use serde_json::{json, Value};
 
@@ -20,6 +21,8 @@ const SCENES: &str = "foxglove.example-scenes";
 const CLOCK: &str = "foxglove.example-clock";
 /// Another provider.
 const OTHER: &str = "foxglove.example-other";
+/// An app installed from its manifest, with no catalog entry.
+const ADOPTED: &str = "example.adopted";
 
 const VERSION: &str = "0.1.0";
 
@@ -160,6 +163,14 @@ impl Rig {
             json!({"jsonrpc":"2.0","method":method,"params":params}),
         )
     }
+}
+
+/// The manifest of an app with no catalog entry, whose `provides` lists `provides`.
+fn manifest(id: &str, provides: &str) -> Module {
+    let text = format!(
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{VERSION}\"\nkind = \"adopted\"\nfamily = \"arete\"\nhub = \"1.5\"\nrun = [\"C:\\\\x\\\\x.exe\", \"hub\"]\nprovides = [{provides}]\n"
+    );
+    Module::parse(&text, &Context::default()).expect("manifest")
 }
 
 fn sends(out: &[Out], to: ConnId) -> Vec<Value> {
@@ -326,6 +337,45 @@ fn a_name_another_apps_route_covers_is_not_this_apps_to_send() {
     rig.r.disconnect(other);
     let out = rig.event(art, "example.art.extra.changed", to);
     assert_eq!(heard(&out, scenes), ["example.art.extra.changed"]);
+}
+
+#[test]
+fn an_app_with_no_catalog_entry_sends_only_events_its_method_lines_cover() {
+    let cases: [(&str, &[&str], bool); 2] = [
+        (r#""method:gpu.*""#, &["gpu.*"], true),
+        (
+            r#""method:gpu.request", "method:gpu.release""#,
+            &["gpu.request", "gpu.release"],
+            false,
+        ),
+    ];
+    for (provides, serves, covered) in cases {
+        let mut rig = Rig::new();
+        // No catalog entry assigns the graphics card's area to another app.
+        let art = entry(ART, &["provide:example.art.*"], &["example.art.*"]);
+        rig.r.add_module(art);
+        rig.r
+            .add_module(entry(SCENES, &["gpu.status", "gpu.request:any"], &[]));
+        rig.r.add_module(ModuleEntry {
+            holder: Holder::ThirdParty(Source::Sideload),
+            catalog_provide: None,
+            registered_version: Some(VERSION.into()),
+            ..entry(ADOPTED, &["provide:gpu.*"], &[])
+        });
+        rig.r.apply_manifest(&manifest(ADOPTED, provides));
+        let app = rig.app(ADOPTED, serves);
+        let scenes = rig.app(SCENES, &[]);
+        // Its calls are served either way.
+        rig.lease(app, scenes, "gpu.request", "L1");
+        for params in [json!({}), json!({"to":"L1"})] {
+            let out = rig.event(app, "gpu.changed", params.clone());
+            if covered {
+                assert_eq!(heard(&out, scenes), ["gpu.changed"], "{params}");
+            } else {
+                reaches_nobody(&out, &format!("{provides}: {params}"));
+            }
+        }
+    }
 }
 
 #[test]

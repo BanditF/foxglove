@@ -2913,8 +2913,11 @@ Rules:
   (§8.2; the bridge says it for a bridged plugin), its version isn't withdrawn (§12.4), the
   module may provide the event's name (§6.3, as for registering it) with what the connection
   holds now, so a grant switched off covers nothing until it is allowed again, and no other
-  module's route covers the name. Anything else is dropped without an answer. `module.ready`,
-  `module.idle`, `ui.patch` and `ui.badge` are messages to the hub, with their own rules.
+  module's route covers the name. Anything else is dropped without an answer. For an `adopted`
+  module (no catalog entry, §6.3) an event therefore passes only if its name is under a
+  `method:` line of its manifest's `provides`: a manifest that lists only exact call names
+  sends no event under any other name. `module.ready`, `module.idle`, `ui.patch` and
+  `ui.badge` are messages to the hub, with their own rules.
 
 ### 8.6 Discovery
 
