@@ -1490,6 +1490,12 @@ impl Worker {
         if paused {
             return 0;
         }
+        // The keyboard card's pick: its LampArray was drawn black with the display off
+        // (#1568). A running scene draws the keyboard itself. Not counted below, which is
+        // the other devices.
+        if self.scene.is_none() {
+            self.keyboard_lamp_again();
+        }
         self.write_back(false, "after the display woke")
     }
 
@@ -2479,6 +2485,7 @@ impl Worker {
         }
         let sent = k.sent(colour);
         let result = k.handle.set_all(sent);
+        super::lamp_hold::check_display(); // black again after it, if the display is off
         let available = k.handle.access().available;
         if result.is_ok() {
             k.shown = Some(colour);
@@ -2526,6 +2533,7 @@ impl Worker {
                 k.name
             );
         }
+        super::lamp_hold::check_display(); // black again after it, if the display is off
     }
 
     /// Shows on one device what the keyboard last reported ("Match keyboard"), or says why it
@@ -5720,6 +5728,42 @@ mod tests {
             w.status.as_deref(),
             Some("The keyboard isn't listed under Dynamic Lighting now")
         );
+    }
+
+    /// #1568: the keyboard's LampArray is drawn black while the display is off, so the wake
+    /// puts the Keyboard card's pick back; not while paused or during a scene.
+    #[test]
+    fn a_wake_puts_the_keyboard_cards_pick_back() {
+        let calls = LampCalls::default();
+        let (w, _) = worker(Settings::default());
+        let mut w = w.with_lamp_opener(fake_lamps(&calls));
+        w.scan(&hid_with_corne(), &mut nothing(), false, true);
+        let drained = || calls.lock().unwrap().drain(..).collect::<Vec<_>>();
+        let wake = |w: &mut Worker, paused: bool| {
+            w.handle(Msg::Woke { settled: false }, paused, &mut |_| {});
+        };
+        drained();
+        wake(&mut w, false);
+        assert!(drained().is_empty(), "nothing picked, nothing written");
+        w.handle(
+            Msg::KeyboardLamp {
+                key: "1d50:615e".into(),
+                look: Some(solid(120)),
+                calibration: None,
+                animated: false,
+            },
+            false,
+            &mut no_wait(),
+        );
+        let picked = drained();
+        assert_eq!(picked.len(), 1);
+        wake(&mut w, false);
+        assert_eq!(drained(), picked);
+        wake(&mut w, true);
+        assert!(drained().is_empty(), "paused");
+        w.handle(Msg::SceneStart, false, &mut |_| {});
+        wake(&mut w, false);
+        assert!(drained().is_empty(), "the scene draws the keyboard");
     }
 
     /// #749 b follow-up: the Keyboard card's pick through the keyboard's LampArray goes through
