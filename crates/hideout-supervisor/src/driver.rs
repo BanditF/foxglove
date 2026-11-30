@@ -3474,6 +3474,9 @@ pub struct NotTurnedOff {
     pub why: String,
     /// The running app was stopped, so it doesn't keep running as it was allowed before.
     pub stopped: bool,
+    /// The named items that weren't allowed. When there are any, the request was refused and
+    /// nothing changed (#1586).
+    pub not_allowed: Vec<String>,
 }
 
 impl std::fmt::Display for NotTurnedOff {
@@ -3525,6 +3528,9 @@ impl Applies {
 /// can't be started again is stopped. It never keeps running as it was allowed before: when the
 /// turn-off can't be recorded, the running app is stopped and the error says so.
 ///
+/// A named item that the app doesn't hold and the record doesn't allow was never on: a request
+/// that names one is refused whole, and nothing is dropped, written or restarted (#1586).
+///
 /// The supervisor is the one started on `home` in this process; a caller that holds it uses
 /// [`Supervisor::revoke_items`].
 pub fn revoke_items_in(
@@ -3547,6 +3553,25 @@ fn turn_off(
     // What the router held before the drop: a record narrowed before this turn-off no longer
     // says the app had it.
     let routed = hub.read(|r| r.module_grants(id));
+    let open = || Registry::open_with(home, hideout_registry::DevFlags::from_env());
+    // The record is read first only when a named item isn't held. One that can't be read is
+    // handled below, fail closed.
+    if let Some(named) = items.filter(|n| n.iter().any(|i| !routed.contains(i))) {
+        let off = open().ok().and_then(|r| {
+            let m = r.inventory.modules.get(id)?;
+            let off = named
+                .iter()
+                .filter(|i| !routed.contains(i) && !m.granted.contains(i));
+            Some(off.cloned().collect::<Vec<_>>())
+        });
+        if let Some(not_allowed) = off.filter(|o| !o.is_empty()) {
+            return Err(NotTurnedOff {
+                why: format!("not allowed: {}", not_allowed.join(", ")),
+                stopped: false,
+                not_allowed,
+            });
+        }
+    }
     hub.act(|r| r.drop_module_grants(id, owned.as_deref()));
     // Not recorded: the app must not keep running as it was allowed before, and nothing can
     // start it as it is allowed now. What runs of it is stopped.
@@ -3556,19 +3581,39 @@ fn turn_off(
             log::warn!("permissions: {id}: turn-off not recorded and no supervisor to stop it");
         }
         log::warn!("permissions: {id}: turn-off not recorded ({why}); stopped: {stopped}");
-        NotTurnedOff { why, stopped }
+        NotTurnedOff {
+            why,
+            stopped,
+            not_allowed: Vec::new(),
+        }
     };
-    let mut reg = match Registry::open_with(home, hideout_registry::DevFlags::from_env()) {
+    let mut reg = match open() {
         Ok(r) => r,
         // Nothing says how it is contained: it counts as changed.
         Err(e) => return Err(not_recorded(format!("{e:?}"), true)),
     };
-    let before = reg.inventory.modules.get(id).map(|m| m.granted.clone());
+    let mut before = reg.inventory.modules.get(id).map(|m| m.granted.clone());
+    // A named item the app held that the record no longer allows counts as allowed: it is
+    // dropped above, and there is nothing of it to record.
+    let mut held_only: Vec<String> = Vec::new();
+    for i in items.unwrap_or_default() {
+        let unrecorded = before.as_ref().is_some_and(|b| !b.contains(i));
+        if unrecorded && routed.contains(i) && !held_only.contains(i) {
+            held_only.push(i.clone());
+        }
+    }
+    let recorded = items.map(|named| {
+        let named = named.iter().filter(|i| !held_only.contains(i));
+        named.cloned().collect::<Vec<_>>()
+    });
+    if let Some(b) = before.as_mut() {
+        b.extend(held_only);
+    }
     let contains = reg.hub.appcontainer();
     let differs = |b: &[String], after: &[String]| {
         !crate::contain::plan_for(b).same_containment(&crate::contain::plan_for(after))
     };
-    let left = match reg.revoke_items(id, items) {
+    let left = match reg.revoke_items(id, recorded.as_deref()) {
         Ok(left) => left,
         Err(e) => {
             // What would have been left, had it been recorded.

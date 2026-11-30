@@ -1497,6 +1497,8 @@ impl PermUi {
                 self.note(id, said);
             }
             Ok(_) => {}
+            // Already off: nothing moved, and the refreshed row shows how it is (#1586).
+            Err(e) if !e.not_allowed.is_empty() => {}
             Err(e) => {
                 log::warn!("permissions: {id}: turn off not saved ({e})");
                 // Stopped so it doesn't keep running as it was allowed before: said with it.
@@ -2928,9 +2930,11 @@ mod tests {
         assert!(!d.items[0].checked);
         assert!(f.ui.answer(PermAnswer::NotNow).is_none());
         assert_eq!(view(&f).granted.len(), 1);
-        // An item that is not allowed can't be turned off; Turn all off empties the grant.
+        // An item that is not allowed can't be turned off, and no failed save is claimed
+        // (#1586); Turn all off empties the grant.
         f.ui.turn_off(ID, "screens.write");
         assert_eq!(view(&f).granted.len(), 1);
+        assert!(f.ui.entries.iter().all(|e| e.note.is_none()));
         f.ui.turn_all_off(ID);
         assert!(view(&f).granted.is_empty());
     }
