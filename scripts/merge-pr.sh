@@ -8,7 +8,7 @@
 # Steps: retarget the PR to <base> if it is stacked on another branch, check out the PR
 # head detached in C:\Users\fuchs\splitkeeb\worktrees\<worktree>, merge <base> in, run
 # scripts/check.ps1 (which takes its own build slot), push the merge to the PR branch,
-# `gh pr merge --merge`, then run clean-worktrees.ps1 -Apply.
+# `gh pr merge --squash` (one squash commit per PR), then run clean-worktrees.ps1 -Apply.
 #
 # Rules: one job per worktree at a time; fox-mm for main and fox-rm for release/0.1, each
 # with its own CARGO_TARGET_DIR; merge only PRs their author marked "ready to merge".
@@ -49,7 +49,7 @@ git push -q origin "HEAD:refs/heads/$br" 2>&1 | grep -v '^remote'
 # Started by the push, stops on success, at most 5 tries 3 s apart (no-polling rule, #283).
 head=$(git rev-parse HEAD)
 for try in 1 2 3 4 5; do
-  out=$(gh pr merge "$n" --repo $R --merge --match-head-commit "$head" 2>&1) && break
+  out=$(gh pr merge "$n" --repo $R --squash --match-head-commit "$head" 2>&1) && break
   echo "$out" | grep -qi "not mergeable" || break
   sleep 3
 done
