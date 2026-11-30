@@ -19,7 +19,30 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault('APPDATA', str(Path.home()))  # labkit reads it at import (CI is Linux)
 
+import keytrace  # noqa: E402
 import labkit  # noqa: E402
+
+
+class NoHook(keytrace.Trace):
+    """keytrace.Trace with no hook on this PC: sees `keys`, each a press and its release."""
+
+    keys = ''
+
+    def __enter__(self):
+        for key in self.keys:
+            self.see(ord(key.upper()), True, False)
+            self.see(ord(key.upper()), False, False)
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+HOOKLESS = mock.patch.object(keytrace, 'Trace', NoHook)
+
+
+def setUpModule():
+    HOOKLESS.start()
 
 
 def suite_case(cmd):
@@ -71,6 +94,7 @@ IMPORT_OUT = _out.getvalue()
 
 
 def tearDownModule():
+    HOOKLESS.stop()
     shutil.rmtree(TMP_REPO, ignore_errors=True)
 
 
@@ -169,6 +193,36 @@ class Resilience(unittest.TestCase):
         self.assertIn('type_into_sink', text)
         self.assertIn('qpfj', text)
         self.assertIn('PASS typing on both halves:', out.getvalue())
+
+    def typing(self, actual, keys):
+        run = LabRun({'cases': [{'status': 'FAIL', 'steps': [{'actual': actual}]}]})
+        out = io.StringIO()
+        with mock.patch.object(subprocess, 'run', run), \
+                mock.patch.object(resilience, 'locked', lambda: False), \
+                mock.patch.object(resilience.check, 'results', []), \
+                mock.patch.object(NoHook, 'keys', keys), \
+                mock.patch('sys.stdout', out):
+            resilience.typing()
+            self.assertEqual(resilience.check.results, ['FAIL'])
+        return out.getvalue()
+
+    def traces(self):
+        return set((TMP_REPO / 'lab-reports').glob('resilience-keys-*.json'))
+
+    def test_a_wrong_text_says_which_side_and_keeps_the_trace(self):
+        before = self.traces()
+        out = self.typing('expected "qpfj", actual "qpfjj"', 'qpfjj')
+        self.assertIn('j: 2 separate presses reached the PC for 1 tap(s)', out)
+        kept, = self.traces() - before
+        self.assertIn(kept.name, out)
+        trace = json.loads(kept.read_text(encoding='utf-8'))
+        self.assertEqual((trace['expect'], trace['read'], len(trace['events'])), ('qpfj', 'qpfjj', 10))
+
+    def test_a_failure_with_no_text_read_adds_no_verdict(self):
+        before = self.traces()
+        out = self.typing('the sink never got the focus', '')
+        self.assertIn('the sink never got the focus', out)
+        self.assertEqual(self.traces(), before)
 
 
 if __name__ == '__main__':

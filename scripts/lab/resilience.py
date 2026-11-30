@@ -8,6 +8,8 @@ tests/hil/resilience.toml.
              the right shows a built-in set (an art select is allowed), and keys work on both halves.
 
 Typing through the sink needs an unlocked PC (BLOCKED otherwise); the layer-key check runs either way.
+While it types, a keyboard hook notes the four letters (keytrace.py), so a wrong character says
+whether the keyboard, other input or the PC after the keyboard caused it.
 
 Both rows need the GAME layer off (it changes what the layer keys hold). Each presses the middle left
 thumb first and, when the keyboard answers with GAME in its layers, fails saying so and stops. Only a
@@ -15,7 +17,8 @@ key press tells: a layer report comes on a change, and an app started later assu
 
     python scripts/lab/resilience.py --row 2a --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
-import argparse, json, subprocess, time
+import argparse, json, re, subprocess, time
+import keytrace
 from labkit import App, tool_arg, Checks, REPO, TARGET, locked, require_real_keyboard, temp_config
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -73,8 +76,23 @@ def game_layer_on(env=None):
 def typing():
     if locked():
         return check('typing on both halves', False, 'the PC is locked: the typing sink needs it unlocked', blocked=True)
-    status, detail = suite('typing', TYPING)
+    with keytrace.Trace('qpfj') as trace:
+        status, detail = suite('typing', TYPING)
+    if status == 'FAIL':
+        detail = detail + traced(trace, detail)
     check('typing on both halves', status == 'PASS', detail)
+
+
+def traced(trace, detail):
+    """For a wrong text: keytrace's verdict, and the trace kept beside the lab's reports."""
+    read = re.search(r'actual "([^"]*)"', ' '.join(detail))
+    if not read:
+        return []  # the step failed some other way: nothing typed to explain
+    out = REPO / 'lab-reports' / f'resilience-keys-{time.time_ns()}.json'
+    out.write_text(json.dumps({'expect': 'qpfj', 'read': read[1], 'events': trace.events,
+                               'other_presses': trace.others, 'other_injected': trace.others_injected,
+                               'error': trace.error}, indent=1), encoding='utf-8')
+    return keytrace.verdict(read[1], 'qpfj', trace) + [f'key trace: {out}']
 
 
 if args.row == '2a':
