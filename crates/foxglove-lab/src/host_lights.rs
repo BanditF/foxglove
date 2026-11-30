@@ -164,7 +164,7 @@ fn held_reason(what: &str, owner: u8) -> String {
         _ => {
             return format!(
                 "{what} not tested: the keyboard is busy and didn't say who has its lights \
-                 (owner byte {owner})"
+                 (owner byte {owner}). Quit Foxglove, then run again."
             )
         }
     };
@@ -1301,10 +1301,11 @@ mod tests {
             assert_eq!(
                 lines.last().unwrap(),
                 &format!(
-                    "BLOCKED: {}",
-                    held_reason("SET_FRAME and SET_EFFECT", owner)
-                ),
-                "over {via}"
+                    "BLOCKED: SET_FRAME and SET_EFFECT not tested: Dynamic Lighting has the \
+                     lights (Foxglove's own hold while Foxglove runs, otherwise Windows or \
+                     another program) over {via}. Quit Foxglove, or turn off \"Use Dynamic \
+                     Lighting on my devices\" for the keyboard, then run again."
+                )
             );
             assert_eq!(*f.sent.borrow(), 1, "only the owner read: {lines:#?}");
             assert_eq!(out.json()["result"], "blocked");
@@ -1351,9 +1352,13 @@ mod tests {
         assert!(!usb.contains("owner"), "{usb}");
         assert!(!status_text(1).contains("LampArray host"));
         for owner in [0, 3, 9] {
-            let text = held_reason("SET_FRAME", owner);
-            assert!(text.contains("didn't say who"), "{text}");
-            assert!(!text.contains("Dynamic Lighting"), "{text}");
+            assert_eq!(
+                held_reason("SET_FRAME", owner),
+                format!(
+                    "SET_FRAME not tested: the keyboard is busy and didn't say who has its \
+                     lights (owner byte {owner}). Quit Foxglove, then run again."
+                )
+            );
         }
     }
 
