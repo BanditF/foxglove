@@ -892,7 +892,8 @@ pub const PIPE_NOT_RUNNING: &str = "not running; applies at the next start";
 pub const PIPE_STILL_RESTARTING: &str = "still restarting to apply; check the Apps page";
 /// The same place, when nothing here could tell whether the app runs.
 pub const PIPE_UNREACHED: &str =
-    "couldn't check if the app is running; if it is, turn it off and on again from the Apps page";
+    "couldn't check if the app is running; if it is, choose Turn off in its row's menu on the \
+    Apps page, then Turn on";
 /// The control pipe's line after a turn-off of saved secrets under a running app (#1534).
 pub const PIPE_KEEPS_READ: &str = "the running app keeps what it already read until it stops";
 /// The control pipe's line after a turn-off of a permission to open or offer a live stream (#1534).
@@ -915,7 +916,10 @@ pub const NOT_SAVED_STOPPED: &str = "Turned off for now, but the change couldn't
 
 /// The Access page's line for a turn-off when nothing could tell whether the app runs.
 pub fn turned_off_unreached(name: &str) -> String {
-    format!("Turned off. If {name} is running, turn it off and on again to apply.")
+    format!(
+        "Turned off. If {name} is running, choose Turn off in its row's menu on the Apps page, \
+         then Turn on, to apply."
+    )
 }
 
 // ---- A copy from before a Hideout restart (#1534) ----------------------------------------------
@@ -1088,8 +1092,8 @@ pub fn pipe_no_switch_revoke(items: &[&str], more: bool) -> String {
         String::new()
     };
     format!(
-        "hideout: {} {have} no switch, so nothing was turned off. To stop the app, turn it off \
-         in Apps.{again}",
+        "hideout: {} {have} no switch, so nothing was turned off. To stop the app, choose Turn \
+         off in its row's menu on the Apps page.{again}",
         items.join(", ")
     )
 }
@@ -1649,16 +1653,16 @@ mod tests {
         );
         assert_eq!(
             pipe_no_switch_revoke(&["ui.window"], true),
-            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, turn it off in Apps. To turn off other items, run the command again without it."
+            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, choose Turn off in its row's menu on the Apps page. To turn off other items, run the command again without it."
         );
         assert_eq!(
             pipe_no_switch_revoke(&["secrets.ref:vault", "ui.window"], true),
-            "hideout: secrets.ref:vault, ui.window have no switch, so nothing was turned off. To stop the app, turn it off in Apps. To turn off other items, run the command again without them."
+            "hideout: secrets.ref:vault, ui.window have no switch, so nothing was turned off. To stop the app, choose Turn off in its row's menu on the Apps page. To turn off other items, run the command again without them."
         );
         // #1586: with nothing else to turn off there is nothing to run again.
         assert_eq!(
             pipe_no_switch_revoke(&["ui.window"], false),
-            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, turn it off in Apps."
+            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, choose Turn off in its row's menu on the Apps page."
         );
         assert_eq!(
             pipe_not_allowed_revoke(&["hub.notify"], false),

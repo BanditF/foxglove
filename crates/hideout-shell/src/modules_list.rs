@@ -2948,6 +2948,32 @@ mod tests {
             assert!(line.contains(control), "{line}");
             assert_eq!(named(there, control), Some(false), "{line}: {there:?}");
         }
+        // Off and on again: Turn off in the running row's menu, then Turn on in the off row.
+        let off = Installed {
+            id: "m.one".into(),
+            name: "One".into(),
+            version: "1.0.0".into(),
+            enabled: false,
+            adopted: false,
+            dev: false,
+            dev_folder: None,
+        };
+        let (off_row, _) = pressed(&[row(&off, &|_| None, None)], false, &[]);
+        assert_eq!(named(&off_row, words::TURN_ON), Some(false), "{off_row:?}");
+        for line in [
+            words::PIPE_UNREACHED.to_string(),
+            words::turned_off_unreached("One"),
+        ] {
+            assert!(
+                line.contains(TURN_OFF) && line.contains(words::TURN_ON),
+                "{line}"
+            );
+            assert!(line.contains(&format!("{TITLE} page")), "{line}");
+        }
+        let no_switch = words::pipe_no_switch_revoke(&["ui.window"], false);
+        assert!(no_switch.contains(TURN_OFF), "{no_switch}");
+        assert!(no_switch.contains(&format!("{TITLE} page")), "{no_switch}");
+        assert_eq!(named(&row_menu, TURN_OFF), Some(false), "{row_menu:?}");
     }
 
     /// The confirm shows only under the row that was asked about, says plainly what happens

@@ -280,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             turned_off_said(None, Some("Art"), After::Unreached),
-            "Turned off. If Art is running, turn it off and on again to apply."
+            "Turned off. If Art is running, choose Turn off in its row's menu on the Apps page, then Turn on, to apply."
         );
         assert_eq!(
             turned_off_said(Some(NOT_SAVED), Some("Art"), After::Restarts),

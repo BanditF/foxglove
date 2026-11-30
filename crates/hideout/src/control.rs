@@ -1359,7 +1359,7 @@ mod tests {
         );
         // Nothing could tell whether it runs: never "not running".
         let unreached = text(Applies::Unreached);
-        assert!(unreached.starts_with(usual) && unreached.contains("if it is, turn it off"));
+        assert!(unreached.starts_with(usual) && unreached.contains("if it is, choose Turn off"));
         assert!(!unreached.contains("next start"), "{unreached}");
         // Not recorded: the error, and the stop when the running app was stopped.
         let e = |stopped| hideout_supervisor::driver::NotTurnedOff {
