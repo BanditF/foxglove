@@ -25,6 +25,10 @@
 //! not while it waits its turn (#755); the wait has its own bound, [`QUEUE_WAIT`]. The link reconnects by itself; whatever was queued for a
 //! lost connection is dropped, never sent to the next one.
 //!
+//! A request written and not answered within its timeout is counted ([`Link::unanswered`]) and
+//! logged with what else was on the wire, the first [`UNANSWERED_LOGGED`] of each connection
+//! (#1548): a reply the keyboard dropped shows there if it answered a request.
+//!
 //! A callback that panics (an event sink, a report observer or a subscriber's filter) is dropped
 //! on the spot: it can't take the link thread down or poison the lists (#587). A poisoned lock
 //! is recovered; a poisoned state also reconnects, so the state is read afresh.
@@ -32,7 +36,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ops::Deref;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -76,6 +80,8 @@ pub const QUEUE_WAIT: Duration = Duration::from_secs(5);
 // In tests: past LATE_REPLY_GRACE, as the real one is (a request behind a timed-out key goes).
 #[cfg(test)]
 pub const QUEUE_WAIT: Duration = Duration::from_millis(1000);
+/// Unanswered requests logged per connection; later ones are only counted.
+const UNANSWERED_LOGGED: u32 = 8;
 
 pub type Report = [u8; REPORT];
 
@@ -228,6 +234,7 @@ struct Shared {
     reports: Mutex<Vec<ReportListener>>,
     stop: AtomicBool,
     reconnect: AtomicBool,
+    unanswered: Arc<AtomicU32>,
 }
 
 pub struct Link {
@@ -257,6 +264,7 @@ impl Link {
             reports: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             reconnect: AtomicBool::new(false),
+            unanswered: Arc::default(),
         });
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
@@ -284,6 +292,12 @@ impl Link {
 
     pub fn state(&self) -> State {
         self.shared.state().clone()
+    }
+
+    /// Requests written to the keyboard and not answered within their timeout, since the link
+    /// started (every connection).
+    pub fn unanswered(&self) -> u32 {
+        self.shared.unanswered.load(Ordering::Relaxed)
     }
 
     /// Waits until the link is connected, for one-shot tools.
@@ -492,6 +506,37 @@ struct Requests {
     waiting: VecDeque<Command>,
     /// Keys whose request timed out, held until the time given (see [`LATE_REPLY_GRACE`]).
     held: HashMap<(u8, u8), Instant>,
+    /// The link's count of unanswered requests ([`Link::unanswered`]).
+    unanswered: Arc<AtomicU32>,
+    /// This connection's unanswered requests, for the log's bound.
+    missed: u32,
+    /// When this connection came up.
+    since: Option<Instant>,
+}
+
+/// The log line for a request the keyboard didn't answer: which one, and what else was going on.
+fn unanswered_line(
+    key: (u8, u8),
+    timeout: Duration,
+    connected_for: Duration,
+    others: &[(u8, u8)],
+    waiting: usize,
+) -> String {
+    let name = |(proto, cmd): (u8, u8)| format!("{proto:02X} {cmd:02X}");
+    let mut others: Vec<String> = others.iter().copied().map(name).collect();
+    others.sort();
+    let others = if others.is_empty() {
+        "none".to_string()
+    } else {
+        others.join(", ")
+    };
+    format!(
+        "Foxglove link: no reply to {} within {} ms (connected {} s; also awaiting a reply: \
+         {others}; {waiting} queued)",
+        name(key),
+        timeout.as_millis(),
+        connected_for.as_secs(),
+    )
 }
 
 /// Talks to one connection until it fails (returns why) or the link stops (returns None).
@@ -541,17 +586,44 @@ fn serve(
 
 impl Requests {
     fn expire(&mut self, now: Instant) {
-        self.in_flight.retain(|key, r| {
-            if r.deadline > now {
-                return true;
-            }
-            self.held.insert(*key, r.deadline + LATE_REPLY_GRACE);
+        let late: Vec<(u8, u8)> = self
+            .in_flight
+            .iter()
+            .filter(|(_, r)| r.deadline <= now)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in late {
+            let Some(r) = self.in_flight.remove(&key) else {
+                continue;
+            };
+            self.held.insert(key, r.deadline + LATE_REPLY_GRACE);
+            // Counted before its caller hears.
+            self.miss(key, r.timeout, now);
             let _ = r.tx.send(None); // its caller hears now, not at the end of its queue allowance
-            false
-        });
+        }
         self.held.retain(|_, until| *until > now);
         self.waiting
             .retain(|c| c.reply.as_ref().is_none_or(|r| r.deadline > now));
+    }
+
+    /// Counts a request that went unanswered, and logs this connection's first few.
+    fn miss(&mut self, key: (u8, u8), timeout: Duration, now: Instant) {
+        self.unanswered.fetch_add(1, Ordering::Relaxed);
+        self.missed = self.missed.saturating_add(1);
+        if self.missed <= UNANSWERED_LOGGED {
+            let others: Vec<_> = self.in_flight.keys().copied().collect();
+            let connected_for = self
+                .since
+                .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
+            eprintln!(
+                "{}",
+                unanswered_line(key, timeout, connected_for, &others, self.waiting.len())
+            );
+        } else if self.missed == UNANSWERED_LOGGED + 1 {
+            eprintln!(
+                "Foxglove link: more unanswered requests on this connection are counted, not logged"
+            );
+        }
     }
 
     /// Replies the keyboard still owes: requests in flight and timed-out ones still held.
@@ -575,7 +647,11 @@ impl Requests {
 }
 
 fn write_loop(dev: &dyn RawHid, commands: &Receiver<Message>, shared: &Shared) -> Option<String> {
-    let mut requests = Requests::default();
+    let mut requests = Requests {
+        unanswered: shared.unanswered.clone(),
+        since: Some(Instant::now()),
+        ..Requests::default()
+    };
     let mut write_errors = 0;
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -661,6 +737,13 @@ fn dispatch(r: &Report, requests: &mut Requests, shared: &Shared) {
             return;
         }
         if requests.held.remove(&key).is_some() {
+            // Slow, not lost. Said only for a timeout that was logged.
+            if requests.missed <= UNANSWERED_LOGGED {
+                eprintln!(
+                    "Foxglove link: a late reply to {:02X} {:02X} came after its timeout; dropped",
+                    key.0, key.1
+                );
+            }
             return;
         }
         if let Some(req) = requests.in_flight.remove(&key) {
@@ -1543,6 +1626,52 @@ mod tests {
         assert!(
             started.elapsed() < QUEUE_WAIT,
             "not held for the queue allowance"
+        );
+    }
+
+    #[test]
+    fn an_unanswered_request_is_counted_and_an_answered_or_unsent_one_isnt() {
+        // #1548: what tells a reply the keyboard dropped from one it never owed.
+        let fake = Fake::default();
+        let l = Arc::new(link(&fake));
+        status(&l, 1, WAIT).unwrap();
+        l.send(&[protocol::SETTINGS, 0x20]).unwrap();
+        assert_eq!(l.unanswered(), 0);
+        fake.silent.store(true, Ordering::Relaxed);
+        status(&l, 2, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(l.unanswered(), 1, "counted before its caller hears");
+        // Queued past QUEUE_WAIT and never written: not the keyboard's silence.
+        let slow: Vec<_> = (1..=MAX_IN_FLIGHT as u8)
+            .map(|cmd| {
+                let l = l.clone();
+                std::thread::spawn(move || ask(&l, cmd, QUEUE_WAIT * 2))
+            })
+            .collect();
+        std::thread::sleep(LATE_REPLY_GRACE + Duration::from_millis(100));
+        ask(&l, 9, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(l.unanswered(), 1);
+        for a in slow {
+            a.join().unwrap().unwrap_err();
+        }
+        assert_eq!(l.unanswered(), 1 + MAX_IN_FLIGHT as u32);
+    }
+
+    #[test]
+    fn the_unanswered_line_says_what_else_was_going_on() {
+        assert_eq!(
+            unanswered_line(
+                (0xD7, 0x13),
+                Duration::from_secs(1),
+                Duration::from_millis(125_400),
+                &[(0xD7, 0x01), (0xD6, 0x01)],
+                2,
+            ),
+            "Foxglove link: no reply to D7 13 within 1000 ms (connected 125 s; also awaiting a \
+             reply: D6 01, D7 01; 2 queued)"
+        );
+        assert!(
+            unanswered_line((0xD5, 6), Duration::ZERO, Duration::ZERO, &[], 0)
+                .contains("also awaiting a reply: none; 0 queued")
         );
     }
 

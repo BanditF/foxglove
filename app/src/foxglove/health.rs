@@ -57,6 +57,17 @@ static LAST: Mutex<Snapshot> = Mutex::new(Snapshot {
 /// One read of the keyboard at a time: the replies of two would interleave.
 static ONE_READ: Mutex<()> = Mutex::new(());
 
+/// The dropped replies the last read of this run saw (#1548).
+static DROPS: Mutex<Option<kh::DropMark>> = Mutex::new(None);
+
+/// Keeps `now` for the next read, and logs a rise since the one before.
+fn note_drops(now: kh::DropMark) {
+    let before = DROPS.lock().unwrap_or_else(|e| e.into_inner()).replace(now);
+    if let Some(line) = before.and_then(|b| kh::drops_line(&b, &now)) {
+        eprintln!("{line}");
+    }
+}
+
 /// The keyboard's last read.
 pub fn snapshot() -> Snapshot {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -126,6 +137,14 @@ pub fn read_now(why: Why) -> Option<Vec<HealthRow>> {
         {
             report = kh::read_both(link.as_ref(), capabilities);
         }
+    }
+    if let Ok(left) = &report.left {
+        note_drops(kh::DropMark {
+            drops: left.hid_reply_drops,
+            uptime_s: left.uptime_s,
+            connection: link.state().generation,
+            unanswered: link.unanswered(),
+        });
     }
     let mut rows = kh::rows(&report, &thresholds());
     // HELLO v2: the capability words past HELLO's, asked only of firmware that offers them.

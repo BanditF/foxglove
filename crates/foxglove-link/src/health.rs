@@ -678,6 +678,35 @@ pub fn read_both(t: &impl Transport, capabilities: u32) -> Report {
     Report { left, right }
 }
 
+/// The left half's dropped replies as one read saw them, with the PC's side then, so the next
+/// read can say what happened around a rise (#1548).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DropMark {
+    pub drops: u16,
+    pub uptime_s: u32,
+    /// The link's connection number ([`crate::link::State::generation`]).
+    pub connection: u64,
+    /// [`crate::link::Link::unanswered`].
+    pub unanswered: u32,
+}
+
+/// The log line when the count rose since the read `before`; `None` when it didn't, or the half's
+/// uptime went back (it restarted, so its count began again).
+pub fn drops_line(before: &DropMark, now: &DropMark) -> Option<String> {
+    if now.uptime_s < before.uptime_s || now.drops <= before.drops {
+        return None;
+    }
+    Some(format!(
+        "Foxglove: keyboard health: dropped replies went from {} to {} since the read {} before \
+         (reconnects since: {}; requests unanswered since: {})",
+        before.drops,
+        now.drops,
+        duration_words(now.uptime_s - before.uptime_s),
+        now.connection.saturating_sub(before.connection),
+        now.unanswered.saturating_sub(before.unanswered),
+    ))
+}
+
 /// When a count is a warning or a failure: each counter's two levels, from data
 /// (`data/health.toml`, built in; [`Thresholds::parse`] reads another). A level of 0 never fires.
 #[derive(Clone, Debug, PartialEq, Eq)]

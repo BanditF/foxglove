@@ -802,3 +802,30 @@ fn usb_reports_while_the_pc_restarts_are_information() {
         "2 reports refused: 2 by USB, 0 by Bluetooth; USB's last: -16 EBUSY, busy"
     );
 }
+
+#[test]
+fn a_rise_in_dropped_replies_is_logged_with_what_happened_since() {
+    let before = DropMark {
+        drops: 6,
+        uptime_s: 1000,
+        connection: 3,
+        unanswered: 1,
+    };
+    let mut now = DropMark {
+        drops: 7,
+        uptime_s: 5140,
+        connection: 4,
+        unanswered: 1,
+    };
+    assert_eq!(
+        drops_line(&before, &now).unwrap(),
+        "Foxglove: keyboard health: dropped replies went from 6 to 7 since the read 1 h 9 min \
+         before (reconnects since: 1; requests unanswered since: 0)"
+    );
+    // Unchanged, and a restarted half's new count: nothing to say.
+    now.drops = 6;
+    assert_eq!(drops_line(&before, &now), None);
+    now.drops = 7;
+    now.uptime_s = 999;
+    assert_eq!(drops_line(&before, &now), None);
+}

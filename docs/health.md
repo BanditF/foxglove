@@ -17,6 +17,12 @@ works and what doesn't, so a change doesn't need a flash of its own to be checke
   a live wallpaper may show it. At most once a day per subsystem and item; the last day is kept in
   the store's `[health_notices]` section. Raw HID refusals and "not tested" rows stay on the card.
 
+Dropped replies in the app log (#1548): a read that shows the left's reply drops higher than the
+previous read of the same app run logs the rise, with the reconnects and unanswered requests since.
+The link logs each request the keyboard didn't answer in time (the first few per connection). A
+rise with no unanswered request points away from a reply Foxglove was waiting for, towards an
+event the keyboard sent unasked, a reply nothing waits for, or another program's request.
+
 Nothing runs on its own: counters move when their subsystem's event happens, and the boot
 self-test and the live values are worked out when the block is read. No timer, no boot work.
 Counters count since that half's boot and saturate (u16 at 65535, u32 at 2^31 - 1).
