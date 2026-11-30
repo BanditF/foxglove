@@ -188,6 +188,7 @@ fn an_installed_id_is_not_adopted_over() {
     let mut reg = Registry::open(&home, false).unwrap();
     reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.inventory.modules.get_mut(ID).unwrap().source = "sideload".into();
+    reg.inventory.save(&home.join("inventory.json")).unwrap();
     assert!(matches!(
         reg.register_adopted(&folder, NOW, &|_, _| Ok(())),
         Err(Failure::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists

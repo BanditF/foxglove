@@ -162,6 +162,7 @@ fn adopted_to_catalog_voids_and_same_origin_carries() {
         m.last_choice = vec!["sentinel".into()];
         m.version = "0.0.1".into();
     }
+    reg.inventory.save(&home.join("inventory.json")).unwrap();
     reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert_eq!(reg.inventory.modules[id].last_choice, ["sentinel"]);
 
@@ -175,6 +176,7 @@ fn adopted_to_catalog_voids_and_same_origin_carries() {
         m.kind = Kind::Adopted;
         m.version = "0.0.1".into();
     }
+    reg.inventory.save(&home.join("inventory.json")).unwrap();
     reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
     let m = &reg.inventory.modules[id];
     assert_eq!(m.source, "test-public");
@@ -233,6 +235,7 @@ fn adopted_kind_change_voids_the_keyboard_grant_too() {
 
     // The recorded entry was another kind: everything is voided.
     reg.inventory.modules.get_mut("foxglove").unwrap().kind = Kind::Service;
+    reg.inventory.save(&home.join("inventory.json")).unwrap();
     write("1.2.0");
     reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     assert_voided(&reg, "foxglove");

@@ -381,9 +381,11 @@ impl Inventory {
         }
     }
 
-    /// Writes atomically (a temp file, then a rename) under `inventory.lock` beside it.
+    /// Writes this copy whole, atomically (a temp file, then a rename), under `inventory.lock`
+    /// beside it: what the file holds is replaced. For setting a list up; a writer of the hub's
+    /// list changes it with [`Inventory::update`] or [`Inventory::try_update`] instead.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let _lock = Lock::take(&path.with_file_name("inventory.lock"))?;
+        let _lock = Inventory::hold(path)?;
         self.write(path)
     }
 
@@ -391,11 +393,31 @@ impl Inventory {
     /// what another writer saved meanwhile is kept (#1049: `seen` raised after a fetch never
     /// writes back an older copy). Returns what was written.
     pub fn update(path: &Path, f: impl FnOnce(&mut Inventory)) -> io::Result<Inventory> {
-        let _lock = Lock::take(&path.with_file_name("inventory.lock"))?;
+        Inventory::try_update(path, |inv| {
+            f(inv);
+            Ok::<(), io::Error>(())
+        })
+        .map(|(inv, ())| inv)
+    }
+
+    /// [`Inventory::update`] for a change that can be refused once the file has been read:
+    /// when `f` answers an error, nothing is written.
+    pub fn try_update<T, E: From<io::Error>>(
+        path: &Path,
+        f: impl FnOnce(&mut Inventory) -> Result<T, E>,
+    ) -> Result<(Inventory, T), E> {
+        let _lock = Inventory::hold(path)?;
         let mut inv = Inventory::load(path)?;
-        f(&mut inv);
+        let out = f(&mut inv)?;
         inv.write(path)?;
-        Ok(inv)
+        Ok((inv, out))
+    }
+
+    /// Takes `inventory.lock` beside `path`: until the answer is dropped, no writer changes the
+    /// list. It doesn't wait: a lock held elsewhere answers [`io::ErrorKind::WouldBlock`] now.
+    /// Not re-entrant: whoever holds it calls no writer of the list.
+    pub fn hold(path: &Path) -> io::Result<ListHeld> {
+        Lock::take(&path.with_file_name("inventory.lock")).map(ListHeld)
     }
 
     /// The write itself; the caller holds `inventory.lock`.
@@ -493,6 +515,16 @@ impl Inventory {
     }
 }
 
+/// `inventory.lock`, held ([`Inventory::hold`]) until dropped.
+#[must_use = "the list is held only while this lives"]
+pub struct ListHeld(#[allow(dead_code)] Lock);
+
+/// What a writer answers when it can't have the list now: the lock is held, or the record it
+/// decided from changed before it could save.
+pub(crate) fn busy() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "inventory.lock is held")
+}
+
 /// `inventory.lock`: created exclusively, removed on drop.
 struct Lock(PathBuf);
 
@@ -504,7 +536,7 @@ impl Lock {
             .open(path)
             .map_err(|e| {
                 if e.kind() == io::ErrorKind::AlreadyExists {
-                    io::Error::new(io::ErrorKind::WouldBlock, "inventory.lock is held")
+                    busy()
                 } else {
                     e
                 }
