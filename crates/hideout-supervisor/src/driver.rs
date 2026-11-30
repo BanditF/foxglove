@@ -17,9 +17,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hideout_contract::capability::has_switch;
 use hideout_registry::hub_config::HubConfig;
+use hideout_registry::inventory::Inventory;
 use hideout_registry::{NoAddition, Registry};
 use hideout_router::server::{user, Hub};
-use hideout_router::{ModuleEntry, Out};
+use hideout_router::{ModuleEntry, Out, Router};
 use serde_json::Value;
 
 use crate::contain::{Held, Open};
@@ -54,8 +55,38 @@ pub enum NotFinished {
     /// Not every secret saved for the app could be deleted. The rest of the cleanup was still
     /// tried.
     SecretsKept(String),
-    /// Anything else: the app runs or is listed, or a file or the settings file failed.
+    /// Anything else: the app runs or is listed, the list is being saved, or a file or the
+    /// settings file failed.
     Other(String),
+}
+
+/// Which addition of an app a Remove was asked about ([`hideout_registry::secrets_addition`],
+/// read when it was asked).
+type Asked = Result<Option<String>, NoAddition>;
+
+/// What the saved list of apps says of one app.
+#[derive(PartialEq)]
+enum OnList {
+    Gone,
+    /// With the addition it holds.
+    Listed(Option<String>),
+    /// A lab module: its folder adds it, the saved list never holds it.
+    Lab,
+    NotRead,
+}
+
+fn on_list(home: &Path, id: &str) -> OnList {
+    match (
+        hideout_registry::listed_now(home, id),
+        hideout_registry::secrets_addition(home, id),
+    ) {
+        (None, _) | (_, Err(NoAddition::ListNotRead(_))) => OnList::NotRead,
+        (Some(false), Err(NoAddition::NotListed)) => OnList::Gone,
+        (Some(true), Ok(addition)) => OnList::Listed(addition),
+        (Some(false), Ok(_)) => OnList::Lab,
+        // The two reads disagree: nothing is decided from them.
+        (Some(true), Err(NoAddition::NotListed)) => OnList::NotRead,
+    }
 }
 
 /// What Copy diagnostics says about a withdrawal (#1026).
@@ -480,7 +511,9 @@ struct Inner {
     withdrawals: Mutex<BTreeMap<String, Withdrawal>>,
     /// Modules asked to be removed (Remove from Hideout) while they run: stopped first, removed
     /// from the registry when their instance ends ([`Supervisor::remove`]).
-    removing: Mutex<BTreeSet<String>>,
+    removing: Mutex<BTreeMap<String, Asked>>,
+    /// Apps whose last Remove found them added again ([`Supervisor::take_added_again`]).
+    added_again: Mutex<BTreeSet<String>>,
     /// Apps whose standalone copy is being handed over: saved as on already, but not started by
     /// what the inventory watch reads from `hideout.toml` until the hand-over ends.
     handing: Mutex<BTreeSet<String>>,
@@ -515,8 +548,10 @@ static LAUNCH_HOOK: Mutex<Option<LaunchHook>> = Mutex::new(None);
 /// counted, `f("asked-read")` after the launch has read the registry and before the router is
 /// told, `f("before-pin")` after the pre-launch check and before the program is pinned,
 /// `f("pinned")` right after the pin and its checks. `f("allow-read")` runs in an Allow or a
-/// Deny after it has read the registry and before the router is told. `None` clears it. Tests
-/// that set it must not run concurrently with other launches or Allows.
+/// Deny after it has read the registry and before the router is told. In a Remove,
+/// `f("removing <id>")` runs before the app's record is taken out and `f("removed <id>")`
+/// after that, before its saved secrets are looked at. `None` clears it. Tests that set it
+/// must not run concurrently with other launches or Allows.
 #[doc(hidden)]
 pub fn set_launch_hook(f: Option<LaunchHook>) {
     *LAUNCH_HOOK.lock().unwrap() = f;
@@ -796,7 +831,8 @@ impl Supervisor {
             caps: Caps::default(),
             refresh: Mutex::new(None),
             withdrawals: Mutex::new(BTreeMap::new()),
-            removing: Mutex::new(BTreeSet::new()),
+            removing: Mutex::new(BTreeMap::new()),
+            added_again: Mutex::new(BTreeSet::new()),
             handing: Mutex::new(BTreeSet::new()),
             remove_done: Mutex::new(None),
             early: Mutex::new(Vec::new()),
@@ -1590,19 +1626,53 @@ impl Supervisor {
     /// are deleted, and the supervisor drops its records. A
     /// running module is removed when its instance ends (no waiting, no polling); `Ok` then
     /// means "stopping, then removed". The page's row goes with the inventory watch's next list.
+    ///
+    /// It removes the addition listed when it was asked, and no other: an app added again under
+    /// the id meanwhile stays listed with its own secrets, the answer is `Err` and
+    /// [`Supervisor::take_added_again`] says so.
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        let asked = hideout_registry::secrets_addition(&self.0.home, id);
+        self.0.added_again.lock().unwrap().remove(id);
         if self.0.live.lock().unwrap().contains_key(id) {
-            self.0.removing.lock().unwrap().insert(id.into());
+            self.0.removing.lock().unwrap().insert(id.into(), asked);
             self.feed(Ev::Disable { id: id.into() });
             // It may have ended between the check and the flag.
-            if !self.0.live.lock().unwrap().contains_key(id)
-                && self.0.removing.lock().unwrap().remove(id)
-            {
-                return self.finish_remove(id);
+            if !self.0.live.lock().unwrap().contains_key(id) {
+                let waiting = self.0.removing.lock().unwrap().remove(id);
+                if let Some(asked) = waiting {
+                    return self.finish_remove(id, asked);
+                }
             }
             return Ok(());
         }
-        self.finish_remove(id)
+        self.finish_remove(id, asked)
+    }
+
+    /// Whether the last Remove of `id` ended because the app was added again while it ran. Says
+    /// so once.
+    pub fn take_added_again(&self, id: &str) -> bool {
+        self.0.added_again.lock().unwrap().remove(id)
+    }
+
+    /// Runs `f` with what the saved list says of `id` now, holding the router's lock, which
+    /// saving a secret and setting one aside need, and `inventory.lock`, which every save of the
+    /// list needs: no add moves between what `f` is told and what it deletes. The router's lock
+    /// comes first, and `inventory.lock` is not waited for: `Err` when it is held elsewhere.
+    /// `f` saves nothing to the list.
+    fn with_list_held<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(OnList, &mut Router) -> T,
+    ) -> Result<T, String> {
+        let home = &self.0.home;
+        let mut answer = Err("the router was not asked".to_string());
+        self.0.hub.act(|r| {
+            answer = Inventory::hold(&home.join("inventory.json"))
+                .map(|_held| f(on_list(home, id), r))
+                .map_err(|e| format!("the list of apps could not be held: {e}"));
+            Vec::new()
+        });
+        answer
     }
 
     /// Where the end of a waiting Remove is told ([`RemoveDone`]).
@@ -1620,22 +1690,53 @@ impl Supervisor {
     /// The registry's own "running" guard can't fire here (this opens a fresh registry; only the
     /// supervisor knows what runs), so the supervisor's `live` map is the guard: nothing is
     /// removed while an instance of the module is live.
-    fn finish_remove(&self, id: &str) -> Result<(), String> {
+    fn finish_remove(&self, id: &str, asked: Asked) -> Result<(), String> {
         if self.0.live.lock().unwrap().contains_key(id) {
             return Err(format!("{id} is still running"));
         }
         // Nothing an ended instance left behind outlives the Remove (#1450).
         self.end_retired(id);
+        launch_hook(&format!("removing {id}"));
         let mut reg = Registry::open_from_env(&self.0.home).map_err(|e| format!("{e:?}"))?;
-        let done = reg.remove(id).map_err(|e| format!("{e:?}"));
+        let done = reg
+            .remove_if(id, |now| match &asked {
+                Ok(addition) => now.addition == *addition,
+                Err(NoAddition::NotListed) => false,
+                Err(NoAddition::ListNotRead(_)) => true,
+            })
+            .map_err(|e| format!("{e:?}"));
+        launch_hook(&format!("removed {id}"));
         // What the user stored for it goes with its record, so a later app with this id gets
-        // none. The saved inventory decides, not `done`: the registry takes the record out
-        // first and can still fail after that (a file of its copy in use), and a second Remove
-        // then finds no record.
-        let gone = Registry::open_from_env(&self.0.home)
-            .is_ok_and(|r| !r.inventory.modules.contains_key(id));
-        if gone {
-            self.0.hub.act(|r| r.forget_secrets(id));
+        // none. The saved list decides, not `done`: the registry takes the record out first and
+        // can still fail after that (a file of its copy in use), and a second Remove then finds
+        // no record.
+        let listed = self.with_list_held(id, |listed, r| {
+            if listed == OnList::Gone {
+                r.forget_secrets(id);
+            }
+            listed
+        })?;
+        match listed {
+            OnList::Gone | OnList::Lab => {}
+            OnList::Listed(now) => {
+                let another = match &asked {
+                    Ok(addition) => *addition != now,
+                    Err(NoAddition::NotListed) => true,
+                    Err(NoAddition::ListNotRead(_)) => false,
+                };
+                if another || done == Ok(true) {
+                    self.0.added_again.lock().unwrap().insert(id.into());
+                    return Err(format!("{id} was added again while it was being removed"));
+                }
+                done?;
+                return Err(format!("{id} is still listed"));
+            }
+            OnList::NotRead => {
+                done?;
+                return Err(format!(
+                    "{id}: the list of apps can't be read; its saved secrets are kept"
+                ));
+            }
         }
         done?;
         self.forget(id);
@@ -1658,24 +1759,18 @@ impl Supervisor {
             return Err(NotFinished::Other(format!("{id} is still running")));
         }
         self.end_retired(id);
-        // Remove skips the secrets when the registry can't be opened after it (an unreadable
-        // settings file), so they go first, on the saved list's word that the app is gone.
-        // The check and the delete share the router's lock, which saving a secret needs.
+        // A Remove that failed may have left the secrets (the list was held or unreadable), so
+        // they go first, on the saved list's word that the app is gone.
         let home = &self.0.home;
-        let mut secrets = Ok(());
-        self.0.hub.act(|r| {
-            secrets = match (
-                hideout_registry::listed_now(home, id),
-                hideout_registry::secrets_addition(home, id),
-            ) {
-                (None, _) | (_, Err(NoAddition::ListNotRead(_))) => Err(NotFinished::ListNotRead),
-                (Some(false), Err(NoAddition::NotListed)) => {
-                    r.try_forget_secrets(id).map_err(NotFinished::SecretsKept)
+        let secrets = self
+            .with_list_held(id, |listed, r| match listed {
+                OnList::NotRead => Err(NotFinished::ListNotRead),
+                OnList::Gone => r.try_forget_secrets(id).map_err(NotFinished::SecretsKept),
+                OnList::Listed(_) | OnList::Lab => {
+                    Err(NotFinished::Other(format!("{id} is listed")))
                 }
-                _ => Err(NotFinished::Other(format!("{id} is listed"))),
-            };
-            Vec::new()
-        });
+            })
+            .unwrap_or_else(|why| Err(NotFinished::Other(why)));
         // Only a delete that was tried and failed lets the rest of the cleanup go on.
         if !matches!(secrets, Ok(()) | Err(NotFinished::SecretsKept(_))) {
             return secrets;
@@ -1976,7 +2071,7 @@ impl Supervisor {
             log::info!("supervisor: {id}: turned on; not started in safe mode");
         }
         // Turned on again while its Remove waited for it to stop: the Remove is dropped.
-        if self.0.removing.lock().unwrap().remove(id) {
+        if self.0.removing.lock().unwrap().remove(id).is_some() {
             self.remove_done(id, Err("turned on again".into()));
         }
         self.feed(Ev::Enable { id: id.into() });
@@ -3231,12 +3326,14 @@ fn ended(me: Weak<Inner>, id: &str, instance: u64, code: i64) {
     }
     // A Remove from Hideout asked while it ran: it has stopped, now it goes.
     let removing = sup.0.removing.lock().unwrap().remove(id);
-    if removing && !sup.0.live.lock().unwrap().contains_key(id) {
-        let done = sup.finish_remove(id);
-        if let Err(e) = &done {
-            log::warn!("supervisor: {id}: not removed after it stopped: {e}");
+    if let Some(asked) = removing {
+        if !sup.0.live.lock().unwrap().contains_key(id) {
+            let done = sup.finish_remove(id, asked);
+            if let Err(e) = &done {
+                log::warn!("supervisor: {id}: not removed after it stopped: {e}");
+            }
+            sup.remove_done(id, done);
         }
-        sup.remove_done(id, done);
     }
 }
 
