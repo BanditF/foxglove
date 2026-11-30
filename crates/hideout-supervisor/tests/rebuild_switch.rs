@@ -18,22 +18,20 @@ use hideout_supervisor::policy::Ev;
 use hideout_supervisor::sha256_file;
 use serde_json::Value;
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
+
 const NOW: &str = "2026-11-19T12:00:00Z";
 const ID: &str = "foxglove";
 
-fn temp(name: &str) -> PathBuf {
-    // Not %TEMP%: a dev folder must not be writable by other accounts.
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("hideout-rebuild-switch")
-        .join(format!("{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> Scratch {
+    Scratch::new("hideout-rebuild-switch", name)
 }
 
 /// An app at `<out>\foxglove.exe` in a listed dev folder, allowed in the window, rebuilt once.
-/// Returns the home and the new build's hash.
-fn fixture() -> (PathBuf, String) {
+/// Returns the folders, the home and the new build's hash.
+fn fixture() -> ([Scratch; 3], PathBuf, String) {
     let out = temp("out");
     let exe = out.join("foxglove.exe");
     std::fs::write(&exe, b"build 1").unwrap();
@@ -52,7 +50,7 @@ fn fixture() -> (PathBuf, String) {
     )
     .unwrap();
     let home = temp("home");
-    std::env::set_var("HIDEOUT_CONFIG_DIR", &home);
+    std::env::set_var("HIDEOUT_CONFIG_DIR", home.as_os_str());
     std::env::set_var("HIDEOUT_DEV_MODE", "1");
     let mut reg = Registry::open(&home, true).unwrap();
     reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
@@ -64,7 +62,8 @@ fn fixture() -> (PathBuf, String) {
     reg.set_enabled(ID, true).unwrap();
     std::fs::write(&exe, b"build 2").unwrap();
     let sha = sha256_file(&exe).unwrap();
-    (home, sha)
+    let at = home.to_path_buf();
+    ([out, folder, home], at, sha)
 }
 
 fn hub(home: &Path) -> Hub {
@@ -85,7 +84,7 @@ fn state(hub: &Hub) -> Value {
 
 #[test]
 fn switch_off_a_passing_rebuild_stops_nothing_and_pins_nothing() {
-    let (home, sha) = fixture();
+    let (_folders, home, sha) = fixture();
     // Control: with the switch on (the default) this rebuild passes the preflight.
     {
         let reg = Registry::open_from_env(&home).unwrap();

@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 
 use hideout_registry::{secrets_addition, Failure, NoAddition, Registry};
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
+
 const NOW: &str = "2026-11-19T12:00:00Z";
 const ID: &str = "example.add.one";
 
@@ -360,11 +364,7 @@ fn a_failed_registration_never_hands_the_addition_to_another_program() {
 #[test]
 fn a_dev_folder_rebuild_keeps_the_addition_and_a_program_outside_does_not() {
     for inside in [true, false] {
-        // Not %TEMP%: a dev folder must not be writable by other accounts.
-        let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join("hideout-addition-tests")
-            .join(format!("{}-dev-{inside}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let base = Scratch::new("hideout-addition-tests", &format!("dev-{inside}"));
         let (home, folder, out) = (base.join("home"), base.join("file"), base.join("out"));
         std::fs::create_dir_all(&home).unwrap();
         adopted_file(&folder, &out.join("a.exe"), &[], "0.1.0");
@@ -377,7 +377,7 @@ fn a_dev_folder_rebuild_keeps_the_addition_and_a_program_outside_does_not() {
             .unwrap();
         assert!(reg.dev_folder_of(ID).is_some());
 
-        let next = if inside { &out } else { &base };
+        let next: &Path = if inside { &out } else { &base };
         adopted_file(&folder, &next.join("next").join("a.exe"), &[], "0.1.0");
         if inside {
             let second = keeps(&home, &mut reg, &folder, "adopted", "a dev rebuild");
@@ -387,7 +387,6 @@ fn a_dev_folder_rebuild_keeps_the_addition_and_a_program_outside_does_not() {
             let second = sets_aside(&home, &mut reg, &folder, "adopted", case);
             assert_new(&second, &[&first], case);
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

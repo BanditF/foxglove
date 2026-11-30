@@ -7,17 +7,15 @@ use std::path::PathBuf;
 use hideout_registry::Registry;
 use hideout_supervisor::driver::rebuild_gate;
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
+
 const NOW: &str = "2026-11-19T12:00:00Z";
 const ID: &str = "foxglove";
 
-fn temp(name: &str) -> PathBuf {
-    // Not %TEMP%: a dev folder must not be writable by other accounts.
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("hideout-rebuild-gate")
-        .join(format!("{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> Scratch {
+    Scratch::new("hideout-rebuild-gate", name)
 }
 
 struct Fx {
@@ -25,6 +23,8 @@ struct Fx {
     out: PathBuf,
     exe: PathBuf,
     reg: Registry,
+    /// The three folders. Last, so the registry goes first.
+    _folders: [Scratch; 3],
 }
 
 fn manifest(exe: &std::path::Path, extra_arg: Option<&str>) -> String {
@@ -57,10 +57,11 @@ fn fx(name: &str, by: &str) -> Fx {
         .unwrap();
     reg.set_enabled(ID, true).unwrap();
     Fx {
-        home,
-        out,
+        home: home.to_path_buf(),
+        out: out.to_path_buf(),
         exe,
         reg,
+        _folders: [out, folder, home],
     }
 }
 

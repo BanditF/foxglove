@@ -8,6 +8,8 @@
 #![cfg(feature = "lab-switches")]
 
 mod common;
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -16,6 +18,7 @@ use hideout_registry::Registry;
 use hideout_router::server::{folder_suffix, Hub};
 use hideout_router::{Router, Settings};
 use hideout_supervisor::driver::set_launch_hook;
+use scratch::Scratch;
 
 const NOW: &str = "2026-11-20T12:00:00Z";
 const ID: &str = "foxglove";
@@ -28,12 +31,10 @@ fn hub(home: &Path) -> Hub {
     hub
 }
 
-/// The app at `<base>\out\foxglove.exe`; enrolled in a dev folder when `dev`.
-fn fixture(tag: &str, dev: bool) -> (PathBuf, PathBuf) {
-    // Not %TEMP%: a dev folder must not be writable by other accounts.
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("hideout-devren-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+/// The app at `<base>\out\foxglove.exe`; enrolled in a dev folder when `dev`. Returns
+/// (base, home, exe): bind `base` first, so it goes after the supervisor that holds the exe.
+fn fixture(tag: &str, dev: bool) -> (Scratch, PathBuf, PathBuf) {
+    let base = Scratch::new("hideout-devren", tag);
     let out = base.join("out");
     std::fs::create_dir_all(&out).unwrap();
     let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -62,12 +63,12 @@ fn fixture(tag: &str, dev: bool) -> (PathBuf, PathBuf) {
             .unwrap();
     }
     reg.set_enabled(ID, true).unwrap();
-    (home, exe)
+    (base, home, exe)
 }
 
 #[test]
 fn a_dev_app_swapped_between_the_pin_and_the_spawn_is_not_started() {
-    let (home, exe) = fixture("swap", true);
+    let (_base, home, exe) = fixture("swap", true);
     std::env::set_var("HIDEOUT_DEV_MODE", "1");
     let swap = exe.clone();
     set_launch_hook(Some(Box::new(move |stage| {
@@ -84,5 +85,4 @@ fn a_dev_app_swapped_between_the_pin_and_the_spawn_is_not_started() {
     set_launch_hook(None);
     assert_eq!(pid, None, "the swapped file must not start");
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

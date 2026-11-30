@@ -14,17 +14,15 @@ use hideout_registry::keyboard::VoidReason;
 use hideout_registry::sync_root::{SyncAnswer, SyncProbe};
 use hideout_registry::Registry;
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
+
 const NOW: &str = "2026-11-20T12:00:00Z";
 const ID: &str = "foxglove";
 
-fn temp(name: &str) -> PathBuf {
-    // Not %TEMP%: a dev folder must not be writable by other accounts.
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("hideout-devreadd-tests")
-        .join(format!("{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> Scratch {
+    Scratch::new("hideout-devreadd-tests", name)
 }
 
 struct Fx {
@@ -33,6 +31,8 @@ struct Fx {
     folder: PathBuf,
     exe: PathBuf,
     reg: Registry,
+    /// The three folders. Last, so the registry goes first.
+    _folders: [Scratch; 3],
 }
 
 /// An adopted app at `<out>\foxglove.exe`, with `out` marked as a dev folder.
@@ -56,10 +56,11 @@ fn fx(name: &str) -> Fx {
     reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.add_dev_folder(&out.display().to_string()).unwrap();
     Fx {
-        home,
-        folder,
+        home: home.to_path_buf(),
+        folder: folder.to_path_buf(),
         exe,
         reg,
+        _folders: [out, folder, home],
     }
 }
 
