@@ -182,6 +182,9 @@ try {
     Check 'stall: grace suppresses rule a' (@((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ prs = @($open); any_min = 260; grace_active = $true })).stalled).Count -eq 0)
     Check 'stall: freeze flag -> freeze_lifted' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ freeze_flag = $true })).action -eq 'freeze_lifted')
     Check 'stall: low disk alarms at once' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ free_gb = 20 })).action -eq 'alarm')
+    $tf = Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ test_flag = $true })
+    Check 'stall: the test flag raises a test alarm' ($tf.action -eq 'alarm' -and $tf.rules -contains 'test' -and $tf.lines[0] -match 'TEST ALARM')
+    Check 'stall: a game holds the test alarm' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ test_flag = $true; game_running = $true })).action -eq 'none')
     Check 'stall: nothing open and idle -> silent' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ any_min = 200 })).action -eq 'none')
     $held = [pscustomobject]@{ number = 6; draft = $false; waiting = $true; idle_min = 900 }
     Check 'stall: a PR waiting on the user raises nothing' (@((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ prs = @($held); any_min = 900 })).stalled).Count -eq 0)
@@ -230,6 +233,10 @@ try {
     $j5 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: subagent transcripts count as progress' ($j5.progress.session_min -le 1)
     Check 'stall script: a subagent limit stop alarms' ($j5.action -eq 'alarm' -and ($j5.alarm.lines -join ' ') -match 'agent eeee2222 \(hit your weekly limit')
+    Set-Content (Join-Path $st 'stall-test.flag') 'x'
+    $null = & $ps @sa
+    $j6 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
+    Check 'stall script: the test flag alarms once and is removed' ($j6.action -eq 'alarm' -and ($j6.alarm.lines -join ' ') -match 'TEST ALARM' -and -not (Test-Path (Join-Path $st 'stall-test.flag')))
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Epic Games\Fortnite\f.exe'
     $null = & $ps @sa
     $j4 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json

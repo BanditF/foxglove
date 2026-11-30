@@ -36,6 +36,9 @@ keyboard). Everything else starts on demand.
   "Stall check:" message names one, the Hub switches that session's model (`set_session_model`)
   and sends it "continue"; a stopped subagent is re-run on another model. On any other
   "Stall check:" line it acts, and if it cannot, sends the user one push notification.
+- **The Hub keeps the stall watch armed:** `scripts/ops/stall-watch.ps1` from the `ops-main`
+  worktree, as a background command, started again after every wake and every Hub restart.
+  The "Stall check:" lines come from its output ([`ops-stall-check.md`](ops-stall-check.md)).
 - **The Hub runs Sonnet at low effort** and relays batched blockers and milestones only; routine
   status goes to files in the notes folder.
 

@@ -3,15 +3,16 @@
 # priority with a hard time limit. Read-only apart from its own files in <Root>\worktrees\_tools:
 #   stall-status.json  what is stalled, since when, the last check time, the facts, and `action`
 #   stall-alarm.txt    the alarm lines, only while an alarm is confirmed (deleted when it clears)
-#   stall-delivery.json  written by stall-check-wake.ps1: whether the last message reached the Hub
+#   stall-seen.json    written by stall-watch.ps1 (the Hub's watch): the last alarm it printed
 #   stall-state.json   two-strikes memory (last rules, since-times, freeze-cleared time)
 #   game-freeze.flag   if present (and no game runs) it is deleted and `action` is freeze_lifted
+#   stall-test.flag    if present (and no game runs) it is deleted and `action` is a TEST alarm
 # The one summary line also goes to ops\summary.log (ops-common.ps1).
 #   powershell -File scripts\ops\stall-check.ps1 [-Root <folder that holds worktrees\>]
 # Open PRs and the #90 queue come from gh (gh pr list --json, and the table rows of the #90 body),
 # each with a 25 s limit; only if gh fails or answers nothing usable are worktrees\_tools\open-prs.json
 # and user-queue-count.txt used, and only while fresher than -CacheMaxAgeMin. Without either,
-# prs_known is false, which is never "quiet" (no pause, no rule b). -NoGh skips the gh calls (tests).
+# prs_known is false, which is never "quiet" (no rule b). -NoGh skips the gh calls (tests).
 # Rules (see docs/ops-stall-check.md): a no progress >90 min while work exists (grace 60 min after
 # a session start or a cleared freeze), b open non-draft PR idle >120 min with no cargo/rustc,
 # c local job (hideout-fuzz, python) past 180 min, e C: free <50 GB, g a session (up to 12 h) or agent
@@ -35,7 +36,7 @@ param(
 )
 
 # The decision, pure: facts and state in, action out. $Facts: game_running, freeze_flag,
-# free_gb, prs (number, draft, waiting, idle_min), prs_known, jobs (name, minutes), any_min,
+# test_flag, free_gb, prs (number, draft, waiting, idle_min), prs_known, jobs (name, minutes), any_min,
 # grace_active, limits (who, text).
 # $State: last_rules (array), since (hashtable rule -> iso time).
 function Get-QueueCount([string]$body) {
@@ -49,6 +50,11 @@ function Get-StallDecision {
     $out = @{ action = 'none'; rules = @(); lines = @(); stalled = @(); strikes = @{}; state = $st }
     if ($Facts.game_running) { return $out }   # the user is gaming: work is held by design, stay silent
     if ($Facts.freeze_flag) { $st.freeze_cleared_at = $Now.ToString('o'); $out.action = 'freeze_lifted'; return $out }
+    if ($Facts.test_flag) {   # a test of the whole path; the two-strikes memory is left as it was
+        $out.action = 'alarm'; $out.rules = @('test')
+        $out.lines = @("TEST ALARM $($Now.ToString('HH:mm:ss')), nothing is stalled. Hub: send the user one push notification saying the stall alarm test arrived.")
+        return $out
+    }
 
     $prs = @($Facts.prs | Where-Object { $_ -and -not $_.waiting }); $any = $Facts.any_min
     $jobs = @($Facts.jobs | Where-Object { $_ -and $_.name -ne 'llmster' })
@@ -93,7 +99,7 @@ function Find-StallRoot([string]$RepoDir) {
 }
 
 # A transcript's last lines in, the limit message out if its newest reply or prompt is a usage-limit
-# error, else $null. Only fixed-shape text leaves here (it goes into the wake prompt).
+# error, else $null. Only fixed-shape text leaves here (it goes into the Hub's alarm).
 function Get-LimitStop([string[]]$Tail) {
     for ($i = $Tail.Count - 1; $i -ge 0; $i--) {
         if ($Tail[$i] -notmatch '"type":"(assistant|user)"') { continue }
@@ -127,6 +133,7 @@ if (-not $PrFile) { $PrFile = Join-Path $ToolsDir 'open-prs.json' }
 if (-not $QueueFile) { $QueueFile = Join-Path $ToolsDir 'user-queue-count.txt' }
 $statePath = Join-Path $ToolsDir 'stall-state.json'
 $flagPath = Join-Path $ToolsDir 'game-freeze.flag'
+$testPath = Join-Path $ToolsDir 'stall-test.flag'
 
 # State: JSON on disk, a hashtable in memory.
 $state = @{ last_rules = @(); since = @{}; freeze_cleared_at = $null }
@@ -142,6 +149,7 @@ $facts = [ordered]@{ at = $now.ToUniversalTime().ToString('u') }
 & (Join-Path $PSScriptRoot 'game-check.ps1') -Quiet
 $facts.game_running = ($LASTEXITCODE -eq 3)
 $facts.freeze_flag = (Test-Path $flagPath)
+$facts.test_flag = (Test-Path $testPath)
 
 # Jobs: what actually runs (the Hub and stall-check never count).
 if ($JobsJson) { $jobs = @($JobsJson | ConvertFrom-Json | ForEach-Object { $_ }) }
@@ -227,10 +235,11 @@ elseif ($fc -and (Get-MinSince $fc $now) -lt 60) { $grace.active = $true; $grace
 $facts.grace = $grace
 
 $d = Get-StallDecision -Now $now -State $state -Facts @{
-    game_running = $facts.game_running; freeze_flag = $facts.freeze_flag; free_gb = $freeGb; prs = $prRows; prs_known = $prsKnown
+    game_running = $facts.game_running; freeze_flag = $facts.freeze_flag; test_flag = $facts.test_flag; free_gb = $freeGb; prs = $prRows; prs_known = $prsKnown
     jobs = $jobs; any_min = $any; grace_active = $grace.active; limits = $limits
 }
 if ($d.action -eq 'freeze_lifted') { Remove-Item $flagPath -ErrorAction SilentlyContinue }
+if ($d.rules -contains 'test') { Remove-Item $testPath -ErrorAction SilentlyContinue }
 
 $facts.strikes = $d.strikes
 $facts.alarm = [ordered]@{ confirmed = ($d.action -eq 'alarm'); rules = @($d.rules); lines = @($d.lines) }
