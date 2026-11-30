@@ -6,6 +6,8 @@ faked, so no keyboard, app or repo is needed and every file lands in a temp dir.
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,20 +19,57 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault('APPDATA', str(Path.home()))  # labkit reads it at import (CI is Linux)
 
+import keytrace  # noqa: E402
 import labkit  # noqa: E402
 
 
-class LabRun:
-    """The foxglove-lab subprocess, faked: writes the report.json that suite() reads back."""
+class NoHook(keytrace.Trace):
+    """keytrace.Trace with no hook on this PC: sees `keys`, each a press and its release."""
 
-    def __init__(self, report):
-        self.report, self.calls = report, []
+    keys = ''
+
+    def __enter__(self):
+        for key in self.keys:
+            self.see(ord(key.upper()), True, False)
+            self.see(ord(key.upper()), False, False)
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+HOOKLESS = mock.patch.object(keytrace, 'Trace', NoHook)
+
+
+def setUpModule():
+    HOOKLESS.start()
+
+
+def suite_case(cmd):
+    """The case in the suite file a faked lab command names."""
+    return tomllib.loads(Path(cmd[cmd.index('--suite') + 1]).read_text(encoding='utf-8'))['cases'][0]
+
+
+# The GAME layer off: the preflight's expectation of it fails.
+GAME_OFF = {'cases': [{'status': 'FAIL', 'steps': [
+    {'actual': 'position 43 down: ok'}, {'actual': 'timeout after 2000 ms; last actual: no layer report'},
+    {'actual': 'position 43 up: ok'}]}]}
+
+
+class LabRun:
+    """The foxglove-lab subprocess, faked: writes the report.json that suite() reads back. The
+    GAME-layer preflight gets `game`, every other suite `report`."""
+
+    def __init__(self, report, game=GAME_OFF):
+        self.report, self.game, self.calls, self.names = report, game, [], []
 
     def __call__(self, cmd, **kw):
         self.calls.append((cmd, kw))
+        self.names.append(suite_case(cmd)['name'])
         out = Path(cmd[cmd.index('--out') + 1])
         out.mkdir(parents=True, exist_ok=True)
-        (out / 'report.json').write_text(json.dumps(self.report), encoding='utf-8')
+        report = self.game if self.names[-1] == 'game-layer' else self.report
+        (out / 'report.json').write_text(json.dumps(report), encoding='utf-8')
         return subprocess.CompletedProcess(cmd, 0)
 
 
@@ -42,7 +81,8 @@ PASS_REPORT = {'cases': [{'status': 'PASS', 'steps': [{'actual': 'lab ok'}]}]}
 # argparse validates the tool_arg defaults and the lab build is not here.
 _old_argv = sys.argv
 sys.argv = ['resilience.py', '--row', '1', '--lab', sys.executable]
-with mock.patch.object(subprocess, 'run', LabRun(PASS_REPORT)), \
+ROW_1 = LabRun(PASS_REPORT)
+with mock.patch.object(subprocess, 'run', ROW_1), \
         mock.patch.object(labkit, 'locked', lambda: True), \
         mock.patch.object(labkit, 'require_real_keyboard', lambda: None), \
         mock.patch.object(labkit, 'REPO', TMP_REPO), \
@@ -51,6 +91,11 @@ with mock.patch.object(subprocess, 'run', LabRun(PASS_REPORT)), \
     import resilience  # noqa: E402
 sys.argv = _old_argv
 IMPORT_OUT = _out.getvalue()
+
+
+def tearDownModule():
+    HOOKLESS.stop()
+    shutil.rmtree(TMP_REPO, ignore_errors=True)
 
 
 class Resilience(unittest.TestCase):
@@ -70,6 +115,41 @@ class Resilience(unittest.TestCase):
         case = tomllib.loads(text)['cases'][0]
         self.assertEqual(case['name'], 'fresh-boot')
         self.assertEqual(len(case['steps']), 9)  # the art select plus the eight layer-key steps
+
+    def test_row_1_asks_about_the_game_layer_before_anything_else(self):
+        self.assertEqual(ROW_1.names, ['game-layer', 'fresh-boot'])
+
+    def test_the_game_layer_on_fails_saying_so(self):
+        on = {'cases': [{'status': 'PASS', 'steps': [
+            {'actual': 'position 43 down: ok'}, {'actual': 'active/default mask=0x19, top=Some(4)'},
+            {'actual': 'position 43 up: ok'}]}]}
+        run, out = LabRun(PASS_REPORT, game=on), io.StringIO()
+        with mock.patch.object(subprocess, 'run', run), \
+                mock.patch.object(resilience.check, 'results', []), \
+                mock.patch('sys.stdout', out):
+            self.assertTrue(resilience.game_layer_on({'FOXGLOVE_CONFIG_DIR': 'x'}))
+            self.assertEqual(resilience.check.results, ['FAIL'])
+        self.assertIn('FAIL the GAME layer is off: the GAME layer is on', out.getvalue())
+        self.assertIn('mask=0x19', out.getvalue())
+        cmd, kw = run.calls[0]
+        self.assertEqual(kw['env'], {'FOXGLOVE_CONFIG_DIR': 'x'})
+        down, expect, up = suite_case(cmd)['steps']
+        self.assertEqual(down['press_position'], {'pos': 43, 'state': 'down'})
+        self.assertEqual(expect['expect_layer']['active_contains'], [3])
+        self.assertEqual(up['press_position'], {'pos': 43, 'state': 'up'})
+
+    def test_no_game_layer_or_no_answer_records_nothing(self):
+        blocked = {'cases': [{'status': 'BLOCKED', 'steps': []}]}
+        for game in (GAME_OFF, blocked):
+            with mock.patch.object(subprocess, 'run', LabRun(PASS_REPORT, game=game)), \
+                    mock.patch.object(resilience.check, 'results', []):
+                self.assertFalse(resilience.game_layer_on())
+                self.assertEqual(resilience.check.results, [])
+
+    def test_the_game_layer_is_still_the_keymaps_fourth(self):
+        keymap = Path(__file__).resolve().parents[2] / 'config' / 'eyelash_corne.keymap'
+        names = re.findall(r'display-name = "([^"]+)"', keymap.read_text(encoding='utf-8').split('compatible = "zmk,keymap"')[1])
+        self.assertEqual(names[:5], ['QWERTY', 'NUMBER', 'SYMBOL', 'GAME', 'GAME+'])
 
     def test_suite_writes_a_runnable_toml_and_reads_the_report_back(self):
         run = LabRun({'cases': [{'status': 'PASS', 'steps': [{'actual': 'first'}, {'actual': 'second'}]}]})
@@ -113,6 +193,36 @@ class Resilience(unittest.TestCase):
         self.assertIn('type_into_sink', text)
         self.assertIn('qpfj', text)
         self.assertIn('PASS typing on both halves:', out.getvalue())
+
+    def typing(self, actual, keys):
+        run = LabRun({'cases': [{'status': 'FAIL', 'steps': [{'actual': actual}]}]})
+        out = io.StringIO()
+        with mock.patch.object(subprocess, 'run', run), \
+                mock.patch.object(resilience, 'locked', lambda: False), \
+                mock.patch.object(resilience.check, 'results', []), \
+                mock.patch.object(NoHook, 'keys', keys), \
+                mock.patch('sys.stdout', out):
+            resilience.typing()
+            self.assertEqual(resilience.check.results, ['FAIL'])
+        return out.getvalue()
+
+    def traces(self):
+        return set((TMP_REPO / 'lab-reports').glob('resilience-keys-*.json'))
+
+    def test_a_wrong_text_says_which_side_and_keeps_the_trace(self):
+        before = self.traces()
+        out = self.typing('expected "qpfj", actual "qpfjj"', 'qpfjj')
+        self.assertIn('j: 2 separate presses reached the PC for 1 tap(s)', out)
+        kept, = self.traces() - before
+        self.assertIn(kept.name, out)
+        trace = json.loads(kept.read_text(encoding='utf-8'))
+        self.assertEqual((trace['expect'], trace['read'], len(trace['events'])), ('qpfj', 'qpfjj', 10))
+
+    def test_a_failure_with_no_text_read_adds_no_verdict(self):
+        before = self.traces()
+        out = self.typing('the sink never got the focus', '')
+        self.assertIn('the sink never got the focus', out)
+        self.assertEqual(self.traces(), before)
 
 
 if __name__ == '__main__':

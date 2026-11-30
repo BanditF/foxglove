@@ -1,10 +1,18 @@
 """The soak's health-count judgement (#1542, scripts/lab/soak_health.py): only counts that didn't
-change during the run are ignored. A fake API and made-up rows: no app, keyboard or window."""
+change during the run, and the one split drop per half of the soak's own re-link, are ignored. Also
+soak.py run through over a fake labkit. A fake API and made-up rows: no app, keyboard or window."""
 
+import contextlib
+import io
+import json
 import re
+import runpy
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts' / 'lab'))
@@ -196,6 +204,234 @@ class Lines(unittest.TestCase):
         errors, excused = h.split_errors(lines, ERROR, [re.compile('known')], start(), end())
         self.assertEqual(errors, [(lines[2], [])])
         self.assertEqual(excused, [lines[1]])
+
+
+RISE = h.relink_rise()
+
+
+def split(left=None, right=None):
+    return [row('split', SPLIT, f'{side} half saw it drop {n} times')
+            for side, n in (('Left', left), ('Right', right)) if n is not None]
+
+
+class Relink(unittest.TestCase):
+    """The soak's own re-link: exactly one more split drop on each half."""
+
+    def judged(self, was, now):
+        return h.compare(start(was), end(now), RISE)
+
+    def test_one_more_drop_on_each_half_passes_and_excuses_the_line(self):
+        after = end(counts(left=6, right=5))
+        self.assertEqual(h.compare(start(), after, RISE), ('PASS', []))
+        self.assertEqual(h.excuse(line(), start(), after, RISE), (True, []))
+        # A line written after the re-link reads the new count.
+        self.assertTrue(h.excuse(line(counts(left=6, right=5)), start(), after, RISE)[0])
+        errors, excused = h.split_errors([line()], ERROR, [], start(), after, RISE)
+        self.assertEqual((errors, excused), ([], [line()]))
+        # Without a re-link the same rise still fails.
+        self.assertEqual(h.compare(start(), after)[0], 'FAIL')
+        self.assertFalse(h.excuse(line(), start(), after)[0])
+
+    def test_any_other_split_rise_fails(self):
+        for left, right in [(7, 5), (6, 6), (5, 4), (6, 4), (5, 5), (4, 5)]:
+            after = end(counts(left=left, right=right))
+            self.assertEqual(h.compare(start(), after, RISE)[0], 'FAIL', (left, right))
+            self.assertFalse(h.excuse(line(), start(), after, RISE)[0], (left, right))
+        _, why = h.compare(start(), end(counts(left=6, right=6)), RISE)
+        self.assertEqual(len(why), 1, why)
+        self.assertIn('split_drops (Right half)', why[0])
+
+    def test_a_line_with_some_other_split_count_is_an_error(self):
+        after = end(counts(left=6, right=5))
+        self.assertFalse(h.excuse(line(counts(left=4)), start(), after, RISE)[0])
+
+    def test_the_line_is_never_ignored_for_the_re_link_alone(self):
+        after = end(counts(failed=8, left=6, right=5))
+        ok, why = h.excuse(line(), start(), after, RISE)
+        self.assertFalse(ok)
+        self.assertEqual(len(why), 1, why)
+        self.assertIn('relay_refused', why[0])
+        status, why = h.compare(start(), after, RISE)
+        self.assertEqual((status, len(why)), ('FAIL', 1))
+        new = counts(left=6, right=5) + [row('lighting', 'Right lights', '3 updates to the right half failed')]
+        self.assertEqual(h.compare(start(), end(new), RISE)[0], 'FAIL')
+
+    def test_below_the_warning_level_the_rise_is_not_seen(self):
+        status, notes = self.judged([], [])
+        self.assertEqual((status, len(notes)), ('PASS', 2), notes)
+        self.assertIn("can't be seen", notes[0])
+        # From 2 or fewer, 3 may or may not be exactly 1 more; 4 is more.
+        self.assertEqual(self.judged([], split(3, 3))[0], 'BLOCKED')
+        self.assertEqual(self.judged([], split(left=3))[0], 'BLOCKED')
+        self.assertEqual(self.judged([], split(left=4))[0], 'FAIL')
+        self.assertEqual(self.judged(split(left=3), [])[0], 'FAIL')
+
+    def test_a_half_not_read_blocks_and_a_seen_wrong_rise_still_fails(self):
+        left = h.reading([half('Left')] + split(left=5), 100, 101)
+        self.assertEqual(h.compare(left, end(split(6, 4)), RISE)[0], 'BLOCKED')
+        self.assertEqual(h.compare(left, end(split(7, 4)), RISE)[0], 'FAIL')
+
+    def test_a_restart_is_still_seen(self):
+        self.assertEqual(h.compare(start(), end(counts(left=6, right=5), up='20 min'), RISE)[0], 'FAIL')
+
+    def test_the_warning_level_is_health_toml_s(self):
+        table = (ROOT / 'crates' / 'foxglove-link' / 'data' / 'health.toml').read_text(encoding='utf-8')
+        self.assertEqual(int(re.search(r'^split_drops = (\d+),', table, re.M)[1]), h.SPLIT_WARN)
+
+
+class Around(unittest.TestCase):
+    """The expected drop must be the re-link's: between the reads just before and after it."""
+
+    def judged(self, was, before, after, now):
+        read = lambda rows: end(rows) if isinstance(rows, list) else rows
+        return h.compare(start(was), end(now), RISE, (read(before), read(after)))
+
+    def test_a_drop_at_the_re_link_passes(self):
+        old, new = split(5, 4), split(6, 5)
+        self.assertEqual(self.judged(old, old, new, new), ('PASS', []))
+
+    def test_a_drop_that_came_before_or_after_the_re_link_fails(self):
+        old, new = split(5, 4), split(6, 5)
+        # The re-link's own drop not counted, and one unrelated drop later: +1 over the run.
+        status, why = self.judged(old, old, old, new)
+        self.assertEqual((status, len(why)), ('FAIL', 2), why)
+        self.assertIn('during the re-link', why[0])
+        status, why = self.judged(old, new, new, new)
+        self.assertEqual((status, len(why)), ('FAIL', 2), why)
+        # Rows missing at the re-link don't hide a change seen on one side of it.
+        status, why = self.judged(old, new, h.Reading(missing=['gone']), new)
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('changed before the re-link', why[0])
+        status, why = self.judged(old, h.Reading(missing=['gone']), old, new)
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('changed after the re-link', why[0])
+        # A row that appears before the re-link is a rise outside it.
+        self.assertEqual(self.judged([], split(3, 3), split(4, 4), split(4, 4))[0], 'FAIL')
+
+    def test_without_rows_at_the_re_link_the_run_is_judged_start_to_end(self):
+        old, new = split(5, 4), split(6, 5)
+        gone = h.Reading(missing=['health not read: gone'])
+        status, notes = self.judged(old, gone, gone, new)
+        self.assertEqual((status, len(notes)), ('PASS', 2), notes)
+        self.assertIn('start to the end only', notes[0])
+        self.assertEqual(self.judged(old, gone, gone, old)[0], 'FAIL')
+        status, notes = self.judged([], [], [], [])
+        self.assertEqual((status, len(notes)), ('PASS', 2), notes)
+        self.assertIn("can't be seen", notes[0])
+        self.assertEqual(self.judged([], [], split(3, 3), split(3, 3))[0], 'BLOCKED')
+
+
+class Soak(unittest.TestCase):
+    """soak.py from its start to its verdict, over a fake labkit and foxglove-lab: nothing is launched,
+    read from a keyboard or waited for."""
+
+    COUNTS = "end: no health count changed during the soak, the re-link's own split drops apart"
+
+    def soak(self, *reads):
+        tmp = tempfile.TemporaryDirectory(prefix='soak-test-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        cfg = root / 'cfg'
+        (cfg / 'logs').mkdir(parents=True)
+        (cfg / 'logs' / 'foxglove.log').write_text('2026-11-28 10:00:00Z Foxglove: started\n', encoding='utf-8')
+        healths = [[half('Left'), half('Right')] + rows for rows in reads]
+        results, redraw, restored = {}, [], []
+
+        class Checks:
+            results = []
+
+            def __call__(self, name, ok, detail='', blocked=False):
+                results[name] = (bool(ok), detail)
+
+            def finish(self):
+                results['finished'] = True
+
+        def call(method, params):
+            if method == 'devices.list':
+                return {'devices': [{'id': 'kb', 'connected': True}]}
+            if method == 'health.read':
+                return {'rows': healths.pop(0)}
+            return {'rect': [0, 0, 1, 1], 'iconic': False, 'on_screen': True}
+
+        def log_lines(config, text):
+            if text != '(display change)':
+                return [text]
+            restored.append(text)
+            return [] if len(restored) == 1 else ['(display change) restored to 0,0']
+
+        def run(command, **kw):
+            if command[2] == 'status':
+                redraw.append(1)
+                return types.SimpleNamespace(stdout=f'RIGHT_REDRAWS: {len(redraw)}\n')
+            folder = Path(command[command.index('--out') + 1])
+            folder.mkdir(parents=True)
+            name = 'right-redraw-after-wake' if folder.name == 'idle-wake' else folder.name
+            case = {'name': name, 'status': 'PASS', 'steps': [{'actual': 'ok'}]}
+            (folder / 'report.json').write_text(json.dumps({'cases': [case]}), encoding='utf-8')
+            return types.SimpleNamespace(stdout='')
+
+        fake = types.ModuleType('labkit')
+        app = mock.MagicMock()
+        app.__enter__.return_value = app
+        app.__exit__.return_value = False
+        app.proc.poll.return_value = None
+        app.env = {}
+        fake.__dict__.update(
+            App=lambda *a, **kw: app, tool_arg=lambda name: str, Checks=Checks, REPO=root, TARGET=root,
+            Windows=mock.MagicMock(), connect=lambda *a, **kw: mock.Mock(call=call), log_lines=log_lines,
+            require_app_ok=lambda: None, require_real_keyboard=lambda: None, require_real_windows=lambda: None,
+            require_user_idle=lambda s: None, temp_config=lambda prefix: cfg,
+            wait=lambda read, done, seconds, poll=1: (lambda v: (bool(done(v)), v))(read()))
+        with mock.patch.dict(sys.modules, {'labkit': fake}), mock.patch('subprocess.run', run), \
+                mock.patch('time.sleep'), mock.patch('threading.Timer'), \
+                mock.patch.object(sys, 'argv', ['soak.py', '--app', 'no-app']), \
+                contextlib.redirect_stdout(io.StringIO()):
+            runpy.run_path(str(ROOT / 'scripts' / 'lab' / 'soak.py'), run_name='__main__')
+        self.assertEqual(healths, [])
+        summary = next(root.glob('lab-reports/*/summary.json'))
+        return results, json.loads(summary.read_text(encoding='utf-8'))
+
+    def test_a_normal_run_reaches_its_verdict_and_reports_the_relay(self):
+        old, new = counts(), counts(failed=9, left=6, right=5)
+        results, summary = self.soak(old, old, new, new)
+        self.assertTrue(results.pop('finished'))
+        failed = {name: detail for name, (ok, detail) in results.items() if not ok}
+        self.assertEqual(list(failed), [self.COUNTS], failed)  # the relay's own rise, which still fails
+        self.assertEqual(len(summary['relay_failed']), 2)
+        self.assertIn('during the re-link: rose', summary['relay_failed'][0])
+
+    def test_the_count_check_is_told_when_the_drop_happened(self):
+        old, new = counts(), counts(left=6, right=5)
+        results, _ = self.soak(old, old, new, new)
+        self.assertTrue(results.pop('finished'))
+        self.assertTrue(all(ok for ok, _ in results.values()), results)
+        results, _ = self.soak(old, old, old, new)
+        ok, detail = results[self.COUNTS]
+        self.assertFalse(ok)
+        self.assertIn('during the re-link', detail[0])
+
+
+class RelayTimeline(unittest.TestCase):
+
+    def told(self, before, after):
+        return h.relay_timeline([('at the start', start()), ('before the re-link', before),
+                                 ('after the re-link', after), ('at the end', end())])
+
+    def test_a_rise_during_the_re_link_is_reported(self):
+        left, right = self.told(start(), end(counts(failed=9)))
+        self.assertIn(f'{RELAY}: relay_refused during the re-link: rose (', left)
+        for words in ["before the re-link '7 requests failed'", "after the re-link '9 requests failed'",
+                      "at the end '7 requests failed'"]:
+            self.assertIn(words, left)
+        self.assertIn("Right half's relay: relay_refused during the re-link: not visible", right)
+
+    def test_the_other_answers(self):
+        self.assertIn('did not rise', self.told(start(), end())[0])
+        self.assertIn('went down', self.told(start(), end(counts(failed=6)))[0])
+        self.assertIn(': rose', self.told(start([]), end())[0])
+        gone = self.told(start(), h.Reading(missing=['health not read: gone']))[0]
+        self.assertIn('not known', gone)
+        self.assertIn('after the re-link not read', gone)
 
 
 class FakeApi:
