@@ -729,7 +729,7 @@ fn a_listed_job_is_found_again_after_its_first_processes_have_ended() {
     let child = long_ping(&exe).spawn().unwrap();
     let later = Process::open(child.id()).unwrap();
     job.assign(&later).unwrap();
-    let held = Ended(vec![first, later]);
+    let mut held = Ended(vec![first, later]);
     drop(job);
     let later = held.0[1].pid();
     assert!(written_down(&home, later, 20), "it was not written down");
@@ -738,9 +738,18 @@ fn a_listed_job_is_found_again_after_its_first_processes_have_ended() {
     sup.hub_dies();
     let sup = common::start(&home, hub());
     assert_eq!(sup.retired_jobs(), 1, "the listed job was lost");
+    // The next hub is told of what joins the job too.
+    let child = long_ping(&exe).spawn().unwrap();
+    held.0.push(Process::open(child.id()).unwrap());
+    Job::open(&name).unwrap().assign(&held.0[2]).unwrap();
+    let newest = held.0[2].pid();
+    assert!(
+        written_down(&home, newest, 20),
+        "the next hub wasn't told of it"
+    );
     let _ = sup.remove(&id);
     assert!(
-        ends_within(later, 20),
+        ends_within(later, 20) && ends_within(newest, 20),
         "Remove left what was listed running"
     );
     no_job_is_kept(&sup);

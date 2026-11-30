@@ -422,9 +422,13 @@ impl Drop for Watching {
     }
 }
 
+/// How long the notices of the listed jobs are gathered: however fast processes come and go in
+/// them, the records are written once in this time for it at most (#1588).
+const GATHER: Duration = Duration::from_secs(1);
+
 /// Writes the listed jobs' processes down anew when one starts or ends in them (#1588).
 fn watch_listed(me: Weak<Inner>, watch: Arc<Watch>) {
-    while watch.changed() {
+    while watch.changed(GATHER) {
         let Some(inner) = me.upgrade() else { return };
         Supervisor(inner).save_records();
     }
@@ -464,6 +468,9 @@ struct Inner {
     /// is the file that was verified. Dropped after [`PREPARED_TTL`] and when nothing stops.
     prepared: Mutex<BTreeMap<String, Prepared>>,
     records: Mutex<Instances>,
+    /// Held through one [`Supervisor::save_records`], so an older look at the listed jobs is
+    /// never written over a newer one. Taken before any other lock.
+    saving: Mutex<()>,
     next_instance: AtomicU64,
     nudge: Mutex<Sender<()>>,
     notifier: Mutex<Option<Notifier>>,
@@ -781,6 +788,7 @@ impl Supervisor {
             last_started: Mutex::new(BTreeMap::new()),
             prepared: Mutex::new(BTreeMap::new()),
             records: Mutex::new(Instances::default()),
+            saving: Mutex::new(()),
             next_instance: AtomicU64::new(unix_ms()),
             nudge: Mutex::new(nudge),
             notifier: Mutex::new(None),
@@ -2987,13 +2995,25 @@ impl Supervisor {
             .map_err(|e| format!("AppContainer for {id}: {e}"))
     }
 
+    /// Writes `run\instances.json`, with the listed jobs' processes as they are now. The jobs
+    /// are asked without `retired`, which the caller check needs (#1588).
     fn save_records(&self) {
-        // Lock order: `retired`, then `records`.
+        // Lock order: `saving`, then `retired`, then `records`.
+        let _saving = self.0.saving.lock().unwrap();
+        let listed: Vec<Arc<Job>> = {
+            let retired = self.0.retired.lock().unwrap();
+            let kept = retired.iter().filter(|(_, j)| alive(j));
+            kept.map(|(_, j)| j.clone()).collect()
+        };
+        let looked: Vec<_> = listed.into_iter().map(|j| (j.keep_members(), j)).collect();
         let mut retired = self.0.retired.lock().unwrap();
         let mut records = self.0.records.lock().unwrap();
         let mut jobs = Vec::new();
         for (l, j) in retired.iter_mut().filter(|(_, j)| alive(j)) {
-            write_members(&mut l.members, j.keep_members());
+            // One listed since the look keeps what it was listed with; a save follows that.
+            if let Some((now, _)) = looked.iter().find(|(_, k)| Arc::ptr_eq(k, j)) {
+                write_members(&mut l.members, now.clone());
+            }
             records.handed.insert(l.job.clone(), j.handed());
             jobs.push(l.clone());
         }
@@ -4023,6 +4043,47 @@ mod left_tests {
             Err("an earlier copy is on record".into())
         );
         assert_eq!(sup.0.records.lock().unwrap().modules[id], left(9));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #1588: while a save asks a listed job for its processes, the caller check still answers.
+    #[test]
+    fn the_caller_check_does_not_wait_for_a_save_to_look_at_listed_jobs() {
+        let home = std::env::temp_dir().join(format!("hideout-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let router = hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
+        let (events, _rx) = mpsc::channel();
+        let sup = Supervisor::start(&home, Hub::new(router, events));
+        let name = Job::name_for("test", "look", u64::from(std::process::id()));
+        let job = Arc::new(Job::create(&name, Caps::default()).unwrap());
+        let mut ping = Command::new("ping");
+        ping.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null());
+        let mut child = job.spawn(ping).unwrap();
+        sup.retire("example.lab.look", job.clone());
+        let process = Process::open(child.id()).unwrap();
+        // Holds up the look at the job. Nothing is asserted until it is let go.
+        let held = job.lock_handed();
+        let (under_way, answered) = std::thread::scope(|s| {
+            s.spawn(|| sup.save_records());
+            let end = Instant::now() + Duration::from_secs(10);
+            while sup.0.saving.try_lock().is_ok() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Time to get from there to the job.
+            std::thread::sleep(Duration::from_millis(200));
+            let under_way = sup.0.saving.try_lock().is_err();
+            let (tx, rx) = mpsc::channel();
+            let (sup, process) = (&sup, &process);
+            s.spawn(move || tx.send(sup.process_in_module_job(process)));
+            let answered = rx.recv_timeout(Duration::from_secs(10));
+            drop(held);
+            (under_way, answered)
+        });
+        job.kill(1);
+        child.wait().unwrap();
+        assert!(under_way, "no save under way");
+        assert_eq!(answered, Ok(true), "the caller check waited for the save");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -2418,8 +2418,8 @@ Rules:
   anything in its place, and leaves the file where it is until the new one replaces it; while it
   can't be copied, nothing is written. Until the PC restarts the hub says that it couldn't check
   for apps left running; the way out is that restart. In a file that does read, an entry about a
-  job that can't be understood is left out alone; the starting hub copies the file aside as it
-  was, where it can (#1588).
+  job that can't be understood is left out alone; the starting hub keeps a copy of the file as
+  it was, where it can, apart from the copy of an unreadable one (#1588).
 - **How an app runs (#1529, #1534)** is read from its record. Only a positively identified
   process says ordinary or limited by Windows, and "no such process" or another start time says
   not running. A record file found unreadable since the PC last started leaves modules
@@ -2449,9 +2449,10 @@ Rules:
     later stop, turn-off or Remove ends all the module started, before the restart too.
   - The jobs that ended instances left with processes in them are written to
     `run\instances.json`, each with those processes' pids and start times, and stay listed across
-    restarts. While the hub runs, Windows tells it when processes start or end in a listed job,
-    and it writes them down anew and hands them the job; when they can't be listed, or none is
-    found, what was written stays (#1588). A starting hub ends the listed jobs of a module that
+    restarts. While the hub runs, Windows tells it when processes start or end in a listed job.
+    It then writes them down anew and hands them the job within about a second, once for all the
+    notices that arrive in that time; when they can't be listed, or none is found, what was
+    written stays (#1588). A starting hub ends the listed jobs of a module that
     is off, no longer installed or has nothing to run. A module that is on keeps them, listed,
     while its manifest can't be read or needs a newer hub (#1588). A later stop, turn-off or
     Remove ends what stays listed.
@@ -2470,7 +2471,8 @@ Rules:
   - Limits: the hub can't identify, so doesn't end, what a survivor with such a job started
     before the restart; what an instance left whose own process ended while the hub was away; or
     a listed job in which none of the written-down processes runs any more, because they all
-    ended while no hub ran or Windows' notice didn't reach the hub. It logs what it finds
+    ended while no hub ran, or before a hub wrote the newer ones down (Windows' notice didn't
+    reach it, or it went within that second). It logs what it finds
     of these. A process started for a module by something outside its job (a Windows service, a
     scheduled task) isn't in it.
   - Keeping the job by a second holder process was rejected: one more process to supervise.

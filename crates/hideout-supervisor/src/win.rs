@@ -15,6 +15,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::instances::Handed;
 use hideout_contract::module::ResourceLimits;
@@ -150,6 +151,29 @@ impl Default for Caps {
 /// The key of the notice [`Watch::quit`] posts.
 const QUIT: usize = usize::MAX;
 
+/// One message of a [`Watch`]'s port.
+struct Notice {
+    /// For a job's notice, one of `JOB_OBJECT_MSG_*`.
+    message: u32,
+    key: usize,
+    /// For a job's notice about one process, its pid.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pid: usize,
+}
+
+impl Notice {
+    /// Whether it says that processes started or ended in a job.
+    fn is_change(&self) -> bool {
+        matches!(
+            self.message,
+            JOB_OBJECT_MSG_NEW_PROCESS
+                | JOB_OBJECT_MSG_EXIT_PROCESS
+                | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS
+                | JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO
+        )
+    }
+}
+
 /// Windows' notices of processes starting and ending in the jobs added to it (an I/O completion
 /// port): what is written down for a listed job follows what runs in it, and nothing is polled
 /// (#1588). Windows does not promise that every notice arrives.
@@ -173,37 +197,46 @@ impl Watch {
         job.associate(&to)
     }
 
-    /// Blocks until processes have started or ended in a watched job, taking the notices
-    /// already waiting along. `false` once [`Watch::quit`] was called, or if the port fails.
-    pub(crate) fn changed(&self) -> bool {
-        // At most this many at once, so jobs that never go quiet are still answered.
-        const TOGETHER: u32 = 64;
-        let mut seen = 0;
-        while seen < TOGETHER {
-            let (mut message, mut key, mut detail) = (0u32, 0usize, std::ptr::null_mut());
-            let wait = if seen == 0 { INFINITE } else { 0 };
-            // SAFETY: an owned port and valid out-pointers. For a job's notice the last one
-            // takes a number (a pid), which is never followed.
-            let ok = unsafe {
-                GetQueuedCompletionStatus(self.0 .0, &mut message, &mut key, &mut detail, wait)
+    /// The next message, waiting at most `millis` for one. `None` when none came, or the port
+    /// fails.
+    fn next(&self, millis: u32) -> Option<Notice> {
+        let (mut message, mut key, mut detail) = (0u32, 0usize, std::ptr::null_mut());
+        // SAFETY: an owned port and valid out-pointers. For a job's notice the last one takes
+        // a number (a pid), which is never followed.
+        let ok = unsafe {
+            GetQueuedCompletionStatus(self.0 .0, &mut message, &mut key, &mut detail, millis)
+        };
+        (ok != 0).then_some(Notice {
+            message,
+            key,
+            pid: detail as usize,
+        })
+    }
+
+    /// Blocks until processes have started or ended in a watched job, then takes what else
+    /// arrives within `gather` of that first notice: however fast processes come and go, it
+    /// answers once in that time at most. `false` once [`Watch::quit`] was called, or if the
+    /// port fails.
+    pub(crate) fn changed(&self, gather: Duration) -> bool {
+        // When the gathering ends; set by the first notice of a change.
+        let mut until: Option<Instant> = None;
+        loop {
+            let wait = match until.map(|end| end.saturating_duration_since(Instant::now())) {
+                None => INFINITE,
+                Some(left) if left.is_zero() => return true,
+                Some(left) => u32::try_from(left.as_millis()).map_or(INFINITE - 1, |ms| ms.max(1)),
             };
-            if ok == 0 {
-                break;
-            }
-            if key == QUIT {
+            let Some(notice) = self.next(wait) else {
+                // The time is up, or the port fails.
+                return until.is_some();
+            };
+            if notice.key == QUIT {
                 return false;
             }
-            if matches!(
-                message,
-                JOB_OBJECT_MSG_NEW_PROCESS
-                    | JOB_OBJECT_MSG_EXIT_PROCESS
-                    | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS
-                    | JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO
-            ) {
-                seen += 1;
+            if notice.is_change() {
+                until.get_or_insert_with(|| Instant::now() + gather);
             }
         }
-        seen > 0
     }
 
     /// Makes [`Watch::changed`] answer `false`.
@@ -252,7 +285,8 @@ impl Job {
         }
     }
 
-    fn lock_handed(&self) -> MutexGuard<'_, BTreeMap<(u32, u64), u64>> {
+    /// While this is held, [`Job::keep_members`] waits.
+    pub(crate) fn lock_handed(&self) -> MutexGuard<'_, BTreeMap<(u32, u64), u64>> {
         self.handed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -948,6 +982,7 @@ pub fn image_of_pid(pid: u32) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS};
     use windows_sys::Win32::System::Threading::CreateEventW;
 
@@ -1113,6 +1148,100 @@ mod tests {
         assert!(again.is_held_as(theirs.0, now));
         again.kill(1);
         child.wait().unwrap();
+    }
+
+    /// Whether `watch` is told within 20 s that the process `pid` started in a job.
+    fn told_of(watch: &Watch, pid: u32) -> bool {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let Some(notice) = watch.next(left.as_millis() as u32) else {
+                return false;
+            };
+            if notice.message == JOB_OBJECT_MSG_NEW_PROCESS && notice.pid == pid as usize {
+                return true;
+            }
+        }
+    }
+
+    /// #1588: the next hub is told of a job's processes too: a job an earlier watch was set on
+    /// takes a later one.
+    #[test]
+    fn a_job_watched_before_tells_a_later_watch_of_new_processes() {
+        let j = job("watched");
+        let mut children = Vec::new();
+        let mut start = |job: &Job| {
+            let child = job.spawn(long_ping()).unwrap();
+            let pid = child.id();
+            children.push(child);
+            pid
+        };
+        let first = Watch::new().unwrap();
+        first.add(&j).unwrap();
+        assert!(told_of(&first, start(&j)));
+        // The same watch once more, as for a job listed again.
+        first.add(&j).unwrap();
+        assert!(told_of(&first, start(&j)));
+        // Another watch, while the earlier one is still open.
+        let again = Job::open(&j.name).unwrap();
+        let second = Watch::new().unwrap();
+        second.add(&again).unwrap();
+        assert!(told_of(&second, start(&again)), "the first is still open");
+        // The earlier watches and handles gone, as after a hub restart.
+        let name = j.name.clone();
+        drop((first, second, j, again));
+        let j = Job::open(&name).unwrap();
+        let third = Watch::new().unwrap();
+        third.add(&j).unwrap();
+        assert!(told_of(&third, start(&j)), "the earlier ones are gone");
+        j.kill(1);
+        for mut child in children {
+            child.wait().unwrap();
+        }
+    }
+
+    /// A notice of a new process, as a job sends one.
+    fn post(watch: &Watch) {
+        let message = JOB_OBJECT_MSG_NEW_PROCESS;
+        // SAFETY: an owned port; no overlapped structure goes with the notice.
+        let ok = unsafe { PostQueuedCompletionStatus(watch.0 .0, message, 0, std::ptr::null()) };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+    }
+
+    /// #1588: however fast processes come and go, a watch answers once in the gathering time.
+    #[test]
+    fn notices_are_gathered_for_a_time_and_answered_once() {
+        let watch = Watch::new().unwrap();
+        let gather = Duration::from_millis(500);
+        (0..500).for_each(|_| post(&watch));
+        let began = Instant::now();
+        assert!(watch.changed(gather));
+        assert!(began.elapsed() >= gather / 2, "answered before its time");
+        assert!(watch.next(0).is_none(), "not all taken together");
+        // Notices that never stop are still answered.
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let began = Instant::now();
+                while !done.load(Ordering::Relaxed) && began.elapsed() < Duration::from_secs(30) {
+                    post(&watch);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let began = Instant::now();
+            let changed = watch.changed(gather);
+            let took = began.elapsed();
+            done.store(true, Ordering::Relaxed);
+            assert!(changed);
+            assert!(
+                took < Duration::from_secs(15),
+                "not answered while they went on"
+            );
+        });
+        while watch.next(0).is_some() {}
+        post(&watch);
+        watch.quit();
+        assert!(!watch.changed(Duration::from_secs(60)));
     }
 
     /// #1516: a name is a module's only with that user and id, and an instance number: an id

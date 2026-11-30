@@ -140,13 +140,14 @@ fn unkept(home: &Path) -> bool {
     UNKEPT.lock().unwrap().contains(home)
 }
 
-/// Keeps a copy of the file at `path` as `instances.json.bad`; the file itself stays where it
-/// is. No file is nothing to keep.
-fn keep_aside(path: &Path) -> io::Result<()> {
-    match std::fs::copy(path, path.with_extension("json.bad")) {
+/// Keeps a copy of the file at `path` beside it, with `extension`: `json.bad` for a file that
+/// couldn't be read, `json.partial` for one of which entries were left out, so neither takes
+/// the other's place. The file itself stays where it is. No file is nothing to keep.
+fn keep_aside(path: &Path, extension: &str) -> io::Result<()> {
+    match std::fs::copy(path, path.with_extension(extension)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
             e.kind(),
-            format!("the file that couldn't be read couldn't be kept aside: {e}"),
+            format!("the file as it was couldn't be kept aside: {e}"),
         )),
         _ => Ok(()),
     }
@@ -255,7 +256,7 @@ impl Instances {
                 held.remove(home);
                 if left_out > 0 {
                     // The next save writes the file without them.
-                    let kept = match keep_aside(&Self::path(home)) {
+                    let kept = match keep_aside(&Self::path(home), "json.partial") {
                         Ok(()) => String::from("the file as it was is kept aside"),
                         Err(e) => e.to_string(),
                     };
@@ -295,7 +296,7 @@ impl Instances {
         let path = Self::path(home);
         let aside = unkept(home);
         if aside {
-            keep_aside(&path)?;
+            keep_aside(&path, "json.bad")?;
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -1013,11 +1014,15 @@ mod tests {
         let text = file.to_string();
         std::fs::write(&path, &text).unwrap();
         assert_eq!(Instances::read(&dir).unwrap(), good);
-        let aside = path.with_extension("json.bad");
+        let aside = path.with_extension("json.partial");
         assert!(!aside.exists(), "only a starting hub copies it");
+        // A copy of a file that couldn't be read at all stays as it is.
+        let unread = path.with_extension("json.bad");
+        std::fs::write(&unread, "earlier").unwrap();
         let all = Instances::read_at_start(&dir, Some(BOOT), START, || panic!("not read"));
         assert_eq!(all, good);
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(&unread).unwrap(), "earlier");
         // Parts that aren't a list or a table at all: none of those, and the records stand.
         good.jobs.clear();
         good.handed.clear();
