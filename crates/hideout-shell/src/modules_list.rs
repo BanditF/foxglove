@@ -78,7 +78,9 @@ pub enum Does {
 
 /// The row menu's button (its accessible name is "More actions for <module>").
 pub const MORE: &str = "More actions";
-/// The row menu's one item.
+/// The menu's first item on the row of a running app ([`Row::can_turn_off`], #1561).
+pub const TURN_OFF: &str = "Turn off";
+/// The menu's item on every row, set apart below [`TURN_OFF`].
 pub const REMOVE_MENU: &str = "Remove from Hideout\u{2026}";
 /// The confirm's question, for `name`.
 pub fn remove_question(name: &str) -> String {
@@ -501,6 +503,9 @@ pub struct Row {
     /// Safe mode holds the app (`module.<id>.held`) and its button would start nothing: no
     /// `primary`, this line under the row instead (#1517).
     pub held: Option<Held>,
+    /// The app is on and nothing says it stopped (no state, or running): the row's menu offers
+    /// **Turn off** (#1561). A stopped row has the ladder's button instead.
+    pub can_turn_off: bool,
 }
 
 /// What a click on the page asks for.
@@ -909,6 +914,7 @@ pub fn row_changed(
         .filter(|_| held)
         .and_then(|p| Held::of(p.does));
     let main = main.filter(|_| held.is_none());
+    let on = m.enabled && state.as_deref().is_none_or(|s| s == "running");
     let check_note = checks
         .then(|| match check.as_deref() {
             Some("checking") => Some(words::checking_source(&m.name)),
@@ -920,6 +926,7 @@ pub fn row_changed(
     Row {
         removal: None,
         turn_on_note: None,
+        can_turn_off: on,
         check_note,
         checking: (checks && checking) || (not_started && looking),
         attention: not_started || earlier_off || relaunch_shown,
@@ -941,7 +948,7 @@ pub fn row_changed(
             Some(f) => words::dev_chip_said(f),
             None => words::DEV_CHIP_SAID.to_string(),
         }),
-        rebuilt_said: (state.as_deref().is_none_or(|s| s == "running") && m.enabled)
+        rebuilt_said: on
             .then(|| get("rebuilt").filter(|t| !t.is_empty()))
             .flatten()
             .filter(|_| restarted.is_none() && relaunched.is_none())
@@ -1323,7 +1330,17 @@ pub fn page_ui_with_head(
                                 let said = format!("{MORE} for {}", r.name);
                                 let more =
                                     ui.menu_button(RichText::new("\u{2026}").size(16.0), |ui| {
-                                        // A search locks it like Turn on / Turn off.
+                                        // A search locks both like Turn on / Turn off.
+                                        if r.can_turn_off {
+                                            let off = egui::Button::new(TURN_OFF);
+                                            if ui.add_enabled(!top.locked, off).clicked() {
+                                                let id = r.id.clone();
+                                                click = Some(Click::Primary(id, Does::TurnOff));
+                                                ui.close();
+                                            }
+                                            // Apart from Remove: one stops, one forgets.
+                                            ui.separator();
+                                        }
                                         if ui
                                             .add_enabled(
                                                 !top.locked,
@@ -1836,6 +1853,7 @@ mod tests {
             checking: false,
             attention: false,
             held: None,
+            can_turn_off: false,
         };
         let mut rows = vec![
             mk("Beat", false, false),
@@ -2802,6 +2820,136 @@ mod tests {
         assert!(!cancel.1.is_disabled());
     }
 
+    /// Draws `rows`, clicks the nodes named in `press` one after another through the
+    /// accessibility tree, and answers the last frame's (name, disabled) and the click that came
+    /// out.
+    fn pressed(rows: &[Row], locked: bool, press: &[&str]) -> (Vec<(String, bool)>, Option<Click>) {
+        use egui::accesskit::{Action, ActionRequest};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let t = crate::theme::tokens(false);
+        let mut clicked = None;
+        let mut frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let top = Top {
+                        locked,
+                        can_remove: true,
+                        ..Top::default()
+                    };
+                    let now = page_ui_with(ui, &t, rows, top);
+                    clicked = clicked.take().or(now);
+                });
+            });
+            out.platform_output.accesskit_update.unwrap().nodes
+        };
+        let mut nodes = frame(Vec::new());
+        for name in press {
+            let target = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(*name))
+                .unwrap_or_else(|| panic!("nothing named {name}"))
+                .0;
+            frame(vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target,
+                data: None,
+            })]);
+            // A menu's first frame only measures it.
+            frame(Vec::new());
+            nodes = frame(Vec::new());
+        }
+        let names = nodes
+            .iter()
+            .filter_map(|(_, n)| Some((n.label()?.to_string(), n.is_disabled())))
+            .collect();
+        (names, clicked)
+    }
+
+    /// Whether a node of that name is there, and if so whether it is disabled.
+    fn named(nodes: &[(String, bool)], name: &str) -> Option<bool> {
+        nodes.iter().find(|(l, _)| l == name).map(|(_, d)| *d)
+    }
+
+    /// A running app's menu holds Turn off and Remove; Turn off is the row's turn-off click, and
+    /// a search locks it (#1561).
+    #[test]
+    fn a_running_rows_menu_turns_the_app_off() {
+        let rows = [row_of("m.one", "One", false)];
+        let more = "More actions for One";
+        let (l, click) = pressed(&rows, false, &[more]);
+        assert_eq!(click, None, "opening the menu does nothing");
+        for name in [OPEN, TURN_OFF, REMOVE_MENU] {
+            assert_eq!(named(&l, name), Some(false), "{name}: {l:?}");
+        }
+        let (_, click) = pressed(&rows, false, &[more, TURN_OFF]);
+        let off = Click::Primary("m.one".into(), Does::TurnOff);
+        assert_eq!(click, Some(off));
+        let (l, click) = pressed(&rows, true, &[more]);
+        assert_eq!(named(&l, TURN_OFF), Some(true), "{l:?}");
+        assert_eq!(click, None);
+    }
+
+    /// Only a row that is on and not stopped offers Turn off: an Off row has Turn on, and the
+    /// ladder's button on a stopped row is as it was.
+    #[test]
+    fn an_off_or_stopped_row_has_no_turn_off_in_its_menu() {
+        let app = |enabled| Installed {
+            id: "m.one".into(),
+            name: "One".into(),
+            version: "1.0.0".into(),
+            enabled,
+            adopted: false,
+            dev: false,
+            dev_folder: None,
+        };
+        let with = |enabled, state: &str| {
+            let fact = |k: &str| (k == "module.m.one.state").then(|| Value::from(state));
+            row(&app(enabled), &fact, None)
+        };
+        let off = row(&app(false), &|_| None, None);
+        let (l, _) = pressed(&[off], false, &["More actions for One"]);
+        assert_eq!(named(&l, words::TURN_ON), Some(false), "{l:?}");
+        assert_eq!(named(&l, REMOVE_MENU), Some(false), "{l:?}");
+        assert_eq!(named(&l, TURN_OFF), None, "{l:?}");
+
+        assert!(with(true, "running").can_turn_off);
+        for state in [
+            "off",
+            "starting",
+            "waiting",
+            "crash-stopped",
+            "install-failed",
+        ] {
+            assert!(!with(true, state).can_turn_off, "{state}");
+        }
+        assert!(!with(false, "running").can_turn_off);
+    }
+
+    /// Each line that names a way back: the control is there, by that exact name, where the line
+    /// sends the user (#1561). The tray menu is not built in tests, so its label is the constant
+    /// the tray builds it from.
+    #[test]
+    fn every_way_back_named_in_text_exists() {
+        use crate::access_view::{LIMITS_STOP, LIMITS_STOP_QUIT};
+        let running = [row_of("m.one", "One", false)];
+        let (row_menu, _) = pressed(&running, false, &["More actions for One"]);
+        let tray = [(crate::tray::QUIT_LABEL.to_string(), false)];
+        assert_eq!(crate::tray::QUIT_LABEL, "Quit Hideout");
+        assert!(LIMITS_STOP.contains(&format!("on the {TITLE} page")));
+        for (line, control, there) in [
+            (LIMITS_STOP, TURN_OFF, &row_menu[..]),
+            (LIMITS_STOP_QUIT, crate::tray::QUIT_LABEL, &tray[..]),
+        ] {
+            assert!(line.contains(control), "{line}");
+            assert_eq!(named(there, control), Some(false), "{line}: {there:?}");
+        }
+    }
+
     /// The confirm shows only under the row that was asked about, says plainly what happens
     /// (never an id), and drawing a page clicks nothing.
     #[test]
@@ -2838,6 +2986,7 @@ mod tests {
         // Same rule as the words.rs guard: one noun, "app", in what the user reads.
         let all = [
             remove_question("Art"),
+            TURN_OFF.to_string(),
             REMOVE_MENU.to_string(),
             remove_detail(true, Some(true)).to_string(),
             remove_detail(false, Some(true)).to_string(),

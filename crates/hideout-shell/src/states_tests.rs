@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::marks::Marks;
-use crate::modules_list::{page_ui, row_in, Click, Does, Installed, Row};
+use crate::modules_list::{page_ui, page_ui_with, row_in, Click, Does, Installed, Row, Top};
 
 const LINK: &str = "mod.link";
 
@@ -1020,6 +1020,52 @@ fn renders_the_state_rows_for_review() {
         return;
     };
     save_png("built-states-sheet-modules.png", w, h, px);
+}
+
+/// A running row's menu, open: Turn off set apart from Remove from Hideout (#1561). An Off row
+/// under it.
+#[test]
+fn renders_the_running_rows_menu_for_review() {
+    let mut all = installed();
+    all.truncate(2);
+    all[1].enabled = false;
+    let rows: Vec<Row> = all
+        .iter()
+        .map(|m| row_in(m, &all, &|_| None, None))
+        .collect();
+    let draw = |c: &egui::Context| {
+        let t = theme::tokens(true);
+        egui::CentralPanel::default().show(c, |ui| {
+            let top = Top {
+                can_remove: true,
+                ..Top::default()
+            };
+            let _ = page_ui_with(ui, &t, &rows, top);
+        });
+    };
+    let (w, h) = (1000u32, 260u32);
+    // The menu button's node, from a context of its own: ids don't differ between contexts.
+    let probe = egui::Context::default();
+    probe.enable_accesskit();
+    let out = probe.run(input(w as f32, h as f32, vec![]), draw);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let (more, _) = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("More actions for Art"))
+        .expect("Art's menu button");
+    let click = Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target: *more,
+        data: None,
+    });
+    // The click, then frames for the menu to be measured and to fade in.
+    let mut events = vec![vec![], vec![click]];
+    events.resize(14, vec![]);
+    let Some(px) = rasterise_events(w, h, events, draw) else {
+        eprintln!("no system font; state review skipped");
+        return;
+    };
+    save_png_in_target("built-modules-row-menu.png", w, h, px);
 }
 
 /// The tray sheet: for each state the icon (4x) and the menu's status line and tooltip.
