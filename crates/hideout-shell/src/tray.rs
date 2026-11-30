@@ -56,6 +56,8 @@ const STOP_FINDING: &str = "hideout.stop-finding";
 const RESUME: &str = "hideout.resume";
 /// The menu item's words (the banner's button says the same).
 pub const START_NORMALLY_LABEL: &str = hideout_supervisor::words::START_NORMALLY;
+/// The menu's quit item. Text that sends the user to it uses these words (#1561).
+pub const QUIT_LABEL: &str = "Quit Hideout";
 
 struct Tray {
     icon: TrayIcon,
@@ -229,7 +231,7 @@ fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result
     let status = MenuItem::new(crate::marks::QUIET_LINE, false, None);
     let open = MenuItem::with_id(OPEN, "Open Hideout", true, None);
     let pause = CheckMenuItem::with_id(PAUSE, "Pause Hideout", true, false, None);
-    let quit = MenuItem::with_id(QUIT, "Quit Hideout", true, None);
+    let quit = MenuItem::with_id(QUIT, QUIT_LABEL, true, None);
     let start_normally = MenuItem::with_id(START_NORMALLY, START_NORMALLY_LABEL, true, None);
     let start_round = MenuItem::with_id(START_ROUND, "", true, None);
     let stop_finding = MenuItem::with_id(

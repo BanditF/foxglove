@@ -62,8 +62,12 @@ const UNCHECKED_ROWS: &str = " Rows Hideout couldn't check say “Couldn't check
 /// (#1534).
 pub const UNREAD: &str = "Hideout couldn't check for apps left running before it restarted. \
      Restart your PC to end any.";
-/// The card's last line.
-pub const LIMITS_STOP: &str = "To stop an app completely, turn it off in Apps.";
+/// The card's last line: the way to stop an app, in a running row's menu (#1561).
+pub const LIMITS_STOP: &str =
+    "To stop an app completely, choose Turn off in its row's menu on the Apps page.";
+/// The last line in a hub with no such menu (no supervisor).
+pub const LIMITS_STOP_QUIT: &str = "To stop an app, choose Quit Hideout in the tray menu. \
+     Hideout's apps stop while it's closed.";
 pub const SENSITIVE: &str = "Sensitive";
 pub const EMPTY: &str = "No app has asked for anything yet.";
 
@@ -76,7 +80,8 @@ fn c(rgb: Rgb) -> egui::Color32 {
 
 /// The card's lines under [`LIMITS_TITLE`]. `contains`: the containment setting. `rows`: the
 /// page lists any, so the lines may point at them. `unchecked`: one of them couldn't be checked.
-pub fn limits_lines(contains: bool, rows: bool, unchecked: bool) -> [String; 3] {
+/// `can_stop`: the Apps page's rows offer Turn off.
+pub fn limits_lines(contains: bool, rows: bool, unchecked: bool, can_stop: bool) -> [String; 3] {
     let (own, pointer) = if contains {
         (LIMITS_KEPT, KEPT_ROWS)
     } else {
@@ -90,7 +95,12 @@ pub fn limits_lines(contains: bool, rows: bool, unchecked: bool) -> [String; 3] 
             own.strip_suffix(pointer).unwrap_or(own).into(),
         ),
     };
-    [through.into(), own, LIMITS_STOP.into()]
+    let stop = if can_stop {
+        LIMITS_STOP
+    } else {
+        LIMITS_STOP_QUIT
+    };
+    [through.into(), own, stop.into()]
 }
 
 /// A thing on the PC that an app can touch, in the page's order.
@@ -440,7 +450,9 @@ fn limits_ui(ui: &mut egui::Ui, t: &Tokens, contains: bool, groups: &[ThingGroup
     crate::kit::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(LIMITS_TITLE).strong().color(c(t.text)));
-        for line in limits_lines(contains, !groups.is_empty(), unchecked) {
+        // `true`: the hub builds this page only where a supervisor runs, so the Apps rows
+        // have their menu.
+        for line in limits_lines(contains, !groups.is_empty(), unchecked, true) {
             ui.add(egui::Label::new(RichText::new(line).color(c(t.text))).wrap());
         }
     });
@@ -716,14 +728,14 @@ mod tests {
             let light = g.iter().find(|g| g.thing == Thing::Keyboard).unwrap();
             assert_eq!(light.summary(), "1 app, 1 allowed");
         }
-        let [through, own, _] = limits_lines(true, true, true);
+        let [through, own, _] = limits_lines(true, true, true, true);
         assert!(through.contains(
             "except on rows that say \u{201c}Not limited\u{201d} or \u{201c}Couldn't \
              check\u{201d}, where"
         ));
         assert!(own.ends_with(" Rows Hideout couldn't check say \u{201c}Couldn't check\u{201d}."));
         for contains in [false, true] {
-            for line in limits_lines(contains, true, false) {
+            for line in limits_lines(contains, true, false, true) {
                 assert!(!line.contains("Couldn't check"), "{line:?}");
             }
         }
@@ -847,24 +859,27 @@ mod tests {
         let rows = "where a connection already open can stay open until the app stops. A live \
                     stream already coming from an app may stay open until that app stops.";
         assert_eq!(
-            limits_lines(false, true, false)[0],
+            limits_lines(false, true, false, true)[0],
             format!("{start}, except on rows that say \u{201c}Not limited\u{201d}, {rows}")
         );
         assert_eq!(
-            limits_lines(false, true, true)[0],
+            limits_lines(false, true, true, true)[0],
             format!(
                 "{start}, except on rows that say \u{201c}Not limited\u{201d} or \
                  \u{201c}Couldn't check\u{201d}, {rows}"
             )
         );
-        assert_eq!(limits_lines(false, false, false)[0], format!("{start}."));
+        assert_eq!(
+            limits_lines(false, false, false, true)[0],
+            format!("{start}.")
+        );
     }
 
     /// #1529: the card says which way apps run, points at rows only when there are some, and
     /// its words name no setting, file or Windows feature.
     #[test]
     fn the_card_says_how_far_the_switches_reach() {
-        let lines = |contains, rows| limits_lines(contains, rows, false);
+        let lines = |contains, rows| limits_lines(contains, rows, false, true);
         let (off, on) = (lines(false, true), lines(true, true));
         assert_eq!((&off[0], &off[2]), (&on[0], &on[2]));
         assert!(off[0].contains("except on rows that say \u{201c}Not limited\u{201d}"));
@@ -872,7 +887,17 @@ mod tests {
         assert!(off[1].starts_with("Not limited: what an app does on its own."));
         assert!(on[1].starts_with("Windows also keeps each app off the network"));
         assert!(on[1].contains("it treats all device permissions as one"));
-        assert_eq!(off[2], "To stop an app completely, turn it off in Apps.");
+        assert_eq!(
+            off[2],
+            "To stop an app completely, choose Turn off in its row's menu on the Apps page."
+        );
+        let no_menu = limits_lines(false, true, false, false);
+        assert_eq!(
+            no_menu[2],
+            "To stop an app, choose Quit Hideout in the tray menu. Hideout's apps stop while \
+             it's closed."
+        );
+        assert_eq!(&no_menu[..2], &off[..2]);
         assert!(!INTRO.contains("can touch"));
         let (none_off, none_on) = (lines(false, false), lines(true, false));
         assert!(none_off[1].ends_with("whatever is set here."));
@@ -880,14 +905,14 @@ mod tests {
         for line in none_off.iter().chain(&none_on) {
             assert!(!line.to_lowercase().contains("rows"), "{line:?}");
         }
-        let unchecked = limits_lines(true, true, true);
+        let unchecked = limits_lines(true, true, true, true);
         for line in off
             .iter()
             .chain(&on)
             .chain(&none_off)
             .chain(&unchecked)
             .map(String::as_str)
-            .chain([LIMITS_TITLE, INTRO, UNREAD])
+            .chain([LIMITS_TITLE, INTRO, UNREAD, LIMITS_STOP_QUIT])
         {
             let l = line.to_lowercase();
             for bad in [
