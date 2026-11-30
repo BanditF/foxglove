@@ -21,9 +21,14 @@ its redraw count grew since the start.
 
 Health counts (#1542) are since each half's boot, so the soak reads them (health.read) after the
 app's connect read and again at the end (soak_health.py). The connect's "keyboard health warning"
-line is ignored only when every count in it reads the same in the line and both times. Any change
-fails, the soak's own re-link's included, and so does a half that restarted. With a half not read,
-no line is ignored and the count check is BLOCKED unless something else fails it.
+line is ignored only when every count in it reads the same in the line and both times. The one
+expected change is step 2's own: after a passing re-link each half's split_drops must be exactly 1
+higher. Any other change fails, and so does a half that restarted. A split_drops count below its
+warning level has no row: with none at either read its rise is not seen, and with one only at the
+end the check is BLOCKED or FAIL. With a half not read, no line is ignored and the count check is
+BLOCKED unless something else fails it. Two more reads, just before and after step 2, say whether
+the relay's failed requests rose during the re-link (printed, and in summary.json; such a rise
+still fails the count check).
 
 Bounded: a watchdog ends everything at --cap-min (35) whatever runs; each lab step has its own
 timeout. Before anything starts the PC must have had no user input for --idle-s (120) seconds,
@@ -92,7 +97,7 @@ def health(api, when, seconds):
     _, r = wait(lambda: soak_health.take(api), soak_health.Reading.complete, seconds, poll=10)
     (out / f'health-{when}.json').write_text(json.dumps({'rows': r.rows, 'missing': r.missing}, indent=1),
                                              encoding='utf-8')
-    print(f'health at the {when}: {r.missing or "both halves read"}', flush=True)
+    print(f'health reading {when}: {r.missing or "both halves read"}', flush=True)
     return r
 
 
@@ -107,6 +112,7 @@ def redraws(env):
 
 
 cfg = temp_config('foxglove-soak-')
+relay_failed = []
 with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
     # The hard stop: the test app by its own PID, then out (App's cleanup can't run after this,
     # so the user's Foxglove is given back here, as that cleanup does it).
@@ -140,9 +146,13 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
             detail = [str(e)]
         check('1. idle -> wake: the right rewrote its panel', status == 'PASS', detail, blocked=status == 'BLOCKED')
 
+        before = health(api, 'before-relink', 30)
         status, detail = suite('relink', ['{ split_guard_test = { within_ms = 60000 } }'], app.env)
         check('2. right re-link (guard hook) and the relay back', status == 'PASS', detail,
               blocked=status == 'BLOCKED')
+        after = health(api, 'after-relink', 60)
+        # Only a re-link that happened as asked accounts for a drop on each half.
+        rise = soak_health.relink_rise() if status == 'PASS' else None
 
         win = Windows(app.proc.pid)
         o, lines = None, []
@@ -169,16 +179,19 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
         log = cfg / 'logs' / 'foxglove.log'
         lines = log.read_text(encoding='utf-8-sig', errors='replace').splitlines() if log.exists() else []
         allowed = [re.compile(a) for a in args.allow]
-        errors, excused = soak_health.split_errors(lines, ERROR, allowed, health0, health1)
+        errors, excused = soak_health.split_errors(lines, ERROR, allowed, health0, health1, rise)
         shown = ['\n  '.join([l, *why]) for l, why in errors]
         (out / 'error-lines.txt').write_text('\n'.join(shown), encoding='utf-8')
         (out / 'unchanged-health-lines.txt').write_text('\n'.join(excused), encoding='utf-8')
         check('end: no error lines in foxglove.log', bool(lines) and not errors,
-              f'{len(errors)} of {len(lines)} lines, {len(excused)} unchanged health warning(s) ignored '
+              f'{len(errors)} of {len(lines)} lines, {len(excused)} explained health warning(s) ignored '
               f'(see {out / "error-lines.txt"})' + ''.join('\n    ' + e.replace('\n', '\n    ') for e in shown[:10]))
-        status, detail = soak_health.compare(health0, health1)
-        check("end: the keyboard's health counts didn't change during the soak", status == 'PASS', detail,
-              blocked=status == 'BLOCKED')
+        status, detail = soak_health.compare(health0, health1, rise)
+        check("end: no health count changed during the soak, the re-link's own split drops apart",
+              status == 'PASS', detail, blocked=status == 'BLOCKED')
+        relay_failed = soak_health.relay_timeline([('at the start', health0), ('before the re-link', before),
+                                                   ('after the re-link', after), ('at the end', health1)])
+        print('\n'.join(relay_failed), flush=True)
         status, detail = suite('readback', ['{ capture_screen = { half = "right" } }'], app.env)
         check("end: the right's screen readback works", status == 'PASS', detail, blocked=status == 'BLOCKED')
         r1 = redraws(app.env)
@@ -187,7 +200,8 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
         api.close()
     finally:
         watchdog.cancel()
-        report = {'build': 'lab build', 'results': check.results, 'minutes': (time.time() - start) / 60}
+        report = {'build': 'lab build', 'results': check.results, 'relay_failed': relay_failed,
+                  'minutes': (time.time() - start) / 60}
         (out / 'summary.json').write_text(json.dumps(report), encoding='utf-8')
 print('measured: the lab build, not the release build', flush=True)
 print(f'report folder: {out}', flush=True)

@@ -6,6 +6,10 @@ end. A log line is excused only if it is the connect's `keyboard health warning:
 it is a count this file knows (crates/foxglove-link/src/health.rs writes them), each reads the same
 in the line, at the start and at the end, both halves were read both times and neither restarted in
 between. Everything else stays an error. A count too low to have a row is unknown, never 0.
+
+One rise is expected: the soak's own re-link drops the split link once, so each half's split_drops
+(`relink_rise`) must read exactly 1 higher at the end. `relay_timeline` says what the relay's failed
+requests did around that re-link; it only reports, and a rise there still fails the run.
 """
 import re
 import time
@@ -69,6 +73,11 @@ _LINE = re.compile(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\dZ Foxglove: on connect, keybo
 # How far the keyboard's clock and the PC's may disagree over one run before it counts as a restart.
 _CLOCK_SLACK_S = 30
 HALVES = ('Left', 'Right')
+_SPLIT = 'Link between the halves'
+# data/health.toml's split_drops warning level: a lower count has no row (a test keeps them equal).
+SPLIT_WARN = 3
+# The relay's failed requests, as the left and the right count them.
+_RELAY_FAILED = ((_RELAY, 'relay_refused', ''), ("Right half's relay", 'relay_refused', ''))
 
 
 def counter_of(item, detail):
@@ -160,28 +169,71 @@ def _words(values):
     return ' and '.join(f"'{v}'" for v in values) if values else 'no row'
 
 
-def compare(start, end):
-    """The counts over the whole run: (status, reasons) with status 'PASS', 'FAIL' (a count changed,
-    a half restarted, or a row isn't understood) or 'BLOCKED' (nothing seen to change, but a half
-    wasn't read, so nothing is known about it)."""
+def relink_rise():
+    """The rise one split re-link accounts for: each half saw the link drop once more."""
+    return {(_SPLIT, 'split_drops', f'{h} half'): 1 for h in HALVES}
+
+
+def _count(values):
+    """The number in a split_drops row, or None without exactly one such row."""
+    m = re.search(r'saw it drop (\d+) times?$', values[0]) if values and len(values) == 1 else None
+    return int(m[1]) if m else None
+
+
+def _expected(key, was, now, step, both):
+    """A count expected to rise by `step`: (status, words), status None when there is nothing to
+    say."""
+    seen = f'start {_words(was)}, end {_words(now)}'
+    a, b = _count(was), _count(now)
+    if a is not None and b is not None:
+        if b == a + step:
+            return None, ''
+        return 'FAIL', f"{_name(key)} should have risen by exactly {step} (the soak's re-link): {seen}"
+    if not both:
+        return None, ''  # the unread half blocks the check
+    if was:
+        return 'FAIL', f'{_name(key)} changed during the run: {seen}'
+    if b is None:
+        return 'PASS', (f'{_name(key)}: no row at either reading (below {SPLIT_WARN}), so a rise of {step} '
+                        "can't be seen")
+    if b - (SPLIT_WARN - 1) > step:  # even from the highest count without a row
+        return 'FAIL', f"{_name(key)} rose by more than the {step} of the soak's re-link: {seen}"
+    return 'BLOCKED', (f'{_name(key)}: no row at the start (below {SPLIT_WARN}), so a rise of exactly {step} '
+                       f"can't be shown: end {_words(now)}")
+
+
+def compare(start, end, rise=None):
+    """The counts over the whole run: (status, reasons) with status 'PASS', 'FAIL' (a count changed
+    other than by its expected `rise`, a half restarted, or a row isn't understood) or 'BLOCKED'
+    (nothing seen to be wrong, but a half wasn't read or an expected rise can't be checked). A PASS
+    may carry notes on expected rises too low to be seen."""
+    rise = rise or {}
+    unsure, notes = [], []
     failed = [f'the {h.lower()} half restarted during the run: its counts since then say nothing about the run'
               for h in restarted(start, end)]
     failed += [f'{when}, not a count this check knows: {row}'
                for when, r in (('start', start), ('end', end)) for row in r.unknown]
     both = start.complete() and end.complete()
-    for key in sorted(set(start.counts) | set(end.counts)):
+    for key in sorted(set(start.counts) | set(end.counts) | set(rise)):
         was, now = start.counts.get(key), end.counts.get(key)
+        if key in rise:
+            status, words = _expected(key, was, now, rise[key], both)
+            if status:
+                {'FAIL': failed, 'BLOCKED': unsure, 'PASS': notes}[status].append(words)
         # With a half unread, a row on one side only is unknown, not a change.
-        if was != now and (both or (was and now)):
+        elif was != now and (both or (was and now)):
             failed.append(f'{_name(key)} changed during the run: start {_words(was)}, end {_words(now)}')
     unread = [f'{when}: {m}' for when, r in (('start', start), ('end', end)) for m in r.missing]
     if failed:
-        return 'FAIL', failed + unread
-    return ('PASS', []) if both else ('BLOCKED', unread or ['a half was not read'])
+        return 'FAIL', failed + unsure + unread
+    if unsure or not both:
+        return 'BLOCKED', unsure + unread or ['a half was not read']
+    return 'PASS', notes
 
 
-def excuse(line, start, end):
-    """(True, []) if `line` is a health warning whose every count stayed the same over the run, else
+def excuse(line, start, end, rise=None):
+    """(True, []) if `line` is a health warning whose every count stayed the same over the run (one
+    with an expected `rise`: grew by exactly that, the line reading either side of it), else
     (False, reasons); no reasons for a line that isn't such a warning."""
     m = _LINE.fullmatch(line)
     if not m:
@@ -199,7 +251,13 @@ def excuse(line, start, end):
     if start.complete() and end.complete():
         for key, said in counts.items():
             was, now = start.counts.get(key), end.counts.get(key)
-            if not said == was == now:
+            step = (rise or {}).get(key)
+            if step:
+                a, b = _count(was), _count(now)
+                same = a is not None and b == a + step and said in (was, now)
+            else:
+                same = said == was == now
+            if not same:
                 why.append(f'{_name(key)} is not the same all run: line {_words(said)}, start {_words(was)}, '
                            f'end {_words(now)}')
     elif not why:
@@ -207,16 +265,47 @@ def excuse(line, start, end):
     return not why, why
 
 
-def split_errors(lines, error, allowed, start, end):
+def split_errors(lines, error, allowed, start, end, rise=None):
     """The log's lines matching `error` and none of `allowed`, as (errors, excused): `errors` is
     [(line, reasons)], `excused` the health warnings whose counts didn't change."""
     errors, excused = [], []
     for line in lines:
         if not error.search(line) or any(a.search(line) for a in allowed):
             continue
-        ok, why = excuse(line, start, end)
+        ok, why = excuse(line, start, end, rise)
         if ok:
             excused.append(line)
         else:
             errors.append((line, why))
     return errors, excused
+
+
+def _during(key, before, after):
+    """Whether one count rose between two readings."""
+    was, now = before.counts.get(key), after.counts.get(key)
+    if was and now:
+        a, b = (int(re.search(r'\d+', v[0])[0]) for v in (was, now))
+        return 'rose' if b > a else 'went down' if b < a else 'did not rise'
+    if not (before.complete() and after.complete()):
+        return 'not known: a half was not read'
+    if now:
+        return 'rose'
+    return 'went down' if was else 'not visible: no row (below its warning level) before or after'
+
+
+def relay_timeline(readings):
+    """The relay's failed requests around the re-link, one line per counting side. `readings` is
+    [(when, Reading)] in time order and holds 'before the re-link' and 'after the re-link'. A
+    report only: `compare` judges the rise."""
+    by = dict(readings)
+    out = []
+    for key in _RELAY_FAILED:
+        seen = []
+        for when, r in readings:
+            words = _words(r.counts.get(key))
+            if key not in r.counts and not r.complete():
+                words = 'not read'
+            seen.append(f'{when} {words}')
+        verdict = _during(key, by['before the re-link'], by['after the re-link'])
+        out.append(f'{_name(key)} during the re-link: {verdict} ({"; ".join(seen)})')
+    return out
