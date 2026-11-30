@@ -2310,6 +2310,23 @@ mod tests {
         assert!(f.ui.needs_ok(ID));
     }
 
+    /// #1553: an Allow while another writer holds the list says Hideout is busy, keeps the
+    /// dialog open and allows nothing. The same answer is saved once the list is free.
+    #[test]
+    fn an_allow_while_the_list_is_held_says_busy_and_allows_nothing() {
+        let mut f = fx("allowheld", &["hub.notify", "screens.write"]);
+        f.ui.open(ID, Opener::Header);
+        let a = f.ui.dialog.as_ref().unwrap().allowed();
+        let lock = f.home.join("inventory.lock");
+        std::fs::write(&lock, "").unwrap();
+        assert!(f.ui.answer(PermAnswer::Allow(a.clone())).is_none());
+        assert_eq!(f.ui.dialog.as_ref().unwrap().error.as_deref(), Some(BUSY));
+        assert!(view(&f).granted.is_empty());
+        std::fs::remove_file(&lock).unwrap();
+        assert!(f.ui.answer(PermAnswer::Allow(a)).is_some());
+        assert_eq!(view(&f).granted.len(), 2);
+    }
+
     fn queue_for(f: &mut Fx, items: &[&str]) -> crate::grant_queue::GrantQueue {
         let q = crate::grant_queue::GrantQueue::default();
         let code = view(f).listing.code().to_string();

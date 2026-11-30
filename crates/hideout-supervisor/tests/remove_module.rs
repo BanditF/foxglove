@@ -14,11 +14,12 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hideout_registry::Registry;
+use hideout_registry::inventory::Inventory;
+use hideout_registry::{secrets_addition, Registry};
 use hideout_router::secrets::{MemorySecrets, SecretStore};
 use hideout_router::server::Hub;
 use hideout_router::{Router, Settings};
-use hideout_supervisor::driver::{NotFinished, Supervisor};
+use hideout_supervisor::driver::{set_launch_hook, NotFinished, Supervisor};
 use hideout_supervisor::win::Process;
 
 const NOW: &str = "2026-11-19T00:00:00Z";
@@ -427,4 +428,183 @@ fn finishing_a_removal_with_an_unread_list_deletes_nothing() {
     assert!(!copy.exists());
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// One test at a time sets the process-wide hook.
+static HOOKS: Mutex<()> = Mutex::new(());
+
+/// Runs `f` the first time a Remove reaches `stage`, and clears the hook when dropped.
+struct AtStage(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl AtStage {
+    fn run(stage: String, f: impl FnOnce() + Send + 'static) -> AtStage {
+        let alone = HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+        let once = Mutex::new(Some(f));
+        set_launch_hook(Some(Box::new(move |at| {
+            if at == stage {
+                if let Some(f) = once.lock().unwrap().take() {
+                    f();
+                }
+            }
+        })));
+        AtStage(alone)
+    }
+}
+
+impl Drop for AtStage {
+    fn drop(&mut self) {
+        set_launch_hook(None);
+    }
+}
+
+/// The name `id`'s secret `token` is saved under for the addition listed now.
+fn listed_target(home: &Path, id: &str) -> String {
+    let addition = secrets_addition(home, id).unwrap();
+    assert!(addition.is_some());
+    hideout_router::secrets::target("Hideout", id, addition.as_deref(), "token")
+}
+
+/// Adds the app of `home`'s source folder again, as another writer does, and saves a secret for
+/// it. Answers that secret's name.
+fn add_again(home: &Path, id: &str, saved: &Saved) -> String {
+    let mut saved = saved.clone();
+    let store = saved.clone();
+    Registry::open(home, true)
+        .unwrap()
+        .install(&home.parent().unwrap().join("src"), NOW, &|module, keep| {
+            store.clone().set_aside("Hideout", module, keep)
+        })
+        .unwrap();
+    let new = listed_target(home, id);
+    saved.set(&new, Some("new")).unwrap();
+    new
+}
+
+/// What must hold: an app added again between a Remove taking its record out and the Remove
+/// looking for it keeps its record and its secrets, the removed app's secrets are under no name
+/// an app is handed, and the Remove says what happened. Also for an app stopped first.
+#[test]
+fn an_app_added_again_during_a_remove_keeps_its_secrets() {
+    for (name, on) in [("on", true), ("off", false)] {
+        let id = format!("example.lab.rm-again-{name}-{}", std::process::id());
+        let home = home_with(&id, on);
+        let mut saved = Saved::default();
+        let old = listed_target(&home, &id);
+        saved.set(&old, Some("earlier")).unwrap();
+        let sup = Supervisor::start(&home, hub_with(&saved));
+        let (tx, done) = mpsc::channel();
+        sup.set_remove_done(Arc::new(move |_: &str, r| {
+            let _ = tx.send(r);
+        }));
+        let new = Arc::new(Mutex::new(String::new()));
+        let hook = {
+            let (home, id, saved, new) = (home.clone(), id.clone(), saved.clone(), new.clone());
+            AtStage::run(format!("removed {id}"), move || {
+                *new.lock().unwrap() = add_again(&home, &id, &saved);
+            })
+        };
+        let answered = sup.remove(&id);
+        let result = if on {
+            assert_eq!(answered, Ok(()));
+            done.recv_timeout(Duration::from_secs(30)).expect("no end")
+        } else {
+            answered
+        };
+        drop(hook);
+        assert!(result.is_err(), "{name}");
+        assert!(sup.take_added_again(&id), "{name}");
+        assert!(!sup.take_added_again(&id), "said once");
+        assert!(installed(&home, &id), "{name}");
+        let new = new.lock().unwrap().clone();
+        assert_ne!(new, old);
+        assert_eq!(saved.get(&new).as_deref(), Some("new"), "{name}");
+        assert_eq!(saved.get(&old), None, "{name}");
+        drop(sup);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+}
+
+/// What must hold: a Remove takes out only the addition listed when it was asked.
+#[test]
+fn an_app_added_again_before_its_record_went_is_not_removed() {
+    let id = format!("example.lab.rm-other-{}", std::process::id());
+    let home = home_with(&id, false);
+    let saved = Saved::default();
+    let sup = Supervisor::start(&home, hub_with(&saved));
+    let new = Arc::new(Mutex::new(String::new()));
+    let hook = {
+        let (home, id, saved, new) = (home.clone(), id.clone(), saved.clone(), new.clone());
+        AtStage::run(format!("removing {id}"), move || {
+            Registry::open(&home, true).unwrap().remove(&id).unwrap();
+            *new.lock().unwrap() = add_again(&home, &id, &saved);
+        })
+    };
+    assert!(sup.remove(&id).is_err());
+    drop(hook);
+    assert!(sup.take_added_again(&id));
+    assert!(installed(&home, &id));
+    assert_eq!(saved.names(), [new.lock().unwrap().clone()]);
+    assert!(home
+        .join("modules")
+        .join(&id)
+        .join("0.1.0")
+        .join("ping.exe")
+        .is_file());
+    // Asked again, now about this addition, it goes.
+    sup.remove(&id).unwrap();
+    assert!(!installed(&home, &id));
+    assert!(saved.names().is_empty());
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: while another writer holds the list, nothing says the app is gone for good:
+/// its secrets are not deleted, the Remove and Finish removing answer an error that says the
+/// list was busy, and Finish removing deletes them once the list is free. Also for an app
+/// stopped first.
+#[test]
+fn a_held_list_keeps_the_secrets_until_removal_is_finished() {
+    for (name, on) in [("on", true), ("off", false)] {
+        let id = format!("example.lab.rm-held-{name}-{}", std::process::id());
+        let home = home_with(&id, on);
+        let mut saved = Saved::default();
+        let old = listed_target(&home, &id);
+        saved.set(&old, Some("earlier")).unwrap();
+        let sup = Supervisor::start(&home, hub_with(&saved));
+        let (tx, done) = mpsc::channel();
+        sup.set_remove_done(Arc::new(move |_: &str, r| {
+            let _ = tx.send(r);
+        }));
+        let held = Arc::new(Mutex::new(None));
+        let hook = {
+            let (list, held) = (home.join("inventory.json"), held.clone());
+            AtStage::run(format!("removed {id}"), move || {
+                *held.lock().unwrap() = Some(Inventory::hold(&list).unwrap());
+            })
+        };
+        let answered = sup.remove(&id);
+        let result = if on {
+            assert_eq!(answered, Ok(()));
+            done.recv_timeout(Duration::from_secs(30)).expect("no end")
+        } else {
+            answered
+        };
+        drop(hook);
+        assert!(result.is_err(), "{name}");
+        assert!(!sup.take_added_again(&id), "{name}");
+        assert!(sup.take_list_busy(&id), "{name}");
+        assert!(!sup.take_list_busy(&id), "said once");
+        assert_eq!(saved.names(), std::slice::from_ref(&old), "{name}");
+        assert_eq!(
+            sup.finish_removal(&id, false),
+            Err(NotFinished::ListBusy),
+            "{name}"
+        );
+        assert_eq!(saved.names(), [old], "{name}");
+        *held.lock().unwrap() = None;
+        assert_eq!(sup.finish_removal(&id, false), Ok(()), "{name}");
+        assert!(saved.names().is_empty(), "{name}");
+        drop(sup);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
 }

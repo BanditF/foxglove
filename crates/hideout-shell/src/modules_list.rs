@@ -141,6 +141,12 @@ pub fn leftover_line(l: &Leftover) -> String {
     let name = &l.name;
     match l.state {
         LeftoverState::Done => format!("Finished removing {name}."),
+        LeftoverState::Again if l.busy => format!(
+            "Hideout still couldn't finish cleaning up after {name}, because Hideout was busy. Choose Finish removing in a moment. You can also choose Close: some leftovers may stay on this PC."
+        ),
+        LeftoverState::Shown if l.busy => format!(
+            "{name} was removed, but Hideout was busy and couldn't finish cleaning up. Choose Finish removing in a moment."
+        ),
         LeftoverState::Again if l.secrets_kept => format!(
             "Hideout still couldn't finish cleaning up after {name}, because it couldn't delete the secrets saved for it. Choose Finish removing to try again. You can also choose Close: {name} stays removed and its saved secrets may stay on this PC."
         ),
@@ -224,6 +230,9 @@ pub enum RemoveFailure {
     },
     /// Not every secret saved for the app could be deleted. Only Finish removing says it.
     SecretsKept,
+    /// The app's record is gone; the cleanup after it could not finish because Hideout was
+    /// saving its list of apps.
+    Busy { folder: String },
 }
 
 /// A removed app whose cleanup is not finished: a card of its own, since its row goes.
@@ -239,6 +248,8 @@ pub struct Leftover {
     pub list_unread: bool,
     /// The last Finish removing could not delete the saved secrets.
     pub secrets_kept: bool,
+    /// The last try could not finish because Hideout was busy.
+    pub busy: bool,
     pub state: LeftoverState,
 }
 
@@ -307,30 +318,41 @@ impl RemoveAsk {
             RemoveFailure::Gone {
                 folder,
                 settings_unread,
-            } => {
-                let (name, adopted) = self
-                    .confirmed
-                    .get(id)
-                    .cloned()
-                    .or(row)
-                    .unwrap_or_else(|| (id.into(), true));
-                self.leftovers.insert(
-                    id.into(),
-                    Leftover {
-                        name,
-                        adopted,
-                        folder,
-                        settings_unread,
-                        list_unread: false,
-                        secrets_kept: false,
-                        state: LeftoverState::Shown,
-                    },
-                );
-                // A row that still shows waits for the list to drop it.
-                Removal::Removing
-            }
+            } => self.leave_card(id, row, folder, settings_unread, false),
+            RemoveFailure::Busy { folder } => self.leave_card(id, row, folder, false, true),
         };
         self.states.insert(id.into(), state);
+    }
+    /// The card of an app whose record went, and where that leaves its row.
+    fn leave_card(
+        &mut self,
+        id: &str,
+        row: Option<(String, bool)>,
+        folder: String,
+        settings_unread: bool,
+        busy: bool,
+    ) -> Removal {
+        let (name, adopted) = self
+            .confirmed
+            .get(id)
+            .cloned()
+            .or(row)
+            .unwrap_or_else(|| (id.into(), true));
+        self.leftovers.insert(
+            id.into(),
+            Leftover {
+                name,
+                adopted,
+                folder,
+                settings_unread,
+                list_unread: false,
+                secrets_kept: false,
+                busy,
+                state: LeftoverState::Shown,
+            },
+        );
+        // A row that still shows waits for the list to drop it.
+        Removal::Removing
     }
     /// What Finish removing came to.
     pub fn finished(&mut self, id: &str, outcome: Result<(), RemoveFailure>) {
@@ -343,15 +365,19 @@ impl RemoveAsk {
                 settings_unread, ..
             }) => {
                 l.settings_unread = settings_unread;
-                (l.list_unread, l.secrets_kept) = (false, false);
+                (l.list_unread, l.secrets_kept, l.busy) = (false, false, false);
                 l.state = LeftoverState::Again;
             }
             Err(RemoveFailure::ListNotRead { .. }) => {
-                (l.list_unread, l.secrets_kept) = (true, false);
+                (l.list_unread, l.secrets_kept, l.busy) = (true, false, false);
                 l.state = LeftoverState::Again;
             }
             Err(RemoveFailure::SecretsKept) => {
-                (l.list_unread, l.secrets_kept) = (false, true);
+                (l.list_unread, l.secrets_kept, l.busy) = (false, true, false);
+                l.state = LeftoverState::Again;
+            }
+            Err(RemoveFailure::Busy { .. }) => {
+                (l.list_unread, l.secrets_kept, l.busy) = (false, false, true);
                 l.state = LeftoverState::Again;
             }
             Err(why) => self.listed_again(id, &why),
@@ -3077,6 +3103,8 @@ mod tests {
             leftover_line(&card("Art", false, false, LeftoverState::Done)),
             leftover_line(&unread_card("Art")),
             leftover_line(&secrets_card("Art")),
+            leftover_line(&busy_card("Art", LeftoverState::Shown)),
+            leftover_line(&busy_card("Art", LeftoverState::Again)),
             FINISH_REMOVING.to_string(),
             turn_on_failed("Art", "x"),
             EMPTY_HEADING.to_string(),
@@ -3102,7 +3130,16 @@ mod tests {
             settings_unread,
             list_unread: false,
             secrets_kept: false,
+            busy: false,
             state,
+        }
+    }
+
+    /// The card after a try that found Hideout busy.
+    fn busy_card(name: &str, state: LeftoverState) -> Leftover {
+        Leftover {
+            busy: true,
+            ..card(name, false, false, state)
         }
     }
 
@@ -3211,6 +3248,51 @@ mod tests {
         RemoveFailure::Gone {
             folder: "C:\\h".into(),
             settings_unread,
+        }
+    }
+
+    /// What must hold: a card whose last try found Hideout busy gives that reason, the same
+    /// for an adopted and an installed app, and a later different outcome takes it back.
+    #[test]
+    fn a_busy_hideout_is_the_reason_the_card_gives() {
+        let busy = || RemoveFailure::Busy {
+            folder: "C:\\h".into(),
+        };
+        let first = "Art was removed, but Hideout was busy and couldn't finish cleaning up. Choose Finish removing in a moment.";
+        let again = "Hideout still couldn't finish cleaning up after Art, because Hideout was busy. Choose Finish removing in a moment. You can also choose Close: some leftovers may stay on this PC.";
+        for adopted in [true, false] {
+            let mut a = RemoveAsk::default();
+            a.capture("art", "Art", adopted);
+            a.failed("art", None, busy());
+            assert_eq!(a.leftovers()["art"].adopted, adopted);
+            assert_eq!(leftover_line(&a.leftovers()["art"]), first);
+            assert_eq!(a.state("art"), Some(Removal::Removing));
+            a.finished("art", Err(busy()));
+            assert_eq!(leftover_line(&a.leftovers()["art"]), again);
+            for other in [
+                gone(false),
+                gone(true),
+                RemoveFailure::SecretsKept,
+                RemoveFailure::ListNotRead {
+                    folder: "C:\\h".into(),
+                },
+            ] {
+                a.finished("art", Err(other));
+                assert!(!leftover_line(&a.leftovers()["art"]).contains("busy"));
+                a.finished("art", Err(busy()));
+                assert_eq!(leftover_line(&a.leftovers()["art"]), again);
+                assert_eq!(a.state("art"), Some(Removal::Removing), "the card stays");
+            }
+            // A first failure of another cause, then a busy Finish removing.
+            a.failed("art", None, gone(false));
+            assert!(!leftover_line(&a.leftovers()["art"]).contains("busy"));
+            a.finished("art", Err(busy()));
+            assert_eq!(leftover_line(&a.leftovers()["art"]), again);
+            a.finished("art", Ok(()));
+            assert_eq!(
+                leftover_line(&a.leftovers()["art"]),
+                "Finished removing Art."
+            );
         }
     }
 

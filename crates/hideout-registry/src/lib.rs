@@ -127,6 +127,24 @@ pub fn listed_now(home: &Path, id: &str) -> Option<bool> {
     (saved.format == inventory::FORMAT).then(|| saved.modules.contains_key(id))
 }
 
+/// Which app a record lists, as an add or a go-back decides from it: when it differs at the
+/// save, another writer listed something else meanwhile and nothing is saved.
+#[derive(PartialEq)]
+struct ListedAs {
+    version: String,
+    source: String,
+    addition: Option<String>,
+}
+
+/// [`ListedAs`] of `record`; none for no record, and for a lab entry.
+fn listed_as(record: Option<&Installed>) -> Option<ListedAs> {
+    record.filter(|o| o.source != LAB).map(|o| ListedAs {
+        version: o.version.clone(),
+        source: o.source.clone(),
+        addition: o.addition.clone(),
+    })
+}
+
 /// A value no earlier addition of any app had: the clock and this process under an OS-seeded
 /// hash.
 fn new_addition() -> String {
@@ -278,6 +296,9 @@ pub struct Revoked {
 }
 
 pub struct Registry {
+    /// A test's step for the next save ([`Registry::at_next_save`]).
+    #[cfg(feature = "test-probes")]
+    next_save: Option<Box<dyn FnOnce() + Send>>,
     home: PathBuf,
     pub inventory: Inventory,
     pub hub: HubConfig,
@@ -472,6 +493,8 @@ impl Registry {
         inventory.modules.retain(|_, m| m.source != LAB);
         let hub = HubConfig::load(&home.join("hideout.toml"))??;
         let mut reg = Registry {
+            #[cfg(feature = "test-probes")]
+            next_save: None,
             home: home.to_path_buf(),
             inventory,
             hub,
@@ -524,6 +547,21 @@ impl Registry {
     #[cfg(feature = "test-probes")]
     pub fn set_dev_probes(&mut self, probes: dev_folder::DevProbes) {
         self.probes = probes;
+    }
+
+    /// Runs `step` once, after a writer has checked what it read and before it saves (tests
+    /// only: where another writer's change lands). Allow and the update attestation take it.
+    #[cfg(feature = "test-probes")]
+    pub fn at_next_save(&mut self, step: impl FnOnce() + Send + 'static) {
+        self.next_save = Some(Box::new(step));
+    }
+
+    /// Between a writer's checks and its save; nothing happens here outside a test.
+    pub(crate) fn before_save(&mut self) {
+        #[cfg(feature = "test-probes")]
+        if let Some(step) = self.next_save.take() {
+            step();
+        }
     }
 
     /// [`Registry::open`] with developer mode and lab mode from this process's environment: what
@@ -740,9 +778,33 @@ impl Registry {
         self.home.join("modules").join(id).join(version)
     }
 
-    fn save_inventory(&self) -> io::Result<()> {
+    /// How this registry changes the list of apps (#1553): under `inventory.lock`, the file is
+    /// read as it is now, `f` applies this writer's own change to it and nothing else, and it is
+    /// written back; then it is what this registry holds (lab entries and `seen` kept). A copy
+    /// held from before is never written over the file, so what another writer saved meanwhile,
+    /// a permission turned off included, stays. When `f` refuses, or the file can't be written,
+    /// nothing changes. `f` must not call another writer: the lock is not re-entrant.
+    fn change_inventory<T>(
+        &mut self,
+        f: impl FnOnce(&mut Inventory) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         hideout_acl::create_private_dir_all(&self.home)?;
-        self.inventory.save(&self.home.join("inventory.json"))
+        let lab = self.lab_entries();
+        let mut seen = BTreeMap::new();
+        self.join_seen(&mut seen);
+        let (disk, out) = Inventory::try_update(&self.home.join("inventory.json"), |inv| {
+            inv.modules.retain(|_, m| m.source != LAB);
+            // In memory only (never written); a saved record under the same id stands.
+            for (id, m) in lab {
+                inv.modules.entry(id).or_insert(m);
+            }
+            for (anchor, s) in &seen {
+                inv.seen.entry(anchor.clone()).or_default().merge(s);
+            }
+            f(inv)
+        })?;
+        self.inventory = disk;
+        Ok(out)
     }
 
     /// Applies `f` to the hub config held here and to `hideout.toml` as it is on disk now, and
@@ -1041,54 +1103,54 @@ impl Registry {
             let _ = std::fs::remove_dir_all(&partial);
             return Err(Error::new(ErrorId::TrustFiles, "the folder changed while copying").into());
         }
+        // The record as the file has it now.
+        if let Err(e) = self.reload_inventory() {
+            let _ = std::fs::remove_dir_all(&partial);
+            return Err(e.into());
+        }
         // A lab entry's grants never carry over into a real install (docs/hideout-lab.md).
         let old = self
             .inventory
             .modules
             .get(&m.id)
-            .filter(|o| o.source != LAB)
-            .cloned();
-        let previous = old
-            .as_ref()
-            .map(|o| o.version.clone())
-            .filter(|v| *v != m.version)
-            .or_else(|| old.as_ref().and_then(|o| o.previous.clone()));
-        // Grants follow the origin, not the id (trust model F1/F2): a changed source, anchor,
-        // kind or sideload folder voids what was carried, so the user is asked again.
+            .filter(|o| o.source != LAB);
         let sideload_folder = if source == SIDELOAD {
             canonical_folder(folder)
         } else {
             None
         };
-        let mut old = old;
         // The same app as the record's: only then do its saved secrets stay its own (#1496).
-        let mut same_app = true;
-        if let Some(o) = old.as_mut() {
-            if !o.same_origin(
+        let same_app = old.is_none_or(|o| {
+            o.same_origin(
                 &source,
                 anchor.as_deref(),
                 m.kind,
                 sideload_folder.as_deref(),
-            ) {
-                void_carried(o, now);
-                same_app = false;
-            }
-        }
+            )
+        });
         // Kept over an update or repair; new for an app that was not added, and for one from
         // another origin than the record's.
-        let (addition, fresh) = match old.as_ref().filter(|_| same_app) {
+        let (addition, fresh) = match old.filter(|_| same_app) {
             Some(o) => (o.addition.clone(), None),
             None => {
                 let a = new_addition();
                 (Some(a.clone()), Some(a))
             }
         };
+        let mut checked = listed_as(old);
         // Done while the list and the app's file still name what was there.
         if let Some(keep) = &fresh {
-            if let Err(e) = self.set_earlier_secrets_aside(&m.id, keep, set_aside) {
-                // It holds only the new copy: the app's data is not carried into it yet.
-                let _ = std::fs::remove_dir_all(&partial);
-                return Err(e);
+            match self.set_earlier_secrets_aside(&m.id, keep, checked.as_ref(), set_aside) {
+                Ok(()) => {
+                    if let Some(c) = checked.as_mut() {
+                        c.addition = Some(keep.clone());
+                    }
+                }
+                Err(e) => {
+                    // It holds only the new copy: the app's data is not carried into it yet.
+                    let _ = std::fs::remove_dir_all(&partial);
+                    return Err(e);
+                }
             }
         }
         if is_link(&dir) {
@@ -1110,42 +1172,70 @@ impl Registry {
             std::fs::rename(&partial, &dir)?;
         }
 
-        let entry = Installed {
-            version: m.version.clone(),
-            kind: m.kind,
-            family: m.family,
-            visibility: m.visibility,
-            source,
-            anchor,
-            channel,
-            sideload_folder,
-            installed: now.into(),
-            files: found,
-            footprint: old
+        // Everything carried over comes from the record as it is at the save, so a permission
+        // turned off while this ran stays off.
+        let previous = self.change_inventory(|inv| {
+            let record = inv.modules.get(&m.id).filter(|o| o.source != LAB);
+            if listed_as(record) != checked {
+                return Err(inventory::busy().into());
+            }
+            let mut old = record.cloned();
+            let previous = old
                 .as_ref()
-                .map(|o| o.footprint.clone())
-                .unwrap_or_default(),
-            previous: previous.clone(),
-            granted: old.as_ref().map(|o| o.granted.clone()).unwrap_or_default(),
-            pending_permissions: Vec::new(),
-            declined_permissions: old
-                .as_ref()
-                .map(|o| o.declined_permissions.clone())
-                .unwrap_or_default(),
-            last_choice: old
-                .as_ref()
-                .map(|o| o.last_choice.clone())
-                .unwrap_or_default(),
-            bound: old.as_ref().and_then(|o| o.bound.clone()),
-            one_run: None,
-            // The grant is for the adopted legacy module only; a catalog install never has one.
-            keyboard: None,
-            identity: None,
-            addition,
-        };
-        self.inventory.modules.insert(m.id.clone(), entry);
-        self.inventory.ask(&m.id, &m.permissions);
-        self.save_inventory()?;
+                .map(|o| o.version.clone())
+                .filter(|v| *v != m.version)
+                .or_else(|| old.as_ref().and_then(|o| o.previous.clone()));
+            // Grants follow the origin, not the id (trust model F1/F2): a changed source,
+            // anchor, kind or sideload folder voids what was carried, so the user is asked
+            // again.
+            if let Some(o) = old.as_mut() {
+                if !o.same_origin(
+                    &source,
+                    anchor.as_deref(),
+                    m.kind,
+                    sideload_folder.as_deref(),
+                ) {
+                    void_carried(o, now);
+                }
+            }
+            let entry = Installed {
+                version: m.version.clone(),
+                kind: m.kind,
+                family: m.family,
+                visibility: m.visibility,
+                source,
+                anchor,
+                channel,
+                sideload_folder,
+                installed: now.into(),
+                files: found,
+                footprint: old
+                    .as_ref()
+                    .map(|o| o.footprint.clone())
+                    .unwrap_or_default(),
+                previous: previous.clone(),
+                granted: old.as_ref().map(|o| o.granted.clone()).unwrap_or_default(),
+                pending_permissions: Vec::new(),
+                declined_permissions: old
+                    .as_ref()
+                    .map(|o| o.declined_permissions.clone())
+                    .unwrap_or_default(),
+                last_choice: old
+                    .as_ref()
+                    .map(|o| o.last_choice.clone())
+                    .unwrap_or_default(),
+                bound: old.as_ref().and_then(|o| o.bound.clone()),
+                one_run: None,
+                // The grant is for the adopted legacy module only; a catalog install never
+                // has one.
+                keyboard: None,
+                identity: None,
+                addition,
+            };
+            inv.modules.insert(m.id.clone(), entry);
+            inv.ask(&m.id, &m.permissions);
+            Ok(previous)
+        })?;
         // The install itself is done: a prune that stops (it deletes nothing it could not carry)
         // is logged and retried by the next install, not reported as a failed install.
         if let Err(e) = self.prune(&m.id, &m.version, previous.as_deref()) {
@@ -1186,8 +1276,10 @@ impl Registry {
         if !exe.is_file() {
             return Err(not_found(&exe).into());
         }
-        let old = self.inventory.modules.get(&m.id).cloned();
-        if old.as_ref().is_some_and(|o| o.source != ADOPTED) {
+        // The record as the file has it now.
+        self.reload_inventory()?;
+        let old = self.inventory.modules.get(&m.id);
+        if old.is_some_and(|o| o.source != ADOPTED) {
             return Err(Failure::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{} is installed, not adopted", m.id),
@@ -1199,72 +1291,87 @@ impl Registry {
         // Read first: once values are set aside, only a write may still stop this.
         let text = std::fs::read(folder.join("module.toml"))?;
         // Asked before the record's copy of the file is replaced.
-        let mut same_app = old.as_ref().is_some_and(|o| self.same_program(&m, &exe, o));
-        let mut old = old;
-        if let Some(o) = old.as_mut() {
-            if !o.same_origin(ADOPTED, None, m.kind, None) {
-                void_carried(o, now);
-                same_app = false;
-            }
-        }
+        let same_app = old.is_some_and(|o| {
+            o.same_origin(ADOPTED, None, m.kind, None) && self.same_program(&m, &exe, o)
+        });
         // Kept when the same program is registered again (an update, a repair, a go-back);
         // new for an app that was not added, and for another program or other arguments.
-        let (addition, fresh) = match old.as_ref().filter(|_| same_app) {
+        let (addition, fresh) = match old.filter(|_| same_app) {
             Some(o) => (o.addition.clone(), None),
             None => {
                 let a = new_addition();
                 (Some(a.clone()), Some(a))
             }
         };
+        let mut checked = listed_as(old);
         // Done before the record's copy of the file is replaced: should anything after this
         // stop, the record that stays no longer reads the earlier app's secrets, whatever its
         // copy then names (#1496).
         if let Some(keep) = &fresh {
-            self.set_earlier_secrets_aside(&m.id, keep, set_aside)?;
+            self.set_earlier_secrets_aside(&m.id, keep, checked.as_ref(), set_aside)?;
+            if let Some(c) = checked.as_mut() {
+                c.addition = Some(keep.clone());
+            }
         }
         let dir = self.module_dir(&m.id, &m.version);
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("module.toml"), text)?;
-        let replaced = old
-            .as_ref()
-            .filter(|o| o.version != m.version)
-            .map(|o| self.module_dir(&m.id, &o.version));
-        let entry = Installed {
-            version: m.version.clone(),
-            kind: m.kind,
-            family: m.family,
-            visibility: m.visibility,
-            source: ADOPTED.into(),
-            anchor: None,
-            channel: "adopted".into(),
-            sideload_folder: None,
-            installed: old
+        let base = self.home.join("modules").join(&m.id);
+        // Everything carried over comes from the record as it is at the save, so a permission
+        // turned off while this ran stays off.
+        let replaced = self.change_inventory(|inv| {
+            let record = inv.modules.get(&m.id);
+            // A lab entry that joined meanwhile is no record of this app's.
+            if listed_as(record) != checked || record.is_some_and(|o| o.source != ADOPTED) {
+                return Err(inventory::busy().into());
+            }
+            let mut old = record.cloned();
+            if let Some(o) = old.as_mut() {
+                if !o.same_origin(ADOPTED, None, m.kind, None) {
+                    void_carried(o, now);
+                }
+            }
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join("module.toml"), text)?;
+            let replaced = old
                 .as_ref()
-                .map_or_else(|| now.into(), |o| o.installed.clone()),
-            files: BTreeMap::new(),
-            footprint: Vec::new(),
-            previous: None,
-            granted: old.as_ref().map(|o| o.granted.clone()).unwrap_or_default(),
-            pending_permissions: Vec::new(),
-            declined_permissions: old
-                .as_ref()
-                .map(|o| o.declined_permissions.clone())
-                .unwrap_or_default(),
-            last_choice: old
-                .as_ref()
-                .map(|o| o.last_choice.clone())
-                .unwrap_or_default(),
-            bound: old.as_ref().and_then(|o| o.bound.clone()),
-            one_run: old.as_ref().and_then(|o| o.one_run.clone()),
-            // Registering again keeps the user's grant as it is: it is checked against the
-            // program's path and hash at every launch, never carried by the id.
-            keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
-            identity: None,
-            addition,
-        };
-        self.inventory.modules.insert(m.id.clone(), entry);
-        self.inventory.ask(&m.id, &m.permissions);
-        self.save_inventory()?;
+                .filter(|o| o.version != m.version)
+                .map(|o| base.join(&o.version));
+            let entry = Installed {
+                version: m.version.clone(),
+                kind: m.kind,
+                family: m.family,
+                visibility: m.visibility,
+                source: ADOPTED.into(),
+                anchor: None,
+                channel: "adopted".into(),
+                sideload_folder: None,
+                installed: old
+                    .as_ref()
+                    .map_or_else(|| now.into(), |o| o.installed.clone()),
+                files: BTreeMap::new(),
+                footprint: Vec::new(),
+                previous: None,
+                granted: old.as_ref().map(|o| o.granted.clone()).unwrap_or_default(),
+                pending_permissions: Vec::new(),
+                declined_permissions: old
+                    .as_ref()
+                    .map(|o| o.declined_permissions.clone())
+                    .unwrap_or_default(),
+                last_choice: old
+                    .as_ref()
+                    .map(|o| o.last_choice.clone())
+                    .unwrap_or_default(),
+                bound: old.as_ref().and_then(|o| o.bound.clone()),
+                one_run: old.as_ref().and_then(|o| o.one_run.clone()),
+                // Registering again keeps the user's grant as it is: it is checked against the
+                // program's path and hash at every launch, never carried by the id.
+                keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
+                identity: None,
+                addition,
+            };
+            inv.modules.insert(m.id.clone(), entry);
+            inv.ask(&m.id, &m.permissions);
+            Ok(replaced)
+        })?;
         if let Some(prev) = replaced {
             // The record of the version it replaced goes; its data folder, if any, stays.
             let _ = std::fs::remove_file(prev.join("module.toml"));
@@ -1274,14 +1381,17 @@ impl Registry {
     }
 
     /// Before the list or an app's file names a different app under `id`: the values saved
-    /// earlier are set aside, the record that is there (if any) is saved with the new
-    /// addition `keep`, and they are set aside once more, for a value saved in between. A
-    /// failure of the first pass leaves the list as it was; a failure of that save has its own
-    /// answer ([`Failure::SecretsAsideNotSaved`]), as values may have moved by then.
+    /// earlier are set aside, the record that is there (`checked`, if any) is saved with the
+    /// new addition `keep`, and they are set aside once more, for a value saved in between. A
+    /// failure of the first pass leaves the list as it was; a failure of that save (the record
+    /// having changed since `checked` included) has its own answer
+    /// ([`Failure::SecretsAsideNotSaved`]), as values may have moved by then. The list is not
+    /// held while values are set aside.
     fn set_earlier_secrets_aside(
         &mut self,
         id: &str,
         keep: &str,
+        checked: Option<&ListedAs>,
         set_aside: SetAside,
     ) -> Result<(), Failure> {
         let pass = || {
@@ -1291,10 +1401,18 @@ impl Registry {
             })
         };
         pass()?;
-        let record = self.inventory.modules.get_mut(id);
-        if let Some(o) = record.filter(|o| o.source != LAB) {
-            o.addition = Some(keep.into());
-            self.save_inventory().map_err(|e| {
+        if checked.is_some() {
+            self.change_inventory(|inv| {
+                let record = inv.modules.get_mut(id);
+                if listed_as(record.as_deref()).as_ref() != checked {
+                    return Err(inventory::busy().into());
+                }
+                if let Some(o) = record {
+                    o.addition = Some(keep.into());
+                }
+                Ok(())
+            })
+            .map_err(|e| {
                 log::warn!(
                     "registry: {id}: secrets saved earlier were set aside, but the list of apps \
                      was not saved: {e}"
@@ -1440,20 +1558,21 @@ impl Registry {
     /// crashed becomes `previous`. Only a catalog module whose previous folder is still there;
     /// the launch check runs again before it starts. Returns the version it went back to.
     pub fn roll_back(&mut self, id: &str) -> Result<String, Failure> {
-        let home = self.home.clone();
+        self.reload_inventory()?;
         let m = self
             .inventory
             .modules
-            .get_mut(id)
+            .get(id)
             .ok_or_else(|| Failure::NotInstalled(id.into()))?;
         let Some(prev) = m.previous.clone() else {
             return Err(Failure::NotInstalled(format!(
                 "{id} has no previous version"
             )));
         };
-        if m.source == SIDELOAD || !home.join("modules").join(id).join(&prev).is_dir() {
+        if m.source == SIDELOAD || !self.home.join("modules").join(id).join(&prev).is_dir() {
             return Err(Failure::NotInstalled(format!("{id} {prev}")));
         }
+        let checked = listed_as(Some(m));
         // §7.4: a revoked version is never gone back to.
         if self.trust.revocation(id, &prev).is_some() {
             return Err(Error::new(
@@ -1462,35 +1581,43 @@ impl Registry {
             )
             .into());
         }
-        let m = self
-            .inventory
-            .modules
-            .get_mut(id)
-            .ok_or_else(|| Failure::NotInstalled(id.into()))?;
-        m.previous = Some(std::mem::replace(&mut m.version, prev.clone()));
-        self.save_inventory()?;
+        self.change_inventory(|inv| {
+            let m = inv.modules.get_mut(id);
+            // Only the versions that were checked.
+            if listed_as(m.as_deref()) != checked {
+                return Err(inventory::busy().into());
+            }
+            let m = m.ok_or_else(|| Failure::NotInstalled(id.into()))?;
+            if m.previous.as_ref() != Some(&prev) {
+                return Err(inventory::busy().into());
+            }
+            m.previous = Some(std::mem::replace(&mut m.version, prev.clone()));
+            Ok(())
+        })?;
         Ok(prev)
     }
 
     /// Drops the previous version once the new one ran cleanly for a day (§7.2).
     pub fn drop_previous(&mut self, id: &str) -> Result<(), Failure> {
-        let m = self
-            .inventory
-            .modules
-            .get_mut(id)
-            .ok_or_else(|| Failure::NotInstalled(id.into()))?;
-        if let Some(prev) = m.previous.take() {
-            if self.running.get(id) == Some(&prev) {
-                m.previous = Some(prev);
-                return Err(Failure::Running(id.into()));
+        let base = self.home.join("modules").join(id);
+        let running = self.running.get(id).cloned();
+        self.change_inventory(|inv| {
+            let m = inv
+                .modules
+                .get_mut(id)
+                .ok_or_else(|| Failure::NotInstalled(id.into()))?;
+            if let Some(prev) = m.previous.take() {
+                if running.as_ref() == Some(&prev) {
+                    return Err(Failure::Running(id.into()));
+                }
+                // With the list held, so the folder is still the one the record names.
+                let dir = base.join(prev);
+                if dir.exists() {
+                    std::fs::remove_dir_all(dir)?;
+                }
             }
-            let dir = self.module_dir(id, &prev);
-            if dir.exists() {
-                std::fs::remove_dir_all(dir)?;
-            }
-        }
-        self.save_inventory()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Sets or clears `hideout.toml`'s `safe_mode` flag (§7.10) and saves the file.
@@ -1513,42 +1640,59 @@ impl Registry {
     /// them into the new copy. The entry goes first; if deleting the payload then fails, the
     /// error is returned and the leftover is cleaned by the next install.
     pub fn remove(&mut self, id: &str) -> Result<(), Failure> {
+        self.remove_if(id, |_| true).map(drop)
+    }
+
+    /// [`Registry::remove`], only if `meant` says the record the list holds now is the one to
+    /// remove; asked while the list is held. `false`: it isn't, and nothing was removed.
+    pub fn remove_if(
+        &mut self,
+        id: &str,
+        meant: impl FnOnce(&Installed) -> bool,
+    ) -> Result<bool, Failure> {
         if self.running.contains_key(id) {
             return Err(Failure::Running(id.into()));
         }
-        let Some(gone) = self.inventory.modules.remove(id) else {
-            return Err(Failure::NotInstalled(id.into()));
-        };
         let modules = self.home.join("modules");
         let dir = modules.join(id);
-        let mut own = None;
-        // Only ever the hub's own `modules\<id>`: an id outside the inventory's charset never
-        // reaches a delete (the entry is still forgotten below).
-        if !plain_id(id) {
-            // Nothing to delete.
-        } else if gone.source == ADOPTED {
-            // Unregister only: the external install is never touched, and what the hub kept for
-            // the module (settings, data) stays; only the manifest record goes (the supervisor's
-            // Remove deletes its stored secrets). The
-            // version comes from a manifest, so it is checked before it is joined; nothing is
-            // reached through a link.
-            if plain_version(&gone.version) && !is_link(&dir) {
-                let version = dir.join(&gone.version);
-                if !is_link(&version) {
-                    let _ = std::fs::remove_file(version.join("module.toml"));
-                    let _ = std::fs::remove_dir(&version);
-                }
-                let _ = std::fs::remove_dir(&dir);
+        let gone = self.change_inventory(|inv| {
+            let Some(record) = inv.modules.get(id) else {
+                return Err(Failure::NotInstalled(id.into()));
+            };
+            if !meant(record) {
+                return Ok(None);
             }
-        } else {
-            own = Some(&dir);
-        }
-        self.save_inventory()?;
+            let gone = inv.modules.remove(id);
+            // Only ever the hub's own `modules\<id>`: an id outside the inventory's charset
+            // never reaches a delete (the entry is still forgotten).
+            if let Some(gone) = gone
+                .as_ref()
+                .filter(|g| plain_id(id) && g.source == ADOPTED)
+            {
+                // Unregister only: the external install is never touched, and what the hub kept
+                // for the module (settings, data) stays; only the manifest record goes (the
+                // supervisor's Remove deletes its stored secrets). The version comes from a
+                // manifest, so it is checked before it is joined; nothing is reached through a
+                // link.
+                if plain_version(&gone.version) && !is_link(&dir) {
+                    let version = dir.join(&gone.version);
+                    if !is_link(&version) {
+                        let _ = std::fs::remove_file(version.join("module.toml"));
+                        let _ = std::fs::remove_dir(&version);
+                    }
+                    let _ = std::fs::remove_dir(&dir);
+                }
+            }
+            Ok(gone)
+        })?;
+        let Some(gone) = gone else {
+            return Ok(false);
+        };
         self.change_hub(|h| h.forget(id))?;
-        if let Some(dir) = own {
-            remove_own_dir(&modules, dir)?;
+        if plain_id(id) && gone.source != ADOPTED {
+            remove_own_dir(&modules, &dir)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The rest of a [`Registry::remove`] that failed after the app's record went: its hub

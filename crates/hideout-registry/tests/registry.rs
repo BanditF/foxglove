@@ -316,6 +316,7 @@ fn an_installed_revoked_version_is_withdrawn_running_or_not() {
         m.version = "0.4.0".into();
         m.previous = Some("0.2.0".into());
     }
+    reg.inventory.save(&home.join("inventory.json")).unwrap();
     assert_eq!(reg.revocation_of(id_), None);
     assert_eq!(reg.go_back_version(id_), None);
     assert_eq!(id(reg.roll_back(id_)), "trust.revoked");

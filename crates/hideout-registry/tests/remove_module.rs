@@ -299,6 +299,7 @@ fn an_id_that_is_not_plain_never_deletes_a_folder() {
     ] {
         let entry = reg.inventory.modules["example.rm.odd"].clone();
         reg.inventory.modules.insert(odd.into(), entry);
+        reg.inventory.save(&home.join("inventory.json")).unwrap();
         reg.remove(odd).unwrap();
         assert!(
             own.join("0.1.0").is_dir(),
@@ -318,6 +319,8 @@ fn an_adopted_version_that_is_a_path_deletes_nothing() {
         outside.file_name().unwrap().to_string_lossy()
     );
     f.reg.inventory.modules.get_mut(ID).unwrap().version = rel;
+    let list = f.home.join("inventory.json");
+    f.reg.inventory.save(&list).unwrap();
     f.reg.remove(ID).unwrap();
     assert!(outside.join("module.toml").is_file());
 }

@@ -811,102 +811,124 @@ impl Registry {
         } else {
             None
         };
-        let before = self.inventory.modules[id].granted.clone();
-        let refused = self.inventory.grant(id, &asked).unwrap_or_default();
-        let m = self.inventory.modules.get_mut(id).expect("listed");
-        m.identity = match dev_folder {
-            Some(folder) => Some(crate::inventory::Identity {
-                class: crate::inventory::IdentityClass::DevFolder {
-                    folder: Some(folder),
-                },
-                kind: Some(m.kind),
-                visibility: Some(m.visibility),
-                established_at: Some(now.into()),
-                established_by: Some(FOLLOW_SET_BY.into()),
-                sensitive_confirmed: Vec::new(),
-            }),
-            None => m
-                .identity
-                .take()
-                .filter(|i| !matches!(i.class, crate::inventory::IdentityClass::DevFolder { .. })),
-        };
-        let got: Vec<String> = m
-            .granted
-            .iter()
-            .filter(|g| !before.contains(g))
-            .cloned()
-            .collect();
-        let refused_raw: Vec<String> = granting
-            .iter()
-            .filter(|c| !m.granted.contains(c))
-            .cloned()
-            .collect();
-        let mut declined = declined.to_vec();
-        declined.extend(unswitched);
-        let mut dec = declined.clone();
-        dec.extend(refused_raw.iter().cloned());
-        // Items that can never be allowed leave the pending list too: they are shown once.
-        dec.extend(
-            list.items
+        // The record the checks above were made against.
+        let shown = self.inventory.modules.get(id).cloned();
+        self.before_save();
+        let mut moved = false;
+        let saved = self.change_inventory(|inv| {
+            // Another writer changed it since (a permission turned off, the app added again or
+            // removed): this answer is not for what is listed now, and nothing is saved.
+            if inv.modules.get(id) != shown.as_ref() {
+                moved = true;
+                return Err(crate::inventory::busy().into());
+            }
+            let before = shown
+                .as_ref()
+                .map(|m| m.granted.clone())
+                .unwrap_or_default();
+            let refused = inv.grant(id, &asked).unwrap_or_default();
+            let m = inv
+                .modules
+                .get_mut(id)
+                .ok_or_else(|| Failure::NotInstalled(id.into()))?;
+            m.identity = match dev_folder {
+                Some(folder) => Some(crate::inventory::Identity {
+                    class: crate::inventory::IdentityClass::DevFolder {
+                        folder: Some(folder),
+                    },
+                    kind: Some(m.kind),
+                    visibility: Some(m.visibility),
+                    established_at: Some(now.into()),
+                    established_by: Some(FOLLOW_SET_BY.into()),
+                    sensitive_confirmed: Vec::new(),
+                }),
+                None => m.identity.take().filter(|i| {
+                    !matches!(i.class, crate::inventory::IdentityClass::DevFolder { .. })
+                }),
+            };
+            let got: Vec<String> = m
+                .granted
                 .iter()
-                .filter(|i| i.state != ItemState::Asked)
-                .map(|i| i.raw.clone()),
-        );
-        m.pending_permissions.retain(|p| !dec.contains(p));
-        m.declined_permissions.extend(dec);
-        let granted_now = m.granted.clone();
-        m.declined_permissions.retain(|d| !granted_now.contains(d));
-        m.declined_permissions.sort();
-        m.declined_permissions.dedup();
-        m.last_choice.clear();
-        if one_run.is_some() && deny {
-            // A Deny allows nothing, so it is not an OK for a run: an OK that is still live
-            // stays as it was, one that is over is dropped, and none is written. A binding
-            // from before the rule is dropped, and a keyboard record that is `on` goes with it.
-            if m.bound.take().is_some() {
-                if let Some(k) = m
-                    .keyboard
-                    .as_mut()
-                    .filter(|k| k.state == crate::keyboard::GrantState::On)
-                {
-                    k.state = crate::keyboard::GrantState::Void;
-                    k.sha256.clear();
-                    k.reason = Some(VoidReason::Other);
-                    k.at = now.into();
+                .filter(|g| !before.contains(g))
+                .cloned()
+                .collect();
+            let refused_raw: Vec<String> = granting
+                .iter()
+                .filter(|c| !m.granted.contains(c))
+                .cloned()
+                .collect();
+            let mut declined = declined.to_vec();
+            declined.extend(unswitched);
+            let mut dec = declined.clone();
+            dec.extend(refused_raw.iter().cloned());
+            // Items that can never be allowed leave the pending list too: they are shown once.
+            dec.extend(
+                list.items
+                    .iter()
+                    .filter(|i| i.state != ItemState::Asked)
+                    .map(|i| i.raw.clone()),
+            );
+            m.pending_permissions.retain(|p| !dec.contains(p));
+            m.declined_permissions.extend(dec);
+            let granted_now = m.granted.clone();
+            m.declined_permissions.retain(|d| !granted_now.contains(d));
+            m.declined_permissions.sort();
+            m.declined_permissions.dedup();
+            m.last_choice.clear();
+            if one_run.is_some() && deny {
+                // A Deny allows nothing, so it is not an OK for a run: an OK that is still live
+                // stays as it was, one that is over is dropped, and none is written. A binding
+                // from before the rule is dropped, and a keyboard record that is `on` goes with it.
+                if m.bound.take().is_some() {
+                    if let Some(k) = m
+                        .keyboard
+                        .as_mut()
+                        .filter(|k| k.state == crate::keyboard::GrantState::On)
+                    {
+                        k.state = crate::keyboard::GrantState::Void;
+                        k.sha256.clear();
+                        k.reason = Some(VoidReason::Other);
+                        k.at = now.into();
+                    }
                 }
-            }
-            if !m.one_run.as_ref().is_some_and(RunOk::live) {
+                if !m.one_run.as_ref().is_some_and(RunOk::live) {
+                    m.one_run = None;
+                }
+            } else if one_run.is_some() {
+                // Nothing is remembered: this OK is for the next start, and that start uses it up.
+                m.bound = None;
+                m.one_run = Some(RunOk {
+                    manifest_sha256: list.manifest_sha256.clone(),
+                    exe_path: list.exe_path.clone(),
+                    exe_sha256: list.exe_sha256.clone(),
+                    list_hash: list.list_hash.clone(),
+                    at: now.into(),
+                    by: by.into(),
+                    run_args: list.run_args.clone(),
+                    state: RunState::Allowed,
+                });
+            } else {
                 m.one_run = None;
+                m.bound = Some(Bound {
+                    manifest_sha256: list.manifest_sha256.clone(),
+                    exe_path: list.exe_path.clone(),
+                    exe_sha256: list.exe_sha256.clone(),
+                    list_hash: list.list_hash.clone(),
+                    at: now.into(),
+                    by: by.into(),
+                    run_args: list.run_args.clone(),
+                    void: false,
+                    attested: m.bound.take().map(|b| b.attested).unwrap_or_default(),
+                    follow,
+                });
             }
-        } else if one_run.is_some() {
-            // Nothing is remembered: this OK is for the next start, and that start uses it up.
-            m.bound = None;
-            m.one_run = Some(RunOk {
-                manifest_sha256: list.manifest_sha256.clone(),
-                exe_path: list.exe_path.clone(),
-                exe_sha256: list.exe_sha256.clone(),
-                list_hash: list.list_hash.clone(),
-                at: now.into(),
-                by: by.into(),
-                run_args: list.run_args.clone(),
-                state: RunState::Allowed,
-            });
-        } else {
-            m.one_run = None;
-            m.bound = Some(Bound {
-                manifest_sha256: list.manifest_sha256.clone(),
-                exe_path: list.exe_path.clone(),
-                exe_sha256: list.exe_sha256.clone(),
-                list_hash: list.list_hash.clone(),
-                at: now.into(),
-                by: by.into(),
-                run_args: list.run_args.clone(),
-                void: false,
-                attested: m.bound.take().map(|b| b.attested).unwrap_or_default(),
-                follow,
-            });
+            Ok((got, declined, refused_raw, refused))
+        });
+        if moved {
+            self.reload_inventory()?;
+            return Err(list_changed(list_code, self.permission_list(id)?.code()));
         }
-        self.save_inventory()?;
+        let (got, declined, refused_raw, refused) = saved?;
         let refused: Vec<(String, Error)> = refused_raw.into_iter().zip(refused).collect();
         Ok(Outcome {
             granted: got,
@@ -940,30 +962,28 @@ impl Registry {
         id: &str,
         items: Option<&[String]>,
     ) -> Result<Vec<String>, Failure> {
-        self.reload_inventory()?;
-        let m = self
-            .inventory
-            .modules
-            .get_mut(id)
-            .ok_or_else(|| Failure::NotInstalled(id.into()))?;
-        if let Some(wanted) = items {
-            if let Some(x) = wanted.iter().find(|w| !m.granted.contains(w)) {
-                return Err(io_invalid(&format!("{x} is not allowed")));
+        self.change_inventory(|inv| {
+            let m = inv
+                .modules
+                .get_mut(id)
+                .ok_or_else(|| Failure::NotInstalled(id.into()))?;
+            if let Some(wanted) = items {
+                if let Some(x) = wanted.iter().find(|w| !m.granted.contains(w)) {
+                    return Err(io_invalid(&format!("{x} is not allowed")));
+                }
             }
-        }
-        let gone: Vec<String> = m
-            .granted
-            .iter()
-            .filter(|g| items.map_or_else(|| has_switch(g), |w| w.contains(g)))
-            .cloned()
-            .collect();
-        m.granted.retain(|g| !gone.contains(g));
-        m.declined_permissions.extend(gone);
-        m.declined_permissions.sort();
-        m.declined_permissions.dedup();
-        let left = m.granted.clone();
-        self.save_inventory()?;
-        Ok(left)
+            let gone: Vec<String> = m
+                .granted
+                .iter()
+                .filter(|g| items.map_or_else(|| has_switch(g), |w| w.contains(g)))
+                .cloned()
+                .collect();
+            m.granted.retain(|g| !gone.contains(g));
+            m.declined_permissions.extend(gone);
+            m.declined_permissions.sort();
+            m.declined_permissions.dedup();
+            Ok(m.granted.clone())
+        })
     }
 
     /// Turn off "Keep my OK after updates in this folder": only `bound.follow` is cleared. The
@@ -976,14 +996,19 @@ impl Registry {
         let m = self
             .inventory
             .modules
-            .get_mut(id)
+            .get(id)
             .ok_or_else(|| Failure::NotInstalled(id.into()))?;
-        let Some(b) = m.bound.as_mut().filter(|b| b.follow.is_some()) else {
+        // Nothing kept: nothing is written.
+        if !m.bound.as_ref().is_some_and(|b| b.follow.is_some()) {
             return Ok(false);
-        };
-        b.follow = None;
-        self.save_inventory()?;
-        Ok(true)
+        }
+        self.change_inventory(|inv| {
+            let m = inv
+                .modules
+                .get_mut(id)
+                .ok_or_else(|| Failure::NotInstalled(id.into()))?;
+            Ok(m.bound.as_mut().and_then(|b| b.follow.take()).is_some())
+        })
     }
 
     /// Whether a grant of `id` is bound and the program no longer matches (or was already
@@ -1585,23 +1610,44 @@ impl Registry {
             by: by.into(),
             held_back: false,
         };
+        self.before_save();
+        // Whether the saved binding names the new file once this is done.
+        let mut attested = false;
         let inv = crate::inventory::Inventory::update(&self.home.join("inventory.json"), |inv| {
-            if let Some(m) = inv.modules.get_mut(id) {
-                // The keyboard record follows the same file, but only a record that is `on`
-                // **and** pinned to exactly the bound old file (never one for another file),
-                // and only to the file the grant itself moved to.
-                if let (Some(g), Some(b)) = (m.keyboard.as_mut(), m.bound.as_ref()) {
-                    if g.state == crate::keyboard::GrantState::On
-                        && g.sha256.eq_ignore_ascii_case(&b.exe_sha256)
-                        && crate::keyboard::same_path(&g.path, &b.exe_path)
-                    {
-                        g.path = path.clone();
-                        g.sha256 = hash.to_ascii_lowercase();
-                        g.at = now.into();
-                    }
+            let Some(m) = inv.modules.get_mut(id) else {
+                return;
+            };
+            let names = |sha256: &str, path: &str| {
+                m.bound.as_ref().is_some_and(|b| {
+                    !b.void
+                        && b.exe_sha256.eq_ignore_ascii_case(sha256)
+                        && crate::keyboard::same_path(&b.exe_path, path)
+                })
+            };
+            // Another writer recorded this very build meanwhile: nothing is left to save.
+            if names(&rec.to_sha256, &rec.to_path) {
+                attested = true;
+                return;
+            }
+            // Only the binding that was checked: another writer meanwhile (a void, a new
+            // Allow) wins.
+            if !names(&rec.from_sha256, &rec.from_path) {
+                return;
+            }
+            // The keyboard record follows the same file, but only a record that is `on`
+            // **and** pinned to exactly the bound old file (never one for another file), and
+            // only to the file the grant itself moved to.
+            if let (Some(g), Some(b)) = (m.keyboard.as_mut(), m.bound.as_ref()) {
+                if g.state == crate::keyboard::GrantState::On
+                    && g.sha256.eq_ignore_ascii_case(&b.exe_sha256)
+                    && crate::keyboard::same_path(&g.path, &b.exe_path)
+                {
+                    g.path = path.clone();
+                    g.sha256 = hash.to_ascii_lowercase();
+                    g.at = now.into();
                 }
             }
-            if let Some(b) = inv.modules.get_mut(id).and_then(|m| m.bound.as_mut()) {
+            if let Some(b) = m.bound.as_mut() {
                 b.exe_path = path.clone();
                 b.exe_sha256 = hash.clone();
                 b.attested.push(rec.clone());
@@ -1609,10 +1655,14 @@ impl Registry {
                 if n > 20 {
                     b.attested.drain(..n - 20);
                 }
+                attested = true;
             }
         })?;
         if let Some(m) = inv.modules.get(id) {
             self.inventory.modules.insert(id.into(), m.clone());
+        }
+        if !attested {
+            return Err(io_invalid("nothing is bound to attest"));
         }
         Ok(())
     }
