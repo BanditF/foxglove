@@ -179,6 +179,12 @@ impl AccessPage {
             Some(std::slice::from_ref(&raw.to_string())),
         );
         self.note = None;
+        // Already off: nothing moved, and the re-read row shows how it is (#1586).
+        if matches!(&r, Err(e) if !e.not_allowed.is_empty()) {
+            self.refresh();
+            TURNED_OFF.store(true, Ordering::Relaxed);
+            return;
+        }
         // The app restarts when the turn-off changes how it is contained (#1451): said with
         // the turn-off. How the restart ended is the Apps page's row to say.
         let after = match &r {
@@ -358,15 +364,12 @@ mod tests {
         );
     }
 
-    /// #1534: apps left running couldn't be looked for since the PC started: the page says so,
-    /// and a row of an app that would read as limited says it couldn't be checked.
-    #[cfg(windows)]
-    #[test]
-    fn the_page_says_when_apps_left_running_couldnt_be_looked_for() {
-        use hideout_supervisor::instances::Instances;
+    /// A folder of its own with one app in a hub folder, asking for `net` and waiting; returns
+    /// (the folder, the hub folder).
+    fn one_app(name: &str) -> (PathBuf, PathBuf) {
         std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
         let base =
-            std::env::temp_dir().join(format!("hideout-access-unread-{}", std::process::id()));
+            std::env::temp_dir().join(format!("hideout-access-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let folder = base.join("manifest");
         std::fs::create_dir_all(&folder).unwrap();
@@ -390,14 +393,28 @@ mod tests {
         let mut reg = Registry::open(&home, true).unwrap();
         reg.register_adopted(&folder, "2026-11-13T00:00:00Z", &|_, _| Ok(()))
             .unwrap();
+        (base, home)
+    }
+
+    fn a_hub() -> Hub {
+        let router = hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
+        let (events, _rx) = std::sync::mpsc::channel();
+        Hub::new(router, events)
+    }
+
+    /// #1534: apps left running couldn't be looked for since the PC started: the page says so,
+    /// and a row of an app that would read as limited says it couldn't be checked.
+    #[cfg(windows)]
+    #[test]
+    fn the_page_says_when_apps_left_running_couldnt_be_looked_for() {
+        use hideout_supervisor::instances::Instances;
+        let (base, home) = one_app("unread");
         // The containment setting on: an app that doesn't run reads as limited.
         let config = home.join("hideout.toml");
         let mut text = std::fs::read_to_string(&config).unwrap_or_default();
         text.push_str("\n[supervisor]\nappcontainer = true\n");
         std::fs::write(&config, text).unwrap();
-        let router = hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
-        let (events, _rx) = std::sync::mpsc::channel();
-        let hub = Hub::new(router, events);
+        let hub = a_hub();
         let seen = || {
             let p = AccessPage::new(home.clone(), hub.clone());
             assert_eq!(p.contains, Some(true));
@@ -449,5 +466,14 @@ mod tests {
         let n = PERMS_READ.load(Ordering::Relaxed);
         perms_read();
         assert!(PERMS_READ.load(Ordering::Relaxed) > n);
+
+        // #1586: a Turn off that finds the item already off says nothing of its own; the rows
+        // are read again.
+        let (base, home) = one_app("already-off");
+        let mut p = AccessPage::new(home, a_hub());
+        p.turn_off("example.lab.access", "net");
+        assert_eq!((p.note.take(), p.said.len()), (None, 0));
+        assert!(take_turned_off());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

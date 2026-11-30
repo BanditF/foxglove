@@ -154,6 +154,12 @@ fn is_sensitive(raw: &str) -> bool {
         || raw.starts_with("device.hid:")
 }
 
+/// Whether `raw` is a secret reference (`secrets.ref:<scheme>`). One is never recorded allowed
+/// (#1586): it has no switch.
+pub fn secret_ref(raw: &str) -> bool {
+    matches!(Capability::parse(raw), Ok(Capability::SecretsRef(_)))
+}
+
 fn capitalized(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -677,7 +683,8 @@ impl Registry {
     /// is not `list_code` nothing is written (`permission.list_changed`). `chosen` and
     /// `declined` must be items of the shown list and disjoint; items in neither stay pending.
     /// Items that can't be allowed (never-list, overlap) are recorded as declined and returned
-    /// as refused.
+    /// as refused. A chosen secret reference ([`secret_ref`]) is never recorded allowed, by any
+    /// caller: it is declined, not refused (#1586). One saved as allowed before stays.
     ///
     /// Called only from the hub's dialog and the control pipe's handler; `by` is `dialog` or
     /// `cli`.
@@ -777,7 +784,18 @@ impl Registry {
         if chosen.iter().any(|c| declined.contains(c)) {
             return Err(io_invalid("an item is both allowed and declined"));
         }
-        let asked: Vec<Capability> = chosen
+        // A chosen secret reference leaves the choice before anything is allowed (#1586). One
+        // that can't be allowed at all is refused like any other.
+        let answerable = |r: &String| {
+            list.items
+                .iter()
+                .any(|i| &i.raw == r && i.state == ItemState::Asked)
+        };
+        let (unswitched, granting): (Vec<String>, Vec<String>) = chosen
+            .iter()
+            .cloned()
+            .partition(|c| secret_ref(c) && answerable(c));
+        let asked: Vec<Capability> = granting
             .iter()
             .map(|p| Capability::parse(p))
             .collect::<Result<_, _>>()?;
@@ -818,12 +836,14 @@ impl Registry {
             .filter(|g| !before.contains(g))
             .cloned()
             .collect();
-        let refused_raw: Vec<String> = chosen
+        let refused_raw: Vec<String> = granting
             .iter()
             .filter(|c| !m.granted.contains(c))
             .cloned()
             .collect();
-        let mut dec: Vec<String> = declined.to_vec();
+        let mut declined = declined.to_vec();
+        declined.extend(unswitched);
+        let mut dec = declined.clone();
         dec.extend(refused_raw.iter().cloned());
         // Items that can never be allowed leave the pending list too: they are shown once.
         dec.extend(
@@ -890,7 +910,7 @@ impl Registry {
         let refused: Vec<(String, Error)> = refused_raw.into_iter().zip(refused).collect();
         Ok(Outcome {
             granted: got,
-            declined: declined.to_vec(),
+            declined,
             refused,
             bound_sha256: list.exe_sha256,
             bound_path: list.exe_path,

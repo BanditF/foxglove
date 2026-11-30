@@ -1441,7 +1441,7 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 | `gpu.request:<class>` | be a GPU tenant of `chat`, `image` or `any` |
 | `ai.ask:<agent>` | ask a Vulpes agent (`*` for any) |
 | `image.generate` | start an image job |
-| `secrets.ref:<scheme>` | pass secret references for Vulpes's vault; never values. Listed with no switch: the hub serves nothing for it. Allow still records an answer. A hub that starts serving it must ask again; an earlier answer does not count. |
+| `secrets.ref:<scheme>` | pass secret references for Vulpes's vault; never values. Listed with no switch: the hub serves nothing for it. Allow records it as not allowed, whoever asks (#1586); an "allowed" saved before stays. A hub that starts serving it must ask again; an earlier answer does not count. |
 | `hub.notify` | send a notification through the hub |
 | `ui.window` | open its own top-level window. Listed with no switch: the hub serves nothing for it. Allow still records an answer. A hub that starts serving it must ask again; an earlier answer does not count. |
 | `modules.manage` | install, enable, disable, reload modules (§6.6) |
@@ -1449,6 +1449,16 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 - Unknown body: `permission.unknown`. Bad argument: `permission.argument`.
 - **Sensitive** (red in the dialog): `key.events`, `hid.raw`, `net`, `ai.ask:*`, `secrets.ref:*`,
   and any channel of risk class `keys` (§6.2).
+- **Giving a listed item a switch** (`ui.window`, `secrets.ref:*`): the build that does it MUST
+  ignore once, for that item, a saved "allowed", a saved "off", a remembered choice
+  (`last_choice`) and any outside program's answer, and MUST mark that it did, so it asks only
+  once. The item then waits for the user's OK (the row reads "Waits for your OK", the command says
+  "waiting"), is never pre-checked or marked "Allowed before", and the app holds nothing until
+  Allow. Hideout changed, not the app, so no text says an update asks for more or "Since its
+  update": the header has its own title ("{name} has 1 thing waiting for your OK", or
+  "{n} things") and body ("Hideout can now turn this on or off, so it asks you again.", "these"
+  for several), and the dialog its own reason. `crates/hideout-registry/tests/no_switch_guard.rs`
+  fails for an item that gets a switch without this.
 
 ### 6.2 Channels say what they give (UX7)
 
@@ -2066,8 +2076,11 @@ prints every item (group, raw string, plain line, state), the program path and h
 code**. `hideout modules grant <id> <permission>... --listed <code>` and `... --all-listed
 --listed <code>` grant exactly that list; `deny <id> (<permission>... | --all-listed) --listed
 <code>` records items as declined; `revoke <id> (<permission>... | --all)` narrows and needs no
-code. A permission with no switch is not queued by `grant`, a `revoke` that names it is
-refused, and `revoke --all` skips it. `grant`, `deny` and `revoke` are requests to the
+code. A permission with no switch is not queued by `grant`; a lab hub records a secret
+reference as declined, and refuses, changing nothing, a `grant` that names only secret
+references. (#1586) `revoke` refuses, changing nothing, a request that names an item that has no
+switch, can't be allowed or isn't allowed; `revoke --all` skips the items with no switch, and
+`permissions` also names the allowed ones. `grant`, `deny` and `revoke` are requests to the
 **running hub** (its control pipe): without
 a hub they exit 5 and change nothing. There is no `--yes` and no `--all` for grant; a missing code
 prints the full list and exits 3; a stale code prints "Not allowed: the list changed since you

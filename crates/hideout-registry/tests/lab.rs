@@ -110,6 +110,25 @@ fn a_first_party_plugin_loads_as_it_ships_in_lab_mode_only() {
     assert!(reg.pre_launch(ID).is_err());
 }
 
+/// #1586: a lab folder gets what it asks for, except secret references.
+#[test]
+fn a_lab_folder_is_not_allowed_its_secret_references() {
+    let home = home("secretref");
+    let dir = lab_folder(&home, ID);
+    let text = MODULE_TOML.replace(
+        "\"lighting.write\"]",
+        "\"lighting.write\", \"secrets.ref:vault\"]",
+    );
+    assert_ne!(text, MODULE_TOML);
+    std::fs::write(dir.join("module.toml"), text).unwrap();
+    let mut reg = Registry::open(&home, false).unwrap();
+    reg.load_lab();
+    let m = &reg.inventory.modules[ID];
+    assert_eq!(m.granted, ["devices.read", "lighting.write"]);
+    assert_eq!(m.declined_permissions, ["secrets.ref:vault"]);
+    assert!(m.pending_permissions.is_empty());
+}
+
 #[test]
 fn a_changed_file_stops_the_launch() {
     let home = home("changed");
