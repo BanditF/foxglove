@@ -126,7 +126,7 @@ impl Router {
             APP_WINDOW_CLOSED
         };
         for (conn, apps) in &self.app_watches {
-            if let Some(exe) = apps.get(label) {
+            if let Some(exe) = apps.get(label).filter(|_| !self.withdrawn(*conn)) {
                 let params = AppWindows {
                     exe: exe.clone(),
                     open: u32::from(open),
