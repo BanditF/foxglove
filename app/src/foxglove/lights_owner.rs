@@ -124,17 +124,17 @@ fn over(owner: Option<Owner>) -> &'static str {
     }
 }
 
-/// What a busy answer means, without who sent what. `line` is the Keyboard card's sentence
-/// while Windows holds the lights ([`windows_text`]).
+/// The sentence for who has a busy keyboard's lights. `line` is the Keyboard card's sentence
+/// while Windows holds them ([`windows_text`]).
 fn busy_state(owner: Option<Owner>, ours: bool, line: &str) -> String {
     match holder(owner, ours) {
         Holder::Ours => format!(
-            "waits; Foxglove's own Dynamic Lighting hold has the lights{}. This is normal; \
-             nothing to do.",
+            "Foxglove's own Dynamic Lighting hold has the lights{}. This is normal; nothing to \
+             do.",
             over(owner)
         ),
-        Holder::Windows => format!("waits; {line}"),
-        Holder::Unknown => "the keyboard is busy and didn't say who has its lights. Foxglove \
+        Holder::Windows => line.into(),
+        Holder::Unknown => "The keyboard is busy and didn't say who has its lights. Foxglove \
                             sends again when it says they're free. If the keyboard stays dark, \
                             stop the scene and start it again."
             .into(),
@@ -143,17 +143,39 @@ fn busy_state(owner: Option<Owner>, ours: bool, line: &str) -> String {
 
 /// The log line for a scene's busy `what` ("frame" or "effect", #1543).
 pub fn busy_words(what: &str, owner: Option<Owner>, ours: bool, line: &str) -> String {
-    format!(
-        "Foxglove: scene {what} to the keyboard: {}",
-        busy_state(owner, ours, line)
-    )
+    let state = busy_state(owner, ours, line);
+    let said = match holder(owner, ours) {
+        // Mid-sentence after the colon.
+        Holder::Unknown => state.replacen("The keyboard", "the keyboard", 1),
+        Holder::Ours | Holder::Windows => format!("waits; {state}"),
+    };
+    format!("Foxglove: scene {what} to the keyboard: {said}")
 }
 
-/// The log line when `frames` scene frames in a row failed and the last answer was busy.
-pub fn stayed_busy_words(frames: u32, owner: Option<Owner>, ours: bool, line: &str) -> String {
+/// What a scene stops sending the keyboard after too many failed sends in a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stayed {
+    Frames,
+    Effects,
+}
+
+/// The log line when `count` scene sends in a row failed and the last answer was busy.
+pub fn stayed_busy_words(
+    sends: Stayed,
+    count: u32,
+    owner: Option<Owner>,
+    ours: bool,
+    line: &str,
+) -> String {
+    let (what, instead) = match sends {
+        Stayed::Frames => (
+            "frames",
+            "one colour for the keyboard until the scene takes it again",
+        ),
+        Stayed::Effects => ("effects", "frames for the keyboard until it connects again"),
+    };
     format!(
-        "Foxglove: the keyboard stayed busy for {frames} scene frames ({}); one colour for the \
-         keyboard until the scene takes it again",
+        "Foxglove: the keyboard stayed busy for {count} scene {what}; {instead}. {}",
         busy_state(owner, ours, line)
     )
 }
@@ -1425,16 +1447,21 @@ mod tests {
         assert!(ble.starts_with("Foxglove: scene effect to"), "{ble}");
         assert!(ble.contains("over Bluetooth"), "{ble}");
 
-        let corne = Some("Eyelash Corne");
-        for identity in [false, true] {
-            for scene in [None, Some("Ember")] {
-                let page = line_for(&Who::Windows, scene, corne, None, identity).text;
-                assert_eq!(
-                    busy_words("frame", usb, false, &page),
-                    format!("Foxglove: scene frame to the keyboard: waits; {page}")
-                );
-            }
-        }
+        let page = line_for(
+            &Who::Windows,
+            Some("Ember"),
+            Some("Eyelash Corne"),
+            None,
+            false,
+        )
+        .text;
+        assert_eq!(
+            busy_words("frame", usb, false, &page),
+            "Foxglove: scene frame to the keyboard: waits; Windows Dynamic Lighting holds the \
+             keyboard's lights. Turn off Settings > Personalization > Dynamic Lighting > \
+             Eyelash Corne > \u{201c}Use Dynamic Lighting on my devices\u{201d} to give them \
+             back. The scene \u{201c}Ember\u{201d} comes back then."
+        );
 
         for owner in [Some(Owner::Other(9)), Some(Owner::Keyboard), None] {
             let said = busy_words("frame", owner, false, "");
@@ -1447,9 +1474,16 @@ mod tests {
         }
 
         assert_eq!(
-            stayed_busy_words(10, usb, false, "Held."),
-            "Foxglove: the keyboard stayed busy for 10 scene frames (waits; Held.); one colour \
-             for the keyboard until the scene takes it again"
+            stayed_busy_words(Stayed::Frames, 10, usb, false, "Held."),
+            "Foxglove: the keyboard stayed busy for 10 scene frames; one colour for the \
+             keyboard until the scene takes it again. Held."
+        );
+        assert_eq!(
+            stayed_busy_words(Stayed::Effects, 10, None, false, ""),
+            "Foxglove: the keyboard stayed busy for 10 scene effects; frames for the keyboard \
+             until it connects again. The keyboard is busy and didn't say who has its lights. \
+             Foxglove sends again when it says they're free. If the keyboard stays dark, stop \
+             the scene and start it again."
         );
     }
 
@@ -1493,7 +1527,9 @@ mod tests {
             for ours in [false, true] {
                 let page = line(&Who::Windows, Some("Ember"), None).text;
                 said.push(busy_words("frame", owner, ours, &page));
-                said.push(stayed_busy_words(10, owner, ours, &page));
+                for sends in [Stayed::Frames, Stayed::Effects] {
+                    said.push(stayed_busy_words(sends, 10, owner, ours, &page));
+                }
                 said.push(aside_words(owner, ours));
             }
         }

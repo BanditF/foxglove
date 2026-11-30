@@ -85,7 +85,7 @@ use foxglove_scene::{Clock, Effect, Rgb};
 use serde::{Deserialize, Serialize};
 
 use super::lighting_leases::{Arbiter, Lease, Priority};
-use super::lights_owner::{busy_words, holder, stayed_busy_words, Holder};
+use super::lights_owner::{busy_words, holder, stayed_busy_words, Holder, Stayed};
 use super::scene_lamps::{LampStatus, LampWriter, Poster};
 use super::scene_output::{
     CaseTarget, Hsb, KeyboardEffect, KeyboardFrame, KeyboardLamps, LampTarget, Out, Outputs,
@@ -804,6 +804,7 @@ fn control(
         lights: Box::new(AppKeyboard::new(again.clone(), effects, clock)),
         owner: super::lights_owner::shared(),
         again: again.clone(),
+        said: None,
     }));
     let frames = outputs.clone();
     let mailbox = keyboard.mailbox.clone();
@@ -1329,22 +1330,33 @@ struct Yielding {
     lights: Box<dyn KeyboardLights>,
     owner: Arc<Mutex<super::lights_owner::State>>,
     again: Arc<AtomicBool>,
+    /// The holder this stretch's step-aside log named.
+    said: Option<Holder>,
 }
 
 impl Yielding {
-    /// True when this send steps aside; logs the start of each stretch.
-    fn steps_aside(&self) -> bool {
+    /// True when this send steps aside; logs [`aside_news`].
+    fn steps_aside(&mut self) -> bool {
         let mut o = super::lights_owner::lock(&self.owner);
-        let first = !o.now().yielding;
+        if !o.now().yielding {
+            self.said = None;
+        }
         let aside = o.yield_to(&self.again);
-        if aside && first {
-            eprintln!(
-                "{}",
-                super::lights_owner::aside_words(o.owner(), o.now().ours)
-            );
+        if aside {
+            if let Some(line) = aside_news(&mut self.said, &o) {
+                eprintln!("{line}");
+            }
         }
         aside
     }
+}
+
+/// The step-aside log line: at the start of a stretch, and again when someone else has the
+/// lights than `said` has (#1543).
+fn aside_news(said: &mut Option<Holder>, o: &super::lights_owner::State) -> Option<String> {
+    let (owner, ours) = (o.owner(), o.ours());
+    let who = holder(owner, ours);
+    (said.replace(who) != Some(who)).then(|| super::lights_owner::aside_words(owner, ours))
 }
 
 impl KeyboardLights for Yielding {
@@ -1386,9 +1398,9 @@ struct KeyboardLease {
     lamps_sent: Option<Option<Vec<Vec<[u16; 2]>>>>,
     /// Whether Foxglove's own LampArray hold is what a busy answer is about.
     own: OwnLights,
-    /// The last of [`FRAME_ERRORS`] failed frames was a busy answer: its log waits until the
+    /// The last of [`FRAME_ERRORS`] failed sends was a busy answer: its log waits until the
     /// arbiter's lock is free.
-    stayed_busy: bool,
+    stayed_busy: Option<Stayed>,
 }
 
 /// Asks whether Foxglove's own LampArray hold has the keyboard's lights now (#1543); a fake in
@@ -1553,7 +1565,11 @@ impl KeyboardLease {
         if self.effect_errors < FRAME_ERRORS {
             return Err(err);
         }
-        eprintln!("Foxglove: {FRAME_ERRORS} scene effects failed ({err}); frames for the keyboard until it connects again");
+        if lights_busy(&err) {
+            self.stayed_busy = Some(Stayed::Effects);
+        } else {
+            eprintln!("Foxglove: {FRAME_ERRORS} scene effects failed ({err}); frames for the keyboard until it connects again");
+        }
         self.effect_errors = 0;
         Ok(EffectSent::Frames)
     }
@@ -1650,7 +1666,7 @@ impl KeyboardLease {
                         return Err(e);
                     }
                     if lights_busy(&e) {
-                        self.stayed_busy = true;
+                        self.stayed_busy = Some(Stayed::Frames);
                     } else {
                         eprintln!("Foxglove: {FRAME_ERRORS} scene frames failed ({e}); one colour for the keyboard until the scene takes it again");
                     }
@@ -1804,14 +1820,18 @@ impl AppKeyboard {
         }
     }
 
-    /// The log for [`FRAME_ERRORS`] frames that ended on a busy answer.
+    /// The log for [`FRAME_ERRORS`] sends that ended on a busy answer. Never under the lease
+    /// arbiter's lock.
     fn log_stayed_busy(&mut self) {
-        if !std::mem::take(&mut self.lease.stayed_busy) {
+        let Some(sends) = self.lease.stayed_busy.take() else {
             return;
-        }
+        };
         let (owner, ours) = super::lights_owner::owner_and_ours();
         let line = super::lights_owner::windows_text(owner, ours);
-        eprintln!("{}", stayed_busy_words(FRAME_ERRORS, owner, ours, &line));
+        eprintln!(
+            "{}",
+            stayed_busy_words(sends, FRAME_ERRORS, owner, ours, &line)
+        );
     }
 
     /// Something of this scene now shows on the keyboard: an effect a quit left there is gone
@@ -1907,6 +1927,7 @@ impl KeyboardLights for AppKeyboard {
             self.lease
                 .show_effect(a, &device, light, &*kb, e, &clock, &again)
         });
+        self.log_stayed_busy();
         match sent {
             Ok(EffectSent::Done) => {
                 status().keyboard_effects += 1;
@@ -2656,7 +2677,7 @@ mod tests {
             let r = scene.show(&mut a, "kb", &kb, &one(c(30 + i as u16)), &again);
             assert_eq!(r, Err(busy_answer()), "frame {i} waits");
         }
-        assert!(!scene.stayed_busy);
+        assert_eq!(scene.stayed_busy, None);
         // Freed: frames again, not one colour.
         scene.show(&mut a, "kb", &kb, &one(c(80)), &again).unwrap();
         assert_eq!(Fake::count(&kb.frames_sent), 1);
@@ -2671,14 +2692,17 @@ mod tests {
             assert!(r.is_err(), "frame {i} failed");
         }
         scene.show(&mut a, "kb", &kb, &one(c(50)), &again).unwrap();
-        assert!(scene.stayed_busy, "its log says it stayed busy");
+        assert_eq!(
+            scene.stayed_busy,
+            Some(Stayed::Frames),
+            "its log says it stayed busy"
+        );
         assert_eq!(scene.frames, Some(false));
         assert_eq!(kb.hsb().1, 50);
 
         let kb = Fake::with_effects();
         kb.busy.store(true, Ordering::SeqCst);
-        kb.effect_failing
-            .store(FRAME_ERRORS * 2, Ordering::SeqCst);
+        kb.effect_failing.store(FRAME_ERRORS * 2, Ordering::SeqCst);
         let mut a = Arbiter::default();
         let mut scene = ours();
         for i in 0..FRAME_ERRORS * 2 {
@@ -2691,6 +2715,43 @@ mod tests {
                 .unwrap(),
             EffectSent::Done
         );
+
+        // Windows holding them: frames instead, and the busy log rather than "failed".
+        let kb = Fake::with_effects();
+        kb.busy.store(true, Ordering::SeqCst);
+        kb.effect_failing.store(FRAME_ERRORS, Ordering::SeqCst);
+        let mut a = Arbiter::default();
+        let mut scene = windows();
+        for i in 1..FRAME_ERRORS {
+            let r = scene.show_effect(&mut a, "kb", &kb, &kb, &e, &clock, &again);
+            assert!(r.is_err(), "effect {i} failed");
+        }
+        assert_eq!(
+            scene
+                .show_effect(&mut a, "kb", &kb, &kb, &e, &clock, &again)
+                .unwrap(),
+            EffectSent::Frames
+        );
+        assert_eq!(scene.stayed_busy, Some(Stayed::Effects));
+    }
+
+    /// #1543: a stretch that starts as Foxglove's own hold says so again when Windows has the
+    /// lights.
+    #[test]
+    fn the_step_aside_log_follows_a_change_of_holder() {
+        let mut o = super::super::lights_owner::State::default();
+        let mut r = [0u8; foxglove_link::protocol::REPORT];
+        r[..7].copy_from_slice(&[0xD7, 0x8C, 0, 1, 30, 1, 1]);
+        o.set_own(|_| true);
+        o.observe(&r);
+        let mut said = None;
+        let first = aside_news(&mut said, &o).unwrap();
+        assert!(first.contains("Foxglove's own"), "{first}");
+        assert_eq!(aside_news(&mut said, &o), None, "once");
+        o.set_own(|_| false);
+        let next = aside_news(&mut said, &o).unwrap();
+        assert!(next.contains("Windows Dynamic Lighting has"), "{next}");
+        assert_eq!(aside_news(&mut said, &o), None, "once");
     }
 
     #[test]
@@ -2790,6 +2851,7 @@ mod tests {
             lights: Box::new(Recorded(seen.clone())),
             owner: owner.clone(),
             again: again.clone(),
+            said: None,
         };
         let say = |o: u8, event: bool| {
             let mut r = [0u8; 32];
