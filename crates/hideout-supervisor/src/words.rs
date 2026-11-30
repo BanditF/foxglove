@@ -1142,6 +1142,17 @@ pub fn pipe_no_switch_grant(items: &[&str]) -> String {
     )
 }
 
+/// The refusal of a grant a lab hub would apply itself that names only secret references: they
+/// are never recorded allowed (#1586).
+pub fn pipe_no_switch_allow(items: &[&str]) -> String {
+    let have = if items.len() == 1 { "has" } else { "have" };
+    format!(
+        "hideout: {} {have} no switch, so nothing was allowed. To answer the whole list, run it \
+         with --all-listed instead.",
+        items.join(", ")
+    )
+}
+
 /// Under the reply of a grant that named such `items` among others.
 pub fn pipe_no_switch_not_queued(items: &str) -> String {
     format!("no switch: {items}; not queued by name. The window still lists them.")
@@ -1606,6 +1617,19 @@ mod tests {
         }
     }
 
+    /// #1586: a lab grant of secret references alone, as the plan words it.
+    #[test]
+    fn a_grant_of_secret_references_alone_reads_as_the_plan_words_it() {
+        assert_eq!(
+            pipe_no_switch_allow(&["secrets.ref:vault"]),
+            "hideout: secrets.ref:vault has no switch, so nothing was allowed. To answer the whole list, run it with --all-listed instead."
+        );
+        assert_eq!(
+            pipe_no_switch_allow(&["secrets.ref:env", "secrets.ref:vault"]),
+            "hideout: secrets.ref:env, secrets.ref:vault have no switch, so nothing was allowed. To answer the whole list, run it with --all-listed instead."
+        );
+    }
+
     /// #1534: the command pipe's lines for items with no switch, as the plan words them.
     #[test]
     fn the_no_switch_lines_read_as_the_plan_words_them() {
@@ -1688,6 +1712,8 @@ mod tests {
             pipe_nothing_turned_off(1),
             pipe_no_switch_grant(&one),
             pipe_no_switch_grant(&two),
+            pipe_no_switch_allow(&one),
+            pipe_no_switch_allow(&two),
             pipe_no_switch_not_queued("x"),
             pipe_queued_list("Art"),
         ] {

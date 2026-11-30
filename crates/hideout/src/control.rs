@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use hideout_contract::capability::has_switch;
-use hideout_registry::permission::{ItemState, Listing};
+use hideout_registry::permission::{secret_ref, ItemState, Listing};
 use hideout_registry::Registry;
 use hideout_supervisor::contain::{Held, Open};
 use hideout_supervisor::instances::running_as;
@@ -479,6 +479,18 @@ pub fn handle(
             if *step == "grant" && !auto_confirm {
                 return queue_grant(home, queue, &list, &code, named, all, keyboard);
             }
+            // A lab hub applies the answer itself: secret references named on their own leave
+            // nothing to allow (#1586). Another code or item is refused further down.
+            if *step == "grant" && !all && !keyboard && list.matches(&code) {
+                let only: BTreeSet<&str> = named.iter().map(String::as_str).collect();
+                if only
+                    .iter()
+                    .all(|n| secret_ref(n) && list.grantable().any(|i| i.raw == *n))
+                {
+                    let only: Vec<&str> = only.into_iter().collect();
+                    return (REFUSED, format!("{}\n", words::pipe_no_switch_allow(&only)));
+                }
+            }
             let (chosen, declined) = if *step == "grant" {
                 (named, Vec::new())
             } else {
@@ -508,9 +520,8 @@ pub fn handle(
                     for d in &o.declined {
                         s.push_str(&format!("declined  {d}\n"));
                     }
-                    if *step == "deny" {
-                        s.push_str(&no_switch_line(o.declined.iter().map(String::as_str)));
-                    }
+                    // A grant declines only what it can't record allowed (#1586).
+                    s.push_str(&no_switch_line(o.declined.iter().map(String::as_str)));
                     for (r, e) in &o.refused {
                         s.push_str(&format!("refused   {r} ({})\n", e.id()));
                     }
@@ -533,7 +544,9 @@ pub fn handle(
                             Err(e) => s.push_str(&format!("refused   keyboard grant ({e})\n")),
                         }
                     }
-                    let nothing = o.granted.is_empty() && !chosen.is_empty();
+                    // A declined secret reference is no failure of the request (#1586).
+                    let nothing =
+                        o.granted.is_empty() && chosen.iter().any(|c| !o.declined.contains(c));
                     (if nothing { REFUSED } else { DONE }, s)
                 }
                 Err(e) if e == "permission.list_changed" => (
@@ -1671,10 +1684,12 @@ mod tests {
             &format!("grant {} --all-listed --listed {}", f.id, code(&f)),
         );
         assert_eq!(c, DONE, "{t}");
-        assert_eq!(state(&f).0.len(), 3);
+        // The secret reference is never recorded allowed (#1586).
+        assert_eq!(state(&f).0, ["hub.notify", "ui.window"]);
         // `permissions` lists what waits or is off, so an allowed item isn't in it. A list that
         // does carry one says it has no switch.
-        let drawn = render(&waiting, &state(&f).0, &[], Held::Unsaid);
+        let off = [NO_SWITCH[0].to_string()];
+        let drawn = render(&waiting, &state(&f).0, &off, Held::Unsaid);
         assert_eq!(column(&drawn, "hub.notify"), "allowed", "{drawn}");
         for raw in NO_SWITCH {
             assert_eq!(column(&drawn, raw), "no switch", "{raw}: {drawn}");
@@ -1710,12 +1725,10 @@ mod tests {
         let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
         assert_eq!(
             (c, t),
-            (DONE, format!("turned off; still allowed: 2\n{left}"))
+            (DONE, format!("turned off; still allowed: 1\n{left}"))
         );
-        assert_eq!(state(&f).0, NO_SWITCH);
-        let mut routed = f.hub.read(|r| r.module_grants(&f.id));
-        routed.sort();
-        assert_eq!(routed, NO_SWITCH);
+        assert_eq!(state(&f).0, ["ui.window"]);
+        assert_eq!(routed(&f), ["ui.window"]);
 
         // Only such items are allowed now.
         let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
@@ -1723,13 +1736,71 @@ mod tests {
             (c, t),
             (
                 DONE,
-                format!("nothing turned off; still allowed: 2\n{left}")
+                format!("nothing turned off; still allowed: 1\n{left}")
             )
         );
-        assert_eq!(state(&f).0, NO_SWITCH);
-        let mut routed = f.hub.read(|r| r.module_grants(&f.id));
-        routed.sort();
-        assert_eq!(routed, NO_SWITCH);
+        assert_eq!(state(&f).0, ["ui.window"]);
+        assert_eq!(routed(&f), ["ui.window"]);
+    }
+
+    /// #1586: a grant a lab hub applies itself never records a secret reference allowed. Named
+    /// alone it is refused with nothing written; with others, or the whole list, it is declined.
+    #[test]
+    fn a_lab_grant_never_records_a_secret_reference_allowed() {
+        const REFS: [&str; 2] = ["secrets.ref:env", "secrets.ref:vault"];
+        let f = fx_asking(
+            "secretref",
+            &own(),
+            true,
+            &["hub.notify", REFS[0], REFS[1]],
+        );
+        let good = code(&f);
+        let before = (saved_bytes(&f), routed(&f));
+        for (items, named) in [
+            (REFS[1].to_string(), &REFS[1..]),
+            (format!("{} {} {}", REFS[1], REFS[0], REFS[1]), &REFS[..]),
+        ] {
+            let (c, t) = ask(&f.pipe, &format!("grant {} {items} --listed {good}", f.id));
+            let said = format!("{}\n", words::pipe_no_switch_allow(named));
+            assert_eq!((c, t), (REFUSED, said), "{items}");
+            assert_eq!((saved_bytes(&f), routed(&f)), before, "{items}");
+        }
+        // Named among others.
+        let (c, t) = ask(
+            &f.pipe,
+            &format!("grant {} hub.notify {} --listed {good}", f.id, REFS[1]),
+        );
+        assert_eq!(c, DONE, "{t}");
+        assert!(t.starts_with("allowed   hub.notify\n"), "{t}");
+        let said = words::pipe_no_switch_listed(REFS[1]);
+        assert!(
+            t.contains(&format!("declined  {}\n{said}\n", REFS[1])),
+            "{t}"
+        );
+        assert!(!t.contains("refused"), "{t}");
+        assert_eq!(state(&f).0, ["hub.notify"]);
+        assert_eq!(routed(&f), ["hub.notify"]);
+        assert_eq!(
+            column(&permissions(&f.paths.root, &f.id).1, REFS[1]),
+            "no switch"
+        );
+        // The whole list, which is secret references alone.
+        let only = fx_asking("secretrefonly", &own(), true, &REFS);
+        let (c, t) = ask(
+            &only.pipe,
+            &format!("grant {} --all-listed --listed {}", only.id, code(&only)),
+        );
+        assert_eq!(c, DONE, "{t}");
+        let said = words::pipe_no_switch_listed(&REFS.join(", "));
+        assert!(
+            t.contains(&format!(
+                "declined  {}\ndeclined  {}\n{said}\n",
+                REFS[0], REFS[1]
+            )),
+            "{t}"
+        );
+        assert!(!t.contains("allowed   ") && !t.contains("refused"), "{t}");
+        assert!(state(&only).0.is_empty() && routed(&only).is_empty());
     }
 
     /// #1534: a deny records an item with no switch as before and says it has none; a saved

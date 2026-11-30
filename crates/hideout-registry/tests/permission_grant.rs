@@ -225,6 +225,44 @@ fn items_in_neither_set_stay_pending_and_never_items_are_refused() {
     assert_eq!(m.declined_permissions, ["modules.manage"]);
 }
 
+/// #1586: no caller's Allow records a secret reference allowed. It is declined, not refused; one
+/// saved as allowed before stays.
+#[test]
+fn a_secret_reference_is_never_recorded_allowed() {
+    const REF: &str = "secrets.ref:vault";
+    for by in ["cli", "dialog"] {
+        let name = format!("secret-ref-{by}");
+        let mut f = fx(&name, &["hub.notify", REF, "ui.window"]);
+        let code = f.reg.permission_list(ID).unwrap().code().to_string();
+        let chosen = strs(&[REF, "hub.notify"]);
+        let out = f
+            .reg
+            .approve_listed(ID, &code, &chosen, &[], NOW, by, false)
+            .unwrap();
+        assert_eq!(out.granted, ["hub.notify"], "{by}");
+        assert_eq!(out.declined, [REF], "{by}");
+        assert!(out.refused.is_empty(), "{by}: {:?}", out.refused);
+        let m = &f.reg.inventory.modules[ID];
+        assert_eq!(m.granted, ["hub.notify"], "{by}");
+        assert_eq!(m.declined_permissions, [REF], "{by}");
+        assert_eq!(m.pending_permissions, ["ui.window"], "{by}");
+
+        // Saved as allowed by an earlier build.
+        let m = f.reg.inventory.modules.get_mut(ID).unwrap();
+        m.declined_permissions.clear();
+        m.granted = strs(&["hub.notify", REF]);
+        f.reg.inventory.save(&f.home.join("inventory.json")).unwrap();
+        let code = f.reg.permission_list(ID).unwrap().code().to_string();
+        f.reg
+            .approve_listed(ID, &code, &strs(&["ui.window"]), &[], NOW, by, false)
+            .unwrap();
+        let m = &f.reg.inventory.modules[ID];
+        assert_eq!(m.granted, ["hub.notify", REF, "ui.window"], "{by}");
+        let left = f.reg.revoke_items(ID, None).unwrap();
+        assert_eq!(left, [REF, "ui.window"], "{by}");
+    }
+}
+
 #[test]
 fn after_a_grant_the_registry_only_narrows() {
     let mut f = fx("narrow", &["hub.notify", "ui.window"]);

@@ -5028,6 +5028,19 @@ appcontainer = true
         let all: Vec<String> = a.chosen.drain(..).chain(a.declined.drain(..)).collect();
         (a.chosen, a.declined) = all.into_iter().partition(|r| yes.contains(&r.as_str()));
         f.ui.answer(PermAnswer::Allow(a)).expect("saved");
+        // A secret reference allowed back then is written to the record: no Allow records one
+        // now (#1586).
+        if yes.contains(&SCHEME) {
+            let mut reg = Registry::open_from_env(&f.home).unwrap();
+            let m = reg.inventory.modules.get_mut(ID).unwrap();
+            m.declined_permissions.retain(|p| p != SCHEME);
+            m.granted.push(SCHEME.into());
+            m.granted.sort();
+            reg.inventory
+                .save(&f.home.join("inventory.json"))
+                .unwrap();
+            f.ui.refresh();
+        }
         assert_eq!(granted_of(f, ID), sorted(yes));
     }
 
