@@ -5,6 +5,7 @@
 //! one-supervisor-per-folder lock.
 
 use std::collections::hash_map::RandomState;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::hash::BuildHasher;
 use std::io;
@@ -13,11 +14,13 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::{Mutex, MutexGuard};
 
+use crate::instances::Handed;
 use hideout_contract::module::ResourceLimits;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, FILETIME,
-    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, CompareObjectHandles, DuplicateHandle, GetLastError, ERROR_ALREADY_EXISTS,
+    ERROR_MORE_DATA, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -43,11 +46,12 @@ use windows_sys::Win32::System::SystemServices::{
     JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenThread,
-    QueryFullProcessImageNameW, ResumeThread, TerminateProcess, WaitForSingleObject,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_DUP_HANDLE, PROCESS_NAME_FORMAT,
-    PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, THREAD_SUSPEND_RESUME,
+    CreateMutexW, GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessTimes,
+    OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread, TerminateProcess,
+    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_DUP_HANDLE,
+    PROCESS_NAME_FORMAT, PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    THREAD_SUSPEND_RESUME,
 };
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus,
@@ -223,6 +227,8 @@ impl Watch {
 pub struct Job {
     handle: Handle,
     pub name: String,
+    /// By (pid, start time), the value in that process of the handle it was given.
+    handed: Mutex<BTreeMap<(u32, u64), u64>>,
 }
 
 impl Job {
@@ -236,6 +242,35 @@ impl Job {
     pub fn is_name_for(user: &str, module: &str, name: &str) -> bool {
         name.strip_prefix(&format!(r"Local\hideout-job-{user}-{module}-"))
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    fn new(handle: Handle, name: &str) -> Job {
+        Job {
+            handle,
+            name: name.into(),
+            handed: Mutex::default(),
+        }
+    }
+
+    fn lock_handed(&self) -> MutexGuard<'_, BTreeMap<(u32, u64), u64>> {
+        self.handed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The processes given a handle on the job, for the records (#1588).
+    pub(crate) fn handed(&self) -> Vec<Handed> {
+        let all = self.lock_handed();
+        let one = |(&(pid, started), &handle): (&(u32, u64), &u64)| Handed {
+            pid,
+            started,
+            handle,
+        };
+        all.iter().map(one).collect()
+    }
+
+    /// Takes over what the records say of that, for a job opened again.
+    pub(crate) fn set_handed(&self, before: &[Handed]) {
+        let before = before.iter().map(|h| ((h.pid, h.started), h.handle));
+        self.lock_handed().extend(before);
     }
 
     /// A job `create` makes for `user`'s `module`, under the name of `instance`. When that
@@ -286,10 +321,7 @@ impl Job {
         let h = unsafe { CreateJobObjectW(&attributes, w.as_ptr()) };
         // SAFETY: read right after the call that set it.
         let found = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-        let job = Job {
-            handle: check(h)?,
-            name: name.into(),
-        };
+        let job = Job::new(check(h)?, name);
         // A job of that name still held by processes is theirs, never a new instance's.
         if found {
             return Err(io::Error::new(
@@ -507,13 +539,16 @@ impl Job {
     }
 
     /// The processes running in the job now, as (pid, start time), each handed the job
-    /// ([`Job::hand_to`]). One that can't be asked is left out. `None` when the job's processes
-    /// can't be listed (logged).
+    /// ([`Job::hand_to`]) unless it still holds the handle it was given before (#1588). One that
+    /// can't be asked is left out. `None` when the job's processes can't be listed (logged).
     pub fn keep_members(&self) -> Option<Vec<(u32, u64)>> {
         let pids = self
             .pids()
             .map_err(|e| log::warn!("supervisor: processes of {} not listed: {e}", self.name))
             .ok()?;
+        let mut handed = self.lock_handed();
+        // Ones that have left the job are forgotten.
+        handed.retain(|(pid, _), _| pids.contains(pid));
         let mut members = Vec::new();
         for pid in pids {
             let Ok(p) = Process::open_to_check(pid) else {
@@ -527,12 +562,49 @@ impl Job {
                 continue;
             };
             // `p` stays open, so the pid still names this process.
-            if let Err(e) = open(pid, PROCESS_DUP_HANDLE).and_then(|d| self.hand_to(d.0)) {
-                log::debug!("supervisor: {} not handed to pid {pid}: {e}", self.name);
+            let before = handed.get(&(pid, started)).copied();
+            match open(pid, PROCESS_DUP_HANDLE).and_then(|d| self.hand_once(d.0, before)) {
+                Ok(theirs) => {
+                    handed.insert((pid, started), theirs);
+                }
+                Err(e) => log::debug!("supervisor: {} not handed to pid {pid}: {e}", self.name),
             }
             members.push((pid, started));
         }
         Some(members)
+    }
+
+    /// The value in `process` of a handle on the job: `before`, one it was given earlier, while
+    /// that is still on this job, else a new one ([`Job::hand_to`]).
+    fn hand_once(&self, process: HANDLE, before: Option<u64>) -> io::Result<u64> {
+        match before {
+            Some(theirs) if self.is_held_as(process, theirs) => Ok(theirs),
+            _ => self.hand_to(process).map(|theirs| theirs as u64),
+        }
+    }
+
+    /// Whether the handle of value `theirs` in `process` is one on this job.
+    fn is_held_as(&self, process: HANDLE, theirs: u64) -> bool {
+        let mut here: HANDLE = std::ptr::null_mut();
+        // SAFETY: a process handle with the right to duplicate and a valid out-pointer; a value
+        // that is no handle there is refused. No access: the copy grants nothing.
+        let ok = unsafe {
+            DuplicateHandle(
+                process,
+                theirs as usize as HANDLE,
+                GetCurrentProcess(),
+                &mut here,
+                0,
+                0,
+                0,
+            )
+        };
+        if ok == 0 {
+            return false;
+        }
+        let here = Handle(here);
+        // SAFETY: two owned handles.
+        unsafe { CompareObjectHandles(here.0, self.handle.0) != 0 }
     }
 
     /// Gives `process`, one of the job's (a handle with the right to duplicate into it), a
@@ -565,12 +637,22 @@ impl Job {
     /// [`Job::hand_to`] for a process being started, before it runs. A refusal only costs the
     /// job's name after a hub restart: it is logged, and the start goes on.
     pub(crate) fn hand_at_start(&self, process: HANDLE) {
-        if let Err(e) = self.hand_to(process) {
-            log::warn!(
-                "supervisor: {} not handed to its process ({e}); after a hub restart a stop \
-                 won't reach what it started before",
-                self.name
-            );
+        let theirs = match self.hand_to(process) {
+            Ok(theirs) => theirs as u64,
+            Err(e) => {
+                log::warn!(
+                    "supervisor: {} not handed to its process ({e}); after a hub restart a stop \
+                     won't reach what it started before",
+                    self.name
+                );
+                return;
+            }
+        };
+        // SAFETY: a process handle with query rights.
+        let pid = unsafe { GetProcessId(process) };
+        // Without its start time it isn't written down, and is handed the job once more later.
+        if let Ok(started) = started_of(process) {
+            self.lock_handed().insert((pid, started), theirs);
         }
     }
 
@@ -579,10 +661,7 @@ impl Job {
         let w = wide(name);
         // SAFETY: a valid wide string.
         let handle = check(unsafe { OpenJobObjectW(JOB_ACCESS, 0, w.as_ptr()) })?;
-        Ok(Job {
-            handle,
-            name: name.into(),
-        })
+        Ok(Job::new(handle, name))
     }
 
     /// Puts a running process in this job (§7.9 take-back, when its own job can't be opened). A
@@ -869,7 +948,7 @@ pub fn image_of_pid(pid: u32) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
+    use windows_sys::Win32::Foundation::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS};
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     fn job(tag: &str) -> Job {
@@ -984,6 +1063,58 @@ mod tests {
         assert_eq!(tried.into_inner().len(), 4);
     }
 
+    /// #1588: a process that holds the handle it was given gets no second one, from this hub or
+    /// the next; one that closed it gets another.
+    #[test]
+    fn a_process_is_given_one_handle_on_its_job() {
+        let j = job("once");
+        let mut child = j.spawn(long_ping()).unwrap();
+        // The child's entry; Windows may start others in the job for it.
+        let pid = child.id();
+        let of = |j: &Job| j.handed().into_iter().find(|h| h.pid == pid);
+        let given = of(&j).expect("not written down at its start");
+        j.keep_members().unwrap();
+        assert_eq!(of(&j), Some(given));
+        // The next hub, told what was written.
+        let again = Job::open(&j.name).unwrap();
+        again.set_handed(&[given]);
+        again.keep_members().unwrap();
+        assert_eq!(of(&again), Some(given));
+
+        let theirs = open(child.id(), PROCESS_DUP_HANDLE).unwrap();
+        // SAFETY: closes, in the child, the handle just checked to be the one it was given.
+        let ok = unsafe {
+            DuplicateHandle(
+                theirs.0,
+                given.handle as usize as HANDLE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                0,
+                DUPLICATE_CLOSE_SOURCE,
+            )
+        };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+        assert!(!again.is_held_as(theirs.0, given.handle));
+        again.keep_members().unwrap();
+        let now = of(&again).unwrap();
+        assert!(again.is_held_as(theirs.0, now.handle), "not given again");
+
+        // A written value that is a handle on something else there isn't taken for this job's.
+        let other = job("once-other");
+        let wrong = Handed {
+            handle: other.hand_to(theirs.0).unwrap() as u64,
+            ..now
+        };
+        again.set_handed(&[wrong]);
+        again.keep_members().unwrap();
+        let now = of(&again).unwrap().handle;
+        assert_ne!(now, wrong.handle);
+        assert!(again.is_held_as(theirs.0, now));
+        again.kill(1);
+        child.wait().unwrap();
+    }
+
     /// #1516: a name is a module's only with that user and id, and an instance number: an id
     /// that continues another's with `-` is not taken for it.
     #[test]
@@ -1027,10 +1158,7 @@ mod tests {
             )
         };
         assert_ne!(ok, 0, "{}", io::Error::last_os_error());
-        let weak = Job {
-            handle: Handle(back),
-            name: j.name.clone(),
-        };
+        let weak = Job::new(Handle(back), &j.name);
         assert!(weak.active_processes().is_err(), "it can ask about the job");
         assert!(weak.set_caps(Caps::default()).is_err(), "it can set caps");
         // A job that can't be asked is told apart from an empty one (#1588).

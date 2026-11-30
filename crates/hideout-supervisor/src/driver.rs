@@ -1440,7 +1440,11 @@ impl Supervisor {
         if !Job::is_name_for(&self.job_user(), id, name) {
             return None;
         }
-        Job::open(name).ok().filter(|j| !j.holds_this_process())
+        let job = Job::open(name).ok().filter(|j| !j.holds_this_process())?;
+        if let Some(before) = self.0.records.lock().unwrap().handed.get(name) {
+            job.set_handed(before);
+        }
+        Some(job)
     }
 
     /// The job `rec` names for `id`, opened again ([`Supervisor::open_job_of`]), if the
@@ -2691,20 +2695,25 @@ impl Supervisor {
                 process: None,
             },
         );
-        self.0.records.lock().unwrap().modules.insert(
-            id.into(),
-            Record {
-                instance,
-                pid,
-                started,
-                token,
-                exe,
-                sha256,
-                job: job.name.clone(),
-                image,
-                earlier: None,
-            },
-        );
+        {
+            // Both under one lock: a save between them would drop what was handed.
+            let mut records = self.0.records.lock().unwrap();
+            records.handed.insert(job.name.clone(), job.handed());
+            records.modules.insert(
+                id.into(),
+                Record {
+                    instance,
+                    pid,
+                    started,
+                    token,
+                    exe,
+                    sha256,
+                    job: job.name.clone(),
+                    image,
+                    earlier: None,
+                },
+            );
+        }
         self.save_records();
         log::info!(
             "supervisor: started {id} {} (pid {pid}){}",
@@ -2883,6 +2892,7 @@ impl Supervisor {
                     .map(Arc::new),
             },
         );
+        let handed = job.as_ref().map(|j| (j.name.clone(), j.handed()));
         self.set_live(
             id,
             Live {
@@ -2892,12 +2902,11 @@ impl Supervisor {
                 process: Some(p.clone()),
             },
         );
-        self.0
-            .records
-            .lock()
-            .unwrap()
-            .modules
-            .insert(id.into(), rec.clone());
+        {
+            let mut records = self.0.records.lock().unwrap();
+            records.handed.extend(handed);
+            records.modules.insert(id.into(), rec.clone());
+        }
         let me = Arc::downgrade(&self.0);
         let (tid, instance) = (id.to_string(), rec.instance);
         let waits = std::thread::Builder::new()
@@ -2982,15 +2991,15 @@ impl Supervisor {
         // Lock order: `retired`, then `records`.
         let mut retired = self.0.retired.lock().unwrap();
         let mut records = self.0.records.lock().unwrap();
-        records.jobs = retired
-            .iter_mut()
-            .filter(|(_, j)| alive(j))
-            .map(|(l, j)| {
-                write_members(&mut l.members, j.keep_members());
-                l.clone()
-            })
-            .collect();
+        let mut jobs = Vec::new();
+        for (l, j) in retired.iter_mut().filter(|(_, j)| alive(j)) {
+            write_members(&mut l.members, j.keep_members());
+            records.handed.insert(l.job.clone(), j.handed());
+            jobs.push(l.clone());
+        }
+        records.jobs = jobs;
         drop(retired);
+        records.prune_handed();
         if let Err(e) = records.save(&self.0.home) {
             log::warn!("supervisor: run\\instances.json not written: {e}");
         }

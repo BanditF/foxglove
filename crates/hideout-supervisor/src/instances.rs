@@ -77,6 +77,15 @@ pub struct Member {
     pub started: u64,
 }
 
+/// A process given a handle on a job ([`Instances::handed`]): the process, as in [`Member`], and
+/// the handle's value in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handed {
+    pub pid: u32,
+    pub started: u64,
+    pub handle: u64,
+}
+
 /// A copy from before that is still on record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Earlier {
@@ -149,6 +158,10 @@ pub struct Instances {
     /// The jobs ended instances left with processes in them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<Listed>,
+    /// By job name, the processes given a handle on that job, so that no hub gives one of them a
+    /// second while it holds the first (#1588).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub handed: BTreeMap<String, Vec<Handed>>,
 }
 
 impl Instances {
@@ -239,6 +252,16 @@ impl Instances {
             UNKEPT.lock().unwrap().remove(home);
         }
         Ok(())
+    }
+
+    /// Drops what is written under [`Instances::handed`] for a job that no record and no listed
+    /// job names.
+    pub(crate) fn prune_handed(&mut self) {
+        let (modules, jobs) = (&self.modules, &self.jobs);
+        self.handed.retain(|name, handed| {
+            !handed.is_empty()
+                && (modules.values().any(|r| r.job == *name) || jobs.iter().any(|l| l.job == *name))
+        });
     }
 
     /// Drops `id`'s record when its app leaves the inventory. The record of an earlier copy that

@@ -2440,6 +2440,8 @@ Rules:
     app outside a container runs as the user, and this does not keep it out.
   - The job can be opened again only while a process in it still holds such a handle: a module
     may close it, and what it starts without handle inheritance holds none.
+  - Which processes were given a handle is written to `run\instances.json` by job name. A process
+    that still holds the one it was given gets no other, however often the hub restarts (#1588).
   - A restarted hub takes a survivor back with the job it was started in, its caps set again and
     the handle given again to what runs in it. Ending a module ends everything in that job: a
     later stop, turn-off or Remove ends all the module started, before the restart too.
