@@ -4,6 +4,7 @@
 
 use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Hold it for as long as the folder is used: a temporary is removed at the end of its statement.
 #[must_use]
@@ -47,13 +48,22 @@ impl AsRef<Path> for Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         // `remove_dir_all` takes names as the file system holds them (also ones that are not
-        // Unicode) and removes a junction itself, never what it leads to. A failure is only
-        // printed: a panic here would hide why the test failed.
-        match std::fs::remove_dir_all(&self.0) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                eprintln!("test folder left behind: {}: {e}", self.0.display());
+        // Unicode) and removes a junction itself, never what it leads to. A process that has
+        // just ended, or a thread that is about to, may hold a file for a moment longer, so a
+        // failure is tried again for a few seconds. What is left then is only printed: a panic
+        // here would hide why the test failed.
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match std::fs::remove_dir_all(&self.0) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    if Instant::now() >= until {
+                        eprintln!("test folder left behind: {}: {e}", self.0.display());
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => return,
             }
-            _ => {}
         }
     }
 }

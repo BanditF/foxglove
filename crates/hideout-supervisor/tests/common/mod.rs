@@ -17,10 +17,12 @@ use hideout_supervisor::driver::Supervisor;
 use hideout_supervisor::instances::Instances;
 use hideout_supervisor::win::{Job, Process};
 
-/// A [`Supervisor`] that, when dropped, kills every job recorded under its home folder (of
-/// instances and listed ones) and waits for the instances to end. Derefs to the supervisor.
+/// A [`Supervisor`] that, when dropped, goes and then kills every job recorded under its home
+/// folder (of instances and listed ones) and waits for the instances to end. Derefs to the
+/// supervisor.
 pub struct Reaped {
-    sup: Supervisor,
+    /// `None` only while it drops.
+    sup: Option<Supervisor>,
     home: PathBuf,
     reap: bool,
 }
@@ -28,7 +30,7 @@ pub struct Reaped {
 /// [`Supervisor::start`] with the reaping guard.
 pub fn start(home: &Path, hub: Hub) -> Reaped {
     Reaped {
-        sup: Supervisor::start(home, hub),
+        sup: Some(Supervisor::start(home, hub)),
         home: home.to_path_buf(),
         reap: true,
     }
@@ -45,29 +47,34 @@ impl Reaped {
 impl Deref for Reaped {
     type Target = Supervisor;
     fn deref(&self) -> &Supervisor {
-        &self.sup
+        self.sup.as_ref().expect("there until it drops")
     }
 }
 
 impl Drop for Reaped {
     fn drop(&mut self) {
-        if !self.reap {
+        let Some(sup) = self.sup.take().filter(|_| self.reap) else {
             return;
-        }
+        };
         let records = Instances::load(&self.home);
-        // Handles first (by the supervisor's live pids, never a stale recorded one), then the
-        // jobs by name, then wait: nothing of the test's modules outlives the test.
+        // Handles first (by the supervisor's live pids, never a stale recorded one, and the
+        // jobs by name while it holds them), then the supervisor goes, then they are ended and
+        // waited for: nothing of the test's modules outlives the test.
         let live: Vec<Process> = records
             .modules
             .keys()
-            .filter_map(|id| self.sup.pid(id))
+            .filter_map(|id| sup.pid(id))
             .filter_map(|pid| Process::open(pid).ok())
             .collect();
         let listed = records.jobs.iter().map(|l| &l.job);
-        for name in records.modules.values().map(|r| &r.job).chain(listed) {
-            if let Ok(job) = Job::open(name) {
-                job.kill(1);
-            }
+        let names = records.modules.values().map(|r| &r.job).chain(listed);
+        let jobs: Vec<Job> = names.filter_map(|name| Job::open(name).ok()).collect();
+        // The supervisor goes before anything ends, so the threads that wait on its modules
+        // find it gone and write nothing into the home folder, which the test removes next
+        // (#1540).
+        drop(sup);
+        for job in &jobs {
+            job.kill(1);
         }
         for p in &live {
             p.kill(1);

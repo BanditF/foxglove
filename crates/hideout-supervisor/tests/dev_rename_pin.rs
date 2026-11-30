@@ -18,7 +18,6 @@ use std::sync::mpsc;
 use hideout_registry::Registry;
 use hideout_router::server::{folder_suffix, Hub};
 use hideout_router::{Router, Settings};
-use hideout_supervisor::win::Process;
 use scratch::Scratch;
 
 const NOW: &str = "2026-11-20T12:00:00Z";
@@ -67,13 +66,6 @@ fn fixture(tag: &str, dev: bool) -> (Scratch, PathBuf, PathBuf) {
     (base, home, exe)
 }
 
-fn stop(sup: common::Reaped, pid: u32) {
-    let p = Process::open(pid).unwrap();
-    p.kill(1);
-    let _ = p.wait();
-    drop(sup);
-}
-
 #[test]
 fn a_running_dev_app_can_be_renamed_aside_but_not_written() {
     let (_base, home, exe) = fixture("dev", true);
@@ -81,23 +73,23 @@ fn a_running_dev_app_can_be_renamed_aside_but_not_written() {
     // enrolled app, so it stays strict whichever way this variable reads while both run.
     std::env::set_var("HIDEOUT_DEV_MODE", "1");
     let sup = common::start(&home, hub(&home));
-    let pid = sup.pid(ID).expect("not started");
+    assert!(sup.pid(ID).is_some(), "not started");
     assert!(std::fs::write(&exe, b"x").is_err(), "overwritten");
     std::fs::rename(&exe, exe.with_extension("old")).expect("rename aside while running");
     std::fs::write(&exe, b"new build").expect("the new build lands at the name");
-    stop(sup, pid);
+    drop(sup);
 }
 
 #[test]
 fn a_running_app_outside_a_dev_folder_keeps_the_strict_pin() {
     let (_base, home, exe) = fixture("strict", false);
     let sup = common::start(&home, hub(&home));
-    let pid = sup.pid(ID).expect("not started");
+    assert!(sup.pid(ID).is_some(), "not started");
     assert!(std::fs::write(&exe, b"x").is_err(), "overwritten");
     assert!(
         std::fs::rename(&exe, exe.with_extension("old")).is_err(),
         "renamed"
     );
     assert!(std::fs::remove_file(&exe).is_err(), "deleted");
-    stop(sup, pid);
+    drop(sup);
 }
