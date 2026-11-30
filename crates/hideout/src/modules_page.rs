@@ -2586,6 +2586,46 @@ mod tests {
             .collect()
     }
 
+    /// Takes Gadget off the hub folder's list outside the page, and hands the page the list
+    /// read after that, as the inventory watch does.
+    fn remove_outside(page: &mut ModulesPage, fresh: &Fresh) {
+        let home = page.discover.as_ref().unwrap().home.clone();
+        let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        reg.remove(crate::discover::tests::GADGET).unwrap();
+        drop(reg);
+        assert!(fresh.put(read_installed(&home).unwrap()));
+    }
+
+    /// The removal can come before the first frame after the add, when the list reads as it
+    /// did before the click: no "Added" line stays, and the card offers Add again (#1547).
+    #[test]
+    fn a_removal_before_the_next_frame_leaves_no_added_line() {
+        use crate::discover::tests::GADGET;
+        let (mut page, _log) = changed_page("note-gone-fast", false, false);
+        // Not on the list, and drawn so.
+        let home = page.discover.as_ref().unwrap().home.clone();
+        let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        reg.remove(GADGET).unwrap();
+        drop(reg);
+        page.installed = read_installed(&home).unwrap();
+        frame_texts(&mut page);
+        // The card's Add, then the removal with no frame in between.
+        let d = page.discover.as_mut().unwrap();
+        let id = d.set_up(GADGET, &[]).expect("added");
+        page.after_add(&id);
+        let said = "Added Gadget. Choose what it may do.";
+        assert_eq!(note_of(&page).as_deref(), Some(said));
+        let fresh = Fresh::default();
+        page.fresh = Some(fresh.clone());
+        remove_outside(&mut page, &fresh);
+        let texts = frame_texts(&mut page);
+        assert!(page.installed.is_empty());
+        assert_eq!(note_of(&page), None);
+        assert!(!texts.iter().any(|x| x == said), "{texts:?}");
+        let add = crate::discover::words::add_label("Gadget");
+        assert!(texts.contains(&add), "{texts:?}");
+    }
+
     /// An app removed after it was added or updated: once the page takes the list without it,
     /// nothing says it was added or updated or offers to set what it may do (#1547). The
     /// removal is made outside the page, which learns of it from the list alone.
@@ -2594,13 +2634,6 @@ mod tests {
         use crate::discover::tests::GADGET;
         use crate::discover::words;
         use hideout_shell::modules_list::{Click, Does};
-        let remove = |page: &mut ModulesPage, fresh: &Fresh| {
-            let home = page.discover.as_ref().unwrap().home.clone();
-            let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
-            reg.remove(GADGET).unwrap();
-            drop(reg);
-            fresh.put(read_installed(&home).unwrap());
-        };
         for (name, said) in [
             ("note-gone-upd", "Updated Gadget. Choose what it may do."),
             ("note-gone-add", "Added Gadget. Choose what it may do."),
@@ -2612,7 +2645,7 @@ mod tests {
                 page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
             } else {
                 // Off the list first, then added from the Found card.
-                remove(&mut page, &fresh);
+                remove_outside(&mut page, &fresh);
                 frame_texts(&mut page);
                 let d = page.discover.as_mut().unwrap();
                 let id = d.set_up(GADGET, &[]).expect("added");
@@ -2626,7 +2659,7 @@ mod tests {
             assert!(fresh.put(read_installed(&home).unwrap()), "{name}");
             frame_texts(&mut page);
             assert_eq!(note_of(&page).as_deref(), Some(said), "{name}");
-            remove(&mut page, &fresh);
+            remove_outside(&mut page, &fresh);
             let texts = frame_texts(&mut page);
             assert!(page.installed.is_empty(), "{name}");
             assert_eq!(note_of(&page), None, "{name}");

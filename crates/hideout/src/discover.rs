@@ -817,7 +817,8 @@ pub struct AddApp {
 }
 
 impl AddApp {
-    /// Looks again when what Hideout already holds changed since the last look (or `force`).
+    /// Looks again when what Hideout already holds changed since the last look, after an add
+    /// (or `force`).
     /// A note about an app that is no longer held goes then.
     pub fn scan(&mut self, m: &dyn Machine, home: &Path, installed: &[String], force: bool) {
         if !force && self.scanned_for.as_deref() == Some(installed) {
@@ -917,6 +918,9 @@ impl AddApp {
                     words::added(&c.name)
                 };
                 self.note = Some(Note::about(&id, said));
+                // The app may leave the list again before the next look, which would then see
+                // the same list as before this click: it reads again whatever it is given.
+                self.scanned_for = None;
                 Some(id)
             }
             Err(why) => {
@@ -1933,9 +1937,8 @@ pub(crate) mod tests {
     fn the_added_line_goes_when_the_app_is_removed_and_a_new_add_says_it_again() {
         let (mut s, f, home) = gizmo_added("note-readd");
         let added = Some(Note::about("gizmo", "Added Gizmo. Choose what it may do."));
-        // The same list as before the click: nothing is cleared before the list catches up.
-        s.scan(&f, &home, &[], false);
         assert_eq!(s.note, added);
+        // The page's list has the app by its next look.
         let listed = ["gizmo".to_string()];
         s.scan(&f, &home, &listed, false);
         s.scan(&f, &home, &listed, false);
@@ -1952,6 +1955,16 @@ pub(crate) mod tests {
             Some("gizmo")
         );
         assert_eq!(s.note, added);
+    }
+
+    #[test]
+    fn a_removal_before_the_first_look_after_an_add_leaves_no_line_and_offers_add() {
+        let (mut s, f, home) = gizmo_added("note-fast-remove");
+        remove(&home, "gizmo");
+        // The same list as before the click.
+        s.scan(&f, &home, &[], false);
+        assert_eq!(s.note, None);
+        assert_eq!(s.shown().len(), 1);
     }
 
     #[test]
