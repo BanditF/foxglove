@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use hideout_contract::capability::has_switch;
+use hideout_contract::capability::{has_switch, SecretsAccess};
 use hideout_registry::permission::{
     Group as RGroup, ItemState, View, REASON_NEVER, REASON_OVERLAP,
 };
@@ -726,6 +726,11 @@ pub fn read_again_on(id: &str) -> [String; 2] {
     ["state", "earlier"].map(|k| format!("module.{id}.{k}"))
 }
 
+/// Whether the app is allowed its saved secrets and a connection it has is still refused them.
+fn secrets_not_yet(hub: &Hub, id: &str) -> bool {
+    hub.read(|r| r.secrets_access(id)) == Some(SecretsAccess::NotYet)
+}
+
 /// What the page keeps for one module with something to show.
 struct Entry {
     id: String,
@@ -1071,6 +1076,25 @@ impl PermUi {
                 })
             })
             .collect();
+        // The line about saved secrets holds only while the router still withholds them.
+        for e in &mut self.entries {
+            let later = hideout_supervisor::words::allowed_secrets_later(&e.view.listing.name);
+            if e.note.as_ref() == Some(&later) && !secrets_not_yet(&self.hub, &e.id) {
+                e.note = None;
+            }
+        }
+    }
+
+    /// Says when a running copy that connected before this Allow gets its saved secrets
+    /// (#1561): only where the router says it doesn't get them yet.
+    fn note_secrets_later(&mut self, id: &str) {
+        if !secrets_not_yet(&self.hub, id) {
+            return;
+        }
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+            let name = &e.view.listing.name;
+            e.note = Some(hideout_supervisor::words::allowed_secrets_later(name));
+        }
     }
 
     /// Whether the module still waits for the user's OK (pending items or a void binding).
@@ -1188,6 +1212,10 @@ impl PermUi {
                     self.keyboard(&d.id, keyboard);
                 }
                 self.refresh();
+                // Review… swaps the program and starts it again, so nothing is said there.
+                if how.then() != Then::Review {
+                    self.note_secrets_later(&d.id);
+                }
                 Some(Done {
                     id: d.id,
                     code,
@@ -1371,6 +1399,9 @@ impl PermUi {
             }
         }
         self.refresh();
+        for d in &done {
+            self.note_secrets_later(&d.id);
+        }
         if !left.is_empty() {
             f.sections = left;
             self.first_run = Some(f);
@@ -3034,6 +3065,53 @@ mod tests {
         state(&f, "off");
         f.ui.turn_off(ID, "secrets");
         assert!(!allowed(&f));
+        assert_eq!(note(&f), None);
+    }
+
+    /// #1561: an Allow of saved secrets under a copy that connected without them says when
+    /// it gets them, for as long as that is so. A stopped app, and Review, get no line.
+    #[test]
+    fn an_allow_under_a_running_app_says_when_it_gets_its_saved_secrets() {
+        let mut f = fx("secrets-later", &["secrets"]);
+        let reg = Registry::open_from_env(&f.home).unwrap();
+        let mut conn = None;
+        f.ui.hub.act(|r| {
+            r.load_registry(&reg);
+            let c = r.connect(hideout_router::Origin::Bridged(ID.into()));
+            let hello = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"api":"1.3","version":"1.0.0",
+                    "client":{"name":"vulpes","version":"1.0.0"}}});
+            conn = Some(c);
+            r.receive(c, &hello.to_string(), std::time::Instant::now())
+        });
+        let note = |f: &Fx| {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            entry.note.clone()
+        };
+        // An Allow with saved secrets ticked: they are sensitive, so never ticked by itself.
+        let allow = |f: &mut Fx, how: Opener| {
+            f.ui.open(ID, how);
+            let d = f.ui.dialog.as_mut().unwrap();
+            d.set_checked("secrets", true);
+            for i in &mut d.items {
+                i.confirmed = i.checked;
+            }
+            let a = d.allowed();
+            f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        };
+        let later = hideout_supervisor::words::allowed_secrets_later("Vulpes");
+        allow(&mut f, Opener::Change);
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        f.ui.refresh();
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        allow(&mut f, Opener::Review);
+        assert_eq!(note(&f), None);
+        allow(&mut f, Opener::Change);
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        f.ui.hub.act(|r| r.disconnect(conn.unwrap()));
+        f.ui.refresh();
+        assert_eq!(note(&f), None);
+        allow(&mut f, Opener::Change);
         assert_eq!(note(&f), None);
     }
 

@@ -995,7 +995,8 @@ impl Router {
 
     /// Whether `module` is served its saved secrets: what its grants in memory say, and then
     /// whether every connection it has holds that. `None` when the router knows no such app.
-    fn secrets_access(&self, module: &str) -> Option<SecretsAccess> {
+    /// The panel host is told it, and the hub's Allow answers with it (#1561).
+    pub fn secrets_access(&self, module: &str) -> Option<SecretsAccess> {
         let granted = &self.modules.get(module)?.granted;
         let reads = |caps: &Caps| may_call(caps, "secrets.get", &Value::Null);
         if !reads(&Caps::parse(granted)) {

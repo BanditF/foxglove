@@ -3001,6 +3001,14 @@ mod tests {
         ] {
             assert!(line.contains("turn it off again"), "{line}");
         }
+        // Saved secrets under a running app: quit from the tray, by the tray's label.
+        for line in [
+            words::allowed_secrets_later("One"),
+            words::PIPE_SECRETS_LATER.to_string(),
+        ] {
+            let quit = crate::tray::QUIT_LABEL.to_lowercase();
+            assert!(line.to_lowercase().contains(&quit), "{line}");
+        }
         // The row's line is on screen as written.
         let mut unsaved = row(&off, &|_| None, None);
         unsaved.turn_on_note = Some(words::NOT_SAVED_APP.into());

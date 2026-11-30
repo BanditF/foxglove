@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use hideout_contract::capability::has_switch;
+use hideout_contract::capability::{has_switch, SecretsAccess};
 use hideout_registry::permission::{secret_ref, ItemState, Listing};
 use hideout_registry::Registry;
 use hideout_supervisor::contain::{Held, Open};
@@ -562,6 +562,12 @@ pub fn handle(
                             Ok(()) => s.push_str("allowed   keyboard grant\n"),
                             Err(e) => s.push_str(&format!("refused   keyboard grant ({e})\n")),
                         }
+                    }
+                    // A copy that connected before this grant is still refused them (#1561).
+                    if *step == "grant"
+                        && hub.read(|r| r.secrets_access(id)) == Some(SecretsAccess::NotYet)
+                    {
+                        s.push_str(&format!("{}\n", words::PIPE_SECRETS_LATER));
                     }
                     // A declined secret reference is no failure of the request (#1586).
                     let nothing =
@@ -1871,6 +1877,32 @@ mod tests {
             &format!("{step} {} {items} --listed {}", f.id, code(f)),
         );
         assert_eq!(c, DONE, "{t}");
+    }
+
+    /// #1561: a grant of saved secrets under a copy that connected without them says when it
+    /// gets them; with no copy connected the reply doesn't.
+    #[test]
+    fn the_pipe_says_when_a_running_app_gets_its_saved_secrets() {
+        let said = format!("{}\n", words::PIPE_SECRETS_LATER);
+        for (name, running) in [("secretslater", true), ("secretsoff", false)] {
+            let f = fx_asking(name, &own(), true, &["secrets"]);
+            let reg = Registry::open_from_env(&f.paths.root).unwrap();
+            f.hub.act(|r| {
+                r.load_registry(&reg);
+                if !running {
+                    return Vec::new();
+                }
+                let c = r.connect(hideout_router::Origin::Bridged(f.id.clone()));
+                let hello = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                    "params":{"api":"1.3","version":"1.0.0",
+                        "client":{"name":"ctl","version":"1.0.0"}}});
+                r.receive(c, &hello.to_string(), std::time::Instant::now())
+            });
+            let line = format!("grant {} secrets --listed {}", f.id, code(&f));
+            let (c, t) = ask(&f.pipe, &line);
+            assert_eq!(c, DONE, "{t}");
+            assert_eq!(t.contains(&said), running, "{t}");
+        }
     }
 
     /// #1586: a turn-off that names something that isn't allowed, or can't be, changes nothing

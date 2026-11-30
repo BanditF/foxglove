@@ -730,6 +730,8 @@ pub fn every_string() -> Vec<String> {
         not_saved_keeps_read("Art"),
         not_saved_live_stream(None),
         not_saved_live_stream(Some("Art")),
+        PIPE_SECRETS_LATER.into(),
+        allowed_secrets_later("Art"),
         STOPPED_UNSAVED.into(),
         stopped_unsaved_row(),
         stopped_unsaved_said("Art"),
@@ -899,6 +901,19 @@ pub const PIPE_UNREACHED: &str =
     Apps page, then Turn on";
 /// The control pipe's line after a turn-off of saved secrets under a running app (#1534).
 pub const PIPE_KEEPS_READ: &str = "the running app keeps what it already read until it stops";
+/// The control pipe's line after a grant, when the running app connected before it and so is
+/// still refused its saved secrets (#1561).
+pub const PIPE_SECRETS_LATER: &str =
+    "the running app gets its saved secrets after you quit Hideout and open it again";
+
+/// The line after an Allow in the same case (the Apps page, an app's page).
+pub fn allowed_secrets_later(name: &str) -> String {
+    format!(
+        "Allowed. {name} is running, so it gets its saved secrets only after you quit Hideout \
+         from the tray menu and open Hideout again. Hideout's apps stop while it's closed."
+    )
+}
+
 /// The control pipe's line after a turn-off of a permission to open or offer a live stream (#1534).
 pub const PIPE_LIVE_STREAM: &str =
     "a live stream already coming from an app may stay open until that app stops";
@@ -2029,6 +2044,8 @@ mod tests {
             NOT_SAVED_STOPPED.into(),
             NOT_SAVED.into(),
             NOT_SAVED_APP.into(),
+            PIPE_SECRETS_LATER.into(),
+            allowed_secrets_later("Foxglove"),
             not_saved_keeps_read("Foxglove"),
             not_saved_live_stream(Some("Foxglove")),
             PIPE_NOT_SAVED.into(),
