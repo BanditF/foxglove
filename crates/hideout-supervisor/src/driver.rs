@@ -3477,6 +3477,9 @@ pub struct NotTurnedOff {
     /// The named items that weren't allowed. When there are any, the request was refused and
     /// nothing changed (#1586).
     pub not_allowed: Vec<String>,
+    /// [`TurnedOff::keeps_read`] for a turn-off that holds only until Hideout restarts. Never
+    /// set when the app was stopped.
+    pub keeps_read: bool,
 }
 
 impl std::fmt::Display for NotTurnedOff {
@@ -3525,8 +3528,10 @@ impl Applies {
 ///
 /// A turn-off that changes how the app is contained (network or files access, #1451) applies to
 /// the app that runs now: it is ended and started again as it is allowed now, and one that
-/// can't be started again is stopped. It never keeps running as it was allowed before: when the
-/// turn-off can't be recorded, the running app is stopped and the error says so.
+/// can't be started again is stopped. When the turn-off can't be recorded and would change how
+/// the app is contained, the running app is stopped and the error says so. Otherwise the
+/// router's drop holds until Hideout restarts and the app keeps running, refused what was
+/// turned off.
 ///
 /// A named item that the app doesn't hold and the record doesn't allow was never on: a request
 /// that names one is refused whole, and nothing is dropped, written or restarted (#1586).
@@ -3569,13 +3574,14 @@ fn turn_off(
                 why: format!("not allowed: {}", not_allowed.join(", ")),
                 stopped: false,
                 not_allowed,
+                keeps_read: false,
             });
         }
     }
     hub.act(|r| r.drop_module_grants(id, owned.as_deref()));
     // Not recorded: the app must not keep running as it was allowed before, and nothing can
     // start it as it is allowed now. What runs of it is stopped.
-    let not_recorded = |why: String, stop: bool| {
+    let not_recorded = |why: String, stop: bool, keeps_read: bool| {
         let stopped = stop && sup.is_some_and(|s| s.stop_unapplied(id));
         if stop && sup.is_none() {
             log::warn!("permissions: {id}: turn-off not recorded and no supervisor to stop it");
@@ -3585,12 +3591,13 @@ fn turn_off(
             why,
             stopped,
             not_allowed: Vec::new(),
+            keeps_read: keeps_read && !stopped,
         }
     };
     let mut reg = match open() {
         Ok(r) => r,
         // Nothing says how it is contained: it counts as changed.
-        Err(e) => return Err(not_recorded(format!("{e:?}"), true)),
+        Err(e) => return Err(not_recorded(format!("{e:?}"), true, false)),
     };
     let mut before = reg.inventory.modules.get(id).map(|m| m.granted.clone());
     // A named item the app held that the record no longer allows counts as allowed: it is
@@ -3627,7 +3634,13 @@ fn turn_off(
                 .cloned()
                 .collect();
             let changes = contains && before.as_ref().is_none_or(|b| differs(b, &after));
-            return Err(not_recorded(format!("{e:?}"), changes));
+            let running = || instances::running_as(home, id);
+            let now = mode_after_turn_off(contains, false, || false, running);
+            let held = Held::of(contains, &after).as_run(now);
+            let had = [Some(&routed), before.as_ref()];
+            // Asked before the app may be stopped for it.
+            let keeps = keeps_read(hub, id, had, &after, !held.not_limited("secrets"));
+            return Err(not_recorded(format!("{e:?}"), changes, keeps));
         }
     };
     log::info!("permissions: {id}: turned off {items:?} by user");
@@ -3660,13 +3673,9 @@ fn turn_off(
         }
         applies => applies,
     };
-    let secrets = |list: &[String]| list.iter().any(|g| g == "secrets");
-    // Said only where the switch limits the app: one marked as not limited says that instead.
-    let keeps_read = (secrets(&routed) || before.as_deref().is_some_and(secrets))
-        && !secrets(&left)
-        && !held.not_limited("secrets")
-        && !applies.restarts()
-        && runs_by_state(hub.read(|r| r.fact(&format!("module.{id}.state")).cloned()));
+    let had = [Some(&routed), before.as_ref()];
+    let keeps_read =
+        !applies.restarts() && keeps_read(hub, id, had, &left, !held.not_limited("secrets"));
     let not_limited = before
         .into_iter()
         .flatten()
@@ -3699,6 +3708,23 @@ fn mode_after_turn_off(
     } else {
         RunMode::NotRunning
     }
+}
+
+/// Whether a turn-off leaves a running app with saved secrets it may have read (#1534): they
+/// were allowed (`had`: what the router held and what was recorded) and aren't in `left`. Said
+/// only where the switch `limits` the app: one marked as not limited says that instead.
+fn keeps_read(
+    hub: &Hub,
+    id: &str,
+    had: [Option<&Vec<String>>; 2],
+    left: &[String],
+    limits: bool,
+) -> bool {
+    let secrets = |list: &[String]| list.iter().any(|g| g == "secrets");
+    had.into_iter().flatten().any(|list| secrets(list))
+        && !secrets(left)
+        && limits
+        && runs_by_state(hub.read(|r| r.fact(&format!("module.{id}.state")).cloned()))
 }
 
 /// Whether the app's `module.<id>.state` fact says a copy of it runs. No fact, or a state this

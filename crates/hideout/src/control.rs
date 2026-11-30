@@ -318,14 +318,20 @@ fn turned_off_after(
 }
 
 /// What a revoke that could not be recorded prints: that it holds for now only and what to do
-/// next (with the stop, when the running app was stopped for it), then the error.
+/// next (with the stop, when the running app was stopped for it), what the running app keeps,
+/// then the error.
 fn not_turned_off_text(e: &hideout_supervisor::driver::NotTurnedOff) -> String {
-    let line = if e.stopped {
+    let mut out = if e.stopped {
         words::PIPE_STOPPED_UNSAVED
     } else {
         words::PIPE_NOT_SAVED
-    };
-    format!("{line}\nhideout: {e}\n")
+    }
+    .to_string();
+    if e.keeps_read {
+        out.push('\n');
+        out.push_str(words::PIPE_KEEPS_READ);
+    }
+    format!("{out}\nhideout: {e}\n")
 }
 
 /// Runs one request line (`grant|deny|revoke <id> ...`) in the hub. `caller_ok` is the result
@@ -1366,7 +1372,16 @@ mod tests {
             why: "Io".into(),
             stopped,
             not_allowed: Vec::new(),
+            keeps_read: false,
         };
+        let kept = hideout_supervisor::driver::NotTurnedOff {
+            keeps_read: true,
+            ..e(false)
+        };
+        assert_eq!(
+            not_turned_off_text(&kept),
+            "not saved: turned off for now; it may be on again after a restart; turn it off again\nthe running app keeps what it already read until it stops\nhideout: Io\n"
+        );
         assert_eq!(
             not_turned_off_text(&e(false)),
             "not saved: turned off for now; it may be on again after a restart; turn it off again\nhideout: Io\n"

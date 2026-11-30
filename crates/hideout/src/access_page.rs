@@ -201,11 +201,14 @@ impl AccessPage {
             log::warn!("permissions: {app}: turn off not saved ({e})");
             // Stopped so it doesn't keep running as it was allowed before: said with it.
             let note = if e.stopped {
-                hideout_supervisor::words::NOT_SAVED_STOPPED
+                hideout_supervisor::words::NOT_SAVED_STOPPED.to_string()
+            } else if e.keeps_read {
+                let name = name.as_deref().unwrap_or(app);
+                hideout_supervisor::words::not_saved_keeps_read(name)
             } else {
-                NOT_SAVED
+                NOT_SAVED.to_string()
             };
-            self.note = Some(note.to_string());
+            self.note = Some(note);
         }
         self.refresh();
         TURNED_OFF.store(true, Ordering::Relaxed);

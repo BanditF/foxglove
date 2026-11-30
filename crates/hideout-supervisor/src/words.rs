@@ -726,7 +726,10 @@ pub fn every_string() -> Vec<String> {
         PIPE_LIVE_STREAM.into(),
         NOT_SAVED_STOPPED.into(),
         NOT_SAVED.into(),
-        not_saved_live_stream(),
+        NOT_SAVED_APP.into(),
+        not_saved_keeps_read("Art"),
+        not_saved_live_stream(None),
+        not_saved_live_stream(Some("Art")),
         STOPPED_UNSAVED.into(),
         stopped_unsaved_row(),
         stopped_unsaved_said("Art"),
@@ -910,6 +913,9 @@ pub const PIPE_NOT_SAVED: &str =
 /// A turn-off that holds for now and couldn't be saved (the Access page, an app's page).
 pub const NOT_SAVED: &str = "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again.";
 
+/// A whole app turned off whose change couldn't be saved: the line under its row (#1561).
+pub const NOT_SAVED_APP: &str = "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. If it is, turn it off again.";
+
 /// A turn-off that couldn't be saved, and the running app was stopped so it doesn't keep
 /// running as it was allowed before.
 pub const NOT_SAVED_STOPPED: &str = "Turned off for now, but the change couldn't be saved. The app was stopped. Starting it again may allow it again, so turn it off again first.";
@@ -1004,7 +1010,16 @@ pub fn turned_off_still_devices(name: &str) -> String {
 /// The status after turning off saved secrets while the app runs (#1534): no further read is
 /// answered, and what it read before stays with it.
 pub fn turned_off_keeps_read(name: &str) -> String {
-    format!("Turned off. {name} keeps anything it already read until it stops.")
+    format!("Turned off. {}", still_has_read(name))
+}
+
+/// [`turned_off_keeps_read`] for a turn-off that couldn't be saved (#1561).
+pub fn not_saved_keeps_read(name: &str) -> String {
+    format!("{NOT_SAVED_APP} {}", still_has_read(name))
+}
+
+fn still_has_read(name: &str) -> String {
+    format!("{name} keeps anything it already read until it stops.")
 }
 
 /// The status after turning off a permission to open or offer a live stream (#1534). A provider
@@ -1016,8 +1031,10 @@ pub fn turned_off_live_stream(keeps_read: Option<&str>) -> String {
 }
 
 /// [`NOT_SAVED`] after a turn-off of a permission to open or offer a live stream (#1534).
-pub fn not_saved_live_stream() -> String {
-    format!("{NOT_SAVED} {LIVE_STREAM_MAY_STAY}")
+/// `keeps_read` names the app when [`not_saved_keeps_read`] applies too.
+pub fn not_saved_live_stream(keeps_read: Option<&str>) -> String {
+    let first = keeps_read.map_or_else(|| NOT_SAVED.into(), not_saved_keeps_read);
+    format!("{first} {LIVE_STREAM_MAY_STAY}")
 }
 
 const LIVE_STREAM_MAY_STAY: &str =
@@ -1582,8 +1599,20 @@ mod tests {
             "Turned off. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
-            not_saved_live_stream(),
+            not_saved_live_stream(None),
             "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. A live stream already coming from an app may stay open until that app stops."
+        );
+        assert_eq!(
+            NOT_SAVED_APP,
+            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. If it is, turn it off again."
+        );
+        assert_eq!(
+            not_saved_keeps_read("Foxglove"),
+            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. If it is, turn it off again. Foxglove keeps anything it already read until it stops."
+        );
+        assert_eq!(
+            not_saved_live_stream(Some("Foxglove")),
+            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. If it is, turn it off again. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
             PIPE_LIVE_STREAM,
@@ -1606,7 +1635,8 @@ mod tests {
             turned_off_still_devices("Foxglove"),
             turned_off_keeps_read("Foxglove"),
             turned_off_live_stream(Some("Foxglove")),
-            not_saved_live_stream(),
+            not_saved_keeps_read("Foxglove"),
+            not_saved_live_stream(Some("Foxglove")),
             PIPE_KEEPS_READ.to_string(),
             PIPE_LIVE_STREAM.to_string(),
         ];
@@ -1998,6 +2028,9 @@ mod tests {
             PIPE_STOPPED_UNSAVED.into(),
             NOT_SAVED_STOPPED.into(),
             NOT_SAVED.into(),
+            NOT_SAVED_APP.into(),
+            not_saved_keeps_read("Foxglove"),
+            not_saved_live_stream(Some("Foxglove")),
             PIPE_NOT_SAVED.into(),
             stopped_unsaved_row(),
             stopped_unsaved_said("Foxglove"),

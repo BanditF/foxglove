@@ -1511,15 +1511,14 @@ impl PermUi {
             e.note = None;
         }
         self.refresh();
-        // The router already closed it: the section says Off whatever the file says.
+        let name = self
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.view.listing.name.clone())
+            .unwrap_or_else(|| id.to_string());
         match r {
             Ok(off) if off.keeps_read || live_stream => {
-                let name = self
-                    .entries
-                    .iter()
-                    .find(|e| e.id == id)
-                    .map(|e| e.view.listing.name.clone())
-                    .unwrap_or_else(|| id.to_string());
                 let said = if live_stream {
                     let keeps_read = off.keeps_read.then_some(name.as_str());
                     hideout_supervisor::words::turned_off_live_stream(keeps_read)
@@ -1534,10 +1533,13 @@ impl PermUi {
             Err(e) => {
                 log::warn!("permissions: {id}: turn off not saved ({e})");
                 // Stopped so it doesn't keep running as it was allowed before: said with it.
+                let keeps_read = e.keeps_read.then_some(name.as_str());
                 let note = if e.stopped {
                     hideout_supervisor::words::NOT_SAVED_STOPPED.to_string()
                 } else if live_stream {
-                    hideout_supervisor::words::not_saved_live_stream()
+                    hideout_supervisor::words::not_saved_live_stream(keeps_read)
+                } else if let Some(name) = keeps_read {
+                    hideout_supervisor::words::not_saved_keeps_read(name)
                 } else {
                     hideout_supervisor::words::NOT_SAVED.to_string()
                 };
@@ -3091,7 +3093,7 @@ mod tests {
         f.ui.turn_off(ID, OPEN);
         assert_eq!(
             note(&f),
-            Some(hideout_supervisor::words::not_saved_live_stream())
+            Some(hideout_supervisor::words::not_saved_live_stream(None))
         );
         std::fs::remove_file(&lock).unwrap();
 
@@ -3103,11 +3105,77 @@ mod tests {
         let running = serde_json::Value::from("running");
         f.ui.hub
             .act(|r| r.publish(&format!("module.{ID}.state"), running));
+        std::fs::write(&lock, "").unwrap();
+        f.ui.turn_all_off(ID);
+        assert_eq!(
+            note(&f),
+            Some(hideout_supervisor::words::not_saved_live_stream(Some(
+                "Vulpes"
+            )))
+        );
+        std::fs::remove_file(&lock).unwrap();
         f.ui.turn_all_off(ID);
         assert_eq!(
             note(&f).as_deref(),
             Some("Turned off. Vulpes keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops.")
         );
+    }
+
+    /// #1561: a turn-off that couldn't be saved says what the running app keeps, and leaves the
+    /// item's Turn off drawn, so "turn it off again" can be done and is then saved.
+    #[test]
+    fn an_unsaved_turn_off_says_what_is_kept_and_leaves_turn_off_there() {
+        use hideout_shell::egui;
+        let mut f = fx("unsaved-keeps", &["secrets", "hub.notify"]);
+        let config = f.home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        allow_all(&mut f, Opener::TurnOn).unwrap();
+        let running = serde_json::Value::from("running");
+        f.ui.hub
+            .act(|r| r.publish(&format!("module.{ID}.state"), running));
+        let note = |f: &Fx| {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            entry.note.clone()
+        };
+        // The Turn off buttons of the page's section, by their accessible names.
+        let buttons = |f: &Fx| -> Vec<String> {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            let s = section_for(ID, &entry.view, entry.contains).unwrap();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let t = hideout_shell::theme::tokens(true);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    hideout_shell::permission_dialog_ui::section_ui(ui, &t, &s, true);
+                });
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            nodes
+                .iter()
+                .filter_map(|(_, n)| n.label())
+                .filter(|l| l.starts_with("Turn off: "))
+                .map(str::to_string)
+                .collect()
+        };
+        let before = buttons(&f);
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        let lock = f.home.join("inventory.lock");
+        std::fs::write(&lock, "").unwrap();
+        for _ in 0..2 {
+            f.ui.turn_off(ID, "secrets");
+            assert_eq!(
+                note(&f),
+                Some(hideout_supervisor::words::not_saved_keeps_read("Vulpes"))
+            );
+            assert_eq!(buttons(&f), before);
+        }
+        std::fs::remove_file(&lock).unwrap();
+        f.ui.turn_off(ID, "secrets");
+        assert!(!view(&f).granted.iter().any(|i| i.raw == "secrets"));
+        assert_eq!(buttons(&f).len(), 1);
     }
 
     /// An app that only starts on demand goes Idle after Allow, so its button is plain "Allow".
