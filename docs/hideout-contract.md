@@ -1700,7 +1700,7 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   "Hideout hasn't let this program {does} yet. …" R4 (program not known): "Hideout couldn't check which program this is, so it may only
   read. Starting it again the usual way, not as administrator and not in a sandbox, may help.
   If it doesn't, nothing else will: this program can only read." (one set of words for every
-  cause: no process, no program file the hub can read, a contained program). R2 (never-class): "Hideout
+  cause: no process, no program file the hub can read and confirm, a contained program). R2 (never-class): "Hideout
   never lets a program outside Hideout {does}. Only an app you allowed in Hideout can."
   A write to a device's own status (`device.*`), which no permission covers, reads "Hideout
   never lets a program outside Hideout {does}. Only the app that runs your devices sets this,
@@ -2587,9 +2587,12 @@ Rules:
 - **Tool identity is read lazily from one handle (S1).** The router opens one process handle
   on the pipe's client when it accepts the connection. The admission check (token) and the
   program's identity (path, then a size- and time-bounded SHA-256 re-checked against the path)
-  both come from that handle, so a reused process id cannot mix them. The program is read only
-  when the first line is an `initialize` without a launch token; an app's connection is never
-  read or hashed.
+  both come from that handle, so a reused process id cannot mix them. The file that is hashed
+  must be the one Windows says the process image was mapped from (asked on that handle, with
+  the file opened for execution); otherwise there is no identity. That includes a program the
+  hub may not query (an elevated or protected one) or whose file it may not open for execution
+  (most packaged apps). The program is read only when the first line is an `initialize` without
+  a launch token; an app's connection is never read or hashed.
   The tool dialog and `tools.json` protect against a program that only speaks the pipe protocol;
   a program running as the user can edit `tools.json` or operate the hub window, and Hideout does
   not defend against that.

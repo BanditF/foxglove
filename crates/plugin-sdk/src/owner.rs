@@ -27,6 +27,11 @@
 //! that vanishes during the probe is "nobody there" ([`Probe::Free`]), not busy.
 //! Log lines carry the image file name only, never the full path or a pid.
 //!
+//! The image path the system reports for a process is the one it was started as, so by itself
+//! it does not say which file is running. A server probe judges that path. [`verify_pid`] (a
+//! caller about to be obeyed) also requires the program file itself to be shown and judged
+//! where it is ([`PeerProcess::program_file`]).
+//!
 //! A server that fails either check is [`Probe::Foreign`]: ignored, never trusted, never
 //! treated as "the other program". The probe never blocks longer than [`TIMEOUT`] (plus the
 //! kernel's own immediate open). Off Windows there are no pipes: every probe is [`Probe::Free`].
@@ -182,7 +187,11 @@ pub fn open_verified_with(
 
 /// Whether process `pid` (a pipe's CLIENT, as the server sees it) passes the same identity checks
 /// a server does: image name, same user, Medium integrity or above, no AppContainer, and a
-/// trusted path. `Free`: the process is gone. Nothing is sent. Off Windows: `Free`.
+/// trusted path. On top of that, the file at that path must be shown to be the one the process
+/// image was mapped from ([`PeerProcess::program_file`]), and that file's own path must pass the
+/// same rules; a process this cannot be shown for (for example one running elevated when the
+/// caller is not) is `Foreign`. `Free`: the process is gone. Nothing is sent. Off Windows:
+/// `Free`.
 pub fn verify_pid(pid: u32, expect: Expect, paths: &dyn PeerPaths) -> Probe {
     #[cfg(windows)]
     {
@@ -251,7 +260,46 @@ impl PeerProcess {
         }
     }
 
-    /// The full image path of the held process; `None` once it has exited.
+    /// [`PeerProcess::open`], asking also for the query right that
+    /// [`PeerProcess::program_file`] needs. A process that does not give that right is still
+    /// held with the limited one (its image path and token answer as with `open`), and no
+    /// program file is ever shown for it.
+    pub fn open_for_proof(pid: u32) -> Option<PeerProcess> {
+        #[cfg(windows)]
+        {
+            win::PeerProcess::open_for_proof(pid).map(|inner| PeerProcess { inner })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    /// The program file of the held process: `path` opened for reading, returned only when the
+    /// system confirms that the process image was mapped from that very file. While the returned
+    /// handle is open the file cannot be opened for writing, renamed or deleted.
+    ///
+    /// `None` is every other answer: another file; a handle from [`PeerProcess::open`]; a
+    /// process or a file the caller may not ask this about (the file must grant the caller
+    /// execute access, which a packaged app's files usually do not outside their package); an
+    /// exited process; off Windows. The answer is about which file it is, not about whether its
+    /// bytes were changed before this call, or what else the process has loaded.
+    pub fn program_file(&self, path: &std::path::Path) -> Option<std::fs::File> {
+        #[cfg(windows)]
+        {
+            self.inner.program_file(path)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            None
+        }
+    }
+
+    /// The full image path of the held process; `None` once it has exited. This is the path the
+    /// process was started as: the file there now may be another one
+    /// ([`PeerProcess::program_file`]).
     pub fn image(&self) -> Option<PathBuf> {
         #[cfg(windows)]
         {
@@ -297,17 +345,21 @@ mod win {
     use std::io;
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessImageFileMapping};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
-        ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, HANDLE,
+        ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, HANDLE, STATUS_SUCCESS,
     };
     use windows_sys::Win32::Security::{
         EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
     };
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_EXECUTE, FILE_SHARE_READ,
+    };
     use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-        QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     fn denied(why: impl Into<String>) -> io::Error {
@@ -369,7 +421,7 @@ mod win {
                 },
             });
         }
-        match verify(pid, expect, paths) {
+        match verify(pid, expect, paths, Evidence::ReportedPath) {
             Ok(image) => Ok((file, pid, image)),
             Err(Refusal::Gone) => Err(Probe::Free),
             Err(Refusal::Foreign(why)) => Err(Probe::Foreign {
@@ -412,7 +464,7 @@ mod win {
     }
 
     pub fn verify_pid(pid: u32, expect: Expect, paths: &dyn PeerPaths) -> Result<PathBuf, Probe> {
-        match verify(pid, expect, paths) {
+        match verify(pid, expect, paths, Evidence::ProgramFile) {
             Ok(image) => Ok(image),
             Err(Refusal::Gone) => Err(Probe::Free),
             Err(Refusal::Foreign(why)) => Err(Probe::Foreign {
@@ -438,6 +490,19 @@ mod win {
             // SAFETY: plain Win32 call; the handle is checked and closed by `Owned`.
             let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
             (!proc.is_null()).then(|| PeerProcess(Owned(proc)))
+        }
+
+        pub fn open_for_proof(pid: u32) -> Option<PeerProcess> {
+            // SAFETY: plain Win32 call; the handle is checked and closed by `Owned`.
+            let proc = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
+            if proc.is_null() {
+                return PeerProcess::open(pid);
+            }
+            Some(PeerProcess(Owned(proc)))
+        }
+
+        pub fn program_file(&self, path: &std::path::Path) -> Option<std::fs::File> {
+            program_file(self.0 .0, path)
         }
 
         /// Whether the process is still running (an exited one whose handle is held is not).
@@ -563,10 +628,70 @@ mod win {
         Ok(())
     }
 
-    fn verify(pid: u32, expect: Expect, paths: &dyn PeerPaths) -> Result<PathBuf, Refusal> {
+    /// `path` opened for reading (while it is held no one can open it for writing, rename it
+    /// or delete it), returned only when the system confirms that `process` had its image mapped
+    /// from this very file. The question needs a process handle with `PROCESS_QUERY_INFORMATION`
+    /// (the limited right is refused) and a file handle with execute access. Only success is
+    /// a yes: every other status, and a file that cannot be opened so, is `None`.
+    fn program_file(process: HANDLE, path: &std::path::Path) -> Option<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(GENERIC_READ | FILE_EXECUTE)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .ok()?;
+        let mut handle = file.as_raw_handle() as HANDLE;
+        // SAFETY: for this class the information is one file handle of the size given, which
+        // is only read; both handles are open for the call.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                process,
+                ProcessImageFileMapping,
+                std::ptr::from_mut(&mut handle).cast(),
+                std::mem::size_of::<HANDLE>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (status == STATUS_SUCCESS).then_some(file)
+    }
+
+    /// The path the open handle names (the file itself, links resolved).
+    fn final_path(file: &std::fs::File) -> Option<PathBuf> {
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: a valid file handle and a buffer of the length given.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle() as _,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                0,
+            )
+        } as usize;
+        (n != 0 && n <= buf.len()).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
+    }
+
+    /// What [`verify`] takes as saying which program a process runs.
+    #[derive(Clone, Copy)]
+    enum Evidence {
+        /// The image path the system reports (a server probe).
+        ReportedPath,
+        /// That, and the file shown to be the one the image was mapped from.
+        ProgramFile,
+    }
+
+    fn verify(
+        pid: u32,
+        expect: Expect,
+        paths: &dyn PeerPaths,
+        evidence: Evidence,
+    ) -> Result<PathBuf, Refusal> {
         // One handle for every check below: while it is open the pid cannot be reused.
+        let access = match evidence {
+            Evidence::ReportedPath => PROCESS_QUERY_LIMITED_INFORMATION,
+            Evidence::ProgramFile => PROCESS_QUERY_INFORMATION,
+        };
         // SAFETY: plain Win32 calls; handles are closed by `Owned`.
-        let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        let proc = unsafe { OpenProcess(access, 0, pid) };
         if proc.is_null() {
             let code = unsafe { GetLastError() };
             // ERROR_INVALID_PARAMETER: no such process (the server exited).
@@ -595,8 +720,26 @@ mod win {
         let our_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        judge(&image, expect, our_dir.as_deref(), same_user, &peer, paths)
-            .map_err(Refusal::Foreign)?;
+        let judged = |path: &std::path::Path| {
+            judge(path, expect, our_dir.as_deref(), same_user, &peer, paths)
+                .map_err(Refusal::Foreign)
+        };
+        judged(&image)?;
+        // The file itself, held to the end of the checks and judged where it is.
+        let _held = match evidence {
+            Evidence::ReportedPath => None,
+            Evidence::ProgramFile => {
+                let unshown = || {
+                    foreign(format!(
+                        "{}: the running program's file could not be confirmed",
+                        expect.exe
+                    ))
+                };
+                let file = program_file(proc.0, &image).ok_or_else(unshown)?;
+                judged(&final_path(&file).ok_or_else(unshown)?)?;
+                Some(file)
+            }
+        };
         // Still running? A server that exited meanwhile is gone, not verified.
         let mut code = 0u32;
         if unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(proc.0, &mut code) }
@@ -1097,6 +1240,125 @@ mod tests {
         drop(client);
         let p = t.join().unwrap();
         assert_eq!(p, Probe::Free, "{p:?}");
+    }
+
+    /// The child half of the program-file tests: waits until it is ended (at most 60 s).
+    #[test]
+    #[ignore = "run as a child process by the program-file tests"]
+    fn waits_to_be_ended() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// A temp folder holding `app\subject.exe`, a copy of this test binary, and that copy
+    /// running with no window. Both go away on drop.
+    struct Subject {
+        root: PathBuf,
+        child: std::process::Child,
+    }
+
+    impl Subject {
+        fn start(tag: &str) -> Subject {
+            use std::os::windows::process::CommandExt;
+            let root =
+                std::env::temp_dir().join(format!("foxglove-owner-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("app")).unwrap();
+            let root = std::fs::canonicalize(root).unwrap();
+            let exe = root.join(r"app\subject.exe");
+            std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+            let child = std::process::Command::new(&exe)
+                .args(["--ignored", "--exact", "owner::tests::waits_to_be_ended"])
+                .current_dir(std::env::temp_dir())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .spawn()
+                .unwrap();
+            Subject { root, child }
+        }
+
+        fn exe(&self) -> PathBuf {
+            self.root.join(r"app\subject.exe")
+        }
+    }
+
+    impl Drop for Subject {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            retried(|| std::fs::remove_dir_all(&self.root)).ok();
+        }
+    }
+
+    /// A file operation that another reader of a fresh file (a scanner) may refuse briefly.
+    fn retried(mut op: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+        for _ in 0..100 {
+            if op().is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        op()
+    }
+
+    /// The record that trusts exactly one path.
+    struct Only(PathBuf);
+
+    impl PeerPaths for Only {
+        fn installed_exe(&self, _exe: &str) -> Option<PathBuf> {
+            Some(self.0.clone())
+        }
+        fn run0(&self, _exe: &str) -> Vec<PathBuf> {
+            Vec::new()
+        }
+    }
+
+    const SUBJECT: Expect = Expect { exe: "subject.exe" };
+
+    #[test]
+    fn the_program_file_is_shown_only_for_the_file_that_runs() {
+        let s = Subject::start("shown");
+        let exe = s.exe();
+        let same_bytes = s.root.join("other.exe");
+        std::fs::copy(&exe, &same_bytes).unwrap();
+        let held = PeerProcess::open_for_proof(s.child.id()).expect("the child");
+        // The limited right does not answer the question.
+        let limited = PeerProcess::open(s.child.id()).expect("the child");
+        assert!(limited.program_file(&exe).is_none());
+        assert!(held.program_file(&same_bytes).is_none(), "another file");
+        let file = held.program_file(&exe).expect("the running file");
+        // Held: the file stays where it was read until the handle is closed.
+        let moved = s.root.join("moved.exe");
+        assert!(std::fs::rename(&exe, &moved).is_err());
+        drop(file);
+        retried(|| std::fs::rename(&exe, &moved)).unwrap();
+        assert!(held.program_file(&moved).is_some(), "under its new name");
+    }
+
+    #[test]
+    fn a_caller_is_verified_only_with_its_program_file_at_its_path() {
+        let s = Subject::start("caller");
+        let exe = s.exe();
+        let pid = s.child.id();
+        match verify_pid(pid, SUBJECT, &Only(exe.clone())) {
+            Probe::Verified { pid: seen, .. } => assert_eq!(seen, pid),
+            other => panic!("expected Verified, got {other:?}"),
+        }
+        let held = PeerProcess::open_for_proof(pid).expect("the child");
+        let reported = held.image().expect("running");
+        retried(|| std::fs::rename(s.root.join("app"), s.root.join("moved"))).unwrap();
+        std::fs::create_dir(s.root.join("app")).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        // The system still reports the same path, where another file now is.
+        assert_eq!(held.image(), Some(reported.clone()));
+        assert!(held.program_file(&reported).is_none());
+        match verify_pid(pid, SUBJECT, &Only(exe)) {
+            Probe::Foreign { why, .. } => {
+                assert!(why.contains("could not be confirmed"), "{why}");
+                assert!(!why.contains('\\'), "{why}");
+            }
+            other => panic!("expected Foreign, got {other:?}"),
+        }
     }
 
     #[test]

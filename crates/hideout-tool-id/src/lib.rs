@@ -3,7 +3,8 @@
 //! opened the connection and that file's SHA-256. The name the tool gives itself is display
 //! text and is never part of this. The process handle is opened when the connection is
 //! accepted ([`PeerLookup::open`]) and the answer is read from that handle, so a pid reused
-//! later cannot change who the connection was.
+//! later cannot change who the connection was. The file that is hashed is shown to be the file
+//! the process image was mapped from; otherwise there is no identity.
 
 use std::path::{Path, PathBuf};
 
@@ -33,7 +34,8 @@ pub trait PeerLookup: Send + Sync {
 }
 
 /// What was opened at connect time. Reads the identity from that one handle; `None` is the
-/// valid "unknown" state (no handle, no image, no hash).
+/// valid "unknown" state (no handle, no image, a program file that cannot be shown to be the
+/// one running, no hash).
 pub trait PeerHold: Send {
     fn identity(&mut self) -> Option<ToolId>;
 
@@ -52,7 +54,9 @@ pub struct SystemLookup;
 
 impl PeerLookup for SystemLookup {
     fn open(&self, pid: u32) -> Box<dyn PeerHold> {
-        Box::new(SystemHold(foxglove_plugin::owner::PeerProcess::open(pid)))
+        Box::new(SystemHold(
+            foxglove_plugin::owner::PeerProcess::open_for_proof(pid),
+        ))
     }
 }
 
@@ -62,9 +66,12 @@ impl PeerHold for SystemHold {
     fn identity(&mut self) -> Option<ToolId> {
         let proc = self.0.as_ref()?;
         let named = canonical(&proc.image()?)?;
-        // One handle on the file serves its path and its hash, and the process is asked again
-        // for its image while that handle is open: the file read is the file it runs.
-        let mut file = open_for_hash(&named)?;
+        // The reported path is the one the process was started as, and the file there now may be
+        // another one. So the file is opened and the system is asked, on the handle taken at
+        // connect, whether the process image was mapped from it. That one file handle serves the
+        // answer, the path and the hash; the process is asked again for its image while it is
+        // open.
+        let mut file = proc.program_file(&named)?;
         let held = plain_local(&final_path(&file)?.to_string_lossy())?.to_string();
         if !held.eq_ignore_ascii_case(&named.to_string_lossy()) {
             return None;
@@ -107,18 +114,6 @@ fn plain_local(s: &str) -> Option<&str> {
     // Only `<letter>:\`: a device path, a volume GUID or a share is no program the hub names.
     let b = plain.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\').then_some(plain)
-}
-
-/// The file opened for reading only: on Windows no one can write to it while it is open.
-fn open_for_hash(p: &Path) -> Option<std::fs::File> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        opts.share_mode(1); // FILE_SHARE_READ
-    }
-    opts.open(p).ok()
 }
 
 /// The path the open handle names (the file itself, not what was asked for).
@@ -236,12 +231,172 @@ mod tests {
         let me = hold.identity().expect("own identity");
         let exe = canonical(&std::env::current_exe().unwrap()).unwrap();
         assert_eq!(me.image_path, exe.to_string_lossy());
-        let mut f = open_for_hash(&exe).unwrap();
+        let mut f = std::fs::File::open(&exe).unwrap();
         assert_eq!(
             me.image_sha256,
             hash_bounded(&mut f, HASH_MAX_BYTES, HASH_MAX_TIME).unwrap()
         );
         assert_eq!(me.image_sha256.len(), 64);
+    }
+
+    /// The child half of the running-program tests: waits until it is ended (at most 60 s).
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run as a child process by the running-program tests"]
+    fn waits_to_be_ended() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    /// A temp folder holding `app\subject.exe`, a copy of this test binary, and the processes
+    /// started from it, with no window. All of it goes away on drop.
+    #[cfg(windows)]
+    struct Subject {
+        root: PathBuf,
+        child: Option<std::process::Child>,
+    }
+
+    #[cfg(windows)]
+    impl Subject {
+        fn new(tag: &str) -> Subject {
+            let root =
+                std::env::temp_dir().join(format!("hideout-tool-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("app")).unwrap();
+            let root = canonical(&root).unwrap();
+            let s = Subject { root, child: None };
+            s.new_file(r"app\subject.exe");
+            s
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.root.join(name)
+        }
+
+        /// A new file at `name`: its own copy of this test binary.
+        fn new_file(&self, name: &str) {
+            std::fs::copy(std::env::current_exe().unwrap(), self.at(name)).unwrap();
+        }
+
+        /// Starts the program at `name` and takes the hold the hub would take.
+        fn start(&mut self, name: &str) -> Box<dyn PeerHold> {
+            use std::os::windows::process::CommandExt;
+            let child = std::process::Command::new(self.at(name))
+                .args(["--ignored", "--exact", "tests::waits_to_be_ended"])
+                .current_dir(std::env::temp_dir())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .spawn()
+                .unwrap();
+            let hold = SystemLookup.open(child.id());
+            self.child = Some(child);
+            hold
+        }
+
+        fn running(&mut self) -> bool {
+            self.child
+                .as_mut()
+                .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+        }
+
+        /// The identity a program running the file at `name` has.
+        fn identity_of(&self, name: &str) -> ToolId {
+            let mut f = std::fs::File::open(self.at(name)).unwrap();
+            ToolId {
+                image_path: self.at(name).to_string_lossy().into_owned(),
+                image_sha256: hash_bounded(&mut f, HASH_MAX_BYTES, HASH_MAX_TIME).unwrap(),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Subject {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            // A junction is removed as itself, before the folder it points into.
+            let _ = std::fs::remove_dir(self.at("via"));
+            retried(|| std::fs::remove_dir_all(&self.root)).ok();
+        }
+    }
+
+    /// A file operation that another reader of a fresh file (a scanner) may refuse briefly.
+    #[cfg(windows)]
+    fn retried(mut op: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+        for _ in 0..100 {
+            if op().is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        op()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_program_is_named_by_its_own_file() {
+        let mut s = Subject::new("plain");
+        let mut hold = s.start(r"app\subject.exe");
+        assert_eq!(hold.identity(), Some(s.identity_of(r"app\subject.exe")));
+    }
+
+    /// What is hashed must be the running file: when another file is where the program was
+    /// started from, folder and all, there is no identity.
+    #[cfg(windows)]
+    #[test]
+    fn another_file_in_the_launch_folder_gives_no_identity() {
+        let mut s = Subject::new("folder");
+        let mut hold = s.start(r"app\subject.exe");
+        assert!(hold.identity().is_some());
+        retried(|| std::fs::rename(s.at("app"), s.at("moved"))).unwrap();
+        std::fs::create_dir(s.at("app")).unwrap();
+        s.new_file(r"app\subject.exe");
+        assert_eq!(hold.identity(), None);
+        assert!(s.running());
+    }
+
+    /// The same for a program started through a hard link whose name now holds another file.
+    #[cfg(windows)]
+    #[test]
+    fn another_file_under_the_launch_link_gives_no_identity() {
+        let mut s = Subject::new("link");
+        std::fs::hard_link(s.at(r"app\subject.exe"), s.at(r"app\link.exe")).unwrap();
+        let mut hold = s.start(r"app\link.exe");
+        assert_eq!(hold.identity(), Some(s.identity_of(r"app\link.exe")));
+        retried(|| std::fs::remove_file(s.at(r"app\link.exe"))).unwrap();
+        s.new_file(r"app\link.exe");
+        assert_eq!(hold.identity(), None);
+        assert!(s.running());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_renamed_hard_link_still_names_the_program() {
+        let mut s = Subject::new("renamed");
+        std::fs::hard_link(s.at(r"app\subject.exe"), s.at(r"app\link.exe")).unwrap();
+        let mut hold = s.start(r"app\link.exe");
+        retried(|| std::fs::rename(s.at(r"app\link.exe"), s.at(r"app\renamed.exe"))).unwrap();
+        assert_eq!(hold.identity(), Some(s.identity_of(r"app\renamed.exe")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_started_through_a_junction_is_named_where_its_file_is() {
+        use std::os::windows::process::CommandExt;
+        let mut s = Subject::new("junction");
+        // `mklink /J link target` needs no admin rights.
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(s.at("via"))
+            .arg(s.at("app"))
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let mut hold = s.start(r"via\subject.exe");
+        assert_eq!(hold.identity(), Some(s.identity_of(r"app\subject.exe")));
     }
 
     /// A file over the size cap, or one that takes longer than the time bound, is not hashed.
@@ -250,11 +405,11 @@ mod tests {
         let p = std::env::temp_dir().join(format!("hideout-hash-{}.bin", std::process::id()));
         std::fs::write(&p, vec![7u8; 200_000]).unwrap();
         let big = std::time::Duration::from_secs(60);
-        let mut f = open_for_hash(&p).unwrap();
+        let mut f = std::fs::File::open(&p).unwrap();
         assert_eq!(hash_bounded(&mut f, 199_999, big), None);
-        let mut f = open_for_hash(&p).unwrap();
+        let mut f = std::fs::File::open(&p).unwrap();
         assert_eq!(hash_bounded(&mut f, 200_000, big).unwrap().len(), 64);
-        let mut f = open_for_hash(&p).unwrap();
+        let mut f = std::fs::File::open(&p).unwrap();
         assert_eq!(
             hash_bounded(&mut f, 200_000, std::time::Duration::ZERO),
             None
