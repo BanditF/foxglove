@@ -58,6 +58,13 @@ pub mod words {
     pub fn already(name: &str) -> String {
         format!("{name} is already in Hideout.")
     }
+    /// A Remove that found the app added again.
+    pub fn added_again(name: &str) -> String {
+        format!(
+            "{name} was added again while Hideout was removing it, so it's still in Hideout. To \
+             remove it, choose Remove from Hideout in its row's menu."
+        )
+    }
     /// The program the app's file names is not there.
     pub fn program_missing(name: &str) -> String {
         format!("The app file for {name} is missing. Reinstall it, then try again.")

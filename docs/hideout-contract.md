@@ -741,11 +741,15 @@ plug-ins** (no dylibs, no scripts in the hub).
   stored for it in Hideout (every name saved under its id in this hub folder, the ones set aside
   included, §7.4, Retired names); an adopted app keeps its own install and settings. A later app with the same id starts with none, also when
   that deletion failed or the app was removed while the hub wasn't running (§7.4, Secret names).
+  It removes the app listed when it was asked (#1553): one added again under the id meanwhile
+  stays listed with its own secrets, and the Apps page says so. The check that the app is gone
+  and the deletion happen with `inventory.lock` held; while it can't be held, nothing is deleted.
 - **Finish removing (#1496).** Offered when a Remove from Hideout failed after the app's record
   went. It deletes the secrets stored for the app, set-aside ones included, forgets the app's `hideout.toml` table and,
   for an app Hideout installed, deletes its folder under `modules` as Remove does (its data and
   settings stay). For an `adopted` app it deletes no files, so Hideout's copy of its manifest may
-  stay. It is refused while the app runs or is listed, or while the list of apps can't be read.
+  stay. It is refused while the app runs or is listed, or while the list of apps can't be read
+  or is being saved.
   It reports success only when every one of those secrets was deleted too.
 - **Sign-in fact (#1307).** `module.<id>.starts_at_sign_in` (read-only) says whether the hub starts
   at sign-in.
@@ -1914,7 +1918,9 @@ error 5.
 ### 7.1 Who does what
 
 - **`hideout-core`** (Rust crate) implements install, verify, update, rollback and remove, and is
-  the only writer of `inventory.json` (under `inventory.lock`).
+  the only writer of `inventory.json` (under `inventory.lock`). Each save reads the file again
+  under the lock and applies only its own change to it; a save that can't take the lock is
+  refused.
 - **`hideout.modules`** (a module) and the **`hideout` CLI** are its front ends.
 - **The hub** reads `inventory.json` (it notices changes by a file-change notification, never by
   polling), owns `hideout.toml`, enables and disables, starts, swaps and stops.

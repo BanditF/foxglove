@@ -77,6 +77,11 @@ pub trait Actions {
     fn remove_failure(&self, _id: &str) -> hideout_shell::modules_list::RemoveFailure {
         hideout_shell::modules_list::RemoveFailure::Kept
     }
+    /// Whether the last Remove of `id` ended because the app was added again while it ran.
+    /// Answers `true` once.
+    fn added_again(&self, _id: &str) -> bool {
+        false
+    }
     /// "Finish removing" for an app that was removed while the rest of its Remove failed.
     /// `adopted`: what the app was when the user confirmed the Remove.
     fn finish_removal(
@@ -251,6 +256,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     }
     fn remove_failure(&self, id: &str) -> hideout_shell::modules_list::RemoveFailure {
         remove_failure_at(self.home(), id)
+    }
+    fn added_again(&self, id: &str) -> bool {
+        hideout_supervisor::driver::Supervisor::take_added_again(self, id)
     }
     fn finish_removal(
         &self,
@@ -622,6 +630,10 @@ impl ModulesPage {
 
     /// A Remove that did not work: the page says what the saved files show became of the app.
     fn remove_failed(&mut self, id: &str) {
+        if self.actions.as_deref().is_some_and(|a| a.added_again(id)) {
+            self.say_added_again(id);
+            return;
+        }
         let why = self
             .actions
             .as_deref()
@@ -634,6 +646,28 @@ impl ModulesPage {
             .find(|m| m.id == id)
             .map(|m| (m.name.clone(), m.adopted));
         self.ask.failed(id, row, why);
+    }
+
+    /// The app was added again while it was being removed: its row stays as any listed app's,
+    /// and a note about it says so. The note goes when the app leaves the list, so a list that
+    /// doesn't show it yet is read again first.
+    fn say_added_again(&mut self, id: &str) {
+        self.ask.clear(id);
+        let Some(home) = self.discover.as_ref().map(|d| d.home.clone()) else {
+            return;
+        };
+        if !self.installed.iter().any(|m| m.id == id) {
+            match read_installed(&home) {
+                Ok(list) => self.installed = list,
+                Err(why) => log::warn!("Modules page: {id}: the list couldn't be read ({why})"),
+            }
+        }
+        self.refresh_dialogs();
+        let name = self.installed.iter().find(|m| m.id == id).map(|m| &m.name);
+        if let (Some(name), Some(d)) = (name, self.discover.as_mut()) {
+            let said = crate::discover::words::added_again(name);
+            d.state.note = Some(crate::discover::Note::about(id, said));
+        }
     }
 
     /// The card's **Finish removing**: only for an app whose card still waits for it.
@@ -3258,6 +3292,108 @@ mod tests {
         let _ = page.rows();
         assert_eq!(state(&page), None);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A supervisor whose Remove finds the app added again: it answers at once, or later.
+    struct AddedAgain {
+        later: bool,
+        found: std::cell::Cell<bool>,
+    }
+
+    impl Actions for AddedAgain {
+        fn start_normally(&self) {}
+        fn start_again(&self, _: &str) {}
+        fn start_with_defaults(&self, _: &str) {}
+        fn go_back(&self, _: &str) {}
+        fn turn_off(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn turn_on(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn check_for_updates(&self, _: &str) {}
+        fn force_update(&self, _: &str) {}
+        fn remove(&self, _: &str) -> Result<(), String> {
+            self.found.set(true);
+            if self.later {
+                return Ok(());
+            }
+            Err("added again".into())
+        }
+        fn added_again(&self, _: &str) -> bool {
+            self.found.take()
+        }
+    }
+
+    /// What must hold: a Remove that finds the app added again shows no failure on its row and
+    /// no leftover card; a note says so while the app is listed, also when the page's list did
+    /// not show the app yet.
+    #[test]
+    fn a_remove_that_finds_the_app_added_again_says_so_while_it_is_listed() {
+        use crate::discover::tests::{sib, sib_added_and_allowed, Pick, GADGET};
+        use crate::discover::{DiscoverUi, Note};
+        use hideout_shell::modules_list::Click;
+        let line = "Gadget was added again while Hideout was removing it, so it's still in \
+                    Hideout. To remove it, choose Remove from Hideout in its row's menu.";
+        for later in [false, true] {
+            let s = sib(if later {
+                "added-again-later"
+            } else {
+                "added-again"
+            });
+            sib_added_and_allowed(&s);
+            let home = s.home.clone();
+            let installed = read_installed(&home).unwrap();
+            let fresh = Fresh::default();
+            let mut page = ModulesPage {
+                installed,
+                facts: None,
+                actions: Some(Box::new(AddedAgain {
+                    later,
+                    found: Default::default(),
+                })),
+                safe_by_closes: false,
+                finder: None,
+                fresh: Some(fresh.clone()),
+                grant: None,
+                perm: None,
+                discover: Some(DiscoverUi {
+                    machine: Box::new(s.f),
+                    picker: Box::new(Pick(None)),
+                    home: home.clone(),
+                    state: Default::default(),
+                    quiet: false,
+                    update_wanted: None,
+                    set_aside: Box::new(|_: &str, _: &str| Ok(())),
+                }),
+                restarts: Default::default(),
+                done: Default::default(),
+                ask: Default::default(),
+                told: Default::default(),
+            };
+            page.on_click(Click::AskRemove(GADGET.into()));
+            page.on_click(Click::Remove(GADGET.into()));
+            if later {
+                assert_eq!(note_of(&page), None);
+                // The list was read between the removal and the add.
+                fresh.put(Vec::new());
+                assert!(fresh.put_failed(GADGET));
+            }
+            let (rows, _) = page.rows();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].removal, None);
+            assert!(page.ask.leftovers().is_empty());
+            assert_eq!(
+                page.discover.as_ref().unwrap().state.note,
+                Some(Note::about(GADGET, line))
+            );
+            assert!(frame_texts(&mut page).iter().any(|t| t == line));
+
+            // The list no longer shows it.
+            page.installed.clear();
+            let _ = frame_texts(&mut page);
+            assert_eq!(note_of(&page), None);
+        }
     }
 
     /// What must hold: the update note speaks of saved secrets only when the app was registered
