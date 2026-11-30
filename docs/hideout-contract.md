@@ -2417,7 +2417,9 @@ Rules:
   it a few times before it counts as unreadable. The hub keeps a copy of it aside before it writes
   anything in its place, and leaves the file where it is until the new one replaces it; while it
   can't be copied, nothing is written. Until the PC restarts the hub says that it couldn't check
-  for apps left running; the way out is that restart.
+  for apps left running; the way out is that restart. In a file that does read, an entry about a
+  job that can't be understood is left out alone; the starting hub copies the file aside as it
+  was, where it can (#1588).
 - **How an app runs (#1529, #1534)** is read from its record. Only a positively identified
   process says ordinary or limited by Windows, and "no such process" or another start time says
   not running. A record file found unreadable since the PC last started leaves modules

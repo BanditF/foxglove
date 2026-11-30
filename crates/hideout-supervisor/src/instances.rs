@@ -16,13 +16,17 @@
 //! - While a file that couldn't be read leaves apps unaccounted for (until the PC restarts), no
 //!   app reads as limited or as not running, whatever was recorded since.
 //! - A file that couldn't be read is never written over before a copy of it is kept aside.
+//! - An entry about a job that can't be understood costs only itself: the rest is read, and a
+//!   starting hub copies the file aside as it was, where it can (#1588).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -148,6 +152,13 @@ fn keep_aside(path: &Path) -> io::Result<()> {
     }
 }
 
+/// One entry about a job, or none, counted in `left_out`, when it can't be understood.
+fn entry<T: DeserializeOwned>(value: Value, left_out: &mut usize) -> Option<T> {
+    let read = serde_json::from_value(value).ok();
+    *left_out += usize::from(read.is_none());
+    read
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instances {
     pub modules: BTreeMap<String, Record>,
@@ -170,7 +181,8 @@ impl Instances {
     }
 
     /// The file's records. No file is no records; a file that is there and can't be read or
-    /// understood is an error, which is not the same answer.
+    /// understood is an error, which is not the same answer. An entry about a job that can't be
+    /// understood is left out alone (#1588).
     pub fn read(home: &Path) -> io::Result<Instances> {
         if unkept(home) {
             return Err(io::Error::other("not read when the hub started"));
@@ -179,11 +191,44 @@ impl Instances {
     }
 
     fn read_file(home: &Path) -> io::Result<Instances> {
+        Self::read_entries(home).map(|(all, _)| all)
+    }
+
+    /// The file's records, and how many entries about jobs were left out.
+    fn read_entries(home: &Path) -> io::Result<(Instances, usize)> {
         match std::fs::read_to_string(Self::path(home)) {
-            Ok(text) => serde_json::from_str(&text).map_err(io::Error::from),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Instances::default()),
+            Ok(text) => Self::parse(&text).map_err(io::Error::from),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Instances::default(), 0)),
             Err(e) => Err(e),
         }
+    }
+
+    /// The parts about jobs are read entry by entry, everything else as one.
+    fn parse(text: &str) -> serde_json::Result<(Instances, usize)> {
+        let mut file: serde_json::Map<String, Value> = serde_json::from_str(text)?;
+        let jobs = file.remove("jobs");
+        let handed = file.remove("handed");
+        let mut all: Instances = serde_json::from_value(Value::Object(file))?;
+        let mut left_out = 0;
+        match jobs {
+            Some(Value::Array(entries)) => {
+                let read = entries.into_iter();
+                all.jobs = read.filter_map(|e| entry(e, &mut left_out)).collect();
+            }
+            Some(_) => left_out += 1,
+            None => {}
+        }
+        match handed {
+            Some(Value::Object(entries)) => {
+                let read = entries.into_iter();
+                all.handed = read
+                    .filter_map(|(job, e)| entry(e, &mut left_out).map(|h| (job, h)))
+                    .collect();
+            }
+            Some(_) => left_out += 1,
+            None => {}
+        }
+        Ok((all, left_out))
     }
 
     /// What a starting hub works from. The read is tried a few times, with `pause` between. A
@@ -196,18 +241,28 @@ impl Instances {
         now: u64,
         mut pause: impl FnMut(),
     ) -> Instances {
-        let mut read = Self::read_file(home);
+        let mut read = Self::read_entries(home);
         for _ in 1..READ_TRIES {
             if read.is_ok() {
                 break;
             }
             pause();
-            read = Self::read_file(home);
+            read = Self::read_entries(home);
         }
         let mut held = UNKEPT.lock().unwrap();
         match read {
-            Ok(mut all) => {
+            Ok((mut all, left_out)) => {
                 held.remove(home);
+                if left_out > 0 {
+                    // The next save writes the file without them.
+                    let kept = match keep_aside(&Self::path(home)) {
+                        Ok(()) => String::from("the file as it was is kept aside"),
+                        Err(e) => e.to_string(),
+                    };
+                    log::warn!(
+                        "supervisor: {left_out} job entries in run\\instances.json not understood and left out; {kept}"
+                    );
+                }
                 if !all.unread_since(booted) {
                     all.unread = None;
                 }
@@ -925,6 +980,55 @@ mod tests {
         next.save(&dir).unwrap();
         assert_eq!(Instances::read(&dir).unwrap(), next);
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), "not json");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1588: an entry about a job that can't be understood costs that entry only, and a
+    /// starting hub keeps the file aside as it was.
+    #[test]
+    fn a_bad_job_entry_costs_only_itself() {
+        let dir = folder("bad-job");
+        let path = Instances::path(&dir);
+        let mut good = Instances::default();
+        good.modules.insert("a.b".into(), record());
+        let member = Member {
+            pid: 7,
+            started: START,
+        };
+        good.jobs.push(Listed {
+            id: "a.b".into(),
+            job: record().job,
+            members: vec![member],
+        });
+        let handed = Handed {
+            pid: 7,
+            started: START,
+            handle: 4,
+        };
+        good.handed.insert(record().job, vec![handed]);
+        let mut file = serde_json::to_value(&good).unwrap();
+        let jobs = file["jobs"].as_array_mut().unwrap();
+        jobs.insert(0, serde_json::json!({ "id": "a.c" }));
+        file["handed"]["other"] = serde_json::json!([{ "pid": "7" }]);
+        let text = file.to_string();
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(Instances::read(&dir).unwrap(), good);
+        let aside = path.with_extension("json.bad");
+        assert!(!aside.exists(), "only a starting hub copies it");
+        let all = Instances::read_at_start(&dir, Some(BOOT), START, || panic!("not read"));
+        assert_eq!(all, good);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), text);
+        // Parts that aren't a list or a table at all: none of those, and the records stand.
+        good.jobs.clear();
+        good.handed.clear();
+        let mut file = serde_json::to_value(&good).unwrap();
+        file["jobs"] = serde_json::json!(3);
+        file["handed"] = serde_json::json!([]);
+        std::fs::write(&path, file.to_string()).unwrap();
+        assert_eq!(Instances::read(&dir).unwrap(), good);
+        // A record that can't be understood is still a file that can't be read.
+        std::fs::write(&path, r#"{"modules":{"a.b":{}},"jobs":[]}"#).unwrap();
+        assert!(Instances::read(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
