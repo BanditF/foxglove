@@ -15,7 +15,7 @@ use std::sync::mpsc;
 
 use hideout_registry::Registry;
 use hideout_router::server::{user, Hub};
-use hideout_router::{Router, Settings};
+use hideout_router::{Out, Router, Settings};
 use hideout_supervisor::instances::{Instances, Listed, Member, Record};
 use hideout_supervisor::policy::Ev;
 use hideout_supervisor::win::{Caps, Job, Process};
@@ -54,9 +54,40 @@ fn adopted_home(name: &str) -> (Scratch, PathBuf, PathBuf, String) {
 }
 
 fn hub() -> Hub {
+    hub_and_events().0
+}
+
+fn hub_and_events() -> (Hub, mpsc::Receiver<Out>) {
     let router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
-    let (events, _rx) = mpsc::channel();
-    Hub::new(router, events)
+    let (events, rx) = mpsc::channel();
+    (Hub::new(router, events), rx)
+}
+
+/// A test folder that is removed only once the supervisor working in it is gone: bind it before
+/// the supervisor. A thread that waits on a planned exit's helper keeps the supervisor, and
+/// writes the records once more when the wait ends, which would put the home folder back
+/// (#1540). The supervisor holds the hub, so the hub's events end when it goes.
+struct Folder {
+    events: mpsc::Receiver<Out>,
+    // Dropped after `Folder::drop` has waited.
+    base: Scratch,
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let wait = std::time::Duration::from_secs(20);
+        loop {
+            match self.events.recv_timeout(wait) {
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let base = self.base.display();
+                    eprintln!("the supervisor is still there; it may write to {base} again");
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn strs(v: &[&str]) -> Vec<String> {
@@ -280,7 +311,7 @@ fn an_allow_widens_the_router_only_by_what_it_granted() {
 /// A module whose program starts a leftover process (a copy of ping, no window), writes the
 /// leftover's pid to the returned file and exits at once with `code`. Turned on and running
 /// when this returns.
-fn leftover_module(name: &str, code: i32) -> (Scratch, PathBuf, String, PathBuf, common::Reaped) {
+fn leftover_module(name: &str, code: i32) -> (Folder, PathBuf, String, PathBuf, common::Reaped) {
     leftover_module_after(name, code, 0)
 }
 
@@ -289,7 +320,7 @@ fn leftover_module_after(
     name: &str,
     code: i32,
     linger_ms: u32,
-) -> (Scratch, PathBuf, String, PathBuf, common::Reaped) {
+) -> (Folder, PathBuf, String, PathBuf, common::Reaped) {
     let (base, home, exe, id) = adopted_home(name);
     let folder = base.join("manifest");
     let pid_file = base.join("leftover.pid");
@@ -315,7 +346,9 @@ fn leftover_module_after(
         .unwrap()
         .register_adopted(&folder, NOW, &|_, _| Ok(()))
         .unwrap();
-    let sup = common::start(&home, hub());
+    let (hub, events) = hub_and_events();
+    let folder = Folder { events, base };
+    let sup = common::start(&home, hub);
     let list = Registry::open_from_env(&home)
         .unwrap()
         .permission_list(&id)
@@ -329,7 +362,7 @@ fn leftover_module_after(
     )
     .unwrap();
     sup.turn_on(&id).unwrap();
-    (base, home, id, pid_file, sup)
+    (folder, home, id, pid_file, sup)
 }
 
 /// The leftover's pid, once the module's program has written it.
@@ -558,7 +591,7 @@ impl Drop for Ended {
 
 /// An app that started a leftover and runs on, across a hub restart: the first hub has died
 /// and a second one has taken the app back. Answers the app's pid and the leftover's.
-fn taken_back(name: &str) -> (Scratch, String, u32, u32, common::Reaped) {
+fn taken_back(name: &str) -> (Folder, String, u32, u32, common::Reaped) {
     let (base, home, id, pid_file, first) = leftover_module_after(name, 0, 90_000);
     let leftover = leftover_pid(&pid_file);
     let app = first.pid(&id).expect("the app is not running");
