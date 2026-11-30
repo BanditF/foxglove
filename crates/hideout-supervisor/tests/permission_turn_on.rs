@@ -739,7 +739,10 @@ fn a_listed_job_is_found_again_after_its_first_processes_have_ended() {
     let sup = common::start(&home, hub());
     assert_eq!(sup.retired_jobs(), 1, "the listed job was lost");
     let _ = sup.remove(&id);
-    assert!(ends_within(later, 20), "Remove left what was listed running");
+    assert!(
+        ends_within(later, 20),
+        "Remove left what was listed running"
+    );
     no_job_is_kept(&sup);
     drop(sup);
     drop(held);
