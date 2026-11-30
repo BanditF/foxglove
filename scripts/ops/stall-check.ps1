@@ -16,9 +16,10 @@
 # Rules (see docs/ops-stall-check.md): a no progress >90 min while work exists (grace 60 min after
 # a session start or a cleared freeze), b open non-draft PR idle >120 min with no cargo/rustc,
 # c local job (hideout-fuzz, python) past 180 min, e C: free <50 GB, g a session (up to 12 h) or agent
-# (up to 2 h) whose last reply is a usage-limit error. a, b, c are reported only on two runs in a row;
-# e and g at once. A PR labelled needs-human, needs-decision or blocked waits on the user: it is not
-# work and cannot be idle. llmster is a long-lived server, never work.
+# (up to 2 h) whose last reply is a usage-limit error, until 2 h after its limit resets (ages go by
+# the message's time, not the file's). a, b, c are reported only on two runs in a row; e and g at once.
+# A PR labelled needs-human, needs-decision or blocked waits on the user: it is not work and cannot be
+# idle. llmster is a long-lived server, never work.
 param(
     [string]$Repo = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [string]$Root,            # default: the folder that holds worktrees\ (next to the main checkout)
@@ -98,21 +99,61 @@ function Find-StallRoot([string]$RepoDir) {
     Split-Path $p -Parent
 }
 
+# A transcript record's own time as local time, or $null.
+function Get-RecordTime($o) {
+    $v = $o.timestamp
+    if ($v -is [datetime]) { return $v.ToLocalTime() }
+    $d = [DateTimeOffset]::MinValue
+    if ($v -and [DateTimeOffset]::TryParse("$v", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$d)) { return $d.LocalDateTime }
+    $null
+}
+
+# When a limit record's limit resets (local time), or $null if it cannot be told. quotaLimits.resetsAt
+# (epoch seconds) is exact; else the text ("resets 4am", "resets Nov 30, 4:30pm (Zone)") is read as
+# the first such time after $At. The text is in the PC's own zone, so the zone name is not read.
+function Get-LimitReset($o, [string]$Text, [datetime]$At) {
+    $epoch = [long]0
+    if ([long]::TryParse("$($o.quotaLimits.resetsAt)", [ref]$epoch) -and $epoch -gt 0) {
+        try { return [DateTimeOffset]::FromUnixTimeSeconds($epoch).LocalDateTime } catch {}
+    }
+    if ($Text -notmatch 'resets (?:(?<mon>[A-Za-z]{3}) (?<day>\d{1,2}),? (?:at )?)?(?<h>\d{1,2})(?::(?<min>\d\d))? ?(?<ap>[ap]m)\b') { return $null }
+    $h = [int]$Matches['h']; $min = [int]$Matches['min']
+    if ($h -lt 1 -or $h -gt 12 -or $min -gt 59) { return $null }
+    $h = ($h % 12) + $(if ($Matches['ap'] -eq 'pm') { 12 } else { 0 })
+    $date = $At.Date
+    $dated = [bool]$Matches['mon']
+    if ($dated -and -not [datetime]::TryParseExact("$($Matches['mon']) $($Matches['day']) $($At.Year)", 'MMM d yyyy', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$date)) { return $null }
+    $reset = $date.AddHours($h).AddMinutes($min)
+    if ($reset -le $At) { $reset = if ($dated) { $reset.AddYears(1) } else { $reset.AddDays(1) } }
+    $reset
+}
+
 # A transcript's last lines in, the limit message out if its newest reply or prompt is a usage-limit
-# error, else $null. Only fixed-shape text leaves here (it goes into the Hub's alarm).
-function Get-LimitStop([string[]]$Tail) {
+# error that is still current, else $null. Only fixed-shape text leaves here (it goes into the Hub's
+# alarm). Current: the message is younger than -MaxAgeHours and its reset time (if it can be told)
+# is less than 2 h past: a session sits idle after its reset until someone continues it, so an hourly
+# check must still see it. Both go by the message's own time, never the file's: metadata lines
+# appended later move the mtime. A record without a timestamp takes the nearest earlier line's, and
+# only if no line has one, -FileTime.
+function Get-LimitStop([string[]]$Tail, [datetime]$Now = (Get-Date), [datetime]$FileTime = $Now, [double]$MaxAgeHours = 12) {
     for ($i = $Tail.Count - 1; $i -ge 0; $i--) {
         if ($Tail[$i] -notmatch '"type":"(assistant|user)"') { continue }
         try { $o = $Tail[$i] | ConvertFrom-Json } catch { return $null }
         if ($o.type -notin 'assistant', 'user') { continue }
         if ($o.type -ne 'assistant' -or -not $o.isApiErrorMessage) { return $null }
         $t = "$(@($o.message.content)[0].text)"
-        if ($t -match "hit your ([A-Za-z0-9.-]+ ){0,3}limit") {
-            $m = $Matches[0]
-            if ($t -match 'resets ([A-Za-z0-9 :,]{1,30})') { $m += ", resets $($Matches[1].Trim())" }
-            return $m
+        if ($t -notmatch "hit your ([A-Za-z0-9.-]+ ){0,3}limit") { return $null }
+        $m = $Matches[0]
+        $at = Get-RecordTime $o
+        for ($j = $i - 1; $null -eq $at -and $j -ge 0; $j--) {
+            if ($Tail[$j] -match '"timestamp":"') { try { $at = Get-RecordTime ($Tail[$j] | ConvertFrom-Json) } catch {} }
         }
-        return $null
+        if ($null -eq $at) { $at = $FileTime }
+        if (($Now - $at).TotalHours -ge $MaxAgeHours) { return $null }
+        $reset = Get-LimitReset $o $t $at
+        if ($null -ne $reset -and $Now -ge $reset.AddHours(2)) { return $null }
+        if ($t -match 'resets ([A-Za-z0-9 :,]{1,30})') { $m += ", resets $($Matches[1].Trim())" }
+        return $m
     }
     $null
 }
@@ -208,10 +249,10 @@ $newSession = $work | Where-Object { $_.Directory.Name -ne 'subagents' -and $_.C
 # Usage-limit stops (the Hub's included: it must be seen even though it never counts as work).
 $limits = @($all | Where-Object { $_.LastWriteTime -gt $now.AddHours(-12) } | Select-Object -First 80 | Where-Object { -not (Test-StallRun $_) } | ForEach-Object {
         $tail = @(Get-Content $_.FullName -Tail 40 -Encoding UTF8)
-        $hit = Get-LimitStop $tail
         $isAgent = $_.FullName -like '*\subagents\*'
-        # A stopped agent's file never changes again, so it is reported for a shorter time.
-        if ($hit -and (-not $isAgent -or $_.LastWriteTime -gt $now.AddHours(-2))) {
+        # A stopped agent never moves again, so it is reported for a shorter time.
+        $hit = Get-LimitStop $tail -Now $now -FileTime $_.LastWriteTime -MaxAgeHours $(if ($isAgent) { 2 } else { 12 })
+        if ($hit) {
             $id = $_.BaseName -replace '^agent-', ''; $id = $id.Substring(0, [Math]::Min(8, $id.Length))
             $who = if ($isAgent) { "agent $id" } else { "session $id" }
             $title = $tail | Where-Object { $_ -match '^\{"type":"custom-title","customTitle":"([^"\\]{1,60})"' } | Select-Object -Last 1
