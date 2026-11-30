@@ -19,6 +19,9 @@ sitting.
 
 ## Run it
 
+After any run that was killed or failed, read `%LOCALAPPDATA%\Foxglove\lab-restore.log` and follow
+it: it lists each thing a case left changed, with the way back.
+
 On-call, from a checkout of the PR's head, the PC unlocked and the user away (about 25 minutes:
 H 3, I 3, R 4, P 14; the P stage keeps the keyboard untouched about 13 minutes):
 

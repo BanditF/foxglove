@@ -4,7 +4,10 @@ Starts Foxglove on a temp FOXGLOVE_CONFIG_DIR with the focus timer auto-installe
 pause action bound to F13 in foxglove.toml [plugins.bindings]. The keyboard then taps F13
 (tests/hil/app-actions.toml, D7 02 &kp F13), and foxglove-cli reads the timer's facts: focus.paused
 turns true and focus.remaining stops; a second tap resumes it. The user's real settings are never
-touched. Whatever Foxglove was running is stopped first and started again after (by path).
+touched. Whatever Foxglove was running is stopped first and started again after (by path). The
+focus timer takes the keyboard's underglow: it is read before anything is stopped (BLOCKED without
+a reading), put back at the end and checked (labkit.put_lights_back); a run that is killed starts
+the user's Foxglove again and says how to put the lights back (restore_guard.py).
 
     python scripts/lab/plugin_actions.py --app app/target/lab/release/foxglove.exe
 Build first: scripts/pack-plugin.ps1 plugin-focus-timer, cargo build --release -p foxglove-cli
@@ -17,7 +20,8 @@ keyboard switch FOXGLOVE_LAB_REAL_KEYBOARD=1 isn't set (the case types on the re
 import argparse, ctypes, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
-from labkit import PIPE, REPO, TARGET, give_back, require_app_ok, require_lab_build, require_real_keyboard, tool_arg  # absolute paths, relative ones from the repo root (#618)
+from labkit import (PIPE, REPO, TARGET, give_back, lights_changing, put_lights_back, require_app_ok, require_lab_build,
+                    require_real_keyboard, rgb, start_guard, tool_arg, underglow_way_back)  # tool_arg: absolute paths, relative ones from the repo root (#618)
 import lab_env
 PLUGIN = 'org.foxglove.focus-timer'
 # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
@@ -59,6 +63,7 @@ results = []
 def check(name, ok, detail):
     results.append(ok)
     print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}", flush=True)
+    return ok
 
 
 def facts():
@@ -99,6 +104,12 @@ def kill_plugin():  # a hard-stopped app leaves its plugin running until its nex
                     'Get-Process focus-timer -ErrorAction SilentlyContinue | Stop-Process -Force'], capture_output=True)
 
 
+original = rgb(args.lab, dict(os.environ))  # before anything is stopped: no reading, no run
+print('lights before:', original, flush=True)
+if len(original) != 2:
+    print(f'BLOCKED: no reading of the underglow to put back (RGB_STATE {original}); nothing was changed')
+    sys.exit(2)
+
 stopped = subprocess.run(['powershell', '-NoProfile', '-Command', STOP_FOXGLOVE],
                          capture_output=True, text=True).stdout
 previous = [p for p in stopped.splitlines() if p.strip()]  # one path a line, spaces and all
@@ -107,6 +118,8 @@ kill_plugin()
 app = subprocess.Popen([str(args.app)], env={**env, 'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1',
                                             'FOXGLOVE_PLUGINS_AUTOINSTALL': str(args.plugin)})
 try:
+    start_guard(app.pid, previous)  # a killed run: it starts the user's Foxglove and says what is left
+    lights_changing(underglow_way_back(original))
     ok, f = wait_facts(lambda f: remaining(f) is not None, 30)
     check('focus timer installed and publishing', ok and f.get('focus.paused') == 'false', f)
     ok, ab = counting()
@@ -129,7 +142,10 @@ finally:
     except subprocess.TimeoutExpired:
         app.kill()
     kill_plugin()
-    restored = give_back(previous)  # to the tray, on the user's own name; never a lab build
-    print('restored:', restored, flush=True)
+    try:
+        put_lights_back(check, args.app, args.lab, original)  # while no other Foxglove is up
+    finally:
+        restored = give_back(previous)  # to the tray, on the user's own name; never a lab build
+        print('restored:', restored, flush=True)
 print('RESULT', 'PASS' if results and all(results) else 'FAIL')
 sys.exit(0 if results and all(results) else 1)

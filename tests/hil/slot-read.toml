@@ -30,7 +30,7 @@ steps = [{ art_slot = { action = "write", blob = "tests/art/ink-fixture.bin" } }
 
 [[cases]]
 name = "slot-read-restore"
-description = "Writes the backed-up bytes back and verifies them byte for byte"
+description = "Writes the backed-up bytes back (a built-in picture shows first) and verifies them byte for byte"
 tags = ["art", "slot-read"]
 steps = [{ art_slot = { action = "restore" } }]
 

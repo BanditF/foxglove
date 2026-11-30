@@ -241,7 +241,7 @@ needs_eyes = "Do not disturb and a full-screen game are the user's desktop; the 
 match = "Right-screen art: Keep (send, SAVE, SELECT)"
 api = ["art.status", "art.select"]
 lab = ["art-status"]
-hil = ["app-idle/art-select-builtin"]
+hil = ["release-art/art-select-builtin"]
 needs_eyes = "hands: a power cycle of the right with a kept piece; Keep is a Screens page button"
 
 [[step]]

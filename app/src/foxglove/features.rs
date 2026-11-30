@@ -83,6 +83,7 @@ pub static FEATURES: &[Feature] = &[
         &[
             "autostart",
             "gpu_resets",
+            "outside_apps",
             "settings_window",
             "signin",
             "signin_counts",

@@ -14,7 +14,8 @@ Foxglove follows and the log must say "Foxglove accent: applied h/s":
   (42/97): the run then expected 39/70 and failed on a correct 42/97.
 Each expectation prints its source. The temp store has no [calibration], so RGB_STATE shows the
 hue/sat Foxglove asked for; on the user's own app it shows them after the keyboard's calibration
-(gamma 2.5 there: 42/97 reads about 23/100). The lights are put back after.
+(gamma 2.5 there: 42/97 reads about 23/100). The lights are put back after, also when a step fails,
+and that is a check (labkit.underglow_kept; a run that is killed says how to put them back).
 The temp store gets the user's remembered keyboard ([connection.last]) so the test app's overlay
 connects and reads the keymap: after a flash the saved keymap is from the old build, the app (#633)
 won't use its ids, and with no live read the lighting command stays unknown (the 11/04 batch:
@@ -27,8 +28,8 @@ here; whether the colours look like the wallpaper is the sitting's one eyes step
 """
 import argparse, json, os, re, tempfile, time
 from pathlib import Path
-from labkit import (App, Checks, TARGET, log_lines, require_app_ok, require_real_keyboard, restore_lights, rgb, temp_config, tool_arg,
-                    users_keyboard, wait, we_stand_in)
+from labkit import (App, Checks, TARGET, log_lines, require_app_ok, require_real_keyboard, rgb, temp_config, tool_arg,
+                    underglow_kept, users_keyboard, wait, we_stand_in)
 from wallpaper_check import STEAM_WE, colour, expected, manifest_accent, picked_accent, windows_accent
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -86,8 +87,10 @@ KEYBOARD = users_keyboard()
 print('remembered keyboard for the test app:', KEYBOARD.strip().replace('\n', '; ') or 'none', flush=True)
 cfg = temp_config('foxglove-wallpaper-follow-', '[lighting]\nfollow_wallpaper = true\n' + KEYBOARD)
 original = rgb(args.lab, dict(os.environ))
-with App(args.app, cfg, env={'FOXGLOVE_WALLPAPER_OVERRIDE': str(over),
-                             'FOXGLOVE_WALLPAPER_ENGINE_DIR': str(we_stand_in(args.we))}, real_keyboard=True) as app:
+with underglow_kept(check, args.app, args.lab, original) as changing, App(args.app, cfg, env={
+        'FOXGLOVE_WALLPAPER_OVERRIDE': str(over),
+        'FOXGLOVE_WALLPAPER_ENGINE_DIR': str(we_stand_in(args.we))}, real_keyboard=True) as app:
+    changing()
     read = lambda: rgb(args.lab, app.env)
     hs = lambda h: (lambda s: len(s) == 2 and all(near((x['hue'], x['sat']), h) for x in s))
     left = lambda h: (lambda s: len(s) >= 1 and near((s[0]['hue'], s[0]['sat']), h))
@@ -104,5 +107,4 @@ with App(args.app, cfg, env={'FOXGLOVE_WALLPAPER_OVERRIDE': str(over),
         lines = log_lines(cfg, 'Foxglove accent: applied')[before:]
         said = [(int(m[1]), int(m[2])) for m in (re.search(r'applied (\d+)/(\d+)', l) for l in lines) if m]
         check(f'switch to {w}: an "accent: applied" line with it', any(near(x, want[w]) for x in said), lines[-2:])
-restore_lights(args.app, args.lab, original)
 check.finish()

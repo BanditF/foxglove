@@ -14,7 +14,7 @@ use crate::theme::Tokens;
 use crate::tool_dialog::{file_line, ToolItem};
 
 pub const HEADING: &str = "Programs outside Hideout";
-pub const HELPER: &str = "You allowed these programs to do more than read. Hideout knows each one by its file. A program that runs scripts isn't listed: its answer ends when it closes.";
+pub const HELPER: &str = "You allowed these programs to do more than read. Hideout knows each one by its file. A program that runs scripts isn't listed: its answer ends when it closes. A program Hideout can't confirm can only read, even if it's listed here.";
 /// Shown only when the list holds [`FULL`] rows.
 pub const FULL_LINE: &str =
     "Hideout keeps 64 programs. Allowing another one forgets the last one in this list.";

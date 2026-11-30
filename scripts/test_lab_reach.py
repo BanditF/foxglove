@@ -131,7 +131,8 @@ class DeviceSwitches(unittest.TestCase):
         before anything starts (api_tools.py blocks only its own two device checks)."""
         keyboard = ['api_tools.py', 'broadcast.py', 'labkit.py', 'leases.py', 'lights_page.py', 'mic_mute.py',
                     'overlay_tray.py', 'pc_away.py', 'plugin_actions.py', 'polarity_push.py', 'pomodoro.py',
-                    'resilience.py', 'restart_parity.py', 'slot_read.py', 'soak.py', 'wallpaper_follow.py']
+                    'release_art.py', 'resilience.py', 'restart_parity.py', 'slot_read.py', 'soak.py',
+                    'wallpaper_follow.py']
         askers = sorted(scripts_with('real_keyboard=True') + ['labkit.py'])
         self.assertEqual(askers, keyboard)
         for name in set(keyboard) - {'api_tools.py', 'labkit.py'}:

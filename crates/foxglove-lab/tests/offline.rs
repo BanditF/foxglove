@@ -152,7 +152,15 @@ fn parses_seed_suites_and_all_step_kinds() {
         .any(spec::non_typing_key));
     assert_eq!(
         spec::load(&root.join("release.toml")).unwrap().cases.len(),
-        24
+        22
+    );
+    // #1449: the art selects through the app, run against a lab build.
+    assert_eq!(
+        spec::load(&root.join("release-art.toml"))
+            .unwrap()
+            .cases
+            .len(),
+        2
     );
     for text in [
         "[{press_position={pos=12,state='down'}}]",
@@ -1912,7 +1920,7 @@ fn replug_hello_case_finds_the_redrawn_left_panel_after_a_replug() {
 #[test]
 fn right_art_goldens_match_the_firmware_art() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let suite = spec::load(&root.join("tests/hil/screens.toml")).unwrap();
+    let suite = spec::load(&root.join("tests/hil/release-art.toml")).unwrap();
     let case = suite
         .cases
         .iter()
@@ -2030,6 +2038,20 @@ impl foxglove_lab::app_api::AppArt for FakeApp {
             flash_slots: 4,
             name: self.shows.clone(),
         })
+    }
+}
+/// An app that refuses `art.select` for want of the user's yes (#1449).
+struct RefusingApp;
+impl foxglove_lab::app_api::AppArt for RefusingApp {
+    fn select_built_in(
+        &self,
+        _: &str,
+        _: Duration,
+    ) -> Result<foxglove_plugin_api::methods::ArtStatus> {
+        Err(foxglove_lab::app_api::Denied("art.select: not permitted (code 5)".into()).into())
+    }
+    fn status(&self, _: Duration) -> Result<foxglove_plugin_api::methods::ArtStatus> {
+        anyhow::bail!("not reached")
     }
 }
 fn run_app(fake: &Fake, app: Option<&FakeApp>, case: &Case) -> foxglove_lab::report::CaseResult {
@@ -2200,6 +2222,39 @@ fn art_select_goes_through_the_app_while_it_runs() {
     assert_eq!(result.status, Status::Fail);
     assert!(
         result.message.contains("another art job"),
+        "{}",
+        result.message
+    );
+    assert_eq!(selects(&fake), 0);
+
+    // The app doesn't let the lab change its art (#1449): BLOCKED, saying what to allow.
+    let fake = Fake::default();
+    fake.replies
+        .borrow_mut()
+        .extend([hello(2, 4), art(5, 0, 17), art(5, 0, 17)]);
+    let refused = RefusingApp;
+    let cat = catalog();
+    let dir = Temp::new();
+    let mut r = Runner::new(
+        &fake,
+        &cat,
+        Hello {
+            version: 1,
+            capabilities: 20,
+            ..Default::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        true,
+        &dir.0,
+    );
+    r.app = Some(&refused);
+    let result = r.case(&case("[{art_select={set=1,restore=false}}]"), true);
+    assert_eq!(result.status, Status::Blocked, "{}", result.message);
+    assert!(
+        result.message.contains(
+            "Foxglove didn't let foxglove-lab do this. If it's waiting in Foxglove, Settings, \
+             Other apps on this PC, allow it, then run the step again."
+        ),
         "{}",
         result.message
     );
@@ -2469,6 +2524,195 @@ steps = [{ expect_screen_change = { half = "left", within_ms = 300 } }]"#,
         "{}",
         r.message
     );
+}
+
+/// A Fake that also takes unacknowledged sends, and keeps what the run's note said as each
+/// report went out (#1449).
+struct Noting {
+    fake: Fake,
+    note: PathBuf,
+    sent: RefCell<Vec<(Vec<u8>, String)>>,
+}
+impl Noting {
+    fn new(dir: &Temp, replies: Vec<[u8; REPORT]>) -> Self {
+        let fake = Fake::default();
+        fake.replies.borrow_mut().extend(replies);
+        Self {
+            fake,
+            note: dir.0.join("note.txt"),
+            sent: RefCell::new(Vec::new()),
+        }
+    }
+    fn saw(&self, r: &[u8]) {
+        let note = std::fs::read_to_string(&self.note).unwrap_or_default();
+        self.sent.borrow_mut().push((r.to_vec(), note));
+    }
+    /// The note as the first report starting with `head` went out.
+    fn note_at(&self, head: &[u8]) -> String {
+        let sent = self.sent.borrow();
+        let found = sent.iter().find(|(r, _)| r.starts_with(head));
+        found.expect("that report was sent").1.clone()
+    }
+}
+impl Transport for Noting {
+    fn send(&self, r: &[u8]) -> Result<()> {
+        self.saw(r);
+        Ok(())
+    }
+    fn request(&self, r: &[u8], p: u8, c: u8, t: Duration) -> Result<[u8; REPORT]> {
+        self.saw(r);
+        self.fake.request(r, p, c, t)
+    }
+}
+impl Device for Noting {
+    fn layer(&self, t: Duration) -> Result<Option<u32>> {
+        self.fake.layer(t)
+    }
+}
+
+/// One case run as `foxglove-lab run` does it, with the note in the fake's folder and a guard
+/// that starts, or fails with `guard`; then the run's end. Returns the result and what is still
+/// noted.
+fn noted_run(
+    device: &Noting,
+    case: &Case,
+    capabilities: u32,
+    guard: Option<&'static str>,
+) -> (foxglove_lab::report::CaseResult, String) {
+    let mut cat = catalog();
+    cat.ids.insert("rgb_ug".into(), 45);
+    let dir = Temp::new();
+    let mut r = Runner::new(
+        device,
+        &cat,
+        Hello {
+            version: 1,
+            capabilities,
+            width: 160,
+            height: 68,
+            ..Default::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        true,
+        &dir.0,
+    );
+    r.changes = Some(foxglove_lab::changes::Changes::new(
+        device.note.clone(),
+        move || guard.map_or(Ok(()), |why| Err(anyhow::anyhow!(why))),
+        false,
+        false,
+    ));
+    let result = r.case(case, true);
+    r.settle_changes();
+    drop(r);
+    let left = std::fs::read_to_string(&device.note).unwrap_or_default();
+    (result, left)
+}
+
+/// #1449: the way back is on record before the keyboard is told the PC is away, and leaves the
+/// record only once the keyboard took the restore.
+#[test]
+fn pc_away_is_noted_before_it_is_sent_and_dropped_once_restored() {
+    let pc = |state: u8| reply(&[0xd7, 0x91, 0, 0, state, 0b1011, 0, 0, 0]);
+    let mut dark = reply(&[0xd7, 0x83, 0]);
+    dark[9] = 1;
+    let steps = "[{expect_rgb={right_age_max_s=2,left_on=false,pc_away=true,within_ms=1000}}]";
+    let dir = Temp::new();
+    let device = Noting::new(&dir, vec![pc(1), pc(2), dark, pc(1)]);
+    let (result, left) = noted_run(&device, &case(steps), 20 | 1 << 26, None);
+    assert_eq!(result.status, Status::Pass, "{}", result.message);
+    let away = device.note_at(&[0xd7, 0x11, 0]);
+    assert!(away.starts_with("Keyboard told the PC is away"), "{away}");
+    assert_eq!(left, "");
+
+    // The restore gets no answer: the line stays for the guard to log.
+    let dir = Temp::new();
+    let device = Noting::new(&dir, vec![pc(1), pc(2), dark]);
+    let (_, left) = noted_run(&device, &case(steps), 20 | 1 << 26, None);
+    assert!(left.starts_with("Keyboard told the PC is away"), "{left}");
+
+    // Nothing can be put on record: BLOCKED, and the keyboard is asked nothing.
+    let dir = Temp::new();
+    let device = Noting::new(&dir, vec![]);
+    let (result, left) = noted_run(&device, &case(steps), 20 | 1 << 26, Some("no python here"));
+    assert_eq!(result.status, Status::Blocked, "{}", result.message);
+    assert!(
+        result.message.contains("nothing was changed") && result.message.contains("no python here"),
+        "{}",
+        result.message
+    );
+    assert!(device.sent.borrow().is_empty());
+    assert_eq!(left, "");
+}
+
+#[test]
+fn the_picture_is_noted_before_a_select_and_dropped_when_it_reads_as_before() {
+    let replies = |end: i8| {
+        vec![
+            hello(2, 4),
+            art(5, 0, 4),
+            art(5, 0, 4),
+            art(4, 1, 4),
+            art(5, 1, 4),
+            art(4, 0, 4),
+            art(5, 0, 4),
+            // The run's end reads what the right half shows.
+            art(5, end, 4),
+            art(5, end, 4),
+        ]
+    };
+    let steps = "[{art_select={set=1}}]";
+    let dir = Temp::new();
+    let device = Noting::new(&dir, replies(0));
+    let (result, left) = noted_run(&device, &case(steps), 20, None);
+    assert_eq!(result.status, Status::Pass, "{}", result.message);
+    let at_select = device.note_at(&[0xd6, 0x04]);
+    assert!(at_select.contains("built-in set 0"), "{at_select}");
+    assert_eq!(left, "");
+
+    // At the run's end the right half shows something else: still noted.
+    let dir = Temp::new();
+    let device = Noting::new(&dir, replies(2));
+    let (_, left) = noted_run(&device, &case(steps), 20, None);
+    assert!(left.contains("built-in set 0"), "{left}");
+
+    // Nothing can be put on record: only reads go out.
+    let dir = Temp::new();
+    let device = Noting::new(&dir, vec![hello(2, 4), art(5, 0, 4), art(5, 0, 4)]);
+    let (result, _) = noted_run(&device, &case(steps), 20, Some("no python here"));
+    assert_eq!(result.status, Status::Blocked, "{}", result.message);
+    let sent = device.sent.borrow();
+    assert!(sent.iter().all(|(r, _)| !r.starts_with(&[0xd6, 0x04])));
+}
+
+#[test]
+fn an_underglow_press_and_a_test_picture_are_noted_before_they_go_out() {
+    let dir = Temp::new();
+    let device = Noting::new(&dir, vec![reply(&[0xd7, 0x82, 0, 45, 0])]);
+    let invoke = case("[{invoke={behavior='rgb_ug',param1=3}}]");
+    let (result, left) = noted_run(&device, &invoke, 20, None);
+    assert_eq!(result.status, Status::Pass, "{}", result.message);
+    assert!(device.note_at(&[0xd7, 0x02]).starts_with("Underglow"));
+    // No earlier reading of the underglow: nothing to compare with, so the line stays.
+    assert!(left.contains("There is no earlier reading"), "{left}");
+
+    let dir = Temp::new();
+    let frame = dir.0.join("frame.pbm");
+    let show = format!("{{panel_show={{pattern=0,save='{}'}}}}", frame.display());
+    let device = Noting::new(&dir, vec![]);
+    let (result, left) = noted_run(&device, &case(&format!("[{show}]")), 20, None);
+    assert_eq!(result.status, Status::Pass, "{}", result.message);
+    let first = device.sent.borrow()[0].1.clone();
+    assert!(first.starts_with("Left half screen"), "{first}");
+    assert!(left.starts_with("Left half screen"), "{left}");
+
+    // Released in the case: nothing is left noted.
+    let dir = Temp::new();
+    let device = Noting::new(&dir, vec![]);
+    let steps = format!("[{show},{{panel_release={{}}}}]");
+    let (result, left) = noted_run(&device, &case(&steps), 20, None);
+    assert_eq!(result.status, Status::Pass, "{}", result.message);
+    assert_eq!(left, "");
 }
 
 /// `foxglove-lab health --replay` against a recorded block (#705): both halves' D7 93 replies in

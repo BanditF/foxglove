@@ -3581,8 +3581,8 @@ impl Router {
     /// (S1). Never-class says only an app may (R2). Otherwise, when the hub can tell which
     /// program this is, it says the hub hasn't let it yet and where to review it (R3); when it
     /// can't (no process, no readable file, a contained program), it says the program may only
-    /// read, what may help and that nothing else does (R4: one set of words for every cause,
-    /// so the caller learns no more about why than before). A connection that was open when the user pressed
+    /// read and that there is nothing to allow (R4: one set of words for every cause, with no
+    /// step, since none works for all). A connection that was open when the user pressed
     /// Forget for its program, and lost something, is told that (R5) until it is allowed again.
     /// The name is the tool's own word, cleaned and quoted; it never decides anything.
     fn tool_refusal(
@@ -3608,7 +3608,7 @@ impl Router {
                 "Hideout never lets a program outside Hideout {does}. Only an app you allowed in Hideout can."
             )
         } else if self.tool_identity(conn).is_none() {
-            "Hideout couldn't check which program this is, so it may only read. Starting it again the usual way, not as administrator and not in a sandbox, may help. If it doesn't, nothing else will: this program can only read.".to_string()
+            "Hideout can't confirm this program, so it may only read, even if you allowed it before. There is nothing to allow.".to_string()
         } else if self.conns.get(&conn).is_some_and(|c| c.forgotten) {
             let who = Self::quoted_name(name, 40).unwrap_or_else(|| "this program".to_string());
             format!(

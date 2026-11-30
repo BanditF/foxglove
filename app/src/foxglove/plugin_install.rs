@@ -407,8 +407,9 @@ pub fn autoinstall() {
     }
 }
 
-/// The hook's guard: developer mode, and a config dir that's set and outside the user's
-/// settings tree (`pipe_run::in_settings_tree`).
+/// The hook's guard: developer mode, and a config dir that's set, on this PC
+/// (`pipe_run::on_network`) and outside the user's settings tree
+/// (`pipe_run::in_settings_tree`).
 pub(super) fn autoinstall_allowed(
     dev_unsigned: bool,
     config_dir: Option<&Path>,
@@ -418,6 +419,10 @@ pub(super) fn autoinstall_allowed(
         return Err("needs FOXGLOVE_DEV_UNSIGNED_PLUGINS=1".into());
     }
     let dir = config_dir.ok_or("needs FOXGLOVE_CONFIG_DIR")?;
+    // Before the comparison below, which would ask the network about the folder.
+    if super::pipe_run::on_network(dir) {
+        return Err("FOXGLOVE_CONFIG_DIR is on a network drive".into());
+    }
     if real.is_some_and(|real| super::pipe_run::in_settings_tree(dir, real)) {
         return Err("FOXGLOVE_CONFIG_DIR is in your Foxglove settings folder".into());
     }
@@ -807,6 +812,7 @@ permissions = [\"facts.write:mine.*\"]
             client: foxglove_plugin_host::Client::Plugin(approved),
             app_version: "test".into(),
             limits: Default::default(),
+            denial: None,
         };
         let input = [
             r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"api":"1.0","client":{"name":"t","version":"1"}}}"#,

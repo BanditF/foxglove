@@ -28,7 +28,11 @@ both halves' lit, wanted, idle) and pc-state (D7 11 read: held, reason).
 
 However the run ends, the test app is stopped, the user's Foxglove is started again and an
 underglow the run turned on is put back, each tried even when another failed; a failed one is a
-FAIL that says the way back.
+FAIL that says the way back. When the user's Foxglove is not running again at the end, the keyboard
+is read once more: a half left lit and held by the PC is a FAIL saying the way back, a missing
+reading BLOCKED. A killed run puts no lights back: it says the way back before the first change,
+and its guard says it again (labkit.lights_changing). Who has the lights at the start is printed
+(foxglove-lab status, LIGHTS_OWNER): while the PC draws them itself the dark steps may fail.
 
 --history also reads the user's own foxglove.log for the real display edges of normal nights
 ("PC state to the keyboard: away (display off)" then "awake, wake (display on)"): the Windows
@@ -43,34 +47,59 @@ away 2 min first; a key pressed meanwhile makes the dark step BLOCKED, not FAIL)
 """
 import argparse
 import json
+import os
 import subprocess
 import threading
 import time
 import traceback
 from pathlib import Path
 
-from labkit import (App, Checks, REAL_CONFIG, REPO, TARGET, connect, log_lines, require_app_ok, require_real_keyboard, require_user_idle,
-                    restore_lights, rgb, running_apps, set_lights, temp_config, tool_arg, user_idle, users_keyboard, wait)
+from labkit import (App, Checks, REAL_CONFIG, REPO, TARGET, connect, lights_changing, lights_put_back, log_lines, require_app_ok,
+                    require_real_keyboard, require_user_idle, restore_lights, rgb, running_apps, set_lights, temp_config, tool_arg,
+                    underglow_boards, underglow_way_back, user_idle, users_keyboard, wait)
 
 AWAY_LINE = 'PC state to the keyboard: away (display off)'
 WAKE_LINE = 'PC state to the keyboard: awake, wake (display on)'
 CONNECT_LINE = 'PC state to the keyboard: awake (keyboard connected)'
 START_YOURS = 'Start your own Foxglove from the Start menu.'
+# While the test app has the keyboard and the user's is stopped, a half can be left lit by the PC.
+HELD_WAY_BACK = ('A keyboard half may be left lit and held by the PC: start your own Foxglove from the Start menu; '
+                 "if a half stays lit, unplug the keyboard's USB cable and plug it in again.")
+# The keyboard's lights owner byte (foxglove-link lights_owner.rs).
+OWNERS = {0: "the keyboard's own effect", 1: 'LampArray over USB (the PC)', 2: 'LampArray over Bluetooth (the PC)',
+          3: "Foxglove's host link"}
 
 
 # ----------------------------------------------------------------------------- pure parts
 
 def status_json(out):
-    """`foxglove-lab status` output → {'RGB_SHOWN': {...}, 'PC_STATE': {...}} (the JSON lines)."""
+    """`foxglove-lab status` output → {'RGB_SHOWN': {...}, 'PC_STATE': {...}, 'LIGHTS_OWNER': {...}}
+    (the JSON lines; a line that holds no reading is left out)."""
     found = {}
     for line in out.splitlines():
         key, _, rest = line.partition(': ')
-        if key in ('RGB_SHOWN', 'PC_STATE') and rest.startswith('{'):
+        if key in ('RGB_SHOWN', 'PC_STATE', 'LIGHTS_OWNER') and rest.startswith('{'):
             try:
                 found[key] = json.loads(rest)
             except ValueError:
                 pass
     return found
+
+
+def owner_words(owner):
+    """The lights owner byte in words; no reading is "not read", never the first owner."""
+    if owner is None:
+        return 'not read'
+    return OWNERS.get(owner, f'owner {owner} (not known to this script)')
+
+
+def held_and_lit(shown):
+    """From RGB_SHOWN: the halves lit and held by the PC; None when a half was not read."""
+    halves = {h: shown.get(h) for h in ('left', 'right')}
+    if not all(isinstance(s, dict) and isinstance(s.get('lit'), bool) and isinstance(s.get('host'), bool)
+               for s in halves.values()):
+        return None
+    return [h for h, s in halves.items() if s['lit'] and s['host']]
 
 
 def both(event, field, value):
@@ -232,6 +261,7 @@ def main():
     hook.write_text('display on\n', encoding='utf-8')
     app = App(args.app, cfg, env={'FOXGLOVE_AWAY_OVERRIDE': str(hook), 'FOXGLOVE_APP_OK': '1'}, real_keyboard=True)  # the hook arms only with the lab marker
     app.__enter__()
+    lights_changing(HELD_WAY_BACK)
     had = list(app.previous)
     lights = {}  # 'original': the underglow before the run changed it
     start = time.time()
@@ -258,6 +288,21 @@ def attempt(check, name, action, way_back):
         return None
 
 
+def keyboard_left(args, check):
+    """With the user's Foxglove not running again, nothing takes the keyboard back: it must not be
+    left lit and held by the PC."""
+    name = 'the keyboard is not left lit and held by the PC'
+    said = attempt(check, name, lambda: lab_out(args.lab, dict(os.environ), 'status'), HELD_WAY_BACK)
+    if said is None:
+        return
+    shown = status_json(said[1]).get('RGB_SHOWN', {})
+    held = held_and_lit(shown)
+    if held is None:
+        check(name, False, f'not read. {HELD_WAY_BACK}', blocked=True)
+    elif check(name, not held, shown if not held else f'lit and held by the PC: {held}. {HELD_WAY_BACK}'):
+        lights_put_back(HELD_WAY_BACK)
+
+
 def put_back(args, check, app, lights, had):
     """The end of a run, however it ended: the test app stopped, the user's Foxglove running again,
     the underglow as before. The user's app is given back first: that also gives up this run's API
@@ -268,7 +313,7 @@ def put_back(args, check, app, lights, had):
     attempt(check, "the user's Foxglove is started again", app.restore, START_YOURS)
     if 'original' in lights:
         name, before = 'the underglow is as before the run', lights['original']
-        way_back = f"Set the underglow back on Foxglove's Lights page; before the run: {before}"
+        way_back = underglow_way_back(before)
         restored = attempt(check, name, lambda: bool(restore_lights(args.app, args.lab, before)), way_back)
         if restored is not None:
             check(name, restored, before if restored else way_back)
@@ -278,6 +323,10 @@ def put_back(args, check, app, lights, had):
     if alive is not None:
         said = alive or 'none was running before the run'
         check(name, alive == had, said if alive == had else f'running: {alive} of {had}. {START_YOURS}')
+    if alive and alive == had:  # the user's Foxglove is back and has the keyboard
+        lights_put_back(HELD_WAY_BACK)
+    else:
+        keyboard_left(args, check)
 
 
 def run(args, check, app, cfg, hook, lights):
@@ -291,6 +340,10 @@ def run(args, check, app, cfg, hook, lights):
     code, out, err = lab_out(args.lab, env, 'status')
     st = status_json(out)
     pcs, shown = st.get('PC_STATE', {}), st.get('RGB_SHOWN', {})
+    owner = st.get('LIGHTS_OWNER', {})
+    print(f'  who has the lights now: {owner_words(owner.get("owner"))}', flush=True)
+    if owner.get('lamp_array'):
+        print('  the PC draws the lights itself (LampArray): the dark steps may fail while it does', flush=True)
     check('PA1: PC_STATE held by the lease (reason 0)', pcs.get('held') is True and pcs.get('reason') == 0, pcs)
     wanted = [((shown.get(h) or {}).get('wanted')) for h in ('left', 'right')]
     if wanted != [True, True]:
@@ -300,12 +353,11 @@ def run(args, check, app, cfg, hook, lights):
             return
         lights['original'] = original  # before the first change, so any later end puts it back
         # On record before the first change: a killed run puts nothing back.
-        print(f'  the underglow before the run: {original}. The run turns it on and puts it back at the end. '
-              "If the run is killed first, set it back on Foxglove's Lights page.", flush=True)
+        print(f'  the underglow before the run: {original}. The run turns it on and puts it back at the end.', flush=True)
+        lights_changing(underglow_way_back(original))
         api = connect('test-lab-pc-away', ['devices.read', 'lighting.write'])
-        for d in api.call('devices.list', {})['devices']:
-            if 'lighting' in d['caps']:
-                set_lights(api, {'device': d['id'], 'on': True})
+        for device in underglow_boards(api.call('devices.list', {})['devices']):
+            set_lights(api, {'device': device, 'on': True})
         api.close()
         print(f'  the underglow was off by choice ({wanted}); on for the run, put back at the end', flush=True)
         time.sleep(2)

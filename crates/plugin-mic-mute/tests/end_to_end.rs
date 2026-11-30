@@ -94,6 +94,7 @@ fn muted_is_red_and_held_and_a_key_unmutes() {
         client: Client::Plugin(perms.clone()),
         app_version: "test".into(),
         limits: Limits::default(),
+        denial: None,
     };
     let runner = Runner::start(spec, Config::default(), context, |_| {});
 

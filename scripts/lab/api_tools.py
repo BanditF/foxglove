@@ -13,9 +13,14 @@ per-plugin secret store (#213/#249).
   user chose this over installing VB-CABLE).
 - pc_lighting.set_zone on the first writable PC lighting device (#617): zone 1 to a test colour,
   read back with pc_lighting.list, one "zone colours of" line in the log; the user's saved colour
-  (copied from the real foxglove.toml's [pc_lighting]) goes back in a `finally`.
+  (copied from the real foxglove.toml's [pc_lighting]) goes back in a `finally`. A zone with no
+  colour to put back is BLOCKED and not changed.
 - lighting.set_sync on the keyboard (#617, #606): flipped, read back, one "lighting sync" log
   line; put back in a `finally`.
+- A put-back that fails is a failed check that says the way back. A killed run puts nothing back:
+  the way back for the mic's mute and volume, the zone and the sync is noted before each is changed,
+  and restore_guard.py adds it to %LOCALAPPDATA%\\Foxglove\\lab-restore.log
+  (labkit.lights_changing, #1449).
 - The two device checks each need On-call's own switch (#1528), as a lab Foxglove opens neither
   device without it: FOXGLOVE_LAB_REAL_LIGHTS=1 for the case zone, FOXGLOVE_LAB_REAL_KEYBOARD=1
   for the lighting sync. Without its switch a check is BLOCKED (exit 2) and touches nothing.
@@ -24,8 +29,8 @@ per-plugin secret store (#213/#249).
 """
 import argparse, json, os, subprocess, tomllib
 from pathlib import Path
-from labkit import (App, tool_arg, Checks, REAL_KEYBOARD, REAL_LIGHTS, connect, real_keyboard_ok, real_lights_ok, real_mic_ok,
-                    temp_config, wait)
+from labkit import (App, tool_arg, Checks, MICROPHONE_SAID, REAL_KEYBOARD, REAL_LIGHTS, connect, lights_changing,
+                    lights_put_back, microphone_way_back, real_keyboard_ok, real_lights_ok, real_mic_ok, temp_config, wait)
 
 COREAUDIO = Path(__file__).with_name('coreaudio.ps1')
 REAL_STORE = Path(os.environ['APPDATA']) / 'Foxglove' / 'foxglove.toml'
@@ -93,6 +98,7 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
             check('set_mute refused in a lab run', 'audio: off for this run' in str(e), e)
 
     original = audio('get') if real_mic_ok() else []
+    mic_back = microphone_way_back(original, COREAUDIO)
     comms = lambda: next(e for e in audio('get') if e['role'] == 'communications')
     try:
         if not real_mic_ok():
@@ -100,6 +106,7 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
         elif not comms().get('id'):
             check('set_mute', False, 'no default capture device on this PC: needs a human', blocked=True)
         else:
+            lights_changing(mic_back, MICROPHONE_SAID)  # on record before the first change (#1449)
             was = comms()['muted']
             for want in (not was, was):
                 api.call('audio.inputs.set_mute', {'muted': want})
@@ -113,8 +120,10 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
                 audio('set', e['role'], '1' if e['muted'] else '0', str(e['volume']))
         if real_mic_ok():
             now = audio('get')
-            check('microphone left exactly as it was', [(e.get('muted'), e.get('volume')) for e in now]
-                  == [(e.get('muted'), e.get('volume')) for e in original], now)
+            back = [(e.get('muted'), e.get('volume')) for e in now] == [(e.get('muted'), e.get('volume')) for e in original]
+            if back:
+                lights_put_back(mic_back)
+            check('microphone left exactly as it was', back, now if back else f'{now}. {mic_back}')
 
     # Case zones (#617): set, read back, log line, the user's colour back.
     pcs = lambda: api.call('pc_lighting.list', {})
@@ -129,11 +138,15 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
         pass
     elif not dev:
         check('pc_lighting.set_zone', False, 'no writable PC lighting device on this PC', blocked=True)
+    elif not (saved.get(dev['device'], {}).get('colors', {}).get(dev['zones'][0]['id']) or dev['zones'][0]['color']):
+        check('pc_lighting.set_zone', False, 'no colour to put back for this zone: nothing changed', blocked=True)
     else:
         zone = dev['zones'][0]
         was = saved.get(dev['device'], {}).get('colors', {}).get(zone['id']) or zone['color']
-        test = '#00ff00' if (was or '').lower() != '#00ff00' else '#0000ff'
+        test = '#00ff00' if was.lower() != '#00ff00' else '#0000ff'
+        way_back = f"Set zone {zone['id']} of {dev['device']} back on Foxglove's Lights page; before the run: {was}"
         before = len(log_lines(cfg, 'zone colours of'))
+        lights_changing(way_back)
         try:
             got = api.call('pc_lighting.set_zone', {'device': dev['device'], 'zone': zone['id'], 'color': test})
             shown = next(z['color'] for d in got['devices'] if d['device'] == dev['device'] for z in d['zones'] if z['id'] == zone['id'])
@@ -148,10 +161,14 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
             except RuntimeError as e:
                 check('set_zone refuses a bad colour', "'code': -32602" in str(e), e)
         finally:
-            if was:
+            try:
                 api.call('pc_lighting.set_zone', {'device': dev['device'], 'zone': zone['id'], 'color': was})
-            now = next(z['color'] for d in pcs()['devices'] if d['device'] == dev['device'] for z in d['zones'] if z['id'] == zone['id'])
-            check('case zone left as it was', not was or now == was, f'{now} (was {was})', blocked=not was)
+                now = next(z['color'] for d in pcs()['devices'] if d['device'] == dev['device'] for z in d['zones'] if z['id'] == zone['id'])
+            except Exception as e:  # said below, with the way back
+                now = repr(e)
+            if now == was:
+                lights_put_back(way_back)
+            check('case zone left as it was', now == was, f'{now} (was {was})' if now == was else f'{now}. {way_back}')
 
     # Lighting sync (#617, #606): flip, read back, log line, put back.
     board = next((d for d in api.call('devices.list', {})['devices'] if 'settings' in d['caps'] and d['connected']), None)
@@ -162,6 +179,8 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
     else:
         was = api.call('lighting.sync', {'device': board['id']})['on']
         before = len(log_lines(cfg, 'lighting sync (right follows left)'))
+        way_back = f'Set "Right follows left" back on Foxglove\'s Lights page; before the run: {"on" if was else "off"}'
+        lights_changing(way_back)
         try:
             got = api.call('lighting.set_sync', {'device': board['id'], 'on': not was})
             check('set_sync: read back flipped', got['on'] == (not was), got)
@@ -169,8 +188,14 @@ with App(args.app, cfg, real_mic=True, real_keyboard=True, real_lights=True):
             ok, lines = wait(lambda: log_lines(cfg, 'lighting sync (right follows left)'), lambda l: len(l) == before + 1, 5)
             check('one "lighting sync" log line, old -> new', ok, lines[-1:] or 'no log file')
         finally:
-            back = api.call('lighting.set_sync', {'device': board['id'], 'on': was})
-            check('lighting sync left as it was', back['on'] == was, back)
+            try:
+                back = api.call('lighting.set_sync', {'device': board['id'], 'on': was})
+                same_again = back['on'] == was
+            except Exception as e:  # said below, with the way back
+                back, same_again = repr(e), False
+            if same_again:
+                lights_put_back(way_back)
+            check('lighting sync left as it was', same_again, back if same_again else f'{back}. {way_back}')
     api.close()
 
 check.finish()

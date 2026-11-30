@@ -33,6 +33,11 @@ and the re-apply hooks, read back through the local API (API 1.6) and the test a
   no line. BLOCKED when the PC is away (#683).
 - re-apply after relay-ready (#622): the split link dropped once by the dev build's guard hook
   (D7 0B, foxglove-lab split_guard_test); once the relay is back the pinned set still shows.
+- the right half's picture, which the art and re-apply cases change, is put back on what it showed
+  before them (a built-in, a kept place, or a pushed set re-pushed from the user's [art_pushed]
+  record); when that can't be done those cases are BLOCKED before they change anything. The way
+  back is noted before the first change and dropped once the picture is back, so a killed run has
+  restore_guard.py add it to %LOCALAPPDATA%\\Foxglove\\lab-restore.log (#1449).
 
 - click-through (#549, #405/#406; the sitting's batch I): the overlay's window style and Windows'
   own hit test (WindowFromPoint, which routes a click as the mouse does). The tray panel is drawn
@@ -71,9 +76,9 @@ test app ends mid-run the run stops with one FAIL saying how (exit code, its log
 """
 import argparse, ctypes, json, subprocess, time
 from labkit import (App, AppGone, tool_arg, Checks, LAB_DISPLAY_CHANGE_LINE, REPO, TARGET, Windows, api_restore_case,
-                    art_reapply_lines, away, centre, click_through, connect, covering, injecting, log_lines, outside, require_app_ok,
-                    require_real_keyboard, require_real_tray, require_real_windows, require_user_idle, same_box,
-                    temp_config, users_keyboard, wait)
+                    art_reapply_lines, away, centre, click_through, connect, covering, injecting, log_lines, outside,
+                    put_right_half_back, require_app_ok, require_real_keyboard, require_real_tray, require_real_windows,
+                    require_user_idle, right_half_before, same_box, temp_config, users_keyboard, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove lab build under test')
@@ -113,8 +118,9 @@ def lab_case(name, steps, env):
     out.parent.mkdir(exist_ok=True)
     path.write_text(f'schema = 1\n[[cases]]\nname = "{name}"\ndescription = "{name}"\nsteps = [\n  ' +
                     ',\n  '.join(steps) + ',\n]\n', encoding='utf-8')
-    subprocess.run([args.lab, '--allow-app', 'run', '--suite', str(path), '--non-interactive', '--out', str(out)],
-                   capture_output=True, text=True, encoding='utf-8', errors='replace', env=env, cwd=REPO, timeout=180)
+    # --keep-art: keyboard_cases notes the right half's way back and puts the picture back itself.
+    subprocess.run([args.lab, '--allow-app', 'run', '--suite', str(path), '--non-interactive', '--keep-art',
+                    '--out', str(out)], capture_output=True, text=True, encoding='utf-8', errors='replace', env=env, cwd=REPO, timeout=180)
     case = json.loads((out / 'report.json').read_text(encoding='utf-8'))['cases'][0]
     return case['status'], [s['actual'] for s in case['steps']]
 
@@ -470,7 +476,17 @@ def keyboard_cases(api, cfg, env):
     ok, start = wait(lambda: call(api, 'art.status', {'device': device}), lambda s: s is not None, 20)
     if not check('art.status reads the right screen', ok, start):
         return
+    kept = right_half_before(check, start)  # on record before the first picture: a killed run puts nothing back
+    if kept is None:
+        return
+    try:
+        right_half_cases(api, cfg, env, device)
+    finally:
+        put_right_half_back(check, lambda target: api.call('art.select', {'device': device, 'target': target}), kept)
 
+
+def right_half_cases(api, cfg, env, device):
+    """The art writes through the app, and its re-apply cases. keyboard_cases puts the picture back."""
     # The tray's Next › and ‹ (#618) with the firmware's one built-in (#671): from a piece sent
     # from this PC, Next › shows the keyboard's first piece, its built-in; ‹ from there wraps to
     # the last kept piece, or, with none kept, there is nothing else to show.

@@ -6,6 +6,9 @@
 //!
 //! A backup is two files: `<base>.bin` (the exact bytes) and `<base>.json` (slot, name, CRC,
 //! length), both written before anything in the place is touched.
+//!
+//! The keyboard refuses to write the place on screen (art_store.c), so each write shows a built-in
+//! picture first.
 
 use anyhow::{ensure, Context, Result};
 use foxglove_link::{art, protocol, protocol::SlotInfo, Transport};
@@ -18,8 +21,10 @@ pub trait SlotDevice {
     fn info(&self, n: u8) -> Result<SlotInfo>;
     /// The bytes kept in place `n` (`len` of them, from D6 87), read back with SLOT_READ.
     fn read(&self, n: u8, len: u16) -> Result<Vec<u8>>;
-    /// Replaces place `n` with `blob` under `name`.
+    /// Replaces place `n` with `blob` under `name`. Refused while place `n` is on screen.
     fn store(&self, n: u8, blob: &[u8], name: &str) -> Result<()>;
+    /// Shows one of the built-in pictures on the right half, so no kept place is on screen.
+    fn show_built_in(&self) -> Result<()>;
 }
 
 /// The real keyboard.
@@ -34,6 +39,10 @@ impl<T: Transport> SlotDevice for Real<'_, T> {
     }
     fn store(&self, n: u8, blob: &[u8], name: &str) -> Result<()> {
         art::store(self.0, blob, n, name, |_| {}, || false).map(|_| ())
+    }
+    fn show_built_in(&self) -> Result<()> {
+        // -1: the right half picks a built-in set.
+        art::select(self.0, -1).map(|_| ())
     }
 }
 
@@ -196,6 +205,7 @@ pub fn write_fixture(
 ) -> Result<String> {
     ensure!(art::is_blob(blob), "the fixture is not an art blob");
     verify(dev, n, base).context("not writing: the place is not backed up")?;
+    dev.show_built_in()?;
     dev.store(n, blob, name)?;
     Ok(format!(
         "fixture ({:08x}) written to place {n}",
@@ -204,13 +214,22 @@ pub fn write_fixture(
 }
 
 /// Step 4: writes the backup bytes back into place `n` and verifies them (a second `verify`, from
-/// a fresh read). When the verify fails the error says how to restore by hand.
-pub fn restore(dev: &impl SlotDevice, n: u8, base: &str) -> Result<String> {
+/// a fresh read). When the verify fails the error says how to restore by hand. `changing` comes
+/// before the right half's picture changes, only when the place needs writing; if it fails,
+/// nothing is changed.
+pub fn restore(
+    dev: &impl SlotDevice,
+    n: u8,
+    base: &str,
+    changing: impl FnOnce() -> Result<()>,
+) -> Result<String> {
     let (meta, bytes) = load(base, n).context("the backup cannot be loaded")?;
     // Already original (nothing was written, or the write failed first): leave the flash alone.
     if let Ok(msg) = verify(dev, n, base) {
         return Ok(format!("{msg} (nothing to restore)"));
     }
+    changing()?;
+    dev.show_built_in()?;
     dev.store(n, &bytes, &meta.name)?;
     verify(dev, n, base).map(|m| format!("restored; {m}"))
 }
@@ -218,11 +237,12 @@ pub fn restore(dev: &impl SlotDevice, n: u8, base: &str) -> Result<String> {
 /// The manual way back, for when [`restore`] could not be verified.
 pub fn manual_instructions(n: u8, base: &str) -> String {
     format!(
-        "Restore place {n} by hand. The original bytes are {bin} (details {meta}). Run: \
-         foxglove-lab --allow-app run --suite tests/hil/slot-read.toml --only slot-read-restore \
-         with FOXGLOVE_SLOT_READ_SLOT={n} and FOXGLOVE_SLOT_READ_BACKUP={base}; or push {bin} to \
-         place {n} in the Foxglove app (Art, STORE to place {n}, name from the json) and compare \
-         the place's CRC with the json.",
+        "Restore place {n} by hand. The original bytes are {bin} (details {meta}). Keep both \
+         files until the place is restored. From the repository's root folder, with \
+         FOXGLOVE_SLOT_READ_SLOT={n} and FOXGLOVE_SLOT_READ_BACKUP={base} set, run this (if you \
+         built the lab elsewhere, use that foxglove-lab.exe): \
+         .\\target\\release\\foxglove-lab.exe --allow-app run --suite tests/hil/slot-read.toml \
+         --only slot-read-restore",
         bin = bin_path(base).display(),
         meta = meta_path(base).display(),
     )
@@ -232,17 +252,19 @@ pub fn manual_instructions(n: u8, base: &str) -> String {
 mod tests {
     use super::*;
     use anyhow::bail;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     type Kept = (String, Vec<u8>);
 
     /// A keyboard with places; `fail_store` makes the next store(s) fail, `corrupt_store` makes
-    /// it keep wrong bytes.
+    /// it keep wrong bytes. `shown` is the kept place on screen, which refuses a write as
+    /// art_store.c does.
     struct Fake {
         slots: RefCell<Vec<Option<Kept>>>,
         fail_stores: RefCell<u32>,
         corrupt_store: RefCell<bool>,
         stores: RefCell<Vec<u8>>,
+        shown: Cell<Option<u8>>,
     }
     impl Fake {
         fn new(slots: Vec<Option<(&str, Vec<u8>)>>) -> Self {
@@ -256,6 +278,7 @@ mod tests {
                 fail_stores: RefCell::new(0),
                 corrupt_store: RefCell::new(false),
                 stores: RefCell::new(vec![]),
+                shown: Cell::new(None),
             }
         }
     }
@@ -290,6 +313,9 @@ mod tests {
                 .clone())
         }
         fn store(&self, n: u8, blob: &[u8], name: &str) -> Result<()> {
+            if self.shown.get() == Some(n) {
+                bail!("refused: place {n} is on screen");
+            }
             if *self.fail_stores.borrow() > 0 {
                 *self.fail_stores.borrow_mut() -= 1;
                 bail!("store failed");
@@ -300,6 +326,10 @@ mod tests {
             }
             self.stores.borrow_mut().push(n);
             self.slots.borrow_mut()[usize::from(n)] = Some((name.to_string(), b));
+            Ok(())
+        }
+        fn show_built_in(&self) -> Result<()> {
+            self.shown.set(None);
             Ok(())
         }
     }
@@ -373,7 +403,7 @@ mod tests {
             verify(&d, 1, &b).is_err(),
             "the fixture is not the original"
         );
-        restore(&d, 1, &b).unwrap();
+        restore(&d, 1, &b, || Ok(())).unwrap();
         let s = d.slots.borrow();
         assert_eq!(s[1].as_ref().unwrap(), &("mine".to_string(), original()));
         assert_eq!(
@@ -390,7 +420,7 @@ mod tests {
         backup(&d, 1, &b).unwrap();
         *d.fail_stores.borrow_mut() = 1;
         assert!(write_fixture(&d, 1, &b, &fixture(), "t").is_err());
-        let msg = restore(&d, 1, &b).unwrap();
+        let msg = restore(&d, 1, &b, || Ok(())).unwrap();
         assert!(msg.contains("nothing to restore"));
         assert!(d.stores.borrow().is_empty());
     }
@@ -402,13 +432,13 @@ mod tests {
         backup(&d, 1, &b).unwrap();
         write_fixture(&d, 1, &b, &fixture(), "t").unwrap();
         *d.corrupt_store.borrow_mut() = true;
-        assert!(restore(&d, 1, &b).is_err());
+        assert!(restore(&d, 1, &b, || Ok(())).is_err());
         // Failing stores likewise.
         *d.corrupt_store.borrow_mut() = false;
         *d.fail_stores.borrow_mut() = 1;
-        assert!(restore(&d, 1, &b).is_err());
+        assert!(restore(&d, 1, &b, || Ok(())).is_err());
         // The next try works (the backup is still on disk).
-        restore(&d, 1, &b).unwrap();
+        restore(&d, 1, &b, || Ok(())).unwrap();
         assert_eq!(d.slots.borrow()[1].as_ref().unwrap().1, original());
     }
 
@@ -419,8 +449,52 @@ mod tests {
         backup(&d, 1, &b).unwrap();
         std::fs::write(bin_path(&b), b"nope").unwrap();
         assert!(load(&b, 1).is_err());
-        assert!(restore(&d, 1, &b).is_err());
+        assert!(restore(&d, 1, &b, || Ok(())).is_err());
         assert!(load(&b, 2).is_err(), "wrong place");
+    }
+
+    #[test]
+    fn writes_get_through_while_the_place_is_on_screen() {
+        let d = kb();
+        let b = base("shown");
+        backup(&d, 1, &b).unwrap();
+        // The user's own picture is the borrowed place.
+        d.shown.set(Some(1));
+        write_fixture(&d, 1, &b, &fixture(), "t").unwrap();
+        // The write case then shows the fixture.
+        d.shown.set(Some(1));
+        let mut noted = 0;
+        restore(&d, 1, &b, || {
+            assert_eq!(d.shown.get(), Some(1), "noted before the picture changes");
+            noted += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(d.slots.borrow()[1].as_ref().unwrap().1, original());
+        assert_eq!((d.shown.get(), noted), (None, 1));
+    }
+
+    #[test]
+    fn a_restore_with_nothing_to_write_leaves_the_picture_alone() {
+        let d = kb();
+        let b = base("same");
+        backup(&d, 1, &b).unwrap();
+        d.shown.set(Some(1));
+        restore(&d, 1, &b, || panic!("nothing changes")).unwrap();
+        assert_eq!(d.shown.get(), Some(1));
+        assert!(d.stores.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_restore_that_cannot_note_the_picture_changes_nothing() {
+        let d = kb();
+        let b = base("nonote");
+        backup(&d, 1, &b).unwrap();
+        write_fixture(&d, 1, &b, &fixture(), "t").unwrap();
+        d.shown.set(Some(1));
+        assert!(restore(&d, 1, &b, || bail!("no note")).is_err());
+        assert_eq!(d.shown.get(), Some(1));
+        assert_eq!(d.slots.borrow()[1].as_ref().unwrap().1, fixture());
     }
 
     #[test]

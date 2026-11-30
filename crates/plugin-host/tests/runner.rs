@@ -38,6 +38,7 @@ fn context() -> Context {
         client: Client::Plugin(vec![]),
         app_version: "test".into(),
         limits: Limits::default(),
+        denial: None,
     }
 }
 

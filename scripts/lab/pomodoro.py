@@ -11,7 +11,9 @@ and `reset` to F14. Checks:
 - F14 starts a new focus period (focus.remaining back near 25:00);
 - a crash (focus-timer.exe killed): Foxglove restarts it, the countdown carries on from its
   deadline, and the lease is taken again. (A lease ending with its connection is leases.py's case.)
-The lights are put back through the app's API at the end (a hard-stopped app can't give a lease back).
+The lights are put back through the app's API at the end (a hard-stopped app can't give a lease
+back), also when a step fails, and that is a check (labkit.underglow_kept; a run that is killed
+says how to put them back).
 The key steps need an unlocked PC (BLOCKED otherwise; the rest still runs).
 
     python scripts/lab/pomodoro.py --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
@@ -19,7 +21,8 @@ Build first: cargo build --release -p plugin-focus-timer -p foxglove-cli -p foxg
 """
 import argparse, re, shutil, subprocess, time
 from pathlib import Path
-from labkit import App, tool_arg, Checks, REPO, TARGET, hue_is, kill, locked, ps, require_real_keyboard, restore_lights, rgb, same, temp_config, wait
+from labkit import (App, tool_arg, Checks, REPO, TARGET, hue_is, kill, locked, ps, require_real_keyboard, rgb, same,
+                    temp_config, underglow_kept, wait)
 
 PLUGIN = 'org.foxglove.focus-timer'
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -49,8 +52,11 @@ RIGHT_LAG = 10
 original = rgb(lab, {**__import__('os').environ})
 print('lights before:', original, flush=True)
 
-with App(args.app, cfg, {'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1', 'FOXGLOVE_PLUGINS_AUTOINSTALL': str(stage),
-                         'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['focus-timer'], real_keyboard=True) as app:
+with underglow_kept(check, args.app, lab, original) as changing, App(args.app, cfg, {
+        'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1', 'FOXGLOVE_PLUGINS_AUTOINSTALL': str(stage),
+        'FOXGLOVE_DUMP_PANEL': str(dump)}, plugins=['focus-timer'], real_keyboard=True) as app:
+    changing()
+
     def facts():
         out = subprocess.run([str(cli), 'facts', 'focus.*'], capture_output=True, text=True, env=app.env).stdout
         return dict(re.findall(r'^(focus\.\w+) = (.*)$', out, re.M))
@@ -123,5 +129,4 @@ with App(args.app, cfg, {'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1', 'FOXGLOVE_PLUGINS
     check('crash: the countdown carries on from its deadline (no reset)', ok, f'{left} before -> {f}')
     check('crash: the restarted plugin leases red again', *wait(read, hue_is(0), RIGHT_LAG))
 
-restore_lights(args.app, lab, original)
 check.finish()

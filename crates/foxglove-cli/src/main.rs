@@ -1,6 +1,12 @@
 //! `foxglove-cli`: talks to the running Foxglove app over its local API (docs/local-api.md).
 //!
-//! - `foxglove-cli status`: the app's version, the keyboards it sees, and their state facts.
+//! Changing anything, and reading facts, needs your yes once (#1449). The first such
+//! command is refused and the CLI shows in Foxglove under Settings, Other apps on this PC: choose
+//! Allow there, then run it again. One Allow covers every command; a rebuilt `foxglove-cli.exe`
+//! asks again.
+//!
+//! - `foxglove-cli status`: the app's version, the keyboards it sees, and their state facts
+//!   (without your Allow: the first two, then a line saying how to allow the rest).
 //! - `foxglove-cli facts [pattern]`: facts matching a pattern (default `*`).
 //! - `foxglove-cli profile [name|default]`: list the profiles, or switch to one (`base` works too).
 //! - `foxglove-cli lights`: the PC lighting devices (cases, coolers) with each zone's colour, and
@@ -23,7 +29,7 @@ use foxglove_plugin_api::methods::{
     ArtStatus, Devices, FactList, InitializeResult, OverlayWindow, PcDevices, Profiles,
     SceneRepainted, SceneStatus, SceneStopped, SyncState, TrayPanel,
 };
-use foxglove_plugin_api::rpc::{Outcome, Request, Response};
+use foxglove_plugin_api::rpc::{code, Error, Outcome, Request, Response};
 use serde_json::{json, Value};
 
 struct Api<S: BufRead, W: Write> {
@@ -34,6 +40,14 @@ struct Api<S: BufRead, W: Write> {
 
 impl<S: BufRead, W: Write> Api<S, W> {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        match self.ask(method, params)? {
+            Outcome::Result(v) => Ok(v),
+            Outcome::Error(e) => Err(error_text(method, &e)),
+        }
+    }
+
+    /// The app's answer to a call, a result or an error; `Err` when there is none.
+    fn ask(&mut self, method: &str, params: Value) -> Result<Outcome, String> {
         self.next += 1;
         let line = serde_json::to_string(&Request::call(self.next, method, params)).unwrap();
         writeln!(self.write, "{line}").map_err(|e| e.to_string())?;
@@ -47,12 +61,63 @@ impl<S: BufRead, W: Write> Api<S, W> {
             let Ok(response) = serde_json::from_str::<Response>(&reply) else {
                 continue;
             };
-            return match response.outcome {
-                Outcome::Result(v) => Ok(v),
-                Outcome::Error(e) => Err(format!("{method}: {} (code {})", e.message, e.code)),
-            };
+            return Ok(response.outcome);
         }
     }
+}
+
+fn error_text(method: &str, e: &Error) -> String {
+    format!("{method}: {} (code {})", e.message, e.code)
+}
+
+/// `status`: the app's version, its keyboards and their state facts. Without the user's Allow the
+/// facts are refused (#1449): the rest prints, then the app's one line saying what to do, once.
+fn status<S: BufRead, W: Write>(
+    api: &mut Api<S, W>,
+    init: &InitializeResult,
+) -> Result<String, String> {
+    let mut out = format!("Foxglove {} (API {})\n", init.app, init.api);
+    let devices: Devices =
+        serde_json::from_value(api.call("devices.list", json!({}))?).map_err(|e| e.to_string())?;
+    if devices.devices.is_empty() {
+        out.push_str("No keyboard with Foxglove's host link yet.\n");
+    }
+    let mut refused = None;
+    for d in devices.devices {
+        let state = if d.connected {
+            "connected"
+        } else {
+            "disconnected"
+        };
+        let caps = d.caps.join(", ");
+        out.push_str(&format!("{} [{}] {state}: {caps}\n", d.name, d.backend));
+        if refused.is_some() {
+            continue;
+        }
+        let params = json!({"pattern": format!("device.{}.*", d.id)});
+        let facts = match api.ask("facts.list", params)? {
+            Outcome::Result(v) => v,
+            Outcome::Error(e) if e.code == code::DENIED => {
+                refused = Some(e.message);
+                continue;
+            }
+            Outcome::Error(e) => return Err(error_text("facts.list", &e)),
+        };
+        let facts: FactList = serde_json::from_value(facts).map_err(|e| e.to_string())?;
+        let prefix = format!("device.{}.", d.id);
+        for f in facts.facts {
+            let value = serde_json::to_value(&f.value).unwrap();
+            out.push_str(&format!(
+                "  {} = {}\n",
+                f.key.trim_start_matches(&prefix),
+                fact_text(&value)
+            ));
+        }
+    }
+    if let Some(why) = refused {
+        out.push_str(&format!("{why}\n"));
+    }
+    Ok(out)
 }
 
 fn fact_text(v: &Value) -> String {
@@ -372,41 +437,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         .map_err(|e| e.to_string())?;
         let mut code = 0;
         match command {
-            "status" => {
-                println!("Foxglove {} (API {})", init.app, init.api);
-                let devices: Devices = serde_json::from_value(api.call("devices.list", json!({}))?)
-                    .map_err(|e| e.to_string())?;
-                if devices.devices.is_empty() {
-                    println!("No keyboard with Foxglove's host link yet.");
-                }
-                for d in devices.devices {
-                    println!(
-                        "{} [{}] {}: {}",
-                        d.name,
-                        d.backend,
-                        if d.connected {
-                            "connected"
-                        } else {
-                            "disconnected"
-                        },
-                        d.caps.join(", ")
-                    );
-                    let facts: FactList = serde_json::from_value(api.call(
-                        "facts.list",
-                        json!({"pattern": format!("device.{}.*", d.id)}),
-                    )?)
-                    .map_err(|e| e.to_string())?;
-                    let prefix = format!("device.{}.", d.id);
-                    for f in facts.facts {
-                        let value = serde_json::to_value(&f.value).unwrap();
-                        println!(
-                            "  {} = {}",
-                            f.key.trim_start_matches(&prefix),
-                            fact_text(&value)
-                        );
-                    }
-                }
-            }
+            "status" => print!("{}", status(&mut api, &init)?),
             "facts" => {
                 let pattern = args.get(1).map_or("*", String::as_str);
                 let facts: FactList =
@@ -565,6 +596,7 @@ fn main() {
 mod tests {
     use super::*;
     use foxglove_plugin_api::methods::{PcDevice, PcZone};
+    use foxglove_plugin_api::rpc::Id;
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -656,6 +688,61 @@ mod tests {
             name: Some("ZMK_1".into()),
         };
         assert_eq!(art_text(&art), "art screen: ZMK_1 (built-in)\n");
+    }
+
+    /// What `status` prints against an app that answers `replies` in turn.
+    fn status_against(replies: &[Response]) -> (Result<String, String>, String) {
+        let lines: String = replies
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap() + "\n")
+            .collect();
+        let mut api = Api {
+            read: lines.as_bytes(),
+            write: Vec::new(),
+            next: 0,
+        };
+        let init = InitializeResult {
+            api: "1.15".into(),
+            app: "0.3.0".into(),
+            granted: Vec::new(),
+        };
+        let out = status(&mut api, &init);
+        (out, String::from_utf8(api.write).unwrap())
+    }
+
+    /// #1449: with facts refused, the version and keyboards print, then the app's words once,
+    /// and the command succeeds. Any other failure is still one.
+    #[test]
+    fn status_without_allow_says_how_to_get_the_rest() {
+        let device = |id: &str, name: &str| {
+            json!({"id": id, "name": name, "kind": "keyboard", "backend": "zmk",
+                   "connected": true, "caps": ["art"]})
+        };
+        let devices = Response::ok(
+            Id::Number(1),
+            json!({"devices": [device("a", "One"), device("b", "Two")]}),
+        );
+        let why = "Foxglove didn't let this app read it. To allow it, open Foxglove, Settings, \
+                   Other apps on this PC, then run the app again.";
+        let refused = Response::error(Id::Number(2), code::DENIED, why);
+        let (out, sent) = status_against(&[devices.clone(), refused]);
+        assert_eq!(
+            out.unwrap(),
+            format!(
+                "Foxglove 0.3.0 (API 1.15)\nOne [zmk] connected: art\n\
+                 Two [zmk] connected: art\n{why}\n"
+            )
+        );
+        // Asked once: the second keyboard's facts would be refused the same way.
+        assert_eq!(sent.matches("facts.list").count(), 1, "{sent}");
+
+        let broken = Response::error(Id::Number(2), code::BACKEND, "gone");
+        let (out, _) = status_against(&[devices.clone(), broken]);
+        assert_eq!(out.unwrap_err(), "facts.list: gone (code 6)");
+
+        let facts = |id: i64| Response::ok(Id::Number(id), json!({"facts": []}));
+        let (out, _) = status_against(&[devices, facts(2), facts(3)]);
+        assert!(!out.unwrap().contains("Settings"));
     }
 
     #[test]

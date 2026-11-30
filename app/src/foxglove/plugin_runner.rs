@@ -112,6 +112,7 @@ pub fn sync() {
                 client: Client::Plugin(approved.clone()),
                 app_version: env!("CARGO_PKG_VERSION").into(),
                 limits: Limits::default(),
+                denial: None,
             },
             move |s| {
                 if let PluginState::Restarting { reason, .. } | PluginState::Disabled(reason) = &s {

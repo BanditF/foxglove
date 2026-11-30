@@ -32,9 +32,10 @@
 //! A normal run (no `FOXGLOVE_CONFIG_DIR`, or it names the real folder) is unchanged.
 //!
 //! "Isn't the real one" means exactly that here: not the real settings folder and not the folder
-//! that holds it. A folder inside either is still a lab run. The pipe's approver and the plugin
-//! auto-install hook refuse those folders too (`pipe_run::in_settings_tree`); this rule must not,
-//! because a normal run would reach the user's own pipe name, keyboard, lights and audio.
+//! that holds it. A folder inside either, or on a network drive, is still a lab run. The pipe's
+//! approver and the plugin auto-install hook refuse those folders too
+//! (`pipe_run::in_settings_tree`, `pipe_run::on_network`); this rule must not, because a normal
+//! run would reach the user's own pipe name, keyboard, lights and audio.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -305,6 +306,52 @@ mod tests {
         }
         // A real folder that isn't known leaves a pointed-at run a lab run, as before.
         assert!(lab_run_as(Some(Path::new(r"C:\lab")), None));
+        // And a folder on a network drive is a lab run here, refused by the other two.
+        let shared = Path::new(r"\\server\share\lab");
+        assert!(lab_run_as(Some(shared), Some(real)));
+        assert!(matches!(
+            decide(Some(OsStr::new("1")), Some(shared), Some(real)),
+            Decided::Refused(_)
+        ));
+        assert!(autoinstall_allowed(true, Some(shared), Some(real)).is_err());
+    }
+
+    /// Every folder the pipe's approver accepts as a lab run's is also a lab run here, so the lab
+    /// rule is never served on the user's own pipe name.
+    #[test]
+    fn every_folder_the_approver_accepts_is_a_lab_run() {
+        use crate::foxglove::pipe_run::{decide, Decided};
+        use std::ffi::OsStr;
+        let base =
+            std::env::temp_dir().join(format!("foxglove-lab-everywhere-{}", std::process::id()));
+        let tree = base.join("Foxglove");
+        let real = tree.join("config");
+        std::fs::create_dir_all(&real).unwrap();
+        let candidates = [
+            base.clone(),
+            base.join("lab"),
+            base.join("lab").join("config"),
+            base.join("Foxglove-lab"),
+            base.join("Foxglovex").join("config"),
+            base.join("lab").join("..").join("elsewhere"),
+            std::env::temp_dir(),
+            PathBuf::from("relative-lab"),
+            PathBuf::from(r"\\server\share\lab"),
+            real.clone(),
+            tree.clone(),
+            real.join("lab"),
+            real.join("..").join("config"),
+        ];
+        let mut accepted = 0;
+        for dir in &candidates {
+            let decided = decide(Some(OsStr::new("1")), Some(dir), Some(&real));
+            if decided == Decided::Lab {
+                accepted += 1;
+                assert!(lab_run_as(Some(dir), Some(&real)), "{dir:?}");
+            }
+        }
+        assert!(accepted >= 6, "{accepted}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Every test build is a lab run, and saying so at start leaves the real audio out of reach:
@@ -478,7 +525,8 @@ mod tests {
     fn the_local_api_is_told_a_lab_run() {
         let api = include_str!("api.rs");
         assert!(api.contains("let lab = super::lab_run::lab_run();"));
-        assert!(api.contains("pipe::listen(lab, move || Context {"));
+        assert!(api.contains("pipe::listen(lab, move || context(run));"));
+        assert_eq!(api.matches("pipe::listen(").count(), 1);
         assert!(api.contains("super::lab_run::PIPE_REFUSED"));
     }
 

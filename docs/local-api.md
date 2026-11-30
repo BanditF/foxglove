@@ -11,28 +11,66 @@ Plugins tab).
 | Who | Door | Permissions |
 |---|---|---|
 | **Plugins** (plugins Foxglove starts) | the plugin's stdin/stdout | what its `plugin.toml` declares, approved by the user at install |
-| **Outside tools** (Stream Deck, Wallpaper Engine #39, scripts) | named pipe `\\.\pipe\foxglove-<user>`, current user only | what `initialize` asks for. No prompt yet (#1142): everything not sensitive is granted when the tool connects, the sensitive ones (key events, raw HID) never; the per-tool dialog will ask once. The pipe admits this user's processes only, not remote or low-integrity (sandboxed) ones |
-| **foxglove-cli** | the same pipe | as an outside tool |
-
-What an outside tool is granted is decided in one place, by the run: a normal run or a lab run (#1449).
-A lab run is a test app started with `FOXGLOVE_APP_OK=1` and a `FOXGLOVE_CONFIG_DIR` outside your Foxglove
-settings folder, which is how the lab harness (`scripts/lab`) starts one; Foxglove says so once in its log at start.
-Only how Foxglove was started decides it, never anything a client sends.
-
-The lab rule exists only in a lab build (the `lab-hooks` feature), which is never released. In a lab run
-of a lab build, an outside tool is granted the permissions that read freely (`devices.read` and the free
-fact patterns) and the ones the lab scripts ask for: `facts.read:*`, `facts.read:mic.*`,
-`audio.inputs.read`, `audio.inputs.mute`, `lighting.write`, `art.write` and `app.windows`. Nothing else:
-no `secrets`, no `profiles.write`, nothing sensitive. Every other app, every release included, has no lab
-rule: its lab run grants what a normal run grants, and its log says so.
-
-A lab run is a test convenience, not a protection: anyone who can start a lab build can have a lab run.
-To build one, from the repo:
-`cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab`.
+| **Outside apps** (Stream Deck, Wallpaper Engine #39, scripts) | named pipe `\\.\pipe\foxglove-<user>`, current user only | what `initialize` asks for, as far as the app may have it: free reads at once, anything that changes or shows more only after you allow that app's file in Settings (below). The pipe admits this user's processes only, not remote or low-integrity (sandboxed) ones |
+| **foxglove-cli** | the same pipe | as an outside app |
 
 There is no network listener. A localhost WebSocket for browser-based tools (Wallpaper Engine
 web wallpapers) can come later behind an opt-in toggle and a token file. It would speak the
 same messages.
+
+## What an outside app gets
+
+What an outside app is granted is decided in one place (#1449), from the permission's class, how
+Foxglove was started and what you allowed. Nothing a client sends about itself decides it, the
+name in `initialize` included.
+
+In a normal run:
+
+| Permissions | Given |
+|---|---|
+| Free: `devices.read` and the free `facts.read` patterns | at once |
+| Everything else Foxglove can give: other `facts.read` patterns, `facts.write`, `audio.inputs.read` (every `mic.*` fact, the microphone's name included; `facts.read:mic.state` alone is free), `audio.inputs.mute`, lighting, behaviors, screens, art, profiles, focus, app windows, wallpaper control, `apps.watch` (listed, but the call serves plugins only) | only where you allowed that app file; until then it is left out of `granted` and the app waits in Settings |
+| Key events, raw HID, the network, files, `secrets`, writes to a device's own facts | never |
+
+- **Allowing an app:** Settings, **Other apps on this PC**. An app that asked for something it
+  doesn't have yet shows up there with its file and what it wants. One **Allow** covers what
+  that row lists; the app gets it the next time it connects. Other apps that start an allowed app
+  can use what you allowed it too.
+- **An app is its file.** Foxglove reads the program file of the process on the other end of the
+  connection and its fingerprint. A changed file (an update, a new build) asks again. An app
+  whose file Foxglove can't confirm gets the free reads only, even if you allowed it before, and
+  isn't listed as waiting. Examples: an app running as administrator while Foxglove isn't, a
+  protected app, most packaged apps, and an app on a network folder.
+- **Apps that run scripts** (`python.exe` and the like), and any program inside the Windows folder,
+  can be allowed only until Foxglove closes; nothing is saved for them.
+- **Forget** removes what an app was allowed and closes its open connections.
+- What you allowed is saved in `foxglove.toml` `[outside_apps]`, 64 apps at most. If it can't be
+  read, nothing in it is allowed and nothing is saved over it.
+- A refused call answers error 5 (DENIED). When it needs something the app asked for in
+  `initialize` and you haven't allowed, or something outside apps never get, the message says what
+  to do next. A call needing a permission the app didn't ask for answers `not permitted: needs …`:
+  ask for it in `initialize`.
+- Hideout, checked by its process, may ask a standalone Foxglove to quit for a hand-over
+  (`app.windows`) with no step of yours; it gets nothing else that way. A Hideout running as
+  administrator is refused by a Foxglove that isn't: quit Foxglove from its tray icon, then
+  press **Start again** in Hideout.
+
+### Lab runs
+
+A lab run is a test app started with `FOXGLOVE_APP_OK=1` and a `FOXGLOVE_CONFIG_DIR` on this PC (never a
+network folder) outside your Foxglove settings folder, which is how the lab harness (`scripts/lab`) starts one;
+Foxglove says so once in its log at start. Only how Foxglove was started decides it, never anything a client sends.
+
+The lab rule exists only in a lab build (the `lab-hooks` feature), which is never released. In a lab run
+of a lab build, an outside app is granted the permissions that read freely (`devices.read` and the free
+fact patterns) and the ones the lab scripts ask for, with nobody clicking Allow: `facts.read:*`, `facts.read:mic.*`,
+`audio.inputs.read`, `audio.inputs.mute`, `lighting.write`, `art.write` and `app.windows`. Nothing else:
+no `secrets`, no `profiles.write`, nothing sensitive. Every other Foxglove build, every release included,
+has no lab rule: its lab run grants what a normal run grants, and its log says so.
+
+A lab run is a test convenience, not a protection: anyone who can start a lab build can have a lab run.
+To build one, from the repo:
+`cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab`.
 
 ## Wire
 
@@ -172,7 +210,8 @@ The params and results are in the schema. Notes:
   running, 6 the command couldn't start or timed out (5 s) or ended with an exit code other than 0 (#1399), 8 more than 16 leases on one connection
   (through the hub: 16 per caller, `lease.limit`, and 64 for all its callers together),
   -32602 an unknown lease or one of another connection (or a reason over 64 characters), 5 no
-  `wallpaper.control`. The fact `wallpaper_engine.paused_by` holds the live leases' reasons
+  `wallpaper.control` (an outside app has it only once you allowed it, see "What an outside app
+  gets"; one that runs scripts, until Foxglove closes). The fact `wallpaper_engine.paused_by` holds the live leases' reasons
   (absent when none), and the health view gains `paused N, played N, dropped plays N`. Wallpaper
   Engine has no "am I paused" query, so the user's pause is seen only through a paired wallpaper.
   (#1519) A lab or test run never touches the user's Wallpaper Engine. A Foxglove started with
@@ -577,3 +616,5 @@ this. The app then serves no `foxglove-<user>` pipe; the hub serves that alias a
   closed, the hub serves the `foxglove-<user>` alias itself (a probe first), so CLI and SDK tools
   on the alias keep working without a hub restart. Only Foxglove is wired for this so far; the
   pipe name and image should later come from the manifest.
+  A hub running as administrator can't hand over a copy that isn't: it leaves the app unstarted
+  and shows a note to quit the app from its tray icon, then press **Start again**.

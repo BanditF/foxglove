@@ -22,7 +22,7 @@ RED = [half(), half()]
 
 
 class Same(unittest.TestCase):
-    """same(a, b) compares (on, hue, sat, effect) for two 2-element underglow states."""
+    """same(a, b) compares (on, hue, sat, brt, effect) for two 2-element underglow states."""
 
     def test_matching_states_are_same(self):
         self.assertTrue(k.same(RED, [half(), half()]))
@@ -33,8 +33,15 @@ class Same(unittest.TestCase):
     def test_different_hues_are_not_same(self):
         self.assertFalse(k.same([half(hue=120), half(hue=120)], [half(hue=240), half(hue=240)]))
 
-    def test_brightness_is_ignored(self):
-        self.assertTrue(k.same([half(brt=100), half(brt=100)], [half(brt=50), half(brt=99)]))
+    def test_a_different_brightness_on_either_half_is_not_same(self):
+        self.assertFalse(k.same(RED, [half(brt=254), half()]))
+        self.assertFalse(k.same(RED, [half(), half(brt=50)]))
+
+    def test_only_a_keyboard_on_the_link_has_the_underglow(self):
+        devices = [{'id': 'mouse', 'caps': ['lighting']}, {'id': 'via', 'caps': ['lighting', 'keymap']},
+                   {'id': 'kb', 'caps': ['settings', 'lighting', 'behaviors']},
+                   {'id': 'other', 'caps': ['settings']}]
+        self.assertEqual(k.underglow_boards(devices), ['kb'])
 
     def test_wrong_count_is_not_same(self):
         self.assertFalse(k.same(RED, [RED[0]]))

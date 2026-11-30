@@ -65,6 +65,7 @@ fn the_countdown_is_drawn_at_the_screens_size() {
         client: Client::Plugin(perms.clone()),
         app_version: "test".into(),
         limits: Limits::default(),
+        denial: None,
     };
     let runner = Runner::start(spec, Config::default(), context, |_| {});
     // A loaded machine (the whole gate at once) can take a while to start a sandboxed process.

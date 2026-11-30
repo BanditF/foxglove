@@ -8,7 +8,9 @@ Cases (--case, default all):
               frames, missing) and the `feed_art` health row (#1053, not Warn) are the same after a
               restart (#1044: NO FRAMES). The right is put back on what it showed at the start (a
               built-in, a kept place, or a pushed set re-pushed from the user's [art_pushed] record);
-              when that can't be done the case is BLOCKED before it changes anything (#1075).
+              when that can't be done the case is BLOCKED before it changes anything (#1075). The way
+              back is noted before the push and dropped once the picture is back, so a killed run has
+              restore_guard.py add it to %LOCALAPPDATA%\\Foxglove\\lab-restore.log (#1449).
 
 To add a case for a feature that publishes state: write `establish()` (an API call or UI flow,
 never a store write by hand) and `read(want)` (event-driven: the feed's pushed messages, an API
@@ -22,8 +24,8 @@ Exit 0 PASS, 1 FAIL, 2 BLOCKED (no app OK, no keyboard).
 """
 import argparse, sys
 
-from labkit import App, Checks, REAL_STORE, REPO, art_put_back, connect, feed_art_facts, feed_messages, log_lines, require_real_keyboard, restart_parity, temp_config, \
-    tool_arg, users_keyboard, wait_fact
+from labkit import App, Checks, REPO, connect, feed_art_facts, feed_messages, log_lines, put_right_half_back, \
+    require_real_keyboard, restart_parity, right_half_before, temp_config, tool_arg, users_keyboard, wait_fact
 
 FIXTURE = REPO / 'tests' / 'art' / 'ink-fixture.bin'
 PORT = 8769
@@ -54,16 +56,9 @@ def pushed_set(app, check, within):
         return
     start = api.call('art.status', {'device': dev})
     print('art.status before:', start, flush=True)
-    try:
-        store = REAL_STORE.read_text(encoding='utf-8', errors='replace')
-    except OSError:
-        store = ''
-    back, words = art_put_back(start, store)
-    if back is None:
-        check('the right half can be put back afterwards', False,
-              f'it shows {words}; put it on a built-in (tray Next, or the art picker) and run again', blocked=True)
+    kept = right_half_before(check, start)
+    if kept is None:
         return
-    print('afterwards the right goes back to', words, flush=True)
 
     def establish():
         print('push:', api.call('art.select', {'device': dev, 'target': {'file': str(FIXTURE)}}), flush=True)
@@ -87,12 +82,7 @@ def pushed_set(app, check, within):
             print('app log:', line, flush=True)
         api = fresh
     finally:
-        try:
-            reply = api.call('art.select', {'device': dev, 'target': back})
-            print('back to', words, reply, flush=True)
-            check('the right half put back', True, words)
-        except (OSError, RuntimeError, ValueError) as e:
-            check('the right half put back', False, f'{words}: {e}')
+        put_right_half_back(check, lambda target: api.call('art.select', {'device': dev, 'target': target}), kept)
 
 
 CASES = {'pushed_set': pushed_set}
