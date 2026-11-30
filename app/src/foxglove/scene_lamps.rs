@@ -155,6 +155,9 @@ impl Core {
                     let mut s = self.status();
                     s.waiting.clear();
                     s.showing.clear();
+                    // Every frame before this one is written: with the display off, the holds
+                    // draw the keyboard black after them (#1568).
+                    super::lamp_hold::check_display();
                 }
                 Job::Close => {
                     self.held.clear();
