@@ -523,7 +523,13 @@ fn an_app_connected_before_another_took_its_id_is_refused_its_secrets() {
         let reason = answer["error"]["data"]["reason"].as_str().unwrap_or("");
         assert!(
             reason.contains("no saved secret was read or changed")
-                && reason.contains("Turn the app off and on again"),
+                && reason.contains("Choose Quit Hideout in the tray menu"),
+            "{answer}"
+        );
+        // It names no Turn off: there may be none for this app (#1561).
+        let lower = reason.to_lowercase();
+        assert!(
+            !lower.contains("turn off") && !lower.contains("off and on"),
             "{answer}"
         );
     };

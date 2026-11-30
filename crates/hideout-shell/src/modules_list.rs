@@ -3005,6 +3005,7 @@ mod tests {
         for line in [
             words::allowed_secrets_later("One"),
             words::PIPE_SECRETS_LATER.to_string(),
+            hideout_router::SECRETS_OLDER_CONNECTION.to_string(),
         ] {
             let quit = crate::tray::QUIT_LABEL.to_lowercase();
             assert!(line.to_lowercase().contains(&quit), "{line}");
