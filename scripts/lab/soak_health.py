@@ -8,8 +8,10 @@ in the line, at the start and at the end, both halves were read both times and n
 between. Everything else stays an error. A count too low to have a row is unknown, never 0.
 
 One rise is expected: the soak's own re-link drops the split link once, so each half's split_drops
-(`relink_rise`) must read exactly 1 higher at the end. `relay_timeline` says what the relay's failed
-requests did around that re-link; it only reports, and a rise there still fails the run.
+(`relink_rise`) must read exactly 1 higher after it than before it, and stay unchanged for the rest of
+the run (judged start to end only where there is no row on both sides of the re-link).
+`relay_timeline` says what the relay's failed requests did around that re-link; it only reports, and
+a rise there still fails the run.
 """
 import re
 import time
@@ -202,11 +204,27 @@ def _expected(key, was, now, step, both):
                        f"can't be shown: end {_words(now)}")
 
 
-def compare(start, end, rise=None):
+def _around(key, start, before, after, end, step):
+    """An expected rise placed at the re-link, from the reads just `before` and `after` it: what is
+    wrong, or None. Without a row on both sides the re-link itself says nothing."""
+    was, now = before.counts.get(key), after.counts.get(key)
+    a, b = _count(was), _count(now)
+    if a is not None and b is not None and b != a + step:
+        return (f"{_name(key)} should have risen by exactly {step} during the re-link: before it {_words(was)}, "
+                f'after it {_words(now)}')
+    for when, x, y in (('before', start, before), ('after', after, end)):
+        p, q = x.counts.get(key), y.counts.get(key)
+        if p != q and ((x.complete() and y.complete()) or (p and q)):
+            return f'{_name(key)} changed {when} the re-link: {_words(p)}, then {_words(q)}'
+    return None
+
+
+def compare(start, end, rise=None, relink=None):
     """The counts over the whole run: (status, reasons) with status 'PASS', 'FAIL' (a count changed
     other than by its expected `rise`, a half restarted, or a row isn't understood) or 'BLOCKED'
-    (nothing seen to be wrong, but a half wasn't read or an expected rise can't be checked). A PASS
-    may carry notes on expected rises too low to be seen."""
+    (nothing seen to be wrong, but a half wasn't read or an expected rise can't be checked). `relink`
+    is the readings (just before, just after) the re-link: an expected rise must then happen between
+    them. A PASS may carry notes on expected rises too low to be seen, or not seen at the re-link."""
     rise = rise or {}
     unsure, notes = [], []
     failed = [f'the {h.lower()} half restarted during the run: its counts since then say nothing about the run'
@@ -218,6 +236,13 @@ def compare(start, end, rise=None):
         was, now = start.counts.get(key), end.counts.get(key)
         if key in rise:
             status, words = _expected(key, was, now, rise[key], both)
+            if relink and status != 'FAIL':
+                wrong = _around(key, start, *relink, end, rise[key])
+                if wrong:
+                    status, words = 'FAIL', wrong
+                elif status is None and any(_count(r.counts.get(key)) is None for r in relink):
+                    status, words = 'PASS', (f'{_name(key)}: judged from the start to the end only (no row '
+                                             'both just before and just after the re-link)')
             if status:
                 {'FAIL': failed, 'BLOCKED': unsure, 'PASS': notes}[status].append(words)
         # With a half unread, a row on one side only is unknown, not a change.

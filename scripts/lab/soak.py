@@ -23,11 +23,13 @@ Health counts (#1542) are since each half's boot, so the soak reads them (health
 app's connect read and again at the end (soak_health.py). The connect's "keyboard health warning"
 line is ignored only when every count in it reads the same in the line and both times. The one
 expected change is step 2's own: after a passing re-link each half's split_drops must be exactly 1
-higher. Any other change fails, and so does a half that restarted. A split_drops count below its
+higher, between two more reads taken just before and after step 2, and unchanged before and after
+them. Any other change fails, and so does a half that restarted. A split_drops count below its
 warning level has no row: with none at either read its rise is not seen, and with one only at the
-end the check is BLOCKED or FAIL. With a half not read, no line is ignored and the count check is
-BLOCKED unless something else fails it. Two more reads, just before and after step 2, say whether
-the relay's failed requests rose during the re-link (printed, and in summary.json; such a rise
+end the check is BLOCKED or FAIL. Without a row both just before and just after step 2, the rise is
+judged from the start to the end. With a half not read at the start or the end, no line is ignored
+and the count check is BLOCKED unless something else fails it. The two re-link reads also say
+whether the relay's failed requests rose during it (printed, and in summary.json; such a rise
 still fails the count check).
 
 Bounded: a watchdog ends everything at --cap-min (35) whatever runs; each lab step has its own
@@ -146,11 +148,11 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
             detail = [str(e)]
         check('1. idle -> wake: the right rewrote its panel', status == 'PASS', detail, blocked=status == 'BLOCKED')
 
-        before = health(api, 'before-relink', 30)
+        relink_before = health(api, 'before-relink', 30)
         status, detail = suite('relink', ['{ split_guard_test = { within_ms = 60000 } }'], app.env)
         check('2. right re-link (guard hook) and the relay back', status == 'PASS', detail,
               blocked=status == 'BLOCKED')
-        after = health(api, 'after-relink', 60)
+        relink_after = health(api, 'after-relink', 60)
         # Only a re-link that happened as asked accounts for a drop on each half.
         rise = soak_health.relink_rise() if status == 'PASS' else None
 
@@ -160,11 +162,11 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
             o = api.call('overlay.window', {})
             hwnd = win.overlay(o['rect'])
             win.minimize(hwnd)
-            before = len(log_lines(cfg, '(display change)'))
+            seen = len(log_lines(cfg, '(display change)'))
             win.display_change()
             ok, o = wait(lambda: api.call('overlay.window', {}), lambda o: not o['iconic'] and o['on_screen'], 10)
             # The probe waits for a restore in progress, so its line is in the log by now.
-            lines = [l for l in log_lines(cfg, '(display change)')[before:] if 'restored to' in l]
+            lines = [l for l in log_lines(cfg, '(display change)')[seen:] if 'restored to' in l]
         except RuntimeError as e:
             ok, o = False, str(e)
         check('3. display change (lab hook): the overlay is back on screen', ok and bool(lines),
@@ -186,11 +188,12 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
         check('end: no error lines in foxglove.log', bool(lines) and not errors,
               f'{len(errors)} of {len(lines)} lines, {len(excused)} explained health warning(s) ignored '
               f'(see {out / "error-lines.txt"})' + ''.join('\n    ' + e.replace('\n', '\n    ') for e in shown[:10]))
-        status, detail = soak_health.compare(health0, health1, rise)
+        status, detail = soak_health.compare(health0, health1, rise, (relink_before, relink_after))
         check("end: no health count changed during the soak, the re-link's own split drops apart",
               status == 'PASS', detail, blocked=status == 'BLOCKED')
-        relay_failed = soak_health.relay_timeline([('at the start', health0), ('before the re-link', before),
-                                                   ('after the re-link', after), ('at the end', health1)])
+        relay_failed = soak_health.relay_timeline([
+            ('at the start', health0), ('before the re-link', relink_before),
+            ('after the re-link', relink_after), ('at the end', health1)])
         print('\n'.join(relay_failed), flush=True)
         status, detail = suite('readback', ['{ capture_screen = { half = "right" } }'], app.env)
         check("end: the right's screen readback works", status == 'PASS', detail, blocked=status == 'BLOCKED')
