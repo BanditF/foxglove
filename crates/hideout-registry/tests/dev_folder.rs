@@ -850,6 +850,22 @@ fn a_failed_test_leaves_no_folder_behind() {
     assert!(outside.join("keep").exists(), "the junction was followed");
 }
 
+/// What a test's folder removes stays inside the build target's tmp folder.
+#[test]
+fn a_test_folder_name_is_one_folder_name() {
+    // None of these leads to a folder worth keeping, should the check ever let one through.
+    for (group, name) in [
+        ("..", "a"),
+        ("", "a"),
+        ("g/h", "a"),
+        ("g", "a/b"),
+        ("g", ""),
+    ] {
+        let refused = std::panic::catch_unwind(|| drop(Scratch::new(group, name))).is_err();
+        assert!(refused, "{group:?} {name:?}");
+    }
+}
+
 #[test]
 fn an_8_3_short_name_or_other_case_is_the_same_folder_not_another_one() {
     let f = fx("short-name-folder-with-a-long-name");

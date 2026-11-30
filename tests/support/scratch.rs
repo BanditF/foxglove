@@ -3,16 +3,24 @@
 //! For integration tests: `#[path = "../../../tests/support/scratch.rs"] mod scratch;`.
 
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Hold it for as long as the folder is used: a temporary is removed at the end of its statement.
 #[must_use]
 pub struct Scratch(PathBuf);
 
 impl Scratch {
-    /// An empty folder `<target tmp>\<group>\<process id>-<name>`.
+    /// An empty folder `<target tmp>\<group>\<process id>-<name>`. `group` and `name` are each
+    /// one folder name, so what is removed is always inside `<target tmp>`.
     pub fn new(group: &str, name: &str) -> Scratch {
-        // Not %TEMP%: a dev folder must not be writable by other accounts, and a PC's temp folder
+        for part in [group, name] {
+            let mut in_it = Path::new(part).components();
+            assert!(
+                matches!((in_it.next(), in_it.next()), (Some(Component::Normal(n)), None) if n == part),
+                "not one folder name: {part:?}"
+            );
+        }
+        // Not %TEMP%:a dev folder must not be writable by other accounts, and a PC's temp folder
         // often is (sandbox users, services).
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(group)
