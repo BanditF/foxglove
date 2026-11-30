@@ -5,6 +5,7 @@ user32.
 """
 import ctypes
 import sys
+import threading
 import unittest
 import unittest.mock as mock
 from pathlib import Path
@@ -107,9 +108,17 @@ class Verdict(unittest.TestCase):
 class Hook(unittest.TestCase):
     """The hook thread against a fake Windows: nothing is installed."""
 
-    def run_hook(self, messages, hook=1):
+    def run_hook(self, messages, hook=1, timer=1, starting=None):
         user32, kernel32 = mock.MagicMock(), mock.MagicMock()
-        kernel32.GetCurrentThreadId.return_value = 7
+        trace = keytrace.Trace('qpfj')
+
+        def thread_id():
+            if starting:
+                starting(trace)
+            return 7
+
+        kernel32.GetCurrentThreadId.side_effect = thread_id
+        user32.SetTimer.return_value = timer
         user32.SetWindowsHookExW.return_value = hook
         user32.CallNextHookEx.return_value = 0
         user32.GetMessageW.side_effect = lambda ref, *a: messages(user32, ref._obj)
@@ -117,7 +126,7 @@ class Hook(unittest.TestCase):
         with mock.patch.object(ctypes, 'WinDLL', lambda name, **kw: dlls[name], create=True), \
                 mock.patch.object(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE, create=True), \
                 mock.patch.object(ctypes, 'get_last_error', lambda: 5, create=True):
-            with keytrace.Trace('qpfj') as t:
+            with trace as t:
                 t._thread.join(5)
         return t, user32
 
@@ -147,6 +156,33 @@ class Hook(unittest.TestCase):
         t, user32 = self.run_hook(lambda *a: 0, hook=None)
         self.assertIn('error 5', t.error)
         user32.GetMessageW.assert_not_called()
+
+    def test_no_time_limit_means_no_hook(self):
+        t, user32 = self.run_hook(lambda *a: 0, timer=0)
+        self.assertIn('SetTimer failed, error 5', t.error)
+        user32.GetMessageW.assert_not_called()
+        user32.UnhookWindowsHookEx.assert_called_once_with(1)
+
+    def test_a_step_that_ended_during_the_start_gets_no_hook(self):
+        # __exit__ ran while the thread had no id yet, so it could post nothing.
+        t, user32 = self.run_hook(lambda *a: 0, starting=lambda t: t._stop.set())
+        user32.SetWindowsHookExW.assert_not_called()
+        user32.GetMessageW.assert_not_called()
+
+    def test_the_end_of_the_step_posts_quit_to_a_running_hook(self):
+        quit_posted = threading.Event()
+        user32, kernel32 = mock.MagicMock(), mock.MagicMock()
+        kernel32.GetCurrentThreadId.return_value = 7
+        user32.PostThreadMessageW.side_effect = lambda *a: quit_posted.set()
+        user32.GetMessageW.side_effect = lambda *a: 0 if quit_posted.wait(5) else -1
+        dlls = {'user32': user32, 'kernel32': kernel32}
+        with mock.patch.object(ctypes, 'WinDLL', lambda name, **kw: dlls[name], create=True), \
+                mock.patch.object(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE, create=True):
+            with keytrace.Trace('qpfj') as t:
+                self.assertTrue(t._thread.is_alive())
+        self.assertFalse(t._thread.is_alive())
+        user32.PostThreadMessageW.assert_called_once_with(7, keytrace.WM_QUIT, 0, 0)
+        user32.UnhookWindowsHookEx.assert_called_once()
 
     def test_no_windows_at_all_is_reported_and_the_step_still_runs(self):
         with mock.patch.object(ctypes, 'WinDLL', mock.Mock(side_effect=OSError('no user32')), create=True):

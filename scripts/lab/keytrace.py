@@ -26,6 +26,7 @@ class Trace:
         self.codes = {ord(c.upper()): c for c in letters.lower()}
         self.events, self.others, self.others_injected, self.error = [], 0, 0, None
         self._ready, self._thread, self._tid, self._user32 = threading.Event(), None, None, None
+        self._stop = threading.Event()  # set when the step ends: no hook goes up after that
         self._start = time.monotonic()
 
     def see(self, vk, down, injected):
@@ -46,6 +47,9 @@ class Trace:
         return self
 
     def __exit__(self, *exc):
+        # Set before _tid is read: a thread still starting then sees it, and one already past that
+        # check has its _tid and message queue, so the WM_QUIT reaches it.
+        self._stop.set()
         if self._tid and self._thread.is_alive():
             self._user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
         self._thread.join(5)
@@ -60,8 +64,8 @@ class Trace:
             proc_t = ctypes.WINFUNCTYPE(result, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
             class KeyInfo(ctypes.Structure):  # KBDLLHOOKSTRUCT
-                _fields_ = [('vk', wintypes.DWORD), ('scan', wintypes.DWORD), ('flags', wintypes.DWORD),
-                            ('time', wintypes.DWORD), ('extra', ctypes.c_size_t)]
+                _fields_ = [('vk', ctypes.c_uint32), ('scan', ctypes.c_uint32), ('flags', ctypes.c_uint32),
+                            ('time', ctypes.c_uint32), ('extra', ctypes.c_size_t)]
 
             message = ctypes.POINTER(wintypes.MSG)
             user32.SetWindowsHookExW.argtypes = [ctypes.c_int, proc_t, wintypes.HINSTANCE, wintypes.DWORD]
@@ -90,11 +94,14 @@ class Trace:
             msg = wintypes.MSG()
             user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # makes the queue WM_QUIT is posted to
             self._tid = kernel32.GetCurrentThreadId()
+            if self._stop.is_set():
+                return  # the step ended while this thread was starting
             hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, proc, kernel32.GetModuleHandleW(None), 0)
             if not hook:
                 raise OSError(f'SetWindowsHookExW failed, error {ctypes.get_last_error()}')
             try:
-                user32.SetTimer(None, 0, LIMIT_S * 1000, None)
+                if not user32.SetTimer(None, 0, LIMIT_S * 1000, None):  # without it, no time limit
+                    raise OSError(f'SetTimer failed, error {ctypes.get_last_error()}')
                 self._ready.set()
                 while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                     if msg.message == WM_TIMER:
