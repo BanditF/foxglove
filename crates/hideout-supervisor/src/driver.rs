@@ -27,7 +27,7 @@ use crate::instances::{
 };
 use crate::policy::{Applied, Cmd, Ev, Policy};
 use crate::sha256_file;
-use crate::win::{self, Caps, Job, Process};
+use crate::win::{self, Caps, Job, Process, Watch};
 use crate::words;
 
 /// A notification for the shell (§7.7): title, body, buttons, the module it is about.
@@ -412,6 +412,35 @@ fn look_again<P: Processes>(records: &Mutex<Instances>, id: &str, procs: &mut P)
     why
 }
 
+/// The supervisor's [`Watch`] on its listed jobs: the thread waiting on it ends when the
+/// supervisor goes.
+struct Watching(Arc<Watch>);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.quit();
+    }
+}
+
+/// Writes the listed jobs' processes down anew when one starts or ends in them (#1588).
+fn watch_listed(me: Weak<Inner>, watch: Arc<Watch>) {
+    while watch.changed() {
+        let Some(inner) = me.upgrade() else { return };
+        Supervisor(inner).save_records();
+    }
+}
+
+/// Puts `now`, what runs in a listed job, in place of what was written for it. Nothing found,
+/// or processes that can't be listed, leaves what was written: an ended process identifies
+/// nothing, and a later look may find it again (#1588).
+fn write_members(written: &mut Vec<Member>, now: Option<Vec<(u32, u64)>>) {
+    let now = now.into_iter().flatten();
+    let now: Vec<Member> = now.map(|(pid, started)| Member { pid, started }).collect();
+    if !now.is_empty() {
+        *written = now;
+    }
+}
+
 struct Inner {
     home: PathBuf,
     hub: Hub,
@@ -424,6 +453,8 @@ struct Inner {
     /// What each entry says is kept in `run\instances.json`, so a restarted hub lists the job
     /// again (#1516).
     retired: Mutex<Vec<(Listed, Arc<Job>)>>,
+    /// Tells when processes start or end in a listed job; `None` if Windows gave none.
+    watch: Option<Watching>,
     expected: Arc<Mutex<BTreeMap<String, Expected>>>,
     /// The program hash of each app's latest start, kept after it ends: a rebuild that wrote the
     /// same bytes again is not a new build, even while the app is stopped after crashes.
@@ -742,6 +773,10 @@ impl Supervisor {
             policy: Mutex::new(Policy::new()),
             live: Mutex::new(BTreeMap::new()),
             retired: Mutex::new(Vec::new()),
+            watch: Watch::new()
+                .map_err(|e| log::warn!("supervisor: listed jobs are not watched: {e}"))
+                .ok()
+                .map(|w| Watching(Arc::new(w))),
             expected: expected.clone(),
             last_started: Mutex::new(BTreeMap::new()),
             prepared: Mutex::new(BTreeMap::new()),
@@ -849,6 +884,15 @@ impl Supervisor {
             |id, rec, p| sup.adopt(id, rec, p.clone()),
         );
         sup.save_records();
+        // Only now: a save before every record is settled and every job listed again would
+        // write less than the file held. Notices that came meanwhile wait in the watch.
+        if let Some(w) = &sup.0.watch {
+            let (me, watch) = (Arc::downgrade(&sup.0), w.0.clone());
+            std::thread::Builder::new()
+                .name("hideout-supervisor-jobs".into())
+                .spawn(move || watch_listed(me, watch))
+                .expect("supervisor job watch thread");
+        }
         for ev in told {
             sup.feed(ev);
         }
@@ -1706,22 +1750,31 @@ impl Supervisor {
     /// Lists `job` as one an ended instance of `id` left, if it still holds processes (a job
     /// that can't be asked counts as holding some). Emptied jobs are dropped from the list.
     /// The job's processes are handed the job and written down with it, so that it can be found
-    /// again after a hub restart (#1516). Listing one already listed writes its processes down
-    /// anew.
+    /// again after a hub restart (#1516), and anew when they change (#1588). Listing one
+    /// already listed writes its processes down anew.
     fn retire(&self, id: &str, job: Arc<Job>) {
+        let listed = Listed {
+            id: id.to_string(),
+            job: job.name.clone(),
+            members: Vec::new(),
+        };
+        self.list(listed, job);
+    }
+
+    /// [`Supervisor::retire`] with what is already written for the job, which stays until its
+    /// processes can be listed.
+    fn list(&self, mut listed: Listed, job: Arc<Job>) {
         let mut retired = self.0.retired.lock().unwrap();
+        if let Some((old, _)) = retired.iter().find(|(l, _)| l.job == job.name) {
+            listed.members.clone_from(&old.members);
+        }
         retired.retain(|(l, j)| l.job != job.name && alive(j));
         if alive(&job) {
-            let members = job
-                .keep_members()
-                .into_iter()
-                .map(|(pid, started)| Member { pid, started })
-                .collect();
-            let listed = Listed {
-                id: id.to_string(),
-                job: job.name.clone(),
-                members,
-            };
+            // Watched before its processes are listed, so none starts unseen in between.
+            if let Some(Err(e)) = self.0.watch.as_ref().map(|w| w.0.add(&job)) {
+                log::warn!("supervisor: {} not watched: {e}", job.name);
+            }
+            write_members(&mut listed.members, job.keep_members());
             retired.push((listed, job));
         }
     }
@@ -1749,7 +1802,7 @@ impl Supervisor {
                         );
                         job.kill(1);
                     }
-                    self.retire(&l.id, job);
+                    self.list(l, job);
                 }
                 job => {
                     let runs = |m: &Member| {
@@ -2910,12 +2963,15 @@ impl Supervisor {
 
     fn save_records(&self) {
         // Lock order: `retired`, then `records`.
-        let retired = self.0.retired.lock().unwrap();
+        let mut retired = self.0.retired.lock().unwrap();
         let mut records = self.0.records.lock().unwrap();
         records.jobs = retired
-            .iter()
+            .iter_mut()
             .filter(|(_, j)| alive(j))
-            .map(|(l, _)| l.clone())
+            .map(|(l, j)| {
+                write_members(&mut l.members, j.keep_members());
+                l.clone()
+            })
             .collect();
         drop(retired);
         if let Err(e) = records.save(&self.0.home) {
@@ -3781,6 +3837,19 @@ mod left_tests {
             id: id.into(),
             why: Some(why),
         }
+    }
+
+    /// #1588: a listed job whose processes can't be listed, or in which none is found, keeps
+    /// what was written for it.
+    #[test]
+    fn what_is_written_for_a_listed_job_is_only_replaced_by_processes_found() {
+        let was = Member { pid: 1, started: 2 };
+        let mut written = vec![was];
+        write_members(&mut written, None);
+        write_members(&mut written, Some(Vec::new()));
+        assert_eq!(written, [was]);
+        write_members(&mut written, Some(vec![(3, 4)]));
+        assert_eq!(written, [Member { pid: 3, started: 4 }]);
     }
 
     #[test]

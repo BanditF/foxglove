@@ -692,6 +692,60 @@ fn a_listed_job_stays_listed_across_hub_restarts_and_is_ended_with_the_app() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
+/// Whether `pid` is written down for a listed job within `secs`.
+fn written_down(home: &Path, pid: u32, secs: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        let jobs = Instances::load(home).jobs;
+        if jobs.iter().any(|l| l.members.iter().any(|m| m.pid == pid)) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// #1588: what is written for a listed job follows what runs in it, so a later hub still finds
+/// it, and a Remove ends it, when the processes first written down have ended.
+#[test]
+// Both processes are ended by handle ([`Ended`]).
+#[allow(clippy::zombie_processes)]
+fn a_listed_job_is_found_again_after_its_first_processes_have_ended() {
+    let (home, exe, id) = adopted_home("listedlater");
+    // On, with no OK yet: nothing of it starts.
+    Registry::open(&home, true)
+        .unwrap()
+        .set_enabled(&id, true)
+        .unwrap();
+    let name = Job::name_for(&user(), &id, std::process::id() as u64);
+    let job = Job::create(&name, Caps::default()).unwrap();
+    let first = job.spawn(long_ping(&exe)).unwrap();
+    let first = Process::open(first.id()).unwrap();
+    list_left(&home, &id, &name, &first, 0);
+    let sup = common::start(&home, hub());
+    // Joins after the job was listed, holding nothing on it.
+    let child = long_ping(&exe).spawn().unwrap();
+    let later = Process::open(child.id()).unwrap();
+    job.assign(&later).unwrap();
+    let held = Ended(vec![first, later]);
+    drop(job);
+    let later = held.0[1].pid();
+    assert!(written_down(&home, later, 20), "it was not written down");
+    held.0[0].kill(1);
+    assert!(ends_within(held.0[0].pid(), 20));
+    sup.hub_dies();
+    let sup = common::start(&home, hub());
+    assert_eq!(sup.retired_jobs(), 1, "the listed job was lost");
+    let _ = sup.remove(&id);
+    assert!(ends_within(later, 20), "Remove left what was listed running");
+    no_job_is_kept(&sup);
+    drop(sup);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
 /// #1516: what is listed for an app that is off is ended at the start.
 #[test]
 fn a_listed_job_of_an_app_that_is_off_is_ended_at_the_start() {

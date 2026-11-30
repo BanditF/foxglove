@@ -2445,8 +2445,10 @@ Rules:
     later stop, turn-off or Remove ends all the module started, before the restart too.
   - The jobs that ended instances left with processes in them are written to
     `run\instances.json`, each with those processes' pids and start times, and stay listed across
-    restarts. A starting hub ends the listed jobs of a module that may not run; the others a later
-    stop, turn-off or Remove ends.
+    restarts. While the hub runs, Windows tells it when processes start or end in a listed job,
+    and it writes them down anew and hands them the job; when they can't be listed, or none is
+    found, what was written stays (#1588). A starting hub ends the listed jobs of a module that
+    may not run; the others a later stop, turn-off or Remove ends.
   - A written job name is opened for a module only if it has the form the hub gives that
     module's jobs: its user (with the hub folder's suffix), the module's id and an instance
     number.
@@ -2460,7 +2462,8 @@ Rules:
     no job.
   - Limits: the hub can't identify, so doesn't end, what a survivor with such a job started
     before the restart; what an instance left whose own process ended while the hub was away; or
-    a listed job in which none of the written-down processes runs any more. It logs what it finds
+    a listed job in which none of the written-down processes runs any more, because they all
+    ended while no hub ran or Windows' notice didn't reach the hub. It logs what it finds
     of these. A process started for a module by something outside its job (a Windows service, a
     scheduled task) isn't in it.
   - Keeping the job by a second holder process was rejected: one more process to supervise.

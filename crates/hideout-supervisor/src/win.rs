@@ -21,11 +21,15 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
+use windows_sys::Win32::System::IO::{
+    CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions,
-    JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions, JobObjectCpuRateControlInformation,
+    JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
     JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
@@ -35,6 +39,10 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
+use windows_sys::Win32::System::SystemServices::{
+    JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS, JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO,
+    JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS,
+};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenThread,
     QueryFullProcessImageNameW, ResumeThread, TerminateProcess, WaitForSingleObject,
@@ -130,6 +138,75 @@ impl Caps {
 impl Default for Caps {
     fn default() -> Self {
         Caps::HUB_MAX
+    }
+}
+
+/// The key of the notice [`Watch::quit`] posts.
+const QUIT: usize = usize::MAX;
+
+/// Windows' notices of processes starting and ending in the jobs added to it (an I/O completion
+/// port): what is written down for a listed job follows what runs in it, and nothing is polled
+/// (#1588). Windows does not promise that every notice arrives.
+pub(crate) struct Watch(Handle);
+
+impl Watch {
+    pub(crate) fn new() -> io::Result<Watch> {
+        // SAFETY: a new port, bound to no file.
+        let port =
+            unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
+        check(port).map(Watch)
+    }
+
+    /// Watches `job` from now on.
+    pub(crate) fn add(&self, job: &Job) -> io::Result<()> {
+        let mut to = JOBOBJECT_ASSOCIATE_COMPLETION_PORT::default();
+        // A job tells one port, so one an earlier hub or an earlier call set is removed first.
+        // With none set this may be refused, which changes nothing.
+        let _ = job.associate(&to);
+        to.CompletionPort = self.0 .0;
+        job.associate(&to)
+    }
+
+    /// Blocks until processes have started or ended in a watched job, taking the notices
+    /// already waiting along. `false` once [`Watch::quit`] was called, or if the port fails.
+    pub(crate) fn changed(&self) -> bool {
+        // At most this many at once, so jobs that never go quiet are still answered.
+        const TOGETHER: u32 = 64;
+        let mut seen = 0;
+        while seen < TOGETHER {
+            let (mut message, mut key, mut detail) = (0u32, 0usize, std::ptr::null_mut());
+            let wait = if seen == 0 { INFINITE } else { 0 };
+            // SAFETY: an owned port and valid out-pointers. For a job's notice the last one
+            // takes a number (a pid), which is never followed.
+            let ok = unsafe {
+                GetQueuedCompletionStatus(self.0 .0, &mut message, &mut key, &mut detail, wait)
+            };
+            if ok == 0 {
+                break;
+            }
+            if key == QUIT {
+                return false;
+            }
+            if matches!(
+                message,
+                JOB_OBJECT_MSG_NEW_PROCESS
+                    | JOB_OBJECT_MSG_EXIT_PROCESS
+                    | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS
+                    | JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO
+            ) {
+                seen += 1;
+            }
+        }
+        seen > 0
+    }
+
+    /// Makes [`Watch::changed`] answer `false`.
+    pub(crate) fn quit(&self) {
+        // SAFETY: an owned port; no overlapped structure goes with the notice.
+        if unsafe { PostQueuedCompletionStatus(self.0 .0, 0, QUIT, std::ptr::null()) } == 0 {
+            let e = io::Error::last_os_error();
+            log::warn!("supervisor: job watch not told to end: {e}");
+        }
     }
 }
 
@@ -405,12 +482,13 @@ impl Job {
     }
 
     /// The processes running in the job now, as (pid, start time), each handed the job
-    /// ([`Job::hand_to`]). One that can't be asked is left out.
-    pub fn keep_members(&self) -> Vec<(u32, u64)> {
-        let pids = self.pids().unwrap_or_else(|e| {
-            log::warn!("supervisor: processes of {} not listed: {e}", self.name);
-            Vec::new()
-        });
+    /// ([`Job::hand_to`]). One that can't be asked is left out. `None` when the job's processes
+    /// can't be listed (logged).
+    pub fn keep_members(&self) -> Option<Vec<(u32, u64)>> {
+        let pids = self
+            .pids()
+            .map_err(|e| log::warn!("supervisor: processes of {} not listed: {e}", self.name))
+            .ok()?;
         let mut members = Vec::new();
         for pid in pids {
             let Ok(p) = Process::open_to_check(pid) else {
@@ -429,7 +507,7 @@ impl Job {
             }
             members.push((pid, started));
         }
-        members
+        Some(members)
     }
 
     /// Gives `process`, one of the job's (a handle with the right to duplicate into it), a
@@ -489,6 +567,23 @@ impl Job {
     pub fn assign(&self, p: &Process) -> io::Result<()> {
         // SAFETY: owned job and process handles; the process has PROCESS_SET_QUOTA.
         if unsafe { AssignProcessToJobObject(self.handle.0, p.0 .0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Sets or, with a null port, removes the completion port the job tells of its processes.
+    fn associate(&self, to: &JOBOBJECT_ASSOCIATE_COMPLETION_PORT) -> io::Result<()> {
+        // SAFETY: the struct and its size match the info class; an owned job handle.
+        let ok = unsafe {
+            SetInformationJobObject(
+                self.handle.0,
+                JobObjectAssociateCompletionPortInformation,
+                to as *const _ as *const _,
+                std::mem::size_of_val(to) as u32,
+            )
+        };
+        if ok == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -878,6 +973,8 @@ mod tests {
         };
         assert!(weak.active_processes().is_err(), "it can ask about the job");
         assert!(weak.set_caps(Caps::default()).is_err(), "it can set caps");
+        // A job that can't be asked is told apart from an empty one (#1588).
+        assert_eq!(weak.keep_members(), None);
         // SAFETY: an owned handle; refused for want of the right to end the job.
         assert_eq!(unsafe { TerminateJobObject(weak.handle.0, 1) }, 0);
         assert_eq!(j.active_processes().unwrap(), 1);
@@ -960,7 +1057,7 @@ mod tests {
         let fresh = Job::create_nested(&format!("{name}-again"), Caps::default()).unwrap();
         fresh.assign(&p).unwrap();
         // What is written down for a job hands it to its processes too.
-        assert_eq!(fresh.keep_members(), [(child.id(), started)]);
+        assert_eq!(fresh.keep_members(), Some(vec![(child.id(), started)]));
         let name = fresh.name.clone();
         drop(fresh);
         let fresh = Job::open(&name).unwrap();
