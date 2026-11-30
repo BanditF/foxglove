@@ -5,6 +5,8 @@
 #![cfg(windows)]
 
 mod common;
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,15 +19,17 @@ use hideout_router::{Router, Settings};
 use hideout_supervisor::instances::{Instances, Listed, Member, Record};
 use hideout_supervisor::policy::Ev;
 use hideout_supervisor::win::{Caps, Job, Process};
+use scratch::Scratch;
 
 const NOW: &str = "2026-11-13T00:00:00Z";
 
-fn adopted_home(name: &str) -> (PathBuf, PathBuf, String) {
+/// (base, home, exe, id) of an adopted `ping.exe`. Everything is in `base`: bind it first, so it
+/// goes after the supervisor and the processes that use it.
+fn adopted_home(name: &str) -> (Scratch, PathBuf, PathBuf, String) {
     // One id per test: the job name is per user, module and instance.
     let id = format!("example.lab.perm{name}-{}", std::process::id());
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-perm-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = Scratch::new("hideout-permission", name);
     let install = base.join("install");
     let folder = base.join("manifest");
     std::fs::create_dir_all(&install).unwrap();
@@ -46,7 +50,7 @@ fn adopted_home(name: &str) -> (PathBuf, PathBuf, String) {
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
     reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
-    (home, exe, id)
+    (base, home, exe, id)
 }
 
 fn hub() -> Hub {
@@ -61,7 +65,7 @@ fn strs(v: &[&str]) -> Vec<String> {
 
 #[test]
 fn turn_on_waits_for_the_users_ok_and_proceeds_after_a_valid_grant() {
-    let (home, exe, id) = adopted_home("ok");
+    let (_base, home, _exe, id) = adopted_home("ok");
     let id = id.as_str();
     let hub = hub();
     let sup = common::start(&home, hub.clone());
@@ -104,13 +108,11 @@ fn turn_on_waits_for_the_users_ok_and_proceeds_after_a_valid_grant() {
     assert!(sup.in_module_job(pid), "the module is not in its job");
 
     drop(sup);
-    let _ = exe;
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 #[test]
 fn declining_everything_still_lets_the_module_start_and_a_swapped_program_asks_again() {
-    let (home, exe, id) = adopted_home("swap");
+    let (_base, home, exe, id) = adopted_home("swap");
     let id = id.as_str();
     let sup = common::start(&home, hub());
     let list = Registry::open_from_env(&home)
@@ -150,7 +152,6 @@ fn declining_everything_still_lets_the_module_start_and_a_swapped_program_asks_a
     let e = sup.turn_on(id).unwrap_err();
     assert!(e.contains("needs your OK"), "{e}");
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// UX cut 2: a rebuilt app is refused at launch because the OK is missing, which reads "Waits
@@ -158,7 +159,7 @@ fn declining_everything_still_lets_the_module_start_and_a_swapped_program_asks_a
 /// While the OK is missing nothing runs, and a refusal for another reason is not relabelled.
 #[test]
 fn an_allow_starts_a_module_that_waited_for_the_ok_and_the_row_never_blames_a_crash() {
-    let (home, exe, id) = adopted_home("waits");
+    let (_base, home, exe, id) = adopted_home("waits");
     let id = id.as_str();
     let hub = hub();
     let sup = common::start(&home, hub.clone());
@@ -236,12 +237,11 @@ fn an_allow_starts_a_module_that_waited_for_the_ok_and_the_row_never_blames_a_cr
     assert!(sup.in_module_job(pid));
     assert_ne!(fact("failed"), Some(serde_json::json!("ok")));
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 #[test]
 fn an_allow_widens_the_router_only_by_what_it_granted() {
-    let (home, _exe, id) = adopted_home("widen");
+    let (_base, home, _exe, id) = adopted_home("widen");
     let id = id.as_str();
     let hub = hub();
     let sup = common::start(&home, hub.clone());
@@ -275,13 +275,12 @@ fn an_allow_widens_the_router_only_by_what_it_granted() {
     assert!(held.contains(&"ui.window".to_string()), "{held:?}");
     assert!(!held.contains(&"net".to_string()), "widened: {held:?}");
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// A module whose program starts a leftover process (a copy of ping, no window), writes the
 /// leftover's pid to the returned file and exits at once with `code`. Turned on and running
 /// when this returns.
-fn leftover_module(name: &str, code: i32) -> (PathBuf, String, PathBuf, common::Reaped) {
+fn leftover_module(name: &str, code: i32) -> (Scratch, PathBuf, String, PathBuf, common::Reaped) {
     leftover_module_after(name, code, 0)
 }
 
@@ -290,10 +289,10 @@ fn leftover_module_after(
     name: &str,
     code: i32,
     linger_ms: u32,
-) -> (PathBuf, String, PathBuf, common::Reaped) {
-    let (home, exe, id) = adopted_home(name);
-    let folder = home.parent().unwrap().join("manifest");
-    let pid_file = home.parent().unwrap().join("leftover.pid");
+) -> (Scratch, PathBuf, String, PathBuf, common::Reaped) {
+    let (base, home, exe, id) = adopted_home(name);
+    let folder = base.join("manifest");
+    let pid_file = base.join("leftover.pid");
     let text = std::fs::read_to_string(folder.join("module.toml")).unwrap();
     let old = text.lines().find(|l| l.starts_with("run")).unwrap();
     // The program is powershell, which starts the leftover in a console of its own and exits at
@@ -330,7 +329,7 @@ fn leftover_module_after(
     )
     .unwrap();
     sup.turn_on(&id).unwrap();
-    (home, id, pid_file, sup)
+    (base, home, id, pid_file, sup)
 }
 
 /// The leftover's pid, once the module's program has written it.
@@ -382,7 +381,7 @@ fn no_job_is_kept(sup: &common::Reaped) {
 /// would run for two minutes by itself.
 #[test]
 fn what_an_ended_instance_left_running_is_ended_with_it() {
-    let (home, id, pid_file, sup) = leftover_module("leftover", 0);
+    let (_base, _home, id, pid_file, sup) = leftover_module("leftover", 0);
     let pid = leftover_pid(&pid_file);
     assert!(
         ends_within(pid, 20),
@@ -394,7 +393,6 @@ fn what_an_ended_instance_left_running_is_ended_with_it() {
     );
     no_job_is_kept(&sup);
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1178, #1450: a planned exit may leave a helper running while its restart waits for it. For
@@ -402,7 +400,7 @@ fn what_an_ended_instance_left_running_is_ended_with_it() {
 /// turning the module off ends it.
 #[test]
 fn a_planned_exits_helper_stays_the_modules_and_a_stop_ends_it() {
-    let (home, id, pid_file, sup) = leftover_module("held", 75);
+    let (_base, home, id, pid_file, sup) = leftover_module("held", 75);
     let pid = leftover_pid(&pid_file);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while sup.retired_jobs() == 0 && std::time::Instant::now() < deadline {
@@ -436,7 +434,6 @@ fn a_planned_exits_helper_stays_the_modules_and_a_stop_ends_it() {
     assert!(sup.pid(&id).is_none(), "the module was started again");
     no_job_is_kept(&sup);
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// The instance number the supervisor recorded for `id`'s running instance.
@@ -458,7 +455,7 @@ fn recorded_instance(home: &Path, id: &str) -> u64 {
 /// runs, the first is ended with the start of the second and never left running untracked.
 #[test]
 fn an_overlapping_start_ends_the_earlier_instance() {
-    let (home, _exe, id) = adopted_home("overlap");
+    let (_base, home, _exe, id) = adopted_home("overlap");
     let sup = common::start(&home, hub());
     let list = Registry::open_from_env(&home)
         .unwrap()
@@ -501,14 +498,13 @@ fn an_overlapping_start_ends_the_earlier_instance() {
     assert!(later.running());
     no_job_is_kept(&sup);
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1450: Remove ends what an ended instance left running (here a planned exit's helper, kept
 /// while its restart is held).
 #[test]
 fn remove_ends_what_an_ended_instance_left_running() {
-    let (home, id, pid_file, sup) = leftover_module("removed", 75);
+    let (_base, _home, id, pid_file, sup) = leftover_module("removed", 75);
     let pid = leftover_pid(&pid_file);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while sup.retired_jobs() == 0 && std::time::Instant::now() < deadline {
@@ -524,7 +520,6 @@ fn remove_ends_what_an_ended_instance_left_running() {
     assert!(sup.pid(&id).is_none(), "the module was started again");
     no_job_is_kept(&sup);
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1450: a planned exit keeps what it left running only while its restart is held for it. With
@@ -532,7 +527,7 @@ fn remove_ends_what_an_ended_instance_left_running() {
 /// is ended with the instance, long before the hold's cap.
 #[test]
 fn a_planned_exit_with_no_restart_held_keeps_nothing_running() {
-    let (home, id, pid_file, sup) = leftover_module_after("nohold", 75, 3000);
+    let (_base, home, id, pid_file, sup) = leftover_module_after("nohold", 75, 3000);
     let pid = leftover_pid(&pid_file);
     let instance = recorded_instance(&home, &id);
     sup.feed(Ev::Exited {
@@ -547,7 +542,6 @@ fn a_planned_exit_with_no_restart_held_keeps_nothing_running() {
     assert!(sup.pid(&id).is_none(), "the module was started again");
     no_job_is_kept(&sup);
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// Ends the processes it holds when dropped, by handle.
@@ -564,8 +558,8 @@ impl Drop for Ended {
 
 /// An app that started a leftover and runs on, across a hub restart: the first hub has died
 /// and a second one has taken the app back. Answers the app's pid and the leftover's.
-fn taken_back(name: &str) -> (PathBuf, String, u32, u32, common::Reaped) {
-    let (home, id, pid_file, first) = leftover_module_after(name, 0, 90_000);
+fn taken_back(name: &str) -> (Scratch, String, u32, u32, common::Reaped) {
+    let (base, home, id, pid_file, first) = leftover_module_after(name, 0, 90_000);
     let leftover = leftover_pid(&pid_file);
     let app = first.pid(&id).expect("the app is not running");
     first.hub_dies();
@@ -577,37 +571,35 @@ fn taken_back(name: &str) -> (PathBuf, String, u32, u32, common::Reaped) {
         sup.process_in_module_job(&p),
         "what the app started before the restart is not recognised as the app's"
     );
-    (home, id, app, leftover, sup)
+    (base, id, app, leftover, sup)
 }
 
 /// #1516: after a hub restart, turning the app off ends what it started before the restart.
 #[test]
 fn a_turn_off_after_a_hub_restart_ends_what_the_app_started_before_it() {
-    let (home, id, app, leftover, sup) = taken_back("restartoff");
+    let (_base, id, app, leftover, sup) = taken_back("restartoff");
     sup.turn_off(&id);
     assert!(ends_within(app, 20), "the app runs on");
     assert!(ends_within(leftover, 20), "what it started runs on");
     no_job_is_kept(&sup);
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1516: so does Remove.
 #[test]
 fn a_remove_after_a_hub_restart_ends_what_the_app_started_before_it() {
-    let (home, id, app, leftover, sup) = taken_back("restartremove");
+    let (_base, id, app, leftover, sup) = taken_back("restartremove");
     let _ = sup.remove(&id);
     assert!(ends_within(app, 20), "the app runs on");
     assert!(ends_within(leftover, 20), "what it started runs on");
     no_job_is_kept(&sup);
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1516: an app found switched off at the start is ended with what it started.
 #[test]
 fn an_app_switched_off_while_hideout_was_away_ends_with_what_it_started() {
-    let (home, id, pid_file, first) = leftover_module_after("restartaway", 0, 90_000);
+    let (_base, home, id, pid_file, first) = leftover_module_after("restartaway", 0, 90_000);
     let leftover = leftover_pid(&pid_file);
     let app = first.pid(&id).expect("the app is not running");
     first.hub_dies();
@@ -620,7 +612,6 @@ fn an_app_switched_off_while_hideout_was_away_ends_with_what_it_started() {
     assert!(ends_within(leftover, 20), "what it started runs on");
     assert!(sup.pid(&id).is_none());
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// A windowless `ping.exe` in a job of its own that only it holds once this returns, as an
@@ -665,7 +656,7 @@ fn list_left(home: &Path, id: &str, job: &str, p: &Process, off: u64) {
 /// ends it.
 #[test]
 fn a_listed_job_stays_listed_across_hub_restarts_and_is_ended_with_the_app() {
-    let (home, exe, id) = adopted_home("listed");
+    let (_base, home, exe, id) = adopted_home("listed");
     // On, with no OK yet: nothing of it starts.
     Registry::open(&home, true)
         .unwrap()
@@ -689,7 +680,6 @@ fn a_listed_job_stays_listed_across_hub_restarts_and_is_ended_with_the_app() {
     no_job_is_kept(&sup);
     drop(sup);
     drop(held);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// Whether `pid` is written down for a listed job within `secs`.
@@ -713,7 +703,7 @@ fn written_down(home: &Path, pid: u32, secs: u64) -> bool {
 // Both processes are ended by handle ([`Ended`]).
 #[allow(clippy::zombie_processes)]
 fn a_listed_job_is_found_again_after_its_first_processes_have_ended() {
-    let (home, exe, id) = adopted_home("listedlater");
+    let (_base, home, exe, id) = adopted_home("listedlater");
     // On, with no OK yet: nothing of it starts.
     Registry::open(&home, true)
         .unwrap()
@@ -755,13 +745,12 @@ fn a_listed_job_is_found_again_after_its_first_processes_have_ended() {
     no_job_is_kept(&sup);
     drop(sup);
     drop(held);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1516: what is listed for an app that is off is ended at the start.
 #[test]
 fn a_listed_job_of_an_app_that_is_off_is_ended_at_the_start() {
-    let (home, exe, id) = adopted_home("listedoff");
+    let (_base, home, exe, id) = adopted_home("listedoff");
     let (job, p) = in_a_left_job(&exe, &id);
     list_left(&home, &id, &job, &p, 0);
     let held = Ended(vec![p]);
@@ -770,13 +759,12 @@ fn a_listed_job_of_an_app_that_is_off_is_ended_at_the_start() {
     no_job_is_kept(&sup);
     drop(sup);
     drop(held);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1588: an app that is on, whose manifest `spoil` makes unusable, keeps what it left when a
 /// hub starts, and turning it off still ends it.
 fn left_outlasts_a_manifest(name: &str, spoil: impl Fn(&str) -> String) {
-    let (home, exe, id) = adopted_home(name);
+    let (_base, home, exe, id) = adopted_home(name);
     Registry::open(&home, true)
         .unwrap()
         .set_enabled(&id, true)
@@ -803,7 +791,6 @@ fn left_outlasts_a_manifest(name: &str, spoil: impl Fn(&str) -> String) {
     no_job_is_kept(&sup);
     drop(sup);
     drop(held);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 #[test]
@@ -822,7 +809,7 @@ fn what_an_app_left_outlasts_a_manifest_that_needs_a_newer_hub() {
 /// the app's: nothing in it is ended.
 #[test]
 fn a_listed_job_that_cant_be_identified_is_left_alone() {
-    let (home, exe, id) = adopted_home("listedother");
+    let (_base, home, exe, id) = adopted_home("listedother");
     let (job, p) = in_a_left_job(&exe, &id);
     list_left(&home, &id, &job, &p, 1);
     let held = Ended(vec![p]);
@@ -833,7 +820,6 @@ fn a_listed_job_that_cant_be_identified_is_left_alone() {
     assert!(held.0[0].running(), "an unidentified process was ended");
     drop(sup);
     drop(held);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1516: a record's job is the app's only when the recorded process runs in it. Ending that
@@ -842,7 +828,7 @@ fn a_listed_job_that_cant_be_identified_is_left_alone() {
 // Both processes are ended by handle ([`Ended`]).
 #[allow(clippy::zombie_processes)]
 fn a_recorded_job_without_the_recorded_process_is_not_ended() {
-    let (home, exe, id) = adopted_home("otherjob");
+    let (_base, home, exe, id) = adopted_home("otherjob");
     let (job, other) = in_a_left_job(&exe, &id);
     let child = long_ping(&exe).spawn().unwrap();
     let app = Process::open(child.id()).unwrap();
@@ -870,7 +856,6 @@ fn a_recorded_job_without_the_recorded_process_is_not_ended() {
     );
     drop(sup);
     drop(held);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1516: a hub that takes an app back with its job hands the job again to what runs in it, so
@@ -879,7 +864,7 @@ fn a_recorded_job_without_the_recorded_process_is_not_ended() {
 // Both processes are ended by handle ([`Ended`]).
 #[allow(clippy::zombie_processes)]
 fn a_job_taken_back_is_handed_again_to_what_runs_in_it() {
-    let (home, exe, id) = adopted_home("handedagain");
+    let (_base, home, exe, id) = adopted_home("handedagain");
     Registry::open(&home, true)
         .unwrap()
         .set_enabled(&id, true)
@@ -917,7 +902,6 @@ fn a_job_taken_back_is_handed_again_to_what_runs_in_it() {
     assert!(again.holds(&held.0[1]).unwrap());
     drop(again);
     drop(held);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1588: hubs that come after the one that gave a process a handle on its job give it no
@@ -926,7 +910,7 @@ fn a_job_taken_back_is_handed_again_to_what_runs_in_it() {
 // The process is ended by handle ([`Ended`]).
 #[allow(clippy::zombie_processes)]
 fn a_restarted_hub_gives_a_process_no_second_handle() {
-    let (home, exe, id) = adopted_home("onehandle");
+    let (_base, home, exe, id) = adopted_home("onehandle");
     Registry::open(&home, true)
         .unwrap()
         .set_enabled(&id, true)
@@ -965,7 +949,6 @@ fn a_restarted_hub_gives_a_process_no_second_handle() {
         sup.hub_dies();
     }
     drop(held);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// #1516: a job is opened for an app only under a name the hub gives that app's jobs. Another
@@ -974,7 +957,7 @@ fn a_restarted_hub_gives_a_process_no_second_handle() {
 // Both processes are ended by handle ([`Ended`]).
 #[allow(clippy::zombie_processes)]
 fn a_job_of_another_apps_name_is_not_used() {
-    let (home, exe, id) = adopted_home("othername");
+    let (_base, home, exe, id) = adopted_home("othername");
     let name = Job::name_for(&user(), &format!("{id}-other"), 1);
     let job = Job::create(&name, Caps::default()).unwrap();
     let first = job.spawn(long_ping(&exe)).unwrap();
@@ -1016,7 +999,6 @@ fn a_job_of_another_apps_name_is_not_used() {
     drop(sup);
     drop(held);
     drop(job);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// A module that is not adopted (a sideload or catalog one whose files changed) is never worded
@@ -1024,7 +1006,7 @@ fn a_job_of_another_apps_name_is_not_used() {
 /// source). This guards the outcome; the void flag is only set on the adopted path.
 #[test]
 fn a_changed_module_that_is_not_adopted_is_never_worded_as_waiting_for_the_ok() {
-    let (home, exe, id) = adopted_home("notadopted");
+    let (_base, home, exe, id) = adopted_home("notadopted");
     let id = id.as_str();
     let hub = hub();
     let sup = common::start(&home, hub.clone());
@@ -1058,7 +1040,6 @@ fn a_changed_module_that_is_not_adopted_is_never_worded_as_waiting_for_the_ok() 
         Some(serde_json::json!(hideout_supervisor::words::WAITS_FOR_OK))
     );
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
 /// An app file that is there but can't be read (another program holds it) is refused with its
@@ -1067,7 +1048,7 @@ fn a_changed_module_that_is_not_adopted_is_never_worded_as_waiting_for_the_ok() 
 #[test]
 fn an_app_file_that_cant_be_read_is_refused_and_the_ok_is_kept() {
     use std::os::windows::fs::OpenOptionsExt as _;
-    let (home, exe, id) = adopted_home("unreadable");
+    let (_base, home, exe, id) = adopted_home("unreadable");
     let id = id.as_str();
     let hub = hub();
     let sup = common::start(&home, hub.clone());
@@ -1119,5 +1100,4 @@ fn an_app_file_that_cant_be_read_is_refused_and_the_ok_is_kept() {
     assert!(sup.pid(id).is_some());
 
     drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
