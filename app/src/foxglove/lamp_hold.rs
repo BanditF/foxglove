@@ -781,6 +781,8 @@ pub fn start() {
             // link once, and the pages repaint with the owner line.
             super::lights_owner::retry("Foxglove's hold on the keyboard's LampArrays changed");
             super::lights_owner::repaint();
+            // Screen glow's reader holds only for someone else's hold (#1543).
+            super::scene_run::owner_changed();
             super::lights_heal::context_changed();
         }),
         // After a recovered silent loss a running scene draws the keyboard in full again.

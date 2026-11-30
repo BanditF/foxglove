@@ -38,6 +38,9 @@
 //!   quiet (an info bar, [`QUIET`]) with the button to the Dynamic Lighting settings; with
 //!   identity its sentence says to put Foxglove first under Background light control. Foxglove
 //!   never writes that setting.
+//! - A busy answer from that hold is how it works (#1543, [`Holder::Ours`]): it counts as no
+//!   yield, holds neither the Scenes page's status nor Screen glow's reader
+//!   ([`State::held_by_another`]), and the scene's logs say so ([`busy_words`], [`aside_words`]).
 //! - After a flash ([`FlashWatch`]): when the keyboard comes back with another firmware build
 //!   and Windows Dynamic Lighting (not Foxglove's own hold) then takes its lights, which it
 //!   didn't before, the health view gets a WARN row ([`flash_row`]) and a notification.
@@ -58,9 +61,13 @@ pub const SUBSYSTEM: &str = "lights.owner";
 pub struct State {
     tracker: Tracker,
     /// Times a scene stepped aside: once per stretch of someone else holding the lights.
+    /// Foxglove's own LampArray hold is not someone else (#1543).
     yields: u32,
     /// A scene is stepping aside now.
     yielding: bool,
+    /// This stretch is in `yields`.
+    counted: bool,
+    own: OwnHold,
     /// Owner changes seen since Foxglove started.
     changes: u32,
     /// The "send again" flags of scenes stepping aside, set when the lights are free.
@@ -76,6 +83,128 @@ pub struct State {
     retries: u32,
     /// Whether Windows took the lights after a flash (#179).
     flash: FlashWatch,
+}
+
+/// Whether Foxglove itself holds the LampArray an owner byte names ([`super::lamp_hold::holds`];
+/// tests say their own).
+#[derive(Clone, Copy)]
+struct OwnHold(fn(Owner) -> bool);
+
+impl Default for OwnHold {
+    fn default() -> Self {
+        OwnHold(super::lamp_hold::holds)
+    }
+}
+
+/// Who has the lights while the keyboard answers busy (#1543), as far as the app can know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// A LampArray Foxglove holds itself.
+    Ours,
+    /// A LampArray it doesn't hold: Windows Dynamic Lighting.
+    Windows,
+    /// Any other owner, or none said.
+    Unknown,
+}
+
+/// [`Holder`] for the keyboard's owner byte; `ours` when Foxglove holds the LampArray it names.
+pub fn holder(owner: Option<Owner>, ours: bool) -> Holder {
+    match owner {
+        Some(o) if o.lamp_array() && ours => Holder::Ours,
+        Some(o) if o.lamp_array() => Holder::Windows,
+        _ => Holder::Unknown,
+    }
+}
+
+fn over(owner: Option<Owner>) -> &'static str {
+    match owner {
+        Some(Owner::LampArrayUsb) => " over USB",
+        Some(Owner::LampArrayBle) => " over Bluetooth",
+        _ => "",
+    }
+}
+
+/// The sentence for who has a busy keyboard's lights. `line` is the Keyboard card's sentence
+/// while Windows holds them ([`windows_text`]).
+fn busy_state(owner: Option<Owner>, ours: bool, line: &str) -> String {
+    match holder(owner, ours) {
+        Holder::Ours => format!(
+            "Foxglove's own Dynamic Lighting hold has the lights{}. This is normal; nothing to \
+             do.",
+            over(owner)
+        ),
+        Holder::Windows => line.into(),
+        Holder::Unknown => "The keyboard is busy and didn't say who has its lights. Foxglove \
+                            sends again when it says they're free. If the keyboard stays dark, \
+                            stop the scene and start it again."
+            .into(),
+    }
+}
+
+/// The log line for a scene's busy `what` ("frame" or "effect", #1543).
+pub fn busy_words(what: &str, owner: Option<Owner>, ours: bool, line: &str) -> String {
+    let state = busy_state(owner, ours, line);
+    let said = match holder(owner, ours) {
+        // Mid-sentence after the colon.
+        Holder::Unknown => state.replacen("The keyboard", "the keyboard", 1),
+        Holder::Ours | Holder::Windows => format!("waits; {state}"),
+    };
+    format!("Foxglove: scene {what} to the keyboard: {said}")
+}
+
+/// What a scene stops sending the keyboard after too many failed sends in a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stayed {
+    Frames,
+    Effects,
+}
+
+/// The log line when `count` scene sends in a row failed and the last answer was busy.
+pub fn stayed_busy_words(
+    sends: Stayed,
+    count: u32,
+    owner: Option<Owner>,
+    ours: bool,
+    line: &str,
+) -> String {
+    let (what, instead) = match sends {
+        Stayed::Frames => (
+            "frames",
+            "one colour for the keyboard until the scene takes it again",
+        ),
+        Stayed::Effects => ("effects", "frames for the keyboard until it connects again"),
+    };
+    format!(
+        "Foxglove: the keyboard stayed busy for {count} scene {what}; {instead}. {}",
+        busy_state(owner, ours, line)
+    )
+}
+
+/// The log line when a scene starts stepping aside.
+pub fn aside_words(owner: Option<Owner>, ours: bool) -> String {
+    let who = match holder(owner, ours) {
+        Holder::Ours => format!(
+            "Foxglove's own Dynamic Lighting hold has the lights{}; the scene's keyboard frames \
+             wait meanwhile",
+            over(owner)
+        ),
+        Holder::Windows => format!(
+            "Windows Dynamic Lighting has the keyboard's lights{}; the scene steps aside until \
+             they're free",
+            over(owner)
+        ),
+        Holder::Unknown => {
+            let said = match owner {
+                Some(Owner::Other(n)) => format!("owner byte {n}, not one Foxglove knows"),
+                _ => "the keyboard didn't say whose".into(),
+            };
+            format!(
+                "the keyboard's lights are someone else's ({said}); the scene steps aside until \
+                 they're free"
+            )
+        }
+    };
+    format!("Foxglove: scene: {who}")
 }
 
 /// Watches for Windows Dynamic Lighting taking the keyboard's lights after a flash (#179): a
@@ -142,6 +271,8 @@ pub struct Now {
     pub yielding: bool,
     pub changes: u32,
     pub retries: u32,
+    /// The owner is a LampArray Foxglove holds itself.
+    pub ours: bool,
 }
 
 impl State {
@@ -161,7 +292,25 @@ impl State {
             yielding: self.yielding,
             changes: self.changes,
             retries: self.retries,
+            ours: self.ours(),
         }
+    }
+
+    /// The owner is a LampArray Foxglove holds itself (#1543).
+    pub fn ours(&self) -> bool {
+        self.owner()
+            .is_some_and(|o| o.lamp_array() && (self.own.0)(o))
+    }
+
+    /// The scene output is held and not by Foxglove's own LampArray hold: what holds Screen
+    /// glow's reader. A retry ([`State::retry`]) lets the reader run, so its send goes out.
+    pub fn held_by_another(&self) -> bool {
+        self.held() && !self.ours()
+    }
+
+    #[cfg(test)]
+    pub fn set_own(&mut self, own: fn(Owner) -> bool) {
+        self.own = OwnHold(own);
     }
 
     /// A report from the keyboard; true when the owner changed. Any owner report ends a retry:
@@ -201,10 +350,14 @@ impl State {
         super::scene_run::nudge();
     }
 
-    /// A scene's output stepping aside: counted once per stretch.
+    /// A scene's output stepping aside: the pages repaint once per stretch, and the stretch
+    /// counts as a yield once someone other than Foxglove's own hold has the lights.
     fn step_aside(&mut self) {
-        if !std::mem::replace(&mut self.yielding, true) {
+        if !self.counted && !self.ours() {
+            self.counted = true;
             self.yields = self.yields.saturating_add(1);
+        }
+        if !std::mem::replace(&mut self.yielding, true) {
             // The Scenes page's status says "Paused for ..." from now on.
             if let Some(w) = &self.wake {
                 w.request_repaint();
@@ -254,6 +407,7 @@ impl State {
         self.publish_holds();
         if !self.busy() {
             self.yielding = false;
+            self.counted = false;
             for flag in self.waiting.drain(..).filter_map(|w| w.upgrade()) {
                 flag.store(true, Ordering::Relaxed);
             }
@@ -312,6 +466,12 @@ pub fn owner_now() -> Option<Owner> {
         *last = s.owner();
     }
     *last
+}
+
+/// The keyboard's owner byte now, and whether it names Foxglove's own LampArray hold.
+pub fn owner_and_ours() -> (Option<Owner>, bool) {
+    let s = lock(&STATE);
+    (s.owner(), s.ours())
 }
 
 /// The link whose reports feed [`STATE`], and the watch.
@@ -661,9 +821,10 @@ pub fn line_for(
     line
 }
 
-/// For whom a running scene steps aside now, in words: `None` while it doesn't.
+/// For whom a running scene steps aside now, in words: `None` while it doesn't, and while it
+/// only waits for Foxglove's own LampArray hold (#1543, as [`ours`] has it).
 pub fn yielded_words(now: &Now) -> Option<&'static str> {
-    if !now.yielding {
+    if !now.yielding || now.ours {
         return None;
     }
     Some(match now.owner {
@@ -676,6 +837,30 @@ pub fn yielded_words(now: &Now) -> Option<&'static str> {
 #[cfg_attr(test, allow(dead_code))]
 pub fn yielded_to() -> Option<&'static str> {
     yielded_words(&lock(&STATE).now())
+}
+
+/// [`State::held_by_another`] for the app's owner now.
+pub fn held_by_another() -> bool {
+    lock(&STATE).held_by_another()
+}
+
+/// The Keyboard card's sentence for the scene's logs while Windows holds the lights
+/// ([`busy_words`]' `line`); empty otherwise. It asks for the running scene, so never call it
+/// under the lighting-lease arbiter's lock.
+pub fn windows_text(owner: Option<Owner>, ours: bool) -> String {
+    if holder(owner, ours) != Holder::Windows {
+        return String::new();
+    }
+    let scene = super::scene_run::running().map(|(name, _)| name);
+    let identity = super::scene_lamps::identity();
+    line_for(
+        &Who::Windows,
+        scene.as_deref(),
+        super::devices::keyboard_name().as_deref(),
+        paired_lamp_key().map(|_| identity),
+        identity,
+    )
+    .text
 }
 
 /// The keyboard's winning lease connection, `None` while paused or with none.
@@ -877,7 +1062,7 @@ pub fn rows(now: &Now, who: &Who) -> Vec<HealthRow> {
         "{} yield{} to Windows Dynamic Lighting{}",
         now.yields,
         if now.yields == 1 { "" } else { "s" },
-        if now.yielding {
+        if now.yielding && !now.ours {
             " (the scene steps aside now)"
         } else {
             ""
@@ -1244,6 +1429,153 @@ mod tests {
         );
         s.observe(&frame_report(9, false));
         assert_eq!(row(&s, &Who::OtherApp).level, Level::Warn);
+    }
+
+    /// #1543: Foxglove's own hold says so and asks for nothing; Windows' says what the
+    /// Keyboard card says; an owner nobody can name says what to try.
+    #[test]
+    fn the_busy_log_says_who_has_the_lights() {
+        let usb = Some(Owner::LampArrayUsb);
+        let mine = busy_words("frame", usb, true, "");
+        assert_eq!(
+            mine,
+            "Foxglove: scene frame to the keyboard: waits; Foxglove's own Dynamic Lighting hold \
+             has the lights over USB. This is normal; nothing to do."
+        );
+        assert!(!mine.contains("Windows Dynamic Lighting holds"), "{mine}");
+        let ble = busy_words("effect", Some(Owner::LampArrayBle), true, "");
+        assert!(ble.starts_with("Foxglove: scene effect to"), "{ble}");
+        assert!(ble.contains("over Bluetooth"), "{ble}");
+
+        let page = line_for(
+            &Who::Windows,
+            Some("Ember"),
+            Some("Eyelash Corne"),
+            None,
+            false,
+        )
+        .text;
+        assert_eq!(
+            busy_words("frame", usb, false, &page),
+            "Foxglove: scene frame to the keyboard: waits; Windows Dynamic Lighting holds the \
+             keyboard's lights. Turn off Settings > Personalization > Dynamic Lighting > \
+             Eyelash Corne > \u{201c}Use Dynamic Lighting on my devices\u{201d} to give them \
+             back. The scene \u{201c}Ember\u{201d} comes back then."
+        );
+
+        for owner in [Some(Owner::Other(9)), Some(Owner::Keyboard), None] {
+            let said = busy_words("frame", owner, false, "");
+            assert_eq!(
+                said,
+                "Foxglove: scene frame to the keyboard: the keyboard is busy and didn't say who \
+                 has its lights. Foxglove sends again when it says they're free. If the \
+                 keyboard stays dark, stop the scene and start it again."
+            );
+        }
+
+        assert_eq!(
+            stayed_busy_words(Stayed::Frames, 10, usb, false, "Held."),
+            "Foxglove: the keyboard stayed busy for 10 scene frames; one colour for the \
+             keyboard until the scene takes it again. Held."
+        );
+        assert_eq!(
+            stayed_busy_words(Stayed::Effects, 10, None, false, ""),
+            "Foxglove: the keyboard stayed busy for 10 scene effects; frames for the keyboard \
+             until it connects again. The keyboard is busy and didn't say who has its lights. \
+             Foxglove sends again when it says they're free. If the keyboard stays dark, stop \
+             the scene and start it again."
+        );
+    }
+
+    #[test]
+    fn the_step_aside_log_never_makes_up_an_owner() {
+        assert_eq!(
+            aside_words(Some(Owner::LampArrayBle), true),
+            "Foxglove: scene: Foxglove's own Dynamic Lighting hold has the lights over \
+             Bluetooth; the scene's keyboard frames wait meanwhile"
+        );
+        assert_eq!(
+            aside_words(Some(Owner::LampArrayUsb), false),
+            "Foxglove: scene: Windows Dynamic Lighting has the keyboard's lights over USB; the \
+             scene steps aside until they're free"
+        );
+        assert_eq!(
+            aside_words(None, false),
+            "Foxglove: scene: the keyboard's lights are someone else's (the keyboard didn't say \
+             whose); the scene steps aside until they're free"
+        );
+        let other = aside_words(Some(Owner::Other(9)), false);
+        assert!(
+            other.contains("(owner byte 9, not one Foxglove knows)"),
+            "{other}"
+        );
+        for owner in [None, Some(Owner::Other(9)), Some(Owner::Keyboard)] {
+            assert!(!aside_words(owner, false).contains("owner 0"));
+        }
+    }
+
+    /// #1543: none of the new copy uses words from inside Foxglove.
+    #[test]
+    fn the_busy_copy_has_no_inside_words() {
+        let mut said = Vec::new();
+        for owner in [
+            None,
+            Some(Owner::LampArrayUsb),
+            Some(Owner::LampArrayBle),
+            Some(Owner::Other(9)),
+        ] {
+            for ours in [false, true] {
+                let page = line(&Who::Windows, Some("Ember"), None).text;
+                said.push(busy_words("frame", owner, ours, &page));
+                for sends in [Stayed::Frames, Stayed::Effects] {
+                    said.push(stayed_busy_words(sends, 10, owner, ours, &page));
+                }
+                said.push(aside_words(owner, ours));
+            }
+        }
+        for text in said {
+            for word in ["LampArray", "module", "hash", "grant"] {
+                assert!(!text.contains(word), "{word}: {text}");
+            }
+        }
+    }
+
+    /// #1543: a stretch held by Foxglove's own hold is no yield and pauses nothing; Windows
+    /// taking the lights in the same stretch counts it once.
+    #[test]
+    fn foxgloves_own_hold_is_no_yield() {
+        let mut s = State::default();
+        s.set_own(|o| o == Owner::LampArrayUsb);
+        let again = Arc::new(AtomicBool::new(false));
+        s.observe(&frame_report(1, true));
+        assert!(s.yield_to(&again), "the sends still wait");
+        let now = s.now();
+        assert!(now.ours && now.yielding);
+        assert_eq!(now.yields, 0);
+        assert!(!s.held_by_another());
+        assert_eq!(yielded_words(&now), None);
+        let row = rows(&now, &Who::FoxgloveLamp).remove(0);
+        assert!(
+            row.detail
+                .contains("0 yields to Windows Dynamic Lighting; "),
+            "{}",
+            row.detail
+        );
+        // The other transport isn't held: Windows has it now.
+        s.observe(&frame_report(2, true));
+        assert!(s.yield_to(&again));
+        assert!(s.yield_to(&again));
+        assert!(s.held_by_another());
+        assert_eq!(s.now().yields, 1);
+        assert_eq!(yielded_words(&s.now()), Some("Windows Dynamic Lighting"));
+        assert!(s.retry());
+        assert!(!s.held_by_another(), "the reader runs for the retry");
+        s.observe(&frame_report(0, true));
+        assert!(!s.held_by_another());
+        // The next stretch counts anew.
+        s.observe(&frame_report(2, true));
+        assert!(s.yield_to(&again));
+        assert_eq!(s.now().yields, 2);
     }
 
     /// #179: with identity Foxglove holds the keyboard's LampArrays itself; an owner byte naming

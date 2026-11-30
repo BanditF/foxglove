@@ -21,8 +21,9 @@
 //!
 //! A HID LampArray host (Windows Dynamic Lighting, owner 1 over USB or 2 over Bluetooth) wins
 //! over the host link (host_link.h, D7 0C): while it has the lights, SHOW and EFFECT answer 1
-//! (busy). That isn't a fault of the cases: they are BLOCKED, "host holds lights (Windows Dynamic
-//! Lighting)" (#753). The owner is read first with a report that changes nothing
+//! (busy). That isn't a fault of the cases: they are BLOCKED with [`HOST_HOLDS`] (#753, #1543:
+//! one process can't tell Foxglove's own hold from Windows' or another program's, so it names
+//! both). The owner is read first with a report that changes nothing
 //! ([`settings::frame_owner`]); a busy reply mid-run blocks the rest the same way.
 //!
 //! Every case is bounded: each request waits at most the link's 500 ms, the stream sends a fixed
@@ -148,16 +149,29 @@ impl Cases {
 }
 
 /// Why nothing about the PC's lights can be tested: a LampArray host holds them.
-pub const HOST_HOLDS: &str = "host holds lights (Windows Dynamic Lighting)";
+pub const HOST_HOLDS: &str = "Dynamic Lighting has the lights (Foxglove's own hold while \
+                              Foxglove runs, otherwise Windows or another program)";
 
-/// The blocked reason when a LampArray host has the lights.
+/// How [`lamp_array_holds`] starts its reason (tests/offline.rs asserts it).
+const OWN_LIGHTS_HIDDEN: &str = "host holds lights (Windows Dynamic Lighting)";
+
+/// The blocked reason when a busy keyboard names `owner`: Dynamic Lighting only for a
+/// LampArray's byte.
 fn held_reason(what: &str, owner: u8) -> String {
-    let via = match Owner::from_byte(owner) {
-        Owner::LampArrayUsb => "its LampArray over USB",
-        Owner::LampArrayBle => "its LampArray over Bluetooth",
-        _ => "a LampArray",
+    let over = match Owner::from_byte(owner) {
+        Owner::LampArrayUsb => "USB",
+        Owner::LampArrayBle => "Bluetooth",
+        _ => {
+            return format!(
+                "{what} not tested: the keyboard is busy and didn't say who has its lights \
+                 (owner byte {owner}). Quit Foxglove, then run again."
+            )
+        }
     };
-    format!("{what} not tested: {HOST_HOLDS}; owner {owner}, {via}")
+    format!(
+        "{what} not tested: {HOST_HOLDS} over {over}. Quit Foxglove, or turn off \"Use Dynamic \
+         Lighting on my devices\" for the keyboard, then run again."
+    )
 }
 
 /// `Some(reason)` when a LampArray host (Windows Dynamic Lighting) has the keyboard's lights
@@ -173,7 +187,7 @@ pub fn lamp_array_holds(t: &impl Transport, caps: u32) -> Option<String> {
         .filter(|o| o.lamp_array())
         .map(|o| {
             format!(
-                "{HOST_HOLDS}: the keyboard's own lights don't show (owner {})",
+                "{OWN_LIGHTS_HIDDEN}: the keyboard's own lights don't show (owner {})",
                 o.byte()
             )
         })
@@ -261,7 +275,7 @@ struct Run<'a, T: Transport> {
 fn status_text(s: u8) -> &'static str {
     match s {
         0 => "ok",
-        1 => "busy: a LampArray host has the lights",
+        1 => "busy: Dynamic Lighting has the lights",
         4 => "not built in",
         5 => "bad request",
         _ => "unknown",
@@ -1287,8 +1301,10 @@ mod tests {
             assert_eq!(
                 lines.last().unwrap(),
                 &format!(
-                    "BLOCKED: SET_FRAME and SET_EFFECT not tested: host holds lights (Windows \
-                     Dynamic Lighting); owner {owner}, its LampArray over {via}"
+                    "BLOCKED: SET_FRAME and SET_EFFECT not tested: Dynamic Lighting has the \
+                     lights (Foxglove's own hold while Foxglove runs, otherwise Windows or \
+                     another program) over {via}. Quit Foxglove, or turn off \"Use Dynamic \
+                     Lighting on my devices\" for the keyboard, then run again."
                 )
             );
             assert_eq!(*f.sent.borrow(), 1, "only the owner read: {lines:#?}");
@@ -1320,6 +1336,32 @@ mod tests {
         );
     }
 
+    /// #1543: the blocked reason names Foxglove's own hold too, and no holder for an owner
+    /// byte that names none.
+    #[test]
+    fn the_blocked_reason_claims_no_more_than_the_owner_byte_says() {
+        let usb = held_reason("SET_FRAME", 1);
+        for part in [
+            "Foxglove's own hold while Foxglove runs",
+            "over USB",
+            "Quit Foxglove",
+            "\"Use Dynamic Lighting on my devices\"",
+        ] {
+            assert!(usb.contains(part), "{part}: {usb}");
+        }
+        assert!(!usb.contains("owner"), "{usb}");
+        assert!(!status_text(1).contains("LampArray host"));
+        for owner in [0, 3, 9] {
+            assert_eq!(
+                held_reason("SET_FRAME", owner),
+                format!(
+                    "SET_FRAME not tested: the keyboard is busy and didn't say who has its \
+                     lights (owner byte {owner}). Quit Foxglove, then run again."
+                )
+            );
+        }
+    }
+
     /// Windows takes the lights mid-run: the busy reply blocks the rest; nothing fails.
     #[test]
     fn a_lamp_array_taking_the_lights_mid_run_blocks_the_rest() {
@@ -1343,7 +1385,7 @@ mod tests {
             );
             assert_eq!(out.blocked.len(), 1, "at {at}: {lines:#?}");
             assert!(
-                out.blocked[0].contains("host holds lights (Windows Dynamic Lighting); owner 2"),
+                out.blocked[0].contains(&format!("{HOST_HOLDS} over Bluetooth")),
                 "at {at}: {lines:#?}"
             );
         }

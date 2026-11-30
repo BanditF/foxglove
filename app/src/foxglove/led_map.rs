@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use foxglove_devices::{DeviceError, Lighting, Rgb};
 use foxglove_link::lamps::LampParts;
+use foxglove_link::lights_owner::Owner;
 use serde::{Deserialize, Serialize};
 
 use super::boards::{Board, Drawing, Lamp, LED_MAP_CHECKED, LED_MAP_SHIPPED};
@@ -1001,9 +1002,11 @@ impl Target for AppKeyboard {
 
     fn show(&mut self, frame: &[Rgb]) -> Result<Shown, String> {
         let kb = self.keyboard()?;
-        let reply = kb
-            .show_frame(frame)
-            .map_err(|e| format!("The keyboard didn't light the LED: {e}"))?;
+        let reply = kb.show_frame(frame).map_err(|e| {
+            let (owner, ours) = super::lights_owner::owner_and_ours();
+            let name = super::devices::keyboard_name();
+            light_error(&e, owner, ours, name.as_deref())
+        })?;
         Ok(shown(&reply, kb.lamp_parts().len()))
     }
 
@@ -1034,6 +1037,33 @@ impl Target for AppKeyboard {
             // back on its own (the unplug, or its timeout).
             None => super::api::end_leases(|l| l.id == id && l.conn == LEDMAP_CONN),
         }
+    }
+}
+
+/// Why a lamp didn't light. A busy answer says who has the lights and what to do (#1543).
+fn light_error(
+    e: &DeviceError,
+    owner: Option<Owner>,
+    ours: bool,
+    keyboard: Option<&str>,
+) -> String {
+    use super::lights_owner::{holder, setting_path, Holder};
+    if !foxglove_link::devices::lights_busy(e) {
+        return format!("The keyboard didn't light the LED: {e}");
+    }
+    let path = setting_path(keyboard);
+    match holder(owner, ours) {
+        Holder::Ours => format!(
+            "Can't light the LED: Foxglove's own Dynamic Lighting hold has the keyboard's \
+             lights. Turn off {path} until you finish here."
+        ),
+        Holder::Windows => format!(
+            "Can't light the LED: Windows Dynamic Lighting holds the keyboard's lights. Turn \
+             off {path} to give them back."
+        ),
+        Holder::Unknown => "Can't light the LED: the keyboard is busy and didn't say who has its \
+                            lights. Click Cancel, then open this again."
+            .into(),
     }
 }
 
