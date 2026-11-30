@@ -313,6 +313,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #1553, window-free: making `--adopt`'s marker wakes the watch, with no id to report.
+    #[test]
+    fn the_adopt_marker_wakes_the_watch() {
+        let dir = temp("invwatch-marker");
+        let (tx, rx) = mpsc::channel();
+        start_in(
+            &dir,
+            false,
+            Box::new(move |c| {
+                let _ = tx.send(c.clone());
+            }),
+        )
+        .unwrap();
+        std::fs::write(dir.join(crate::adopt::RECHECK_MARKER), b"").unwrap();
+        let woke = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the marker wasn't noticed");
+        assert_eq!(woke, Change::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #1054.3, window-free: in lab mode, a `lab-modules\` made after the start is watched from
     /// then on (a module folder made in it later is reported), and again after it is removed
     /// and made anew.

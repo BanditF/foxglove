@@ -36,8 +36,14 @@ pub const ASIDE_NOT_SAVED: &str = "Hideout couldn't save its list of apps, so no
 pub const SECRETS_NOT_USED: &str = "If you saved secrets for this app, Hideout won't use them \
     now. Enter them again, also if you go back to the earlier one.";
 
+/// The file `--adopt` leaves in the hub folder once it tried to set earlier secrets aside
+/// (#1553). It is empty: it names no app. A running hub's folder watch sees it, takes it away
+/// and has every app's settings form ask again which secrets are saved.
+pub const RECHECK_MARKER: &str = "secrets-recheck";
+
 /// What `--adopt` prints when it registers: [`run`]'s line, then [`SECRETS_NOT_USED`] when the
 /// app was listed already and now has another addition (`hideout_registry::secrets_addition`).
+/// A try at setting secrets aside, however it ended, leaves [`RECHECK_MARKER`].
 pub fn command(
     home: &Path,
     folder: &Path,
@@ -49,13 +55,34 @@ pub fn command(
         let addition = secrets_addition(home, &id).ok()?;
         Some((id, addition))
     });
-    let mut lines = vec![run(home, folder, now, set_aside)?];
+    let tried = Cell::new(false);
+    let noted = |id: &str, keep: &str| {
+        tried.set(true);
+        set_aside(id, keep)
+    };
+    let ran = run(home, folder, now, &noted);
+    // Last, so that the hub asks once the values have moved.
+    if tried.get() {
+        if let Err(e) = mark_recheck(home) {
+            log::warn!("adopt: a running hub was not told to ask about secrets again: {e}");
+        }
+    }
+    let mut lines = vec![ran?];
     let changed =
         before.is_some_and(|(id, was)| secrets_addition(home, &id).is_ok_and(|is| is != was));
     if changed {
         lines.push(SECRETS_NOT_USED.to_string());
     }
     Ok(lines)
+}
+
+/// Writes [`RECHECK_MARKER`] into the hub folder `home` by a temp file and a rename, with the
+/// folder's private rights.
+fn mark_recheck(home: &Path) -> std::io::Result<()> {
+    hideout_acl::create_private_dir_all(home)?;
+    let temp = home.join(format!("{RECHECK_MARKER}.tmp"));
+    std::fs::write(&temp, b"")?;
+    std::fs::rename(&temp, home.join(RECHECK_MARKER))
 }
 
 /// The id the app file in `folder` names, if it can be read.
@@ -308,6 +335,30 @@ mod tests {
         let e = run(&home, &gone, NOW, &counts).unwrap_err();
         assert!(e.starts_with("not registered: "), "{e}");
         assert_eq!(calls.get(), 0);
+    }
+
+    /// `--adopt` leaves the empty marker for a running hub whenever it tried to set secrets
+    /// aside, whether or not that worked, and none for a refusal before the try (#1553).
+    #[test]
+    fn a_try_at_setting_aside_leaves_the_marker_for_the_hub() {
+        let install = temp("mark-install");
+        let exe = install.join("tool.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let ok = folder("mark-ok", "adopted", &exe);
+        let fails: SetAside = &|_, _| Err("the store can't be listed".to_string());
+        let works: SetAside = &|_, _| Ok(());
+        for (name, aside) in [("mark-fails", fails), ("mark-works", works)] {
+            let home = temp(name);
+            let _ = command(&home, &ok, NOW, aside);
+            let marker = std::fs::read(home.join(RECHECK_MARKER)).expect(name);
+            assert!(marker.is_empty(), "{name}");
+            assert!(!home.join(format!("{RECHECK_MARKER}.tmp")).exists());
+        }
+        // Refused before any try: no marker.
+        let home = temp("mark-early");
+        let gone = folder("mark-gone", "adopted", &install.join("missing.exe"));
+        assert!(command(&home, &gone, NOW, works).is_err());
+        assert!(!home.join(RECHECK_MARKER).exists());
     }
 
     /// `--adopt` says saved secrets won't be used only for an app that was listed and now has
