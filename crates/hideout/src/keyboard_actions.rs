@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use hideout_registry::keyboard::KeyboardState;
+use hideout_registry::keyboard::{GrantState, KeyboardState};
 use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_shell::keyboard_grant::{Answer, Ask, Dialog, HeaderKind, Situation};
@@ -72,6 +72,21 @@ pub const MISMATCH: &str = "the app is not the one the dialog showed";
 pub fn decline(home: &Path, id: &str) -> Result<(), String> {
     let mut reg = Registry::open_from_env(home).map_err(|e| format!("{e:?}"))?;
     reg.decline_keyboard(id).map_err(|e| format!("{e:?}"))
+}
+
+/// Whether there is a keyboard permission of `id` to turn off (#1586): saved on (or in a state
+/// this hub doesn't know), still held by the running app, or in a record that can't be read.
+pub fn is_on(home: &Path, hub: &Hub, id: &str) -> bool {
+    if hub.read(|r| r.holds_keyboard(id)) {
+        return true;
+    }
+    let Ok(reg) = Registry::open_from_env(home) else {
+        return true;
+    };
+    let module = reg.inventory.modules.get(id);
+    module
+        .and_then(|m| m.keyboard.as_ref())
+        .is_some_and(|g| matches!(g.state, GrantState::On | GrantState::Unknown))
 }
 
 /// Turn off: acts at once and fails safe. The router drops the grant first (in memory, no file
@@ -401,6 +416,28 @@ mod tests {
         // Turn on again is a new Allow; Turn off never reset anything else.
         allow(&home, &hub, "foxglove", &path).unwrap();
         assert!(matches!(state(&home), KeyboardState::Granted { .. }));
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// #1586: only a permission that is on, still held, or can't be read is one to turn off.
+    #[test]
+    fn is_on_says_whether_there_is_something_to_turn_off() {
+        let (home, hub) = setup("ison");
+        assert!(!is_on(&home, &hub, MODULE));
+        let path = dialog_path(&home, MODULE).unwrap();
+        allow(&home, &hub, MODULE, &path).unwrap();
+        assert!(is_on(&home, &hub, MODULE));
+        turn_off(&home, &hub, MODULE).unwrap();
+        assert!(!is_on(&home, &hub, MODULE));
+        // The file says off, the running app still holds it.
+        allow(&home, &hub, MODULE, &path).unwrap();
+        let mut reg = Registry::open_from_env(&home).unwrap();
+        reg.revoke_keyboard(MODULE, NOW).unwrap();
+        assert!(is_on(&home, &hub, MODULE));
+        turn_off(&home, &hub, MODULE).unwrap();
+        // A record that can't be read: it counts as on.
+        std::fs::write(home.join("inventory.json"), "{").unwrap();
+        assert!(is_on(&home, &hub, MODULE));
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 

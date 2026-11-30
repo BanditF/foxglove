@@ -621,6 +621,16 @@ impl Registry {
             return Err(format!("{} is installed; the installed one runs", m.id));
         }
         let files = hash_files(dir).map_err(|e| e.to_string())?;
+        // A lab folder gets what it asks for, except secret references: those are never
+        // recorded allowed (#1586).
+        let (refs, wanted): (Vec<_>, Vec<_>) = m
+            .permissions
+            .iter()
+            .cloned()
+            .partition(|c| permission::secret_ref(&c.to_string()));
+        let mut refs: Vec<String> = refs.iter().map(ToString::to_string).collect();
+        refs.sort();
+        refs.dedup();
         self.inventory.modules.insert(
             m.id.clone(),
             Installed {
@@ -638,7 +648,7 @@ impl Registry {
                 previous: None,
                 granted: Vec::new(),
                 pending_permissions: Vec::new(),
-                declined_permissions: Vec::new(),
+                declined_permissions: refs,
                 last_choice: Vec::new(),
                 bound: None,
                 one_run: None,
@@ -647,7 +657,7 @@ impl Registry {
                 addition: None,
             },
         );
-        self.inventory.grant(&m.id, &m.permissions);
+        self.inventory.grant(&m.id, &wanted);
         if self.hub.enabled_set(&m.id).is_none() {
             // In memory: a lab module runs unless the lab's hideout.toml turns it off.
             self.hub.set_enabled(&m.id, true);

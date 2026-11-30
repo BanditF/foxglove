@@ -1075,17 +1075,51 @@ pub fn pipe_no_switch_listed(items: &str) -> String {
     format!("no switch, because Hideout has nothing to turn on or off: {items}")
 }
 
-/// The refusal of a revoke that names such items: nothing of the request was applied.
-pub fn pipe_no_switch_revoke(items: &[&str]) -> String {
+/// The refusal of a revoke that names such items: nothing of the request was applied. `more`:
+/// the request also names something that can be turned off (#1586, as in the two below).
+pub fn pipe_no_switch_revoke(items: &[&str], more: bool) -> String {
     let (have, them) = match items {
         [_] => ("has", "it"),
         _ => ("have", "them"),
     };
+    let again = if more {
+        format!(" To turn off other items, run the command again without {them}.")
+    } else {
+        String::new()
+    };
     format!(
         "hideout: {} {have} no switch, so nothing was turned off. To stop the app, turn it off \
-         in Apps. To turn off other items, run the command again without {them}.",
+         in Apps.{again}",
         items.join(", ")
     )
+}
+
+/// The refusal of a revoke that names items that can't be allowed.
+pub fn pipe_cant_be_allowed_revoke(items: &[&str], more: bool) -> String {
+    format!(
+        "hideout: {} can't be allowed, so nothing was turned off. {}",
+        items.join(", "),
+        after_refused_revoke(items.len(), more)
+    )
+}
+
+/// The refusal of a revoke that names items that aren't allowed.
+pub fn pipe_not_allowed_revoke(items: &[&str], more: bool) -> String {
+    let are = if items.len() == 1 { "is" } else { "are" };
+    format!(
+        "hideout: {} {are} not allowed, so nothing was turned off. {}",
+        items.join(", "),
+        after_refused_revoke(items.len(), more)
+    )
+}
+
+/// The one next step of the two refusals above.
+fn after_refused_revoke(named: usize, more: bool) -> &'static str {
+    match (more, named) {
+        (false, _) => "To see what is allowed, check the Apps page.",
+        (true, 1) => "Run the command again without it.",
+        (true, _) => "Run the command again without them.",
+    }
 }
 
 /// Under the reply of a revoke of everything: the saved `items` it did not touch.
@@ -1093,7 +1127,7 @@ pub fn pipe_no_switch_left(items: &str) -> String {
     format!("no switch, so left as saved: {items}")
 }
 
-/// The first line of such a reply when only items with no switch were allowed.
+/// The first line of such a reply when no item with a switch was allowed.
 pub fn pipe_nothing_turned_off(allowed: usize) -> String {
     format!("nothing turned off; still allowed: {allowed}")
 }
@@ -1103,6 +1137,17 @@ pub fn pipe_no_switch_grant(items: &[&str]) -> String {
     let have = if items.len() == 1 { "has" } else { "have" };
     format!(
         "hideout: {} {have} no switch, so nothing was queued. To ask for the whole list, run it \
+         with --all-listed instead.",
+        items.join(", ")
+    )
+}
+
+/// The refusal of a grant a lab hub would apply itself that names only secret references: they
+/// are never recorded allowed (#1586).
+pub fn pipe_no_switch_allow(items: &[&str]) -> String {
+    let have = if items.len() == 1 { "has" } else { "have" };
+    format!(
+        "hideout: {} {have} no switch, so nothing was allowed. To answer the whole list, run it \
          with --all-listed instead.",
         items.join(", ")
     )
@@ -1173,6 +1218,15 @@ pub fn waiting_for_ok(name: &str, n: usize) -> String {
 }
 /// Its second line.
 pub const RUNS_WITH_WHAT_YOU_ALLOWED: &str = "It runs with what you allowed until then.";
+/// That line's place when every waiting item has no switch (#1586): `n` items, `first` the
+/// line of the first. It doesn't say the new build asked: they may be left from earlier.
+pub fn waiting_no_switch(n: usize, first: &str) -> String {
+    if n == 1 {
+        format!("It is “{first}”. Hideout has nothing to turn on or off for it.")
+    } else {
+        format!("They include “{first}”. Hideout has nothing to turn on or off for them.")
+    }
+}
 
 /// What happened to a new build, for the Details history line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1572,6 +1626,19 @@ mod tests {
         }
     }
 
+    /// #1586: a lab grant of secret references alone, as the plan words it.
+    #[test]
+    fn a_grant_of_secret_references_alone_reads_as_the_plan_words_it() {
+        assert_eq!(
+            pipe_no_switch_allow(&["secrets.ref:vault"]),
+            "hideout: secrets.ref:vault has no switch, so nothing was allowed. To answer the whole list, run it with --all-listed instead."
+        );
+        assert_eq!(
+            pipe_no_switch_allow(&["secrets.ref:env", "secrets.ref:vault"]),
+            "hideout: secrets.ref:env, secrets.ref:vault have no switch, so nothing was allowed. To answer the whole list, run it with --all-listed instead."
+        );
+    }
+
     /// #1534: the command pipe's lines for items with no switch, as the plan words them.
     #[test]
     fn the_no_switch_lines_read_as_the_plan_words_them() {
@@ -1581,12 +1648,41 @@ mod tests {
             "no switch, because Hideout has nothing to turn on or off: ui.window"
         );
         assert_eq!(
-            pipe_no_switch_revoke(&["ui.window"]),
+            pipe_no_switch_revoke(&["ui.window"], true),
             "hideout: ui.window has no switch, so nothing was turned off. To stop the app, turn it off in Apps. To turn off other items, run the command again without it."
         );
         assert_eq!(
-            pipe_no_switch_revoke(&["secrets.ref:vault", "ui.window"]),
+            pipe_no_switch_revoke(&["secrets.ref:vault", "ui.window"], true),
             "hideout: secrets.ref:vault, ui.window have no switch, so nothing was turned off. To stop the app, turn it off in Apps. To turn off other items, run the command again without them."
+        );
+        // #1586: with nothing else to turn off there is nothing to run again.
+        assert_eq!(
+            pipe_no_switch_revoke(&["ui.window"], false),
+            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, turn it off in Apps."
+        );
+        assert_eq!(
+            pipe_not_allowed_revoke(&["hub.notify"], false),
+            "hideout: hub.notify is not allowed, so nothing was turned off. To see what is allowed, check the Apps page."
+        );
+        assert_eq!(
+            pipe_not_allowed_revoke(&["hub.notify", "lighting.write"], false),
+            "hideout: hub.notify, lighting.write are not allowed, so nothing was turned off. To see what is allowed, check the Apps page."
+        );
+        assert_eq!(
+            pipe_not_allowed_revoke(&["hub.notify"], true),
+            "hideout: hub.notify is not allowed, so nothing was turned off. Run the command again without it."
+        );
+        assert_eq!(
+            pipe_not_allowed_revoke(&["hub.notify", "lighting.write"], true),
+            "hideout: hub.notify, lighting.write are not allowed, so nothing was turned off. Run the command again without them."
+        );
+        assert_eq!(
+            pipe_cant_be_allowed_revoke(&["key.events"], false),
+            "hideout: key.events can't be allowed, so nothing was turned off. To see what is allowed, check the Apps page."
+        );
+        assert_eq!(
+            pipe_cant_be_allowed_revoke(&["key.events"], true),
+            "hideout: key.events can't be allowed, so nothing was turned off. Run the command again without it."
         );
         assert_eq!(
             pipe_no_switch_left("ui.window"),
@@ -1617,12 +1713,16 @@ mod tests {
         for s in [
             PIPE_NO_SWITCH.to_string(),
             pipe_no_switch_listed("x"),
-            pipe_no_switch_revoke(&one),
-            pipe_no_switch_revoke(&two),
+            pipe_no_switch_revoke(&one, true),
+            pipe_no_switch_revoke(&two, false),
+            pipe_cant_be_allowed_revoke(&one, false),
+            pipe_not_allowed_revoke(&two, true),
             pipe_no_switch_left("x"),
             pipe_nothing_turned_off(1),
             pipe_no_switch_grant(&one),
             pipe_no_switch_grant(&two),
+            pipe_no_switch_allow(&one),
+            pipe_no_switch_allow(&two),
             pipe_no_switch_not_queued("x"),
             pipe_queued_list("Art"),
         ] {
@@ -1842,6 +1942,14 @@ mod tests {
             RUNS_WITH_WHAT_YOU_ALLOWED,
             "It runs with what you allowed until then."
         );
+        assert_eq!(
+            waiting_no_switch(1, "Open a window"),
+            "It is \u{201c}Open a window\u{201d}. Hideout has nothing to turn on or off for it."
+        );
+        assert_eq!(
+            waiting_no_switch(2, "Open a window"),
+            "They include \u{201c}Open a window\u{201d}. Hideout has nothing to turn on or off for them."
+        );
         let d = "D:/out";
         assert_eq!(
             not_carried(NotCarried::DevModeOff, d),
@@ -1900,6 +2008,8 @@ mod tests {
             build_needs_ok("Foxglove"),
             build_asks_for_more("Foxglove", 3),
             RUNS_WITH_WHAT_YOU_ALLOWED.into(),
+            waiting_no_switch(1, "Open a window"),
+            waiting_no_switch(2, "Open a window"),
             SAFE_MODE_LINE.into(),
             SAFE_MODE_LINE_SET.into(),
             FIND_CULPRIT.into(),

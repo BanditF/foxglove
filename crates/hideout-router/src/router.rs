@@ -2136,6 +2136,13 @@ impl Router {
         }
     }
 
+    /// Whether the keyboard grant of `id` is on here now, whatever the file says.
+    pub fn holds_keyboard(&self, id: &str) -> bool {
+        self.keyboards
+            .get(id)
+            .is_some_and(|g| g.state == hideout_registry::keyboard::GrantState::On)
+    }
+
     /// Turns the grant of `id` off in memory at once, before any file is written (a revoke must
     /// not wait for the disk). Returns the notices for the leases that ended.
     pub fn drop_keyboard_grant(&mut self, id: &str) -> Vec<Out> {

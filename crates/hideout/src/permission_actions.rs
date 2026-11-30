@@ -1497,6 +1497,8 @@ impl PermUi {
                 self.note(id, said);
             }
             Ok(_) => {}
+            // Already off: nothing moved, and the refreshed row shows how it is (#1586).
+            Err(e) if !e.not_allowed.is_empty() => {}
             Err(e) => {
                 log::warn!("permissions: {id}: turn off not saved ({e})");
                 // Stopped so it doesn't keep running as it was allowed before: said with it.
@@ -1622,20 +1624,24 @@ impl PermUi {
             });
             if let Some(k) = kind {
                 let name = &e.view.listing.name;
-                // An update's line counts what the user can turn on; when everything new
-                // has no switch, it says so instead (#1534).
+                // When nothing that waits has a switch, the second line says so (#1534,
+                // #1586). Otherwise an update's line counts what the user can turn on, and a
+                // new build's title everything that waits.
                 let mut no_switch = None;
                 let cli = if matches!(k, HeaderKind::More | HeaderKind::MoreBuild) {
                     let all = asked_pending(&e.view);
                     let mut p = all.clone();
-                    if k == HeaderKind::More {
-                        p.retain(|i| has_switch(&i.raw));
-                        if p.is_empty() {
-                            no_switch = all
-                                .first()
-                                .map(|f| update_no_switch_body(all.len(), &f.line));
-                            p = all;
-                        }
+                    p.retain(|i| has_switch(&i.raw));
+                    if p.is_empty() {
+                        let body = if k == HeaderKind::More {
+                            update_no_switch_body
+                        } else {
+                            hideout_supervisor::words::waiting_no_switch
+                        };
+                        no_switch = all.first().map(|f| body(all.len(), &f.line));
+                    }
+                    if p.is_empty() || k == HeaderKind::MoreBuild {
+                        p = all;
                     }
                     p.first().map(|f| (p.len(), f.line.clone()))
                 } else {
@@ -2928,9 +2934,11 @@ mod tests {
         assert!(!d.items[0].checked);
         assert!(f.ui.answer(PermAnswer::NotNow).is_none());
         assert_eq!(view(&f).granted.len(), 1);
-        // An item that is not allowed can't be turned off; Turn all off empties the grant.
+        // An item that is not allowed can't be turned off, and no failed save is claimed
+        // (#1586); Turn all off empties the grant.
         f.ui.turn_off(ID, "screens.write");
         assert_eq!(view(&f).granted.len(), 1);
+        assert!(f.ui.entries.iter().all(|e| e.note.is_none()));
         f.ui.turn_all_off(ID);
         assert!(view(&f).granted.is_empty());
     }
@@ -5024,6 +5032,17 @@ appcontainer = true
         let all: Vec<String> = a.chosen.drain(..).chain(a.declined.drain(..)).collect();
         (a.chosen, a.declined) = all.into_iter().partition(|r| yes.contains(&r.as_str()));
         f.ui.answer(PermAnswer::Allow(a)).expect("saved");
+        // A secret reference allowed back then is written to the record: no Allow records one
+        // now (#1586).
+        if yes.contains(&SCHEME) {
+            let mut reg = Registry::open_from_env(&f.home).unwrap();
+            let m = reg.inventory.modules.get_mut(ID).unwrap();
+            m.declined_permissions.retain(|p| p != SCHEME);
+            m.granted.push(SCHEME.into());
+            m.granted.sort();
+            reg.inventory.save(&f.home.join("inventory.json")).unwrap();
+            f.ui.refresh();
+        }
         assert_eq!(granted_of(f, ID), sorted(yes));
     }
 
@@ -5336,6 +5355,55 @@ appcontainer = true
             assert!(
                 !said.contains("until you allow") && !said.contains("told no"),
                 "{said}"
+            );
+        }
+    }
+
+    /// #1586: a new build whose waiting items all have no switch says that, not what was
+    /// allowed.
+    #[test]
+    fn a_new_build_header_with_nothing_to_switch_says_so() {
+        use hideout_supervisor::words::RUNS_WITH_WHAT_YOU_ALLOWED;
+        for (tag, more, title, body) in [
+            (
+                "ns-build-one",
+                &["ui.window"][..],
+                "Vulpes has 1 thing waiting for your OK",
+                "It is \u{201c}Open a window\u{201d}. Hideout has nothing to turn on or off for it."
+                    .to_string(),
+            ),
+            (
+                "ns-build-two",
+                &["ui.window", SCHEME][..],
+                "Vulpes has 2 things waiting for your OK",
+                format!(
+                    "They include \u{201c}{SCHEME_LINE}\u{201d}. Hideout has nothing to turn \
+                     on or off for them."
+                ),
+            ),
+            (
+                "ns-build-mixed",
+                &["provide:a.set", "ui.window"][..],
+                "Vulpes has 2 things waiting for your OK",
+                RUNS_WITH_WHAT_YOU_ALLOWED.to_string(),
+            ),
+        ] {
+            let mut f = updated_with_more(tag, more);
+            let e = &mut f.ui.entries[0];
+            e.enabled = true;
+            e.view.bound.as_mut().unwrap().attested.last_mut().unwrap().by =
+                hideout_registry::dev_folder::DEV_ATTESTED_BY.into();
+            assert_eq!(
+                header_kind(&e.view, true, true),
+                Some(HeaderKind::MoreBuild)
+            );
+            let drawn = drawn_top(&mut f);
+            assert!(drawn.iter().any(|l| l == title), "{tag}: {drawn:?}");
+            assert!(drawn.contains(&body), "{tag}: {drawn:?}");
+            assert_eq!(
+                drawn.iter().any(|l| l == RUNS_WITH_WHAT_YOU_ALLOWED),
+                body == RUNS_WITH_WHAT_YOU_ALLOWED,
+                "{tag}: {drawn:?}"
             );
         }
     }

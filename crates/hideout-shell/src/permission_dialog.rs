@@ -1806,7 +1806,12 @@ pub fn header(kind: HeaderKind, id: &str, name: &str, cli: Option<(usize, &str)>
             let (n, when) = cli.unwrap_or((0, ""));
             (
                 format!("{name} was allowed from the command line"),
-                format!("{n} permissions, {when}."),
+                // None where only items with no switch were answered (#1586).
+                if n == 0 {
+                    format!("No permissions, {when}.")
+                } else {
+                    format!("{n} permissions, {when}.")
+                },
                 OK,
             )
         }
@@ -2507,6 +2512,13 @@ mod tests {
         assert_eq!(h.title, "Foxglove was allowed from the command line");
         assert_eq!(h.body, "13 permissions, 12 Nov 2026.");
         assert_eq!((h.review, h.dismiss), ("Review\u{2026}", "OK"));
+        let none = header(
+            HeaderKind::Cli,
+            "example.app",
+            "Example",
+            Some((0, "12 Nov 2026")),
+        );
+        assert_eq!(none.body, "No permissions, 12 Nov 2026.");
     }
 
     #[test]
