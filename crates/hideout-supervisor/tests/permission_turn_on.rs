@@ -692,6 +692,72 @@ fn a_listed_job_stays_listed_across_hub_restarts_and_is_ended_with_the_app() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
+/// Whether `pid` is written down for a listed job within `secs`.
+fn written_down(home: &Path, pid: u32, secs: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        let jobs = Instances::load(home).jobs;
+        if jobs.iter().any(|l| l.members.iter().any(|m| m.pid == pid)) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// #1588: what is written for a listed job follows what runs in it, so a later hub still finds
+/// it, and a Remove ends it, when the processes first written down have ended.
+#[test]
+// Both processes are ended by handle ([`Ended`]).
+#[allow(clippy::zombie_processes)]
+fn a_listed_job_is_found_again_after_its_first_processes_have_ended() {
+    let (home, exe, id) = adopted_home("listedlater");
+    // On, with no OK yet: nothing of it starts.
+    Registry::open(&home, true)
+        .unwrap()
+        .set_enabled(&id, true)
+        .unwrap();
+    let name = Job::name_for(&user(), &id, std::process::id() as u64);
+    let job = Job::create(&name, Caps::default()).unwrap();
+    let first = job.spawn(long_ping(&exe)).unwrap();
+    let first = Process::open(first.id()).unwrap();
+    list_left(&home, &id, &name, &first, 0);
+    let sup = common::start(&home, hub());
+    // Joins after the job was listed, holding nothing on it.
+    let child = long_ping(&exe).spawn().unwrap();
+    let later = Process::open(child.id()).unwrap();
+    job.assign(&later).unwrap();
+    let mut held = Ended(vec![first, later]);
+    drop(job);
+    let later = held.0[1].pid();
+    assert!(written_down(&home, later, 20), "it was not written down");
+    held.0[0].kill(1);
+    assert!(ends_within(held.0[0].pid(), 20));
+    sup.hub_dies();
+    let sup = common::start(&home, hub());
+    assert_eq!(sup.retired_jobs(), 1, "the listed job was lost");
+    // The next hub is told of what joins the job too.
+    let child = long_ping(&exe).spawn().unwrap();
+    held.0.push(Process::open(child.id()).unwrap());
+    Job::open(&name).unwrap().assign(&held.0[2]).unwrap();
+    let newest = held.0[2].pid();
+    assert!(
+        written_down(&home, newest, 20),
+        "the next hub wasn't told of it"
+    );
+    let _ = sup.remove(&id);
+    assert!(
+        ends_within(later, 20) && ends_within(newest, 20),
+        "Remove left what was listed running"
+    );
+    no_job_is_kept(&sup);
+    drop(sup);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
 /// #1516: what is listed for an app that is off is ended at the start.
 #[test]
 fn a_listed_job_of_an_app_that_is_off_is_ended_at_the_start() {
@@ -705,6 +771,51 @@ fn a_listed_job_of_an_app_that_is_off_is_ended_at_the_start() {
     drop(sup);
     drop(held);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// #1588: an app that is on, whose manifest `spoil` makes unusable, keeps what it left when a
+/// hub starts, and turning it off still ends it.
+fn left_outlasts_a_manifest(name: &str, spoil: impl Fn(&str) -> String) {
+    let (home, exe, id) = adopted_home(name);
+    Registry::open(&home, true)
+        .unwrap()
+        .set_enabled(&id, true)
+        .unwrap();
+    let dir = home.join("modules").join(&id).join("1.0.0");
+    let manifest = dir.join("module.toml");
+    let was = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, spoil(&was)).unwrap();
+    assert!(Registry::open(&home, true).unwrap().manifest(&id).is_none());
+    let (job, p) = in_a_left_job(&exe, &id);
+    list_left(&home, &id, &job, &p, 0);
+    let held = Ended(vec![p]);
+    let sup = common::start(&home, hub());
+    assert_eq!(sup.retired_jobs(), 1, "the listed job was lost");
+    assert!(
+        !ends_within(held.0[0].pid(), 2),
+        "ended for its manifest alone"
+    );
+    sup.turn_off(&id);
+    assert!(
+        ends_within(held.0[0].pid(), 20),
+        "turning it off left it running"
+    );
+    no_job_is_kept(&sup);
+    drop(sup);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+#[test]
+fn what_an_app_left_outlasts_a_manifest_that_cant_be_read() {
+    left_outlasts_a_manifest("listedunread", |_| "not a manifest".into());
+}
+
+#[test]
+fn what_an_app_left_outlasts_a_manifest_that_needs_a_newer_hub() {
+    left_outlasts_a_manifest("listednewer", |m| {
+        m.replace("hub = \"1.0\"", "hub = \"99.0\"")
+    });
 }
 
 /// #1516: a listed job none of whose recorded processes is the one running is not taken for
@@ -805,6 +916,54 @@ fn a_job_taken_back_is_handed_again_to_what_runs_in_it() {
     let again = Job::open(&name).expect("the job lost its name with the hub");
     assert!(again.holds(&held.0[1]).unwrap());
     drop(again);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// #1588: hubs that come after the one that gave a process a handle on its job give it no
+/// other.
+#[test]
+// The process is ended by handle ([`Ended`]).
+#[allow(clippy::zombie_processes)]
+fn a_restarted_hub_gives_a_process_no_second_handle() {
+    let (home, exe, id) = adopted_home("onehandle");
+    Registry::open(&home, true)
+        .unwrap()
+        .set_enabled(&id, true)
+        .unwrap();
+    let name = Job::name_for(&user(), &id, 1);
+    let job = Job::create(&name, Caps::default()).unwrap();
+    let child = job.spawn(long_ping(&exe)).unwrap();
+    let app = Process::open(child.id()).unwrap();
+    let record = Record {
+        instance: 1,
+        pid: app.pid(),
+        started: Some(app.started().unwrap()),
+        token: "t".into(),
+        exe: exe.clone(),
+        sha256: hideout_supervisor::sha256_file(&exe).unwrap(),
+        job: name.clone(),
+        image: None,
+        earlier: None,
+    };
+    let mut records = Instances::default();
+    records.modules.insert(id.clone(), record);
+    records.save(&home).unwrap();
+    let held = Ended(vec![app]);
+    let sup = common::start(&home, hub());
+    assert_eq!(sup.pid(&id), Some(held.0[0].pid()), "not taken back");
+    drop(job);
+    let first = Instances::load(&home).handed.remove(&name).unwrap();
+    // The app, and whatever Windows started in the job for it.
+    assert!(first.iter().any(|h| h.pid == held.0[0].pid()), "{first:?}");
+    sup.hub_dies();
+    for _ in 0..2 {
+        let sup = common::start(&home, hub());
+        assert_eq!(sup.pid(&id), Some(held.0[0].pid()), "not taken back");
+        let now = &Instances::load(&home).handed[&name];
+        assert!(first.iter().all(|h| now.contains(h)), "{first:?} {now:?}");
+        sup.hub_dies();
+    }
     drop(held);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

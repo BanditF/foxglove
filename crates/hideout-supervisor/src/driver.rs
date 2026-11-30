@@ -27,7 +27,7 @@ use crate::instances::{
 };
 use crate::policy::{Applied, Cmd, Ev, Policy};
 use crate::sha256_file;
-use crate::win::{self, Caps, Job, Process};
+use crate::win::{self, Caps, Job, Process, Watch};
 use crate::words;
 
 /// A notification for the shell (§7.7): title, body, buttons, the module it is about.
@@ -412,6 +412,39 @@ fn look_again<P: Processes>(records: &Mutex<Instances>, id: &str, procs: &mut P)
     why
 }
 
+/// The supervisor's [`Watch`] on its listed jobs: the thread waiting on it ends when the
+/// supervisor goes.
+struct Watching(Arc<Watch>);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.quit();
+    }
+}
+
+/// How long the notices of the listed jobs are gathered: however fast processes come and go in
+/// them, the records are written once in this time for it at most (#1588).
+const GATHER: Duration = Duration::from_secs(1);
+
+/// Writes the listed jobs' processes down anew when one starts or ends in them (#1588).
+fn watch_listed(me: Weak<Inner>, watch: Arc<Watch>) {
+    while watch.changed(GATHER) {
+        let Some(inner) = me.upgrade() else { return };
+        Supervisor(inner).save_records();
+    }
+}
+
+/// Puts `now`, what runs in a listed job, in place of what was written for it. Nothing found,
+/// or processes that can't be listed, leaves what was written: an ended process identifies
+/// nothing, and a later look may find it again (#1588).
+fn write_members(written: &mut Vec<Member>, now: Option<Vec<(u32, u64)>>) {
+    let now = now.into_iter().flatten();
+    let now: Vec<Member> = now.map(|(pid, started)| Member { pid, started }).collect();
+    if !now.is_empty() {
+        *written = now;
+    }
+}
+
 struct Inner {
     home: PathBuf,
     hub: Hub,
@@ -424,6 +457,8 @@ struct Inner {
     /// What each entry says is kept in `run\instances.json`, so a restarted hub lists the job
     /// again (#1516).
     retired: Mutex<Vec<(Listed, Arc<Job>)>>,
+    /// Tells when processes start or end in a listed job; `None` if Windows gave none.
+    watch: Option<Watching>,
     expected: Arc<Mutex<BTreeMap<String, Expected>>>,
     /// The program hash of each app's latest start, kept after it ends: a rebuild that wrote the
     /// same bytes again is not a new build, even while the app is stopped after crashes.
@@ -433,6 +468,9 @@ struct Inner {
     /// is the file that was verified. Dropped after [`PREPARED_TTL`] and when nothing stops.
     prepared: Mutex<BTreeMap<String, Prepared>>,
     records: Mutex<Instances>,
+    /// Held through one [`Supervisor::save_records`], so an older look at the listed jobs is
+    /// never written over a newer one. Taken before any other lock.
+    saving: Mutex<()>,
     next_instance: AtomicU64,
     nudge: Mutex<Sender<()>>,
     notifier: Mutex<Option<Notifier>>,
@@ -742,10 +780,15 @@ impl Supervisor {
             policy: Mutex::new(Policy::new()),
             live: Mutex::new(BTreeMap::new()),
             retired: Mutex::new(Vec::new()),
+            watch: Watch::new()
+                .map_err(|e| log::warn!("supervisor: listed jobs are not watched: {e}"))
+                .ok()
+                .map(|w| Watching(Arc::new(w))),
             expected: expected.clone(),
             last_started: Mutex::new(BTreeMap::new()),
             prepared: Mutex::new(BTreeMap::new()),
             records: Mutex::new(Instances::default()),
+            saving: Mutex::new(()),
             next_instance: AtomicU64::new(unix_ms()),
             nudge: Mutex::new(nudge),
             notifier: Mutex::new(None),
@@ -809,16 +852,22 @@ impl Supervisor {
         let mut known = Vec::new();
         let mut later = Vec::new();
         let mut runnable = BTreeSet::new();
+        // Apps that are on, whose manifest can't be used for now.
+        let mut unusable = BTreeSet::new();
         if let Some(reg) = &reg {
             for id in reg.inventory.modules.keys() {
                 let manifest = match read_manifest(reg, id) {
                     Read::NeedsHub(evs) => {
+                        unusable.extend(reg.hub.enabled(id).then(|| id.clone()));
                         known.extend(evs.into_iter().take(1));
                         later.push(Ev::NeedsHub { id: id.clone() });
                         continue;
                     }
                     Read::Module(m) => m,
                 };
+                if manifest.is_none() && reg.hub.enabled(id) {
+                    unusable.insert(id.clone());
+                }
                 later.extend(depends_event(id, manifest.as_ref()));
                 let (entry, ev) = known_event(reg, id, manifest.as_ref());
                 if let Some(e) = entry.filter(|e| e.activate_on_call || e.name != *id) {
@@ -836,8 +885,12 @@ impl Supervisor {
                 known.push(ev);
             }
         }
-        // Before anything is saved or settled, so a stop reaches them (#1516).
-        sup.list_again(old.jobs, |id| reg.is_some() && !runnable.contains(id));
+        // Before anything is saved or settled, so a stop reaches them (#1516). What an app left
+        // is ended here when it is off, no longer installed or has nothing to run; one that is
+        // on keeps it while its manifest can't be read or needs a newer hub (#1588).
+        sup.list_again(old.jobs, |id| {
+            reg.is_some() && !runnable.contains(id) && !unusable.contains(id)
+        });
         // Take back first, so `Known` never starts a second instance of a module still running
         // (§7.9), and nothing starts beside a copy that couldn't be settled (#1534).
         // `told`: what the rows say of the last hub's copies, fed before `Known`.
@@ -849,6 +902,15 @@ impl Supervisor {
             |id, rec, p| sup.adopt(id, rec, p.clone()),
         );
         sup.save_records();
+        // Only now: a save before every record is settled and every job listed again would
+        // write less than the file held. Notices that came meanwhile wait in the watch.
+        if let Some(w) = &sup.0.watch {
+            let (me, watch) = (Arc::downgrade(&sup.0), w.0.clone());
+            std::thread::Builder::new()
+                .name("hideout-supervisor-jobs".into())
+                .spawn(move || watch_listed(me, watch))
+                .expect("supervisor job watch thread");
+        }
         for ev in told {
             sup.feed(ev);
         }
@@ -1386,7 +1448,11 @@ impl Supervisor {
         if !Job::is_name_for(&self.job_user(), id, name) {
             return None;
         }
-        Job::open(name).ok().filter(|j| !j.holds_this_process())
+        let job = Job::open(name).ok().filter(|j| !j.holds_this_process())?;
+        if let Some(before) = self.0.records.lock().unwrap().handed.get(name) {
+            job.set_handed(before);
+        }
+        Some(job)
     }
 
     /// The job `rec` names for `id`, opened again ([`Supervisor::open_job_of`]), if the
@@ -1509,6 +1575,9 @@ impl Supervisor {
             log::warn!("supervisor: {id}: off not saved: {e}");
         }
         self.feed(Ev::Disable { id: id.into() });
+        // An app whose manifest can't be used has nothing for the policy to stop, so what it
+        // left is ended here too (#1588).
+        self.end_retired(id);
     }
 
     /// "Remove from Hideout…" (product slice 6): the module is stopped first if it runs, then
@@ -1706,22 +1775,31 @@ impl Supervisor {
     /// Lists `job` as one an ended instance of `id` left, if it still holds processes (a job
     /// that can't be asked counts as holding some). Emptied jobs are dropped from the list.
     /// The job's processes are handed the job and written down with it, so that it can be found
-    /// again after a hub restart (#1516). Listing one already listed writes its processes down
-    /// anew.
+    /// again after a hub restart (#1516), and anew when they change (#1588). Listing one
+    /// already listed writes its processes down anew.
     fn retire(&self, id: &str, job: Arc<Job>) {
+        let listed = Listed {
+            id: id.to_string(),
+            job: job.name.clone(),
+            members: Vec::new(),
+        };
+        self.list(listed, job);
+    }
+
+    /// [`Supervisor::retire`] with what is already written for the job, which stays until its
+    /// processes can be listed.
+    fn list(&self, mut listed: Listed, job: Arc<Job>) {
         let mut retired = self.0.retired.lock().unwrap();
+        if let Some((old, _)) = retired.iter().find(|(l, _)| l.job == job.name) {
+            listed.members.clone_from(&old.members);
+        }
         retired.retain(|(l, j)| l.job != job.name && alive(j));
         if alive(&job) {
-            let members = job
-                .keep_members()
-                .into_iter()
-                .map(|(pid, started)| Member { pid, started })
-                .collect();
-            let listed = Listed {
-                id: id.to_string(),
-                job: job.name.clone(),
-                members,
-            };
+            // Watched before its processes are listed, so none starts unseen in between.
+            if let Some(Err(e)) = self.0.watch.as_ref().map(|w| w.0.add(&job)) {
+                log::warn!("supervisor: {} not watched: {e}", job.name);
+            }
+            write_members(&mut listed.members, job.keep_members());
             retired.push((listed, job));
         }
     }
@@ -1749,7 +1827,7 @@ impl Supervisor {
                         );
                         job.kill(1);
                     }
-                    self.retire(&l.id, job);
+                    self.list(l, job);
                 }
                 job => {
                     let runs = |m: &Member| {
@@ -2513,8 +2591,10 @@ impl Supervisor {
         let instance = self.0.next_instance.fetch_add(1, Ordering::Relaxed);
         let caps = self.caps_of(Some(&reg), id);
         let job = Arc::new(
-            Job::create(&Job::name_for(&self.job_user(), id, instance), caps)
-                .map_err(|e| format!("job: {e}"))?,
+            Job::create_free(&self.job_user(), id, instance, |name| {
+                Job::create(name, caps)
+            })
+            .map_err(|e| format!("job: {e}"))?,
         );
         // An AppContainer when the hub's setting asks for one (§7.7), planned from what the
         // user GRANTED: a granted `net` or `files` runs outside (its permission line said so);
@@ -2623,20 +2703,25 @@ impl Supervisor {
                 process: None,
             },
         );
-        self.0.records.lock().unwrap().modules.insert(
-            id.into(),
-            Record {
-                instance,
-                pid,
-                started,
-                token,
-                exe,
-                sha256,
-                job: job.name.clone(),
-                image,
-                earlier: None,
-            },
-        );
+        {
+            // Both under one lock: a save between them would drop what was handed.
+            let mut records = self.0.records.lock().unwrap();
+            records.handed.insert(job.name.clone(), job.handed());
+            records.modules.insert(
+                id.into(),
+                Record {
+                    instance,
+                    pid,
+                    started,
+                    token,
+                    exe,
+                    sha256,
+                    job: job.name.clone(),
+                    image,
+                    earlier: None,
+                },
+            );
+        }
         self.save_records();
         log::info!(
             "supervisor: started {id} {} (pid {pid}){}",
@@ -2747,8 +2832,10 @@ impl Supervisor {
                 );
                 // A name of its own: the old one may still be held.
                 let n = self.0.next_instance.fetch_add(1, Ordering::Relaxed);
-                let nested = Job::create_nested(&Job::name_for(&self.job_user(), id, n), caps)
-                    .and_then(|j| j.assign(&p).map(|()| j));
+                let nested = Job::create_free(&self.job_user(), id, n, |name| {
+                    Job::create_nested(name, caps)
+                })
+                .and_then(|j| j.assign(&p).map(|()| j));
                 match nested {
                     Ok(j) => {
                         // Handed to it, so that the next hub opens this one.
@@ -2813,6 +2900,7 @@ impl Supervisor {
                     .map(Arc::new),
             },
         );
+        let handed = job.as_ref().map(|j| (j.name.clone(), j.handed()));
         self.set_live(
             id,
             Live {
@@ -2822,12 +2910,11 @@ impl Supervisor {
                 process: Some(p.clone()),
             },
         );
-        self.0
-            .records
-            .lock()
-            .unwrap()
-            .modules
-            .insert(id.into(), rec.clone());
+        {
+            let mut records = self.0.records.lock().unwrap();
+            records.handed.extend(handed);
+            records.modules.insert(id.into(), rec.clone());
+        }
         let me = Arc::downgrade(&self.0);
         let (tid, instance) = (id.to_string(), rec.instance);
         let waits = std::thread::Builder::new()
@@ -2908,16 +2995,31 @@ impl Supervisor {
             .map_err(|e| format!("AppContainer for {id}: {e}"))
     }
 
+    /// Writes `run\instances.json`, with the listed jobs' processes as they are now. The jobs
+    /// are asked without `retired`, which the caller check needs (#1588).
     fn save_records(&self) {
-        // Lock order: `retired`, then `records`.
-        let retired = self.0.retired.lock().unwrap();
+        // Lock order: `saving`, then `retired`, then `records`.
+        let _saving = self.0.saving.lock().unwrap();
+        let listed: Vec<Arc<Job>> = {
+            let retired = self.0.retired.lock().unwrap();
+            let kept = retired.iter().filter(|(_, j)| alive(j));
+            kept.map(|(_, j)| j.clone()).collect()
+        };
+        let looked: Vec<_> = listed.into_iter().map(|j| (j.keep_members(), j)).collect();
+        let mut retired = self.0.retired.lock().unwrap();
         let mut records = self.0.records.lock().unwrap();
-        records.jobs = retired
-            .iter()
-            .filter(|(_, j)| alive(j))
-            .map(|(l, _)| l.clone())
-            .collect();
+        let mut jobs = Vec::new();
+        for (l, j) in retired.iter_mut().filter(|(_, j)| alive(j)) {
+            // One listed since the look keeps what it was listed with; a save follows that.
+            if let Some((now, _)) = looked.iter().find(|(_, k)| Arc::ptr_eq(k, j)) {
+                write_members(&mut l.members, now.clone());
+            }
+            records.handed.insert(l.job.clone(), j.handed());
+            jobs.push(l.clone());
+        }
+        records.jobs = jobs;
         drop(retired);
+        records.prune_handed();
         if let Err(e) = records.save(&self.0.home) {
             log::warn!("supervisor: run\\instances.json not written: {e}");
         }
@@ -3783,6 +3885,19 @@ mod left_tests {
         }
     }
 
+    /// #1588: a listed job whose processes can't be listed, or in which none is found, keeps
+    /// what was written for it.
+    #[test]
+    fn what_is_written_for_a_listed_job_is_only_replaced_by_processes_found() {
+        let was = Member { pid: 1, started: 2 };
+        let mut written = vec![was];
+        write_members(&mut written, None);
+        write_members(&mut written, Some(Vec::new()));
+        assert_eq!(written, [was]);
+        write_members(&mut written, Some(vec![(3, 4)]));
+        assert_eq!(written, [Member { pid: 3, started: 4 }]);
+    }
+
     #[test]
     fn a_copy_that_cant_be_settled_keeps_its_record_marked_and_is_told() {
         let (records, all) = on_file(&[
@@ -3928,6 +4043,47 @@ mod left_tests {
             Err("an earlier copy is on record".into())
         );
         assert_eq!(sup.0.records.lock().unwrap().modules[id], left(9));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #1588: while a save asks a listed job for its processes, the caller check still answers.
+    #[test]
+    fn the_caller_check_does_not_wait_for_a_save_to_look_at_listed_jobs() {
+        let home = std::env::temp_dir().join(format!("hideout-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let router = hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
+        let (events, _rx) = mpsc::channel();
+        let sup = Supervisor::start(&home, Hub::new(router, events));
+        let name = Job::name_for("test", "look", u64::from(std::process::id()));
+        let job = Arc::new(Job::create(&name, Caps::default()).unwrap());
+        let mut ping = Command::new("ping");
+        ping.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null());
+        let mut child = job.spawn(ping).unwrap();
+        sup.retire("example.lab.look", job.clone());
+        let process = Process::open(child.id()).unwrap();
+        // Holds up the look at the job. Nothing is asserted until it is let go.
+        let held = job.lock_handed();
+        let (under_way, answered) = std::thread::scope(|s| {
+            s.spawn(|| sup.save_records());
+            let end = Instant::now() + Duration::from_secs(10);
+            while sup.0.saving.try_lock().is_ok() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Time to get from there to the job.
+            std::thread::sleep(Duration::from_millis(200));
+            let under_way = sup.0.saving.try_lock().is_err();
+            let (tx, rx) = mpsc::channel();
+            let (sup, process) = (&sup, &process);
+            s.spawn(move || tx.send(sup.process_in_module_job(process)));
+            let answered = rx.recv_timeout(Duration::from_secs(10));
+            drop(held);
+            (under_way, answered)
+        });
+        job.kill(1);
+        child.wait().unwrap();
+        assert!(under_way, "no save under way");
+        assert_eq!(answered, Ok(true), "the caller check waited for the save");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

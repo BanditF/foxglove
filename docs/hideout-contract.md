@@ -2417,7 +2417,9 @@ Rules:
   it a few times before it counts as unreadable. The hub keeps a copy of it aside before it writes
   anything in its place, and leaves the file where it is until the new one replaces it; while it
   can't be copied, nothing is written. Until the PC restarts the hub says that it couldn't check
-  for apps left running; the way out is that restart.
+  for apps left running; the way out is that restart. In a file that does read, an entry about a
+  job that can't be understood is left out alone; the starting hub keeps a copy of the file as
+  it was, where it can, apart from the copy of an unreadable one (#1588).
 - **How an app runs (#1529, #1534)** is read from its record. Only a positively identified
   process says ordinary or limited by Windows, and "no such process" or another start time says
   not running. A record file found unreadable since the PC last started leaves modules
@@ -2440,19 +2442,27 @@ Rules:
     app outside a container runs as the user, and this does not keep it out.
   - The job can be opened again only while a process in it still holds such a handle: a module
     may close it, and what it starts without handle inheritance holds none.
+  - Which processes were given a handle is written to `run\instances.json` by job name. A process
+    that still holds the one it was given gets no other, however often the hub restarts (#1588).
   - A restarted hub takes a survivor back with the job it was started in, its caps set again and
     the handle given again to what runs in it. Ending a module ends everything in that job: a
     later stop, turn-off or Remove ends all the module started, before the restart too.
   - The jobs that ended instances left with processes in them are written to
     `run\instances.json`, each with those processes' pids and start times, and stay listed across
-    restarts. A starting hub ends the listed jobs of a module that may not run; the others a later
-    stop, turn-off or Remove ends.
+    restarts. While the hub runs, Windows tells it when processes start or end in a listed job.
+    It then writes them down anew and hands them the job within about a second, once for all the
+    notices that arrive in that time; when they can't be listed, or none is found, what was
+    written stays (#1588). A starting hub ends the listed jobs of a module that
+    is off, no longer installed or has nothing to run. A module that is on keeps them, listed,
+    while its manifest can't be read or needs a newer hub (#1588). A later stop, turn-off or
+    Remove ends what stays listed.
   - A written job name is opened for a module only if it has the form the hub gives that
-    module's jobs: its user (with the hub folder's suffix), the module's id and an instance
-    number.
+    module's jobs: its user (with the hub folder's suffix), the module's id and a number.
   - A job is the module's only while the positively identified process of its record, or for a
     listed job one of the processes written down for it, runs in it. A job the hub itself runs in
-    is never used. A new instance never takes a job name still in use.
+    is never used. A new instance never takes a job name still in use. When the name made from
+    its instance number is taken, by a job or anything else, it tries a few more of the same
+    form with numbers nobody can know beforehand, so it still starts (#1588).
   - A survivor whose job can't be opened (it was started by an earlier Hideout, or no process in
     the job held the handle any longer) goes into a fresh job, nested in the old one (Windows 8
     and later), and is ended through that; what it started before stays only in the old job. If
@@ -2460,7 +2470,9 @@ Rules:
     no job.
   - Limits: the hub can't identify, so doesn't end, what a survivor with such a job started
     before the restart; what an instance left whose own process ended while the hub was away; or
-    a listed job in which none of the written-down processes runs any more. It logs what it finds
+    a listed job in which none of the written-down processes runs any more, because they all
+    ended while no hub ran, or before a hub wrote the newer ones down (Windows' notice didn't
+    reach it, or it went within that second). It logs what it finds
     of these. A process started for a module by something outside its job (a Windows service, a
     scheduled task) isn't in it.
   - Keeping the job by a second holder process was rejected: one more process to supervise.
