@@ -10,7 +10,7 @@
 //! - [`HealthRow`] / [`Level`]: the one row type every health source uses, the keyboard's and the
 //!   app's features' (art keys, LampArray, zones, ...): see [`HealthRow`]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::protocol::{self, REPORT};
 use crate::Transport;
@@ -680,20 +680,52 @@ pub fn read_both(t: &impl Transport, capabilities: u32) -> Report {
 
 /// The left half's dropped replies as one read saw them, with the PC's side then, so the next
 /// read can say what happened around a rise (#1548).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DropMark {
     pub drops: u16,
     pub uptime_s: u32,
+    /// The PC's clock when the read began.
+    pub at: Instant,
     /// The link's connection number ([`crate::link::State::generation`]).
     pub connection: u64,
     /// [`crate::link::Link::unanswered`].
     pub unanswered: u32,
 }
 
-/// The log line when the count rose since the read `before`; `None` when it didn't, or the half's
-/// uptime went back (it restarted, so its count began again).
+/// [`read_both`], with the left's mark for [`drops_line`]; no mark when the left's read failed.
+/// `pc` gives the link's connection number and unanswered count. It's called before the left is
+/// asked, so a request unanswered or a reconnect later in this read (the right's) counts towards
+/// the next rise, with the drops the next read will show (#1548).
+pub fn read_both_marked(
+    t: &impl Transport,
+    capabilities: u32,
+    pc: impl FnOnce() -> (u64, u32),
+) -> (Report, Option<DropMark>) {
+    let (connection, unanswered) = pc();
+    let at = Instant::now();
+    let report = read_both(t, capabilities);
+    let mark = report.left.as_ref().ok().map(|left| DropMark {
+        drops: left.hid_reply_drops,
+        uptime_s: left.uptime_s,
+        at,
+        connection,
+        unanswered,
+    });
+    (report, mark)
+}
+
+/// How far a half's uptime may fall behind the PC's clock between two reads of one boot, besides
+/// 1% for the clocks' drift: a read's first request can wait in the link's queue.
+const CLOCK_SLACK: Duration = Duration::from_secs(10);
+
+/// The log line when the count rose since the read `before`; `None` when it didn't, or the half
+/// restarted in between, so its count began again: its uptime went back, or advanced far less
+/// than the PC's clock did.
 pub fn drops_line(before: &DropMark, now: &DropMark) -> Option<String> {
-    if now.uptime_s < before.uptime_s || now.drops <= before.drops {
+    let up = now.uptime_s.checked_sub(before.uptime_s)?;
+    let elapsed = now.at.saturating_duration_since(before.at);
+    let restarted = Duration::from_secs(up.into()) + CLOCK_SLACK + elapsed / 100 < elapsed;
+    if restarted || now.drops <= before.drops {
         return None;
     }
     Some(format!(
@@ -701,7 +733,7 @@ pub fn drops_line(before: &DropMark, now: &DropMark) -> Option<String> {
          (reconnects since: {}; requests unanswered since: {})",
         before.drops,
         now.drops,
-        duration_words(now.uptime_s - before.uptime_s),
+        duration_words(up),
         now.connection.saturating_sub(before.connection),
         now.unanswered.saturating_sub(before.unanswered),
     ))

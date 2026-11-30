@@ -12,13 +12,14 @@
 //!   show them under the keyboard's. The row type is `foxglove_link::health::HealthRow` (the art
 //!   keys #701, LampArray, lighting zones and colour-aware effects use the same one).
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
 
 use foxglove_devices::pc_lighting::{ZoneSource, Zones};
 use foxglove_devices::Device as _;
 use foxglove_link::health::{self as kh, Thresholds};
 pub use foxglove_link::health::{HealthRow, Level};
+use foxglove_link::link::Link;
 
 /// A feature's rows, read when the card draws or a caller asks. It must not block: return what the
 /// feature already knows.
@@ -57,15 +58,44 @@ static LAST: Mutex<Snapshot> = Mutex::new(Snapshot {
 /// One read of the keyboard at a time: the replies of two would interleave.
 static ONE_READ: Mutex<()> = Mutex::new(());
 
-/// The dropped replies the last read of this run saw (#1548).
-static DROPS: Mutex<Option<kh::DropMark>> = Mutex::new(None);
+/// The dropped replies the last read of this run saw, and the link it came over (#1548).
+static DROPS: Mutex<Option<(Weak<Link>, kh::DropMark)>> = Mutex::new(None);
 
-/// Keeps `now` for the next read, and logs a rise since the one before.
-fn note_drops(now: kh::DropMark) {
-    let before = DROPS.lock().unwrap_or_else(|e| e.into_inner()).replace(now);
-    if let Some(line) = before.and_then(|b| kh::drops_line(&b, &now)) {
-        eprintln!("{line}");
+/// Keeps `now` for the next read. Gives the log's line for a rise since the read before over the
+/// same link: another link's connection and unanswered counts don't compare with this one's.
+fn note_drops<L>(
+    slot: &mut Option<(Weak<L>, kh::DropMark)>,
+    link: &Arc<L>,
+    now: kh::DropMark,
+) -> Option<String> {
+    let link = Arc::downgrade(link);
+    let (over, before) = slot.replace((link.clone(), now))?;
+    if !over.ptr_eq(&link) {
+        return None;
     }
+    kh::drops_line(&before, &now)
+}
+
+/// Both halves, with the left's drop mark. A right half that didn't answer while the relay to it
+/// may still be coming up is read again if `wait_ready` says it came up (#944); the mark is the
+/// one of the read kept. `pc` is [`kh::read_both_marked`]'s.
+fn read_kept(
+    t: &impl foxglove_link::Transport,
+    capabilities: u32,
+    pc: impl Fn() -> (u64, u32),
+    wait_ready: impl FnOnce(&kh::Report) -> bool,
+) -> (kh::Report, Option<kh::DropMark>) {
+    let first = kh::read_both_marked(t, capabilities, &pc);
+    let relay = capabilities & foxglove_link::protocol::capabilities::ART_RELAY != 0;
+    let not_ready = first
+        .0
+        .right
+        .as_ref()
+        .is_err_and(kh::ReadError::is_relay_not_ready);
+    if relay && not_ready && wait_ready(&first.0) {
+        return kh::read_both_marked(t, capabilities, &pc);
+    }
+    first
 }
 
 /// The keyboard's last read.
@@ -117,34 +147,29 @@ pub fn read_now(why: Why) -> Option<Vec<HealthRow>> {
     let capabilities = hello.map_or(0, |h| h.capabilities);
     let _one = ONE_READ.lock().unwrap_or_else(|e| e.into_inner());
     set_reading(true);
-    let mut report = kh::read_both(link.as_ref(), capabilities);
     // #944: a right half that didn't answer while the relay to it is still coming up is pending,
     // not failed. Show "waiting for the right half", sleep on the relay-ready event (no polling)
     // for at most RELAY_GRACE, then read again; a no-reply after that is a real failure.
-    let relay = capabilities & foxglove_link::protocol::capabilities::ART_RELAY != 0;
-    if relay
-        && report
-            .right
-            .as_ref()
-            .is_err_and(kh::ReadError::is_relay_not_ready)
-    {
-        {
-            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-            last.rows = kh::rows_waiting_for_relay(&report, &thresholds());
+    let (report, mark) = read_kept(
+        link.as_ref(),
+        capabilities,
+        || (link.state().generation, link.unanswered()),
+        |first| {
+            {
+                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                last.rows = kh::rows_waiting_for_relay(first, &thresholds());
+            }
+            matches!(
+                foxglove_link::art::wait_relay_ready(&link, RELAY_GRACE),
+                Ok(foxglove_link::art::RelayWait::Ready(_))
+            )
+        },
+    );
+    if let Some(mark) = mark {
+        let mut slot = DROPS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(line) = note_drops(&mut slot, &link, mark) {
+            eprintln!("{line}");
         }
-        if let Ok(foxglove_link::art::RelayWait::Ready(_)) =
-            foxglove_link::art::wait_relay_ready(&link, RELAY_GRACE)
-        {
-            report = kh::read_both(link.as_ref(), capabilities);
-        }
-    }
-    if let Ok(left) = &report.left {
-        note_drops(kh::DropMark {
-            drops: left.hid_reply_drops,
-            uptime_s: left.uptime_s,
-            connection: link.state().generation,
-            unanswered: link.unanswered(),
-        });
     }
     let mut rows = kh::rows(&report, &thresholds());
     // HELLO v2: the capability words past HELLO's, asked only of firmware that offers them.
@@ -399,6 +424,8 @@ pub fn draw(ui: &mut egui::Ui, v: &View) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
 
     fn row(item: &str, level: Level, detail: &str) -> HealthRow {
         HealthRow::new("screens", item, level, detail)
@@ -427,6 +454,93 @@ pub(crate) mod tests {
 
     pub fn sample_none() -> View {
         View::default()
+    }
+
+    /// A keyboard for the drop marks: both halves answer with `drops`, except that while
+    /// `right_silent` the right's request goes unanswered and the link counts it.
+    #[derive(Default)]
+    struct Halves {
+        drops: Cell<u16>,
+        right_silent: Cell<bool>,
+        unanswered: Cell<u32>,
+    }
+
+    impl foxglove_link::Transport for Halves {
+        fn send(&self, _: &[u8]) -> anyhow::Result<()> {
+            anyhow::bail!("unexpected send")
+        }
+
+        fn request(
+            &self,
+            report: &[u8],
+            _: u8,
+            _: u8,
+            _: Duration,
+        ) -> anyhow::Result<[u8; foxglove_link::protocol::REPORT]> {
+            let (half, chunk) = (report[2], report[3]);
+            if half == 1 && self.right_silent.get() {
+                self.unanswered.set(self.unanswered.get() + 1);
+                anyhow::bail!("no reply from the keyboard");
+            }
+            let block = kh::Block {
+                version: 1,
+                half,
+                uptime_s: 100,
+                hid_reply_drops: self.drops.get(),
+                ..kh::Block::default()
+            };
+            Ok(block.replies(1)[usize::from(chunk)])
+        }
+    }
+
+    /// #1548: the right's request that goes unanswered after the left was read belongs to the next
+    /// rise, unless the relay grace's second read, which starts after it, is the one kept.
+    #[test]
+    fn a_rise_counts_the_right_halfs_unanswered_request_of_the_read_before() {
+        let capabilities = foxglove_link::protocol::capabilities::HEALTH
+            | foxglove_link::protocol::capabilities::ART_RELAY;
+        let link = Arc::new(());
+        for (ready, since) in [(false, 1), (true, 0)] {
+            let keyboard = Halves::default();
+            let mut slot = None;
+            let mut read = |drops: u16, silent: bool| {
+                keyboard.drops.set(drops);
+                keyboard.right_silent.set(silent);
+                let (_, mark) = read_kept(
+                    &keyboard,
+                    capabilities,
+                    || (1, keyboard.unanswered.get()),
+                    |_| {
+                        keyboard.right_silent.set(false);
+                        ready
+                    },
+                );
+                note_drops(&mut slot, &link, mark.expect("the left answered"))
+            };
+            assert_eq!(read(3, true), None);
+            let line = read(4, false).expect("a rise");
+            assert!(
+                line.ends_with(&format!("requests unanswered since: {since})")),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn marks_from_another_link_are_not_compared() {
+        let mark = |drops| kh::DropMark {
+            drops,
+            uptime_s: 100,
+            at: std::time::Instant::now(),
+            connection: 1,
+            unanswered: 0,
+        };
+        let (one, other) = (Arc::new(()), Arc::new(()));
+        let mut slot = None;
+        assert_eq!(note_drops(&mut slot, &one, mark(1)), None);
+        assert_eq!(note_drops(&mut slot, &other, mark(2)), None);
+        assert!(note_drops(&mut slot, &other, mark(3)).is_some());
+        assert_eq!(note_drops(&mut slot, &other, mark(3)), None);
     }
 
     /// The lights row says the board profile's zones (the Corne: 6 column groups per half), not

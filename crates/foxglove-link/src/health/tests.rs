@@ -805,15 +805,18 @@ fn usb_reports_while_the_pc_restarts_are_information() {
 
 #[test]
 fn a_rise_in_dropped_replies_is_logged_with_what_happened_since() {
+    let at = std::time::Instant::now();
     let before = DropMark {
         drops: 6,
         uptime_s: 1000,
+        at,
         connection: 3,
         unanswered: 1,
     };
     let mut now = DropMark {
         drops: 7,
         uptime_s: 5140,
+        at: at + Duration::from_secs(4140),
         connection: 4,
         unanswered: 1,
     };
@@ -828,4 +831,24 @@ fn a_rise_in_dropped_replies_is_logged_with_what_happened_since() {
     now.drops = 7;
     now.uptime_s = 999;
     assert_eq!(drops_line(&before, &now), None);
+}
+
+#[test]
+fn a_restarted_half_is_seen_by_the_pcs_clock_too() {
+    let at = std::time::Instant::now();
+    let mark = |drops, uptime_s, s| DropMark {
+        drops,
+        uptime_s,
+        at: at + Duration::from_secs(s),
+        connection: 1,
+        unanswered: 0,
+    };
+    let before = mark(0, 40, 0);
+    // Hours later with a barely later uptime: another boot, so 0 to 1 compares nothing.
+    assert_eq!(drops_line(&before, &mark(1, 45, 3 * 3600)), None);
+    // One boot, the first request of the earlier read having waited in the queue.
+    assert!(drops_line(&before, &mark(1, 140, 108)).is_some());
+    assert_eq!(drops_line(&before, &mark(1, 140, 200)), None);
+    // Days apart, the keyboard's clock a little slow.
+    assert!(drops_line(&before, &mark(1, 40 + 431_000, 432_000)).is_some());
 }

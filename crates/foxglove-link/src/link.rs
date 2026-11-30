@@ -585,6 +585,15 @@ fn serve(
 }
 
 impl Requests {
+    /// A new connection's, adding to the link's count of unanswered requests.
+    fn for_connection(unanswered: Arc<AtomicU32>, now: Instant) -> Requests {
+        Requests {
+            unanswered,
+            since: Some(now),
+            ..Requests::default()
+        }
+    }
+
     fn expire(&mut self, now: Instant) {
         let late: Vec<(u8, u8)> = self
             .in_flight
@@ -598,7 +607,9 @@ impl Requests {
             };
             self.held.insert(key, r.deadline + LATE_REPLY_GRACE);
             // Counted before its caller hears.
-            self.miss(key, r.timeout, now);
+            if let Some(line) = self.miss(key, r.timeout, now) {
+                eprintln!("{line}");
+            }
             let _ = r.tx.send(None); // its caller hears now, not at the end of its queue allowance
         }
         self.held.retain(|_, until| *until > now);
@@ -606,8 +617,9 @@ impl Requests {
             .retain(|c| c.reply.as_ref().is_none_or(|r| r.deadline > now));
     }
 
-    /// Counts a request that went unanswered, and logs this connection's first few.
-    fn miss(&mut self, key: (u8, u8), timeout: Duration, now: Instant) {
+    /// Counts a request that went unanswered. Gives the log's line for each of this connection's
+    /// first few, then one line that says the rest are only counted.
+    fn miss(&mut self, key: (u8, u8), timeout: Duration, now: Instant) -> Option<String> {
         self.unanswered.fetch_add(1, Ordering::Relaxed);
         self.missed = self.missed.saturating_add(1);
         if self.missed <= UNANSWERED_LOGGED {
@@ -615,15 +627,32 @@ impl Requests {
             let connected_for = self
                 .since
                 .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
-            eprintln!(
-                "{}",
-                unanswered_line(key, timeout, connected_for, &others, self.waiting.len())
-            );
+            Some(unanswered_line(
+                key,
+                timeout,
+                connected_for,
+                &others,
+                self.waiting.len(),
+            ))
         } else if self.missed == UNANSWERED_LOGGED + 1 {
-            eprintln!(
+            Some(
                 "Foxglove link: more unanswered requests on this connection are counted, not logged"
-            );
+                    .to_string(),
+            )
+        } else {
+            None
         }
+    }
+
+    /// The log line for a reply that came after its request timed out (slow, not lost), only
+    /// while this connection's timeouts are still logged.
+    fn late_line(&self, (proto, cmd): (u8, u8)) -> Option<String> {
+        (self.missed <= UNANSWERED_LOGGED).then(|| {
+            format!(
+                "Foxglove link: a late reply to {proto:02X} {cmd:02X} came after its timeout; \
+                 dropped"
+            )
+        })
     }
 
     /// Replies the keyboard still owes: requests in flight and timed-out ones still held.
@@ -647,11 +676,7 @@ impl Requests {
 }
 
 fn write_loop(dev: &dyn RawHid, commands: &Receiver<Message>, shared: &Shared) -> Option<String> {
-    let mut requests = Requests {
-        unanswered: shared.unanswered.clone(),
-        since: Some(Instant::now()),
-        ..Requests::default()
-    };
+    let mut requests = Requests::for_connection(shared.unanswered.clone(), Instant::now());
     let mut write_errors = 0;
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -737,12 +762,8 @@ fn dispatch(r: &Report, requests: &mut Requests, shared: &Shared) {
             return;
         }
         if requests.held.remove(&key).is_some() {
-            // Slow, not lost. Said only for a timeout that was logged.
-            if requests.missed <= UNANSWERED_LOGGED {
-                eprintln!(
-                    "Foxglove link: a late reply to {:02X} {:02X} came after its timeout; dropped",
-                    key.0, key.1
-                );
+            if let Some(line) = requests.late_line(key) {
+                eprintln!("{line}");
             }
             return;
         }
@@ -1673,6 +1694,32 @@ mod tests {
             unanswered_line((0xD5, 6), Duration::ZERO, Duration::ZERO, &[], 0)
                 .contains("also awaiting a reply: none; 0 queued")
         );
+    }
+
+    #[test]
+    fn each_connection_logs_its_first_unanswered_requests_and_the_count_goes_on() {
+        let count = Arc::new(AtomicU32::new(0));
+        let now = Instant::now();
+        let key = (0xD7, 0x13);
+        for connection in 1..=2 {
+            let mut requests = Requests::for_connection(count.clone(), now);
+            for n in 1..=UNANSWERED_LOGGED {
+                let line = requests.miss(key, WAIT, now).unwrap();
+                assert!(line.contains("no reply to D7 13"), "{n}: {line}");
+                assert_eq!(
+                    requests.late_line(key).unwrap(),
+                    "Foxglove link: a late reply to D7 13 came after its timeout; dropped"
+                );
+            }
+            let line = requests.miss(key, WAIT, now).unwrap();
+            assert!(line.ends_with("counted, not logged"), "{line}");
+            assert_eq!(requests.late_line(key), None);
+            assert_eq!(requests.miss(key, WAIT, now), None);
+            assert_eq!(
+                count.load(Ordering::Relaxed),
+                connection * (UNANSWERED_LOGGED + 2)
+            );
+        }
     }
 
     #[test]
