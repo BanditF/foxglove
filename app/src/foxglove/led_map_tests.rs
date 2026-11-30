@@ -963,3 +963,43 @@ fn a_zone_check_alone_gives_a_custom_board_its_zones() {
     apply_leds(&mut other, &short);
     assert_eq!(other.lighting.unwrap().led_map, "shipped");
 }
+
+/// #1543: a busy answer names who has the lights as far as known, with a next step.
+#[test]
+fn a_busy_lamp_says_who_has_the_lights_and_what_to_do() {
+    use foxglove_link::lights_owner::Owner;
+    // The link layer's busy answer starts with these words.
+    let busy = DeviceError::Busy(
+        "the keyboard is busy: Windows Dynamic Lighting has its lights over USB".into(),
+    );
+    let corne = Some("Eyelash Corne");
+    let usb = Some(Owner::LampArrayUsb);
+    let path = "Settings > Personalization > Dynamic Lighting > Eyelash Corne > \
+                \u{201c}Use Dynamic Lighting on my devices\u{201d}";
+    assert_eq!(
+        light_error(&busy, usb, true, corne),
+        format!(
+            "Can't light the LED: Foxglove's own Dynamic Lighting hold has the keyboard's \
+             lights. Turn off {path} until you finish here."
+        )
+    );
+    assert_eq!(
+        light_error(&busy, usb, false, corne),
+        format!(
+            "Can't light the LED: Windows Dynamic Lighting holds the keyboard's lights. Turn \
+             off {path} to give them back."
+        )
+    );
+    for owner in [None, Some(Owner::Keyboard), Some(Owner::Other(9))] {
+        assert_eq!(
+            light_error(&busy, owner, false, corne),
+            "Can't light the LED: the keyboard is busy and didn't say who has its lights. \
+             Click Cancel, then open this again."
+        );
+    }
+    let other = DeviceError::Disconnected;
+    assert_eq!(
+        light_error(&other, usb, false, corne),
+        "The keyboard didn't light the LED: device disconnected"
+    );
+}
