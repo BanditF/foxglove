@@ -207,7 +207,12 @@ fn saved(home: &Path, id: &str) -> Option<Saved> {
 /// The refusal of a revoke whose named `items` can't all be turned off (#1586): a line for each
 /// kind of them, or `None` when each is allowed and has a switch. `held`: what the running app
 /// holds; `keyboard`: the request also turns off the keyboard permission.
-fn refused_revoke(saved: &Saved, held: &[String], items: &[String], keyboard: bool) -> Option<String> {
+fn refused_revoke(
+    saved: &Saved,
+    held: &[String],
+    items: &[String],
+    keyboard: bool,
+) -> Option<String> {
     let (mut cant, mut stuck, mut off) = (Vec::new(), Vec::new(), Vec::new());
     // Whether the request also names something that can be turned off.
     let mut more = keyboard;
@@ -1748,12 +1753,7 @@ mod tests {
     #[test]
     fn a_lab_grant_never_records_a_secret_reference_allowed() {
         const REFS: [&str; 2] = ["secrets.ref:env", "secrets.ref:vault"];
-        let f = fx_asking(
-            "secretref",
-            &own(),
-            true,
-            &["hub.notify", REFS[0], REFS[1]],
-        );
+        let f = fx_asking("secretref", &own(), true, &["hub.notify", REFS[0], REFS[1]]);
         let good = code(&f);
         let before = (saved_bytes(&f), routed(&f));
         for (items, named) in [
@@ -1826,10 +1826,7 @@ mod tests {
         assert_eq!(c, REFUSED, "{t}");
         assert_eq!(
             t,
-            format!(
-                "{}\n",
-                words::pipe_no_switch_revoke(&["ui.window"], false)
-            )
+            format!("{}\n", words::pipe_no_switch_revoke(&["ui.window"], false))
         );
         assert_eq!(saved_bytes(&f), before);
     }
@@ -1860,9 +1857,8 @@ mod tests {
             true,
             &["devices.read", "hub.notify", "modules.manage"],
         );
-        let off = |items: &[&str], more| {
-            format!("{}\n", words::pipe_not_allowed_revoke(items, more))
-        };
+        let off =
+            |items: &[&str], more| format!("{}\n", words::pipe_not_allowed_revoke(items, more));
         let cant = |more| {
             let said = words::pipe_cant_be_allowed_revoke(&["modules.manage"], more);
             format!("{said}\n")
@@ -1902,14 +1898,9 @@ mod tests {
         // The hub's own turn-off refuses the same way, whoever asks.
         let named = ["devices.read".to_string(), "hub.notify".to_string()];
         let before = (saved_bytes(&f), routed(&f));
-        let e = hideout_supervisor::driver::revoke_items_in(
-            &f.paths.root,
-            &f.hub,
-            &f.id,
-            Some(&named),
-        )
-        .err()
-        .expect("refused");
+        let e =
+            hideout_supervisor::driver::revoke_items_in(&f.paths.root, &f.hub, &f.id, Some(&named))
+                .expect_err("refused");
         assert_eq!((e.not_allowed, e.stopped), (vec![named[1].clone()], false));
         assert_eq!((saved_bytes(&f), routed(&f)), before);
         // Only allowed items: turned off.
@@ -1952,7 +1943,10 @@ mod tests {
         answer(&f, "deny", "ui.window");
         let left = format!("{}\n", words::pipe_no_switch_left("ui.window"));
         assert_eq!(all(&f), (DONE, format!("{nothing}{left}")));
-        assert_eq!(column(&permissions(&f.paths.root, &f.id).1, "ui.window"), "no switch");
+        assert_eq!(
+            column(&permissions(&f.paths.root, &f.id).1, "ui.window"),
+            "no switch"
+        );
         // Something with a switch is allowed.
         answer(&f, "grant", "hub.notify");
         let (c, t) = all(&f);

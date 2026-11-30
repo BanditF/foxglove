@@ -5040,9 +5040,7 @@ appcontainer = true
             m.declined_permissions.retain(|p| p != SCHEME);
             m.granted.push(SCHEME.into());
             m.granted.sort();
-            reg.inventory
-                .save(&f.home.join("inventory.json"))
-                .unwrap();
+            reg.inventory.save(&f.home.join("inventory.json")).unwrap();
             f.ui.refresh();
         }
         assert_eq!(granted_of(f, ID), sorted(yes));
@@ -5401,7 +5399,7 @@ appcontainer = true
             );
             let drawn = drawn_top(&mut f);
             assert!(drawn.iter().any(|l| l == title), "{tag}: {drawn:?}");
-            assert!(drawn.iter().any(|l| *l == body), "{tag}: {drawn:?}");
+            assert!(drawn.contains(&body), "{tag}: {drawn:?}");
             assert_eq!(
                 drawn.iter().any(|l| l == RUNS_WITH_WHAT_YOU_ALLOWED),
                 body == RUNS_WITH_WHAT_YOU_ALLOWED,

@@ -251,7 +251,10 @@ fn a_secret_reference_is_never_recorded_allowed() {
         let m = f.reg.inventory.modules.get_mut(ID).unwrap();
         m.declined_permissions.clear();
         m.granted = strs(&["hub.notify", REF]);
-        f.reg.inventory.save(&f.home.join("inventory.json")).unwrap();
+        f.reg
+            .inventory
+            .save(&f.home.join("inventory.json"))
+            .unwrap();
         let code = f.reg.permission_list(ID).unwrap().code().to_string();
         f.reg
             .approve_listed(ID, &code, &strs(&["ui.window"]), &[], NOW, by, false)
