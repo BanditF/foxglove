@@ -22,6 +22,7 @@ use foxglove_devices::{
 };
 
 use crate::lamps::LampParts;
+use crate::lights_owner::Owner;
 use crate::link::{Event, EventSubscription, Link};
 use crate::protocol::{capabilities, Hello, InvokeStatus, RgbHalf, RgbState};
 use crate::{art, panel, settings};
@@ -680,10 +681,38 @@ impl Behaviors for FoxgloveLinkDevice {
     }
 }
 
+/// How a busy answer to SET_FRAME or SET_EFFECT starts: [`lights_busy`] knows them by it.
+const LIGHTS_BUSY: &str = "the keyboard is busy";
+
+/// Status 1 from SET_FRAME or SET_EFFECT (#1543): someone has the lights, so this is expected,
+/// not a refusal. The words go as far as the owner byte does: a LampArray owner is Windows
+/// Dynamic Lighting (this crate can't tell the app's own hold from it); any other says nothing.
+fn busy_lights(owner: u8) -> DeviceError {
+    let over = match Owner::from_byte(owner) {
+        Owner::LampArrayUsb => "USB",
+        Owner::LampArrayBle => "Bluetooth",
+        _ => {
+            return DeviceError::Busy(format!(
+                "{LIGHTS_BUSY} and didn't say who has its lights"
+            ))
+        }
+    };
+    DeviceError::Busy(format!(
+        "{LIGHTS_BUSY}: Windows Dynamic Lighting has its lights over {over}"
+    ))
+}
+
+/// Whether `e` is a busy answer to SET_FRAME or SET_EFFECT (someone has the lights), not the
+/// keyboard busy with something else.
+pub fn lights_busy(e: &DeviceError) -> bool {
+    matches!(e, DeviceError::Busy(why) if why.starts_with(LIGHTS_BUSY))
+}
+
 /// The keyboard's answer to FRAME as a device-layer result.
 fn frame_status(r: crate::protocol::FrameReply) -> PResult<crate::protocol::FrameReply> {
     match r.status {
         0 => Ok(r),
+        1 => Err(busy_lights(r.owner)),
         4 => Err(DeviceError::Unsupported),
         s => Err(err(anyhow::anyhow!(
             "the keyboard refused the frame (status {s})"
@@ -694,6 +723,7 @@ fn frame_status(r: crate::protocol::FrameReply) -> PResult<crate::protocol::Fram
 fn effect_status(r: crate::protocol::EffectReply) -> PResult<crate::protocol::EffectReply> {
     match r.status {
         0 => Ok(r),
+        1 => Err(busy_lights(r.owner)),
         4 => Err(DeviceError::Unsupported),
         s => Err(err(anyhow::anyhow!(
             "the keyboard refused the effect (status {s})"
@@ -1177,6 +1207,65 @@ mod tests {
         while !done() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// SET_FRAME's and SET_EFFECT's answers with `status` and `owner`, as errors.
+    fn light_errors(status: u8, owner: u8) -> [DeviceError; 2] {
+        let frame = report(&[0xD7, 0x8C, status, owner]);
+        let effect = report(&[0xD7, 0x8F, status, owner]);
+        [
+            frame_status(protocol::FrameReply::parse(&frame)).unwrap_err(),
+            effect_status(protocol::EffectReply::parse(&effect)).unwrap_err(),
+        ]
+    }
+
+    /// #1543: busy (status 1) is its own error, and names Windows Dynamic Lighting only when
+    /// the owner byte is a LampArray's.
+    #[test]
+    fn a_busy_answer_says_who_has_the_lights_as_far_as_the_owner_byte_does() {
+        const UNSAID: &str = "the keyboard is busy and didn't say who has its lights";
+        for (owner, words) in [
+            (
+                1,
+                "the keyboard is busy: Windows Dynamic Lighting has its lights over USB",
+            ),
+            (
+                2,
+                "the keyboard is busy: Windows Dynamic Lighting has its lights over Bluetooth",
+            ),
+            (0, UNSAID),
+            (3, UNSAID),
+            (9, UNSAID),
+        ] {
+            for e in light_errors(1, owner) {
+                assert_eq!(e, DeviceError::Busy(words.into()), "owner {owner}");
+                assert!(lights_busy(&e));
+                let said = e.to_string();
+                assert!(
+                    !said.contains("refused") && !said.contains("status 1"),
+                    "{said}"
+                );
+            }
+        }
+        // A keymap command's busy answer is not about the lights.
+        assert!(!lights_busy(&status(InvokeStatus::Busy).unwrap_err()));
+    }
+
+    #[test]
+    fn other_statuses_keep_their_meaning() {
+        for e in light_errors(4, 1) {
+            assert_eq!(e, DeviceError::Unsupported);
+        }
+        let [frame, effect] = light_errors(5, 1);
+        assert!(!lights_busy(&frame) && !lights_busy(&effect));
+        assert!(
+            frame.to_string().contains("refused the frame (status 5)"),
+            "{frame}"
+        );
+        assert!(
+            effect.to_string().contains("refused the effect (status 5)"),
+            "{effect}"
+        );
     }
 
     #[test]
