@@ -50,9 +50,9 @@ impl Router {
                 .modules
                 .get(id)
                 .map_or_else(|| id.clone(), |m| m.name.clone()),
-            // The hub watches only the apps manifests name (§4.6), so a tool's watch could
-            // never hear anything. Foxglove's API 1.3 serves plugins only, too. The words
-            // are the never-class ones (S1, R2) and name no one.
+            // Whether another program runs is never a tool's to know (S1): `apps.watch:` and
+            // the app facts are never-class. The words are the never-class ones (R2) and name
+            // no one.
             Who::Tool { .. } | Who::New => {
                 return refusal(
                     id,

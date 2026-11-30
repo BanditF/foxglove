@@ -5065,6 +5065,18 @@ impl Router {
         ));
     }
 
+    /// Whether the fact key or pattern `name` is one the caller on `conn` never reads: an app
+    /// fact, asked about by a program outside Hideout (S1), whatever that program was allowed.
+    /// Every road a fact takes to a caller asks here: `facts.get`, `facts.list`,
+    /// `facts.subscribe` and each `facts.changed`.
+    fn kept_from(&self, conn: ConnId, name: &str) -> bool {
+        hideout_contract::permission::app_fact_pattern(name)
+            && matches!(
+                self.conns.get(&conn).map(|c| &c.who),
+                Some(Who::Tool { .. })
+            )
+    }
+
     /// The answer to a fact call the caller may not make. A program outside Hideout gets the
     /// tool refusal words (R2 to R5) for the key or pattern it asked for; a Hideout app gets
     /// the bare refusal, as before. `set_by`: who sets the fact, for a write no permission
@@ -5089,7 +5101,12 @@ impl Router {
             Permission::FactsWrite(pattern.into())
         });
         let never = tool_class(&cap, None) == ToolClass::Never;
-        let does = hideout_contract::permission::fact_words(read, pattern);
+        let does = if read && hideout_contract::permission::app_fact_pattern(pattern) {
+            // What the key would tell, and no program's name.
+            "see which other programs are running".to_string()
+        } else {
+            hideout_contract::permission::fact_words(read, pattern)
+        };
         if let Some(who) = set_by {
             return denied(
                 id,
@@ -5123,7 +5140,9 @@ impl Router {
         match method {
             "facts.get" => {
                 let key = s("key");
-                if !grant.can_read_fact(&key) && !watches_app(&grant, &key) {
+                if self.kept_from(conn, &key)
+                    || (!grant.can_read_fact(&key) && !watches_app(&grant, &key))
+                {
                     return self.fact_denied(conn, id, true, &key, None);
                 }
                 ok(
@@ -5133,20 +5152,24 @@ impl Router {
             }
             "facts.list" => {
                 let pattern = s("pattern");
-                if !grant.can_subscribe(&pattern) && !watches_app(&grant, &pattern) {
+                if self.kept_from(conn, &pattern)
+                    || (!grant.can_subscribe(&pattern) && !watches_app(&grant, &pattern))
+                {
                     return self.fact_denied(conn, id, true, &pattern, None);
                 }
                 let facts: Vec<Value> = self
                     .facts
                     .iter()
-                    .filter(|(k, _)| key_matches(&pattern, k))
+                    .filter(|(k, _)| key_matches(&pattern, k) && !self.kept_from(conn, k))
                     .map(|(k, v)| json!({"key": k, "value": v}))
                     .collect();
                 ok(id, json!({ "facts": facts }))
             }
             "facts.subscribe" => {
                 let pattern = s("pattern");
-                if !grant.can_subscribe(&pattern) && !watches_app(&grant, &pattern) {
+                if self.kept_from(conn, &pattern)
+                    || (!grant.can_subscribe(&pattern) && !watches_app(&grant, &pattern))
+                {
                     return self.fact_denied(conn, id, true, &pattern, None);
                 }
                 let n = self.next_sub;
@@ -5265,7 +5288,7 @@ impl Router {
             });
         }
         for (n, (c, pattern)) in &self.subs {
-            if key_matches(pattern, key) && !self.withdrawn(*c) {
+            if key_matches(pattern, key) && !self.withdrawn(*c) && !self.kept_from(*c, key) {
                 out.push(Out::Send(
                     *c,
                     json!({"jsonrpc": "2.0", "method": "facts.changed",
@@ -5290,8 +5313,14 @@ impl Router {
     ) {
         let module = params["module"].as_str().unwrap_or_default().to_string();
         let channel = params["channel"].as_str().unwrap_or_default().to_string();
+        // For the provider's log only (§8.4). A program writes its own name, so the name
+        // arrives as one line, cut, with no quote mark.
         let consumer = match who {
-            Who::Tool { name, .. } => format!("tool:{name}"),
+            Who::Tool { name, .. } => format!(
+                "tool:{}",
+                hideout_contract::module::unquoted_line(name, Self::LOG_NAME_MAX)
+                    .unwrap_or_else(|| "A program".into())
+            ),
             Who::Module { id, .. } => format!("module:{id}"),
             Who::New => String::new(),
         };

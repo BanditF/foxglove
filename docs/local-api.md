@@ -29,8 +29,8 @@ In a normal run:
 | Permissions | Given |
 |---|---|
 | Free: `devices.read` and the free `facts.read` patterns | at once |
-| Everything else Foxglove can give: other `facts.read` patterns, `facts.write`, `audio.inputs.read` (every `mic.*` fact, the microphone's name included; `facts.read:mic.state` alone is free), `audio.inputs.mute`, lighting, behaviors, screens, art, profiles, focus, app windows, wallpaper control, `apps.watch` (listed, but the call serves plugins only) | only where you allowed that app file; until then it is left out of `granted` and the app waits in Settings |
-| Key events, raw HID, the network, files, `secrets`, writes to a device's own facts | never |
+| Everything else Foxglove can give: other `facts.read` patterns, `facts.write`, `audio.inputs.read` (every `mic.*` fact, the microphone's name included; `facts.read:mic.state` alone is free), `audio.inputs.mute`, lighting, behaviors, screens, art, profiles, focus, app windows, wallpaper control | only where you allowed that app file; until then it is left out of `granted` and the app waits in Settings |
+| Key events, raw HID, the network, files, `secrets`, writes to a device's own facts, `apps.watch` and the app facts | never |
 
 - **Allowing an app:** Settings, **Other apps on this PC**. An app that asked for something it
   doesn't have yet shows up there with its file and what it wants. One **Allow** covers what
