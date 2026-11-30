@@ -17,6 +17,25 @@ works and what doesn't, so a change doesn't need a flash of its own to be checke
   a live wallpaper may show it. At most once a day per subsystem and item; the last day is kept in
   the store's `[health_notices]` section. Raw HID refusals and "not tested" rows stay on the card.
 
+Dropped replies in the app log (#1548): a read that shows the left's reply drops higher than the
+previous read of the same app run, over the same link, logs the rise, with the reconnects and
+unanswered requests since that read began. A half that restarted in between logs nothing (its
+uptime went back, or advanced far less than the PC's clock). The link also logs each request the
+keyboard didn't answer in time (the first few per connection). The unanswered count is not a count
+of lost replies:
+
+- It includes a reply that was only late (logged as late when it comes within 500 ms of the
+  timeout).
+- It excludes a request cut off by a disconnect, so a rise with a reconnect may have lost an
+  awaited reply that isn't counted.
+- A request still waiting when a read begins counts towards the next rise, although its drop may
+  already be in this read's count.
+- A report the keyboard sends unasked with the same protocol and command as a request can be taken
+  for its reply, late or not.
+
+A rise with no unanswered request and no reconnect suggests an event the keyboard sent unasked, a
+reply nothing waits for, or another program's request.
+
 Nothing runs on its own: counters move when their subsystem's event happens, and the boot
 self-test and the live values are worked out when the block is read. No timer, no boot work.
 Counters count since that half's boot and saturate (u16 at 65535, u32 at 2^31 - 1).
