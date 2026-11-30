@@ -30,6 +30,15 @@ keyboard). Everything else starts on demand.
 - **One session per issue.** A retry goes to the same session by `SendMessage`, or the Planner
   writes a root-cause brief. Before starting any session run `gh pr list --state merged --search "<issue>"`
   to avoid redoing merged work. A third session on one issue needs the Hub.
+- **No standing session runs on Fable.** One limit message stops a session, and it cannot restart
+  itself (60 h lost, 11/26 to 11/28).
+- **Usage limits: the Hub unsticks.** When a peer reports "You've hit your ... limit", or a
+  "Stall check:" message names one, the Hub switches that session's model (`set_session_model`)
+  and sends it "continue"; a stopped subagent is re-run on another model. On any other
+  "Stall check:" line it acts, and if it cannot, sends the user one push notification.
+- **The Hub keeps the stall watch armed:** `scripts/ops/stall-watch.ps1` from the `ops-main`
+  worktree, as a background command, started again after every wake and every Hub restart.
+  The "Stall check:" lines come from its output ([`ops-stall-check.md`](ops-stall-check.md)).
 - **The Hub runs Sonnet at low effort** and relays batched blockers and milestones only; routine
   status goes to files in the notes folder.
 
