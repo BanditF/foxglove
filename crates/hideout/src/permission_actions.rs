@@ -3076,6 +3076,9 @@ mod tests {
         let reg = Registry::open_from_env(&f.home).unwrap();
         let mut conn = None;
         f.ui.hub.act(|r| {
+            // As the supervisor sets the router up: no image is recorded for an app on a stdio
+            // connection, so a running one takes a wider grant only when it connects again.
+            r.set_identity_lookup(Box::new(|_, _| None));
             r.load_registry(&reg);
             let c = r.connect(hideout_router::Origin::Bridged(ID.into()));
             let hello = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
