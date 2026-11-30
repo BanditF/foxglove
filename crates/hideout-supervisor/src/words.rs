@@ -909,8 +909,9 @@ pub const PIPE_SECRETS_LATER: &str =
 /// The line after an Allow in the same case (the Apps page, an app's page).
 pub fn allowed_secrets_later(name: &str) -> String {
     format!(
-        "Allowed. {name} is running, so it gets its saved secrets only after you quit Hideout \
-         from the tray menu and open Hideout again. Hideout's apps stop while it's closed."
+        "Allowed. {name} is running, so it gets its saved secrets when it starts again, such as \
+         after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop \
+         while it's closed."
     )
 }
 
@@ -928,8 +929,10 @@ pub const PIPE_NOT_SAVED: &str =
 /// A turn-off that holds for now and couldn't be saved (the Access page, an app's page).
 pub const NOT_SAVED: &str = "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again.";
 
-/// A whole app turned off whose change couldn't be saved: the line under its row (#1561).
-pub const NOT_SAVED_APP: &str = "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. If it is, turn it off again.";
+/// The line under the row of a whole app turned off whose change couldn't be saved, and shown
+/// nowhere else (#1561). `hideout.toml` still says on, so a later read of it may turn the app on
+/// before any restart.
+pub const NOT_SAVED_APP: &str = "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again.";
 
 /// A turn-off that couldn't be saved, and the running app was stopped so it doesn't keep
 /// running as it was allowed before.
@@ -1030,7 +1033,7 @@ pub fn turned_off_keeps_read(name: &str) -> String {
 
 /// [`turned_off_keeps_read`] for a turn-off that couldn't be saved (#1561).
 pub fn not_saved_keeps_read(name: &str) -> String {
-    format!("{NOT_SAVED_APP} {}", still_has_read(name))
+    format!("{NOT_SAVED} {}", still_has_read(name))
 }
 
 fn still_has_read(name: &str) -> String {
@@ -1619,15 +1622,15 @@ mod tests {
         );
         assert_eq!(
             NOT_SAVED_APP,
-            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. If it is, turn it off again."
+            "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again."
         );
         assert_eq!(
             not_saved_keeps_read("Foxglove"),
-            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. If it is, turn it off again. Foxglove keeps anything it already read until it stops."
+            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. Foxglove keeps anything it already read until it stops."
         );
         assert_eq!(
             not_saved_live_stream(Some("Foxglove")),
-            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. If it is, turn it off again. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
+            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
             PIPE_LIVE_STREAM,

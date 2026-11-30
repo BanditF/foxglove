@@ -2992,15 +2992,21 @@ mod tests {
         assert!(no_switch.contains(TURN_OFF), "{no_switch}");
         assert!(no_switch.contains(&format!("{TITLE} page")), "{no_switch}");
         assert_eq!(named(&row_menu, TURN_OFF), Some(false), "{row_menu:?}");
-        // An off that couldn't be saved: "turn it off again" is the same row menu item, once the
-        // app is on again.
+        // An off that couldn't be saved says to turn it off again. For a whole app that is the
+        // same row menu item, once the app is on again; a permission's own Turn off stays where
+        // it was (permission_actions.rs).
         for line in [
             words::NOT_SAVED_APP.to_string(),
             words::not_saved_keeps_read("One"),
             words::not_saved_live_stream(Some("One")),
         ] {
-            assert!(line.contains("turn it off again"), "{line}");
+            assert!(line.to_lowercase().contains("turn it off again"), "{line}");
         }
+        let mut back_on = row_of("m.one", "One", false);
+        back_on.turn_on_note = Some(words::NOT_SAVED_APP.into());
+        let (menu, _) = pressed(&[back_on], false, &["More actions for One"]);
+        assert!(named(&menu, words::NOT_SAVED_APP).is_some(), "{menu:?}");
+        assert_eq!(named(&menu, TURN_OFF), Some(false), "{menu:?}");
         // Saved secrets under a running app: quit from the tray, by the tray's label.
         for line in [
             words::allowed_secrets_later("One"),
