@@ -451,7 +451,10 @@ fn limits_ui(ui: &mut egui::Ui, t: &Tokens, contains: bool, groups: &[ThingGroup
         ui.set_width(ui.available_width());
         ui.label(RichText::new(LIMITS_TITLE).strong().color(c(t.text)));
         // `true`: the hub builds this page only where a supervisor runs, so the Apps rows
-        // have their menu.
+        // have their menu. [`LIMITS_STOP_QUIT`] can't show in today's hub for that reason:
+        // a hub that couldn't start its supervisor (another one holds the folder) has no
+        // router either, and builds no Access page. The line is for a page built without
+        // the row menu.
         for line in limits_lines(contains, !groups.is_empty(), unchecked, true) {
             ui.add(egui::Label::new(RichText::new(line).color(c(t.text))).wrap());
         }
