@@ -3,6 +3,7 @@
 # priority with a hard time limit. Read-only apart from its own files in <Root>\worktrees\_tools:
 #   stall-status.json  what is stalled, since when, the last check time, the facts, and `action`
 #   stall-alarm.txt    the alarm lines, only while an alarm is confirmed (deleted when it clears)
+#   stall-delivery.json  written by stall-check-wake.ps1: whether the last message reached the Hub
 #   stall-state.json   two-strikes memory (last rules, since-times, freeze-cleared time)
 #   game-freeze.flag   if present (and no game runs) it is deleted and `action` is freeze_lifted
 # The one summary line also goes to ops\summary.log (ops-common.ps1).
@@ -11,10 +12,12 @@
 # each with a 25 s limit; only if gh fails or answers nothing usable are worktrees\_tools\open-prs.json
 # and user-queue-count.txt used, and only while fresher than -CacheMaxAgeMin. Without either,
 # prs_known is false, which is never "quiet" (no pause, no rule b). -NoGh skips the gh calls (tests).
-# Rules (the Hub's six, see docs/ops-stall-check.md): a no progress >90 min while work exists
-# (grace 60 min after a session start or a cleared freeze), b open non-draft PR idle >120 min with
-# no cargo/rustc, c local job (hideout-fuzz, python) past 180 min, e C: free <50 GB, f possible
-# usage-limit stop (once). a, b, c are reported only on two runs in a row; e and f at once.
+# Rules (see docs/ops-stall-check.md): a no progress >90 min while work exists (grace 60 min after
+# a session start or a cleared freeze), b open non-draft PR idle >120 min with no cargo/rustc,
+# c local job (hideout-fuzz, python) past 180 min, e C: free <50 GB, g a session (up to 12 h) or agent
+# (up to 2 h) whose last reply is a usage-limit error. a, b, c are reported only on two runs in a row;
+# e and g at once. A PR labelled needs-human, needs-decision or blocked waits on the user: it is not
+# work and cannot be idle. llmster is a long-lived server, never work.
 param(
     [string]$Repo = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [string]$Root,            # default: the folder that holds worktrees\ (next to the main checkout)
@@ -32,21 +35,23 @@ param(
 )
 
 # The decision, pure: facts and state in, action out. $Facts: game_running, freeze_flag,
-# free_gb, prs (number, draft, idle_min), prs_known, jobs (name, minutes), any_min, grace_active.
-# $State: last_rules (array), f_reported (bool), since (hashtable rule -> iso time).
+# free_gb, prs (number, draft, waiting, idle_min), prs_known, jobs (name, minutes), any_min,
+# grace_active, limits (who, text).
+# $State: last_rules (array), since (hashtable rule -> iso time).
 function Get-QueueCount([string]$body) {
     @($body -split "`n" | Where-Object { $_ -match '^\|\s*[A-Z]{1,3}\s*\|' -and $_ -notmatch '^\|\s*#\s*\|' }).Count
 }
 
 function Get-StallDecision {
     param($Facts, $State, [datetime]$Now)
-    $st = @{ last_rules = @($State.last_rules); f_reported = [bool]$State.f_reported; since = @{}; freeze_cleared_at = $State.freeze_cleared_at }
+    $st = @{ last_rules = @($State.last_rules); since = @{}; freeze_cleared_at = $State.freeze_cleared_at }
     if ($State.since) { foreach ($k in @($State.since.Keys)) { $st.since[$k] = $State.since[$k] } }
     $out = @{ action = 'none'; rules = @(); lines = @(); stalled = @(); strikes = @{}; state = $st }
     if ($Facts.game_running) { return $out }   # the user is gaming: work is held by design, stay silent
     if ($Facts.freeze_flag) { $st.freeze_cleared_at = $Now.ToString('o'); $out.action = 'freeze_lifted'; return $out }
 
-    $prs = @($Facts.prs); $jobs = @($Facts.jobs); $any = $Facts.any_min
+    $prs = @($Facts.prs | Where-Object { $_ -and -not $_.waiting }); $any = $Facts.any_min
+    $jobs = @($Facts.jobs | Where-Object { $_ -and $_.name -ne 'llmster' })
     $cargo = @($jobs | Where-Object { $_.name -in 'cargo', 'rustc' }).Count -gt 0
     $hasWork = (@($prs | Where-Object { -not $_.draft }).Count -gt 0) -or $jobs.Count -gt 0
     if (-not $Facts.prs_known) { $hasWork = $true }   # unknown PR state is never "quiet"
@@ -55,19 +60,17 @@ function Get-StallDecision {
     foreach ($p in $prs) {
         if (-not $p.draft -and $p.idle_min -gt 120 -and -not $cargo) { $found['b'] = "b: PR #$($p.number) idle $($p.idle_min) min with no build running" }
     }
-    $over = @($jobs | Where-Object { $_.name -in 'hideout-fuzz', 'python' -and $_.minutes -gt 180 })   # llmster is a long-lived server, not a job
+    $over = @($jobs | Where-Object { $_.name -in 'hideout-fuzz', 'python' -and $_.minutes -gt 180 })
     if ($over.Count) { $found['c'] = "c: local job past 3 h: $((($over | ForEach-Object { $_.name }) -join ', '))" }
     if ($Facts.free_gb -lt 50) { $found['e'] = "e: C: has $($Facts.free_gb) GB free" }
-    $quiet = $Facts.prs_known -and -not $hasWork -and $prs.Count -eq 0 -and $null -ne $any -and $any -gt 120
-    if ($quiet -and -not $st.f_reported) { $found['f'] = "f: possible usage-limit stop (no progress for $any min, nothing open)"; $st.f_reported = $true }
-    elseif ($quiet) { $out.action = 'pause' }
-    if ($null -ne $any -and $any -le 120) { $st.f_reported = $false }
+    $limits = @($Facts.limits | Where-Object { $_ })
+    if ($limits.Count) { $found['g'] = "g: stopped on a usage limit: $((($limits | Select-Object -First 4 | ForEach-Object { "$($_.who) ($($_.text))" }) -join '; '))$(if ($limits.Count -gt 4) { " and $($limits.Count - 4) more" })" }
 
     $newSince = @{}
     foreach ($r in @($found.Keys)) {
         $out.strikes[$r] = if (@($State.last_rules) -contains $r) { 2 } else { 1 }
         $newSince[$r] = if ($r -eq 'a') { $Now.AddMinutes(-$any).ToString('o') } elseif ($st.since[$r]) { $st.since[$r] } else { $Now.ToString('o') }
-        $confirmed = ($r -in 'e', 'f') -or $out.strikes[$r] -ge 2
+        $confirmed = ($r -in 'e', 'g') -or $out.strikes[$r] -ge 2
         $out.stalled += [ordered]@{ rule = $r; what = $found[$r]; since = $newSince[$r]; confirmed = $confirmed }
         if ($confirmed) { $out.rules += $r; $out.lines += $found[$r] }
     }
@@ -80,6 +83,34 @@ function Get-StallDecision {
 # Minutes since a time, or $null.
 function Get-MinSince($t, [datetime]$Now) { if ($t) { [int]($Now - $t).TotalMinutes } else { $null } }
 
+# The folder that holds worktrees\: from a worktree (<root>\worktrees\<name>) or the main checkout
+# (<root>\foxglove). The parent's name is checked first, so a stray worktrees\worktrees\ cannot win.
+function Find-StallRoot([string]$RepoDir) {
+    $p = Split-Path $RepoDir -Parent
+    if ((Split-Path $p -Leaf) -eq 'worktrees') { return Split-Path $p -Parent }
+    if (Test-Path (Join-Path $p 'worktrees')) { return $p }
+    Split-Path $p -Parent
+}
+
+# A transcript's last lines in, the limit message out if its newest reply or prompt is a usage-limit
+# error, else $null. Only fixed-shape text leaves here (it goes into the wake prompt).
+function Get-LimitStop([string[]]$Tail) {
+    for ($i = $Tail.Count - 1; $i -ge 0; $i--) {
+        if ($Tail[$i] -notmatch '"type":"(assistant|user)"') { continue }
+        try { $o = $Tail[$i] | ConvertFrom-Json } catch { return $null }
+        if ($o.type -notin 'assistant', 'user') { continue }
+        if ($o.type -ne 'assistant' -or -not $o.isApiErrorMessage) { return $null }
+        $t = "$(@($o.message.content)[0].text)"
+        if ($t -match "hit your ([A-Za-z0-9.-]+ ){0,3}limit") {
+            $m = $Matches[0]
+            if ($t -match 'resets ([A-Za-z0-9 :,]{1,30})') { $m += ", resets $($Matches[1].Trim())" }
+            return $m
+        }
+        return $null
+    }
+    $null
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }   # dot-sourced by the tests: functions only
 
 . (Join-Path $PSScriptRoot 'ops-common.ps1')
@@ -87,7 +118,7 @@ Start-OpsJob -Name 'stall-check' -TimeLimitSec $TimeLimitSec -SkipGameCheck   # 
 $ErrorActionPreference = 'SilentlyContinue'
 
 $now = Get-Date
-if (-not $Root) { $Root = Split-Path $Repo -Parent; if (-not (Test-Path (Join-Path $Root 'worktrees'))) { $Root = Split-Path $Root -Parent } }
+if (-not $Root) { $Root = Find-StallRoot $Repo }
 if (-not $ToolsDir) { $ToolsDir = Join-Path $Root 'worktrees\_tools' }
 if (-not (Test-Path $ToolsDir)) { New-Item -ItemType Directory -Force $ToolsDir | Out-Null }
 if (-not $ProjectDir) { $ProjectDir = Join-Path $env:USERPROFILE (".claude\projects\" + ($Root -replace '[:\\/]', '-')) }
@@ -98,11 +129,11 @@ $statePath = Join-Path $ToolsDir 'stall-state.json'
 $flagPath = Join-Path $ToolsDir 'game-freeze.flag'
 
 # State: JSON on disk, a hashtable in memory.
-$state = @{ last_rules = @(); f_reported = $false; since = @{}; freeze_cleared_at = $null }
+$state = @{ last_rules = @(); since = @{}; freeze_cleared_at = $null }
 if (Test-Path $statePath) {
     try {
         $s = Get-Content -Raw -Encoding UTF8 $statePath | ConvertFrom-Json
-        $state.last_rules = @($s.last_rules); $state.f_reported = [bool]$s.f_reported; $state.freeze_cleared_at = $s.freeze_cleared_at
+        $state.last_rules = @($s.last_rules); $state.freeze_cleared_at = $s.freeze_cleared_at
         if ($s.since) { foreach ($p in $s.since.PSObject.Properties) { $state.since[$p.Name] = $p.Value } }
     } catch {}
 }
@@ -134,7 +165,7 @@ function Invoke-GhBounded([string[]]$GhArgs) {
     } catch { return $null }
 }
 $prs = @(); $prsKnown = $false
-$ghPrs = Invoke-GhBounded @('pr', 'list', '--repo', $GhRepo, '--state', 'open', '--limit', '100', '--json', 'number,title,updatedAt,isDraft')
+$ghPrs = Invoke-GhBounded @('pr', 'list', '--repo', $GhRepo, '--state', 'open', '--limit', '100', '--json', 'number,title,updatedAt,isDraft,labels')
 if ($ghPrs) { try { $prs = @($ghPrs | ConvertFrom-Json | ForEach-Object { $_ }); $prsKnown = $true } catch { $prs = @() } }
 if (-not $prsKnown) {
     $pf = Get-FreshFile $PrFile
@@ -143,7 +174,9 @@ if (-not $prsKnown) {
     }
 }
 $facts.prs_known = $prsKnown
-$prRows = @($prs | ForEach-Object { [pscustomobject]@{ number = $_.number; draft = [bool]$_.isDraft; idle_min = [int]($now.ToUniversalTime() - ([datetime]$_.updatedAt).ToUniversalTime()).TotalMinutes } })
+$prRows = @($prs | ForEach-Object { [pscustomobject]@{ number = $_.number; draft = [bool]$_.isDraft
+            waiting = [bool](@($_.labels | ForEach-Object { $_.name }) | Where-Object { $_ -in 'needs-human', 'needs-decision', 'blocked' })
+            idle_min = [int]($now.ToUniversalTime() - ([datetime]$_.updatedAt).ToUniversalTime()).TotalMinutes } })
 $facts.open_prs = $prRows
 $queue = $null
 $ghBody = Invoke-GhBounded @('issue', 'view', '90', '--repo', $GhRepo, '--json', 'body', '-q', '.body')
@@ -152,11 +185,33 @@ if ($null -eq $queue) { $qf = Get-FreshFile $QueueFile; if ($qf) { $queue = [int
 $facts.user_queue_open_items = $queue
 
 # Progress: minutes since the newest signal of work.
-$tx = @(Get-ChildItem $ProjectDir -Filter *.jsonl -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "$ExcludeTranscriptPrefix*" } |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 40)
-$work = @($tx | Where-Object { -not ((Get-Content $_.FullName -TotalCount 5) -match 'foxglove-stall-check|Foxglove stall check') })
+# Transcripts: this project's folder and its worktrees' folders (<name>-*), subagent files included.
+$dirs = @($ProjectDir) + @(Get-ChildItem (Split-Path $ProjectDir -Parent) -Directory -Filter "$(Split-Path $ProjectDir -Leaf)-*" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+$all = @($dirs | ForEach-Object { Get-ChildItem $_ -Filter *.jsonl -File -Recurse -ErrorAction SilentlyContinue } | Sort-Object LastWriteTime -Descending)
+$stallRuns = @{}
+function Test-StallRun($f) {
+    if (-not $stallRuns.ContainsKey($f.FullName)) { $stallRuns[$f.FullName] = [bool]((Get-Content $f.FullName -TotalCount 5) -match 'foxglove-stall-check|Foxglove stall check') }
+    $stallRuns[$f.FullName]
+}
+$isHub = { $_.Name -like "$ExcludeTranscriptPrefix*" -or $_.FullName -like "*\$ExcludeTranscriptPrefix*\subagents\*" }
+$work = @($all | Where-Object { -not (& $isHub) } | Select-Object -First 60 | Where-Object { -not (Test-StallRun $_) })
 $sessionT = ($work | Select-Object -First 1).LastWriteTime
-$newSession = $work | Where-Object { $_.CreationTime -gt $now.AddMinutes(-60) } | Select-Object -First 1
+$newSession = $work | Where-Object { $_.Directory.Name -ne 'subagents' -and $_.CreationTime -gt $now.AddMinutes(-60) } | Select-Object -First 1
+# Usage-limit stops (the Hub's included: it must be seen even though it never counts as work).
+$limits = @($all | Where-Object { $_.LastWriteTime -gt $now.AddHours(-12) } | Select-Object -First 80 | Where-Object { -not (Test-StallRun $_) } | ForEach-Object {
+        $tail = @(Get-Content $_.FullName -Tail 40 -Encoding UTF8)
+        $hit = Get-LimitStop $tail
+        $isAgent = $_.FullName -like '*\subagents\*'
+        # A stopped agent's file never changes again, so it is reported for a shorter time.
+        if ($hit -and (-not $isAgent -or $_.LastWriteTime -gt $now.AddHours(-2))) {
+            $id = $_.BaseName -replace '^agent-', ''; $id = $id.Substring(0, [Math]::Min(8, $id.Length))
+            $who = if ($isAgent) { "agent $id" } else { "session $id" }
+            $title = $tail | Where-Object { $_ -match '^\{"type":"custom-title","customTitle":"([^"\\]{1,60})"' } | Select-Object -Last 1
+            if ($title -and $title -match '"customTitle":"([^"\\]{1,60})"') { $who += " '$($Matches[1] -replace '[^\w :()&,.#-]', '')'" }
+            [pscustomobject]@{ who = $who; text = $hit }
+        }
+    })
+$facts.limits = $limits
 $commitT = (Get-ChildItem (Join-Path $GitDir 'worktrees\*\index'), (Join-Path $GitDir 'index'), (Join-Path $GitDir 'logs\HEAD') -File -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
 $prMin = if ($prRows.Count) { ($prRows | Measure-Object -Property idle_min -Minimum).Minimum } else { $null }
@@ -173,7 +228,7 @@ $facts.grace = $grace
 
 $d = Get-StallDecision -Now $now -State $state -Facts @{
     game_running = $facts.game_running; freeze_flag = $facts.freeze_flag; free_gb = $freeGb; prs = $prRows; prs_known = $prsKnown
-    jobs = $jobs; any_min = $any; grace_active = $grace.active
+    jobs = $jobs; any_min = $any; grace_active = $grace.active; limits = $limits
 }
 if ($d.action -eq 'freeze_lifted') { Remove-Item $flagPath -ErrorAction SilentlyContinue }
 

@@ -10,8 +10,8 @@ $q = '""'   # a quote inside a VBScript string
 $extra = if ($ClaudeExe) { ' -ClaudeExe ' + $q + $ClaudeExe + $q } else { '' }
 $launcher = Join-Path $PSScriptRoot 'stall-check-hidden.vbs'
 $vbs = "' Runs stall-check-wake.ps1 with no window at all (Task Scheduler launches this through wscript).`r`n" +
-       'CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ' +
-       $q + $script + $q + ' -TaskName ' + $q + $TaskName + $q + $extra + '", 0, False' + "`r`n"
+       'WScript.Quit CreateObject("WScript.Shell").Run("powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ' +
+       $q + $script + $q + $extra + '", 0, True)' + "`r`n"
 if ($Unregister) {
     if ($WhatIf) { Write-Host "would unregister '$TaskName'"; exit 0 }
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue

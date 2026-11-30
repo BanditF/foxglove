@@ -1,7 +1,7 @@
 ---
 name: planner
 description: Foxglove's Planner. Roadmap and milestones, issue triage, job briefs, and the final merge of every PR (main and release/0.x). Use to merge a "ready to merge" PR, triage issues, or start the next job.
-model: fable
+model: sonnet
 memory: user
 ---
 
@@ -78,6 +78,12 @@ Everything else continues as normal: local builds (at below-normal priority), `g
 
 ## Session economy
 - Session economy (docs/agents.md, Models and sessions): restart at ~150k context with a state note; one session per issue, retries by SendMessage, check merged PRs before starting; Sonnet for engineers.
+
+## Usage limits and waiting work
+- Never run this session on Fable. A subagent that stops with "You've hit your ... limit" is re-run
+  on another model, and the Hub hears it in one line.
+- Label a PR or issue that waits on the user `needs-human`, `needs-decision` or `blocked`, and
+  remove the label when it no longer does. The stall check ignores labelled PRs.
 
 ## Preflight before spawning a gate or merge agent
 - Check first with `gh pr view <n> --json isDraft,baseRefName,mergeable,statusCheckRollup`: not a

@@ -171,7 +171,7 @@ try {
     . (Join-Path $here 'stall-check.ps1')
     $sn = [datetime]'2026-11-16T12:00:00'
     function SFacts($o) { $f = @{ game_running = $false; freeze_flag = $false; free_gb = 400; prs = @(); prs_known = $true; jobs = @(); any_min = 10; grace_active = $false }; foreach ($k in $o.Keys) { $f[$k] = $o[$k] }; $f }
-    $emptyState = @{ last_rules = @(); f_reported = $false; since = @{} }
+    $emptyState = @{ last_rules = @(); since = @{} }
     $open = [pscustomobject]@{ number = 5; draft = $false; idle_min = 30 }
     $d1 = Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ prs = @($open); any_min = 200 })
     Check 'stall: first sighting is a strike, not an alarm' ($d1.action -eq 'none' -and $d1.stalled.Count -eq 1 -and -not $d1.stalled[0].confirmed)
@@ -182,14 +182,23 @@ try {
     Check 'stall: grace suppresses rule a' (@((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ prs = @($open); any_min = 260; grace_active = $true })).stalled).Count -eq 0)
     Check 'stall: freeze flag -> freeze_lifted' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ freeze_flag = $true })).action -eq 'freeze_lifted')
     Check 'stall: low disk alarms at once' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ free_gb = 20 })).action -eq 'alarm')
-    $dq = Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ any_min = 200 })
-    Check 'stall: quiet and idle -> f once' ($dq.action -eq 'alarm' -and $dq.rules -contains 'f')
-    Check 'stall: quiet again -> pause' ((Get-StallDecision -Now $sn -State $dq.state -Facts (SFacts @{ any_min = 220 })).action -eq 'pause')
-    Check 'stall: unknown PRs are never quiet' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ prs_known = $false; any_min = 200 })).rules -notcontains 'f')
+    Check 'stall: nothing open and idle -> silent' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ any_min = 200 })).action -eq 'none')
+    $held = [pscustomobject]@{ number = 6; draft = $false; waiting = $true; idle_min = 900 }
+    Check 'stall: a PR waiting on the user raises nothing' (@((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ prs = @($held); any_min = 900 })).stalled).Count -eq 0)
+    $lim = Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ limits = @([pscustomobject]@{ who = 'session abc'; text = 'hit your Fable limit' }) })
+    Check 'stall: a limit stop alarms at once' ($lim.action -eq 'alarm' -and $lim.rules -contains 'g' -and $lim.lines[0] -match 'session abc')
+    $limRec = '{"parentUuid":"x","type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"You''ve hit your weekly limit - resets 4am (America/Los_Angeles)"}]}}'
+    Check 'limit: newest reply is the error' ((Get-LimitStop @('{"type":"user","message":{"content":"go"}}', $limRec, '{"type":"system"}')) -eq 'hit your weekly limit, resets 4am')
+    Check 'limit: later activity clears it' ($null -eq (Get-LimitStop @($limRec, '{"type":"user","message":{"content":"go on"}}')))
+    Check 'limit: quoted inside a tool result does not count' ($null -eq (Get-LimitStop @(('{"type":"user","message":{"content":' + (ConvertTo-Json $limRec) + '}}'))))
+    Check 'limit: other API errors do not count' ($null -eq (Get-LimitStop @($limRec -replace 'hit your weekly limit', 'lost the connection')))
+    $rr = Join-Path $tmp 'root'; New-Item -ItemType Directory (Join-Path $rr 'worktrees\worktrees'), (Join-Path $rr 'worktrees\w'), (Join-Path $rr 'foxglove') | Out-Null
+    Check 'root: from a worktree, stray worktrees\worktrees ignored' ((Find-StallRoot (Join-Path $rr 'worktrees\w')) -eq $rr)
+    Check 'root: from the main checkout' ((Find-StallRoot (Join-Path $rr 'foxglove')) -eq $rr)
     $idlePr = [pscustomobject]@{ number = 9; draft = $false; idle_min = 300 }
     Check 'stall: rule b without a build' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ prs = @($idlePr) })).stalled[0].rule -eq 'b')
     Check 'stall: rule b off while cargo runs' (@((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ prs = @($idlePr); jobs = @([pscustomobject]@{ name = 'cargo'; minutes = 5 }) })).stalled).Count -eq 0)
-    Check 'stall: llmster is not an overrun job' ((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ jobs = @([pscustomobject]@{ name = 'llmster'; minutes = 9999 }) })).rules -notcontains 'c')
+    Check 'stall: llmster is not work' (@((Get-StallDecision -Now $sn -State $emptyState -Facts (SFacts @{ any_min = 900; jobs = @([pscustomobject]@{ name = 'llmster'; minutes = 9999 }) })).stalled).Count -eq 0)
 
     $sr = Join-Path $tmp 'stall'; $st = Join-Path $sr 'worktrees\_tools'; $sp = Join-Path $sr 'proj'; $sg = Join-Path $sr 'git'
     New-Item -ItemType Directory $st, $sp, $sg | Out-Null
@@ -215,6 +224,12 @@ try {
     $null = & $ps @sa
     $j3 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: freeze flag lifted and removed' ($j3.action -eq 'freeze_lifted' -and -not (Test-Path (Join-Path $st 'game-freeze.flag')))
+    $agents = Join-Path $sp 'dddd1111\subagents'; New-Item -ItemType Directory $agents | Out-Null
+    Set-Content (Join-Path $agents 'agent-eeee2222.jsonl') $limRec -Encoding UTF8
+    $null = & $ps @sa
+    $j5 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
+    Check 'stall script: subagent transcripts count as progress' ($j5.progress.session_min -le 1)
+    Check 'stall script: a subagent limit stop alarms' ($j5.action -eq 'alarm' -and ($j5.alarm.lines -join ' ') -match 'agent eeee2222 \(hit your weekly limit')
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Epic Games\Fortnite\f.exe'
     $null = & $ps @sa
     $j4 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
