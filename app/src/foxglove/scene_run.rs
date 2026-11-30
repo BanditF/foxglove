@@ -78,12 +78,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use foxglove_devices::{DeviceError, Lighting};
+use foxglove_link::devices::lights_busy;
 use foxglove_link::protocol::MmRect;
 use foxglove_scene::scheduler::{Gate, Scheduler, MIN_INTERVAL};
 use foxglove_scene::{Clock, Effect, Rgb};
 use serde::{Deserialize, Serialize};
 
 use super::lighting_leases::{Arbiter, Lease, Priority};
+use super::lights_owner::{busy_words, holder, stayed_busy_words, Holder};
 use super::scene_lamps::{LampStatus, LampWriter, Poster};
 use super::scene_output::{
     CaseTarget, Hsb, KeyboardEffect, KeyboardFrame, KeyboardLamps, LampTarget, Out, Outputs,
@@ -850,7 +852,7 @@ fn control(
         g.paused = super::pause::paused();
         g.display_off = super::away::display_off();
         g.locked = super::away::locked();
-        g.yielded = held.load(Ordering::Relaxed);
+        g.yielded = super::lights_owner::held_by_another();
         full_screen_now().apply(g);
     });
     // Full-screen and desktop-switch events, only while the look is Screen glow.
@@ -982,7 +984,7 @@ fn control(
                 reader.set(|g| {
                     g.on = screen;
                     g.allowed = super::screen_glow::allowed();
-                    g.yielded = held.load(Ordering::Relaxed);
+                    g.yielded = super::lights_owner::held_by_another();
                     full_screen_now().apply(g);
                 });
                 if screen != watch.is_some() {
@@ -1013,7 +1015,7 @@ fn control(
             Ctl::DisplayChanged => reader.event(Event::DisplayChanged),
             Ctl::DesktopSwitched => reader.event(Event::DesktopSwitched),
             Ctl::CaptureFailed(generation) => reader.event(Event::Failed(generation)),
-            Ctl::Owner => reader.set(|g| g.yielded = held.load(Ordering::Relaxed)),
+            Ctl::Owner => reader.set(|g| g.yielded = super::lights_owner::held_by_another()),
             Ctl::Allowed => reader.set(|g| g.allowed = super::screen_glow::allowed()),
             Ctl::HandedBack(generation) => {
                 // The fade reached the lights' own colours: they go now, as a hold always
@@ -1337,8 +1339,8 @@ impl Yielding {
         let aside = o.yield_to(&self.again);
         if aside && first {
             eprintln!(
-                "Foxglove: scene: the keyboard's lights are someone else's (owner {}); the scene steps aside until they're free",
-                o.owner().map_or(0, |w| w.byte())
+                "{}",
+                super::lights_owner::aside_words(o.owner(), o.now().ours)
             );
         }
         aside
@@ -1382,6 +1384,22 @@ struct KeyboardLease {
     /// The LED points (EFFECT LAMPS, #550) this keyboard last took: sent again only when they
     /// change, or after a reconnect (the keyboard forgets them on a reboot).
     lamps_sent: Option<Option<Vec<Vec<[u16; 2]>>>>,
+    /// Whether Foxglove's own LampArray hold is what a busy answer is about.
+    own: OwnLights,
+    /// The last of [`FRAME_ERRORS`] failed frames was a busy answer: its log waits until the
+    /// arbiter's lock is free.
+    stayed_busy: bool,
+}
+
+/// Asks whether Foxglove's own LampArray hold has the keyboard's lights now (#1543); a fake in
+/// tests.
+#[derive(Clone, Copy)]
+struct OwnLights(fn() -> bool);
+
+impl Default for OwnLights {
+    fn default() -> Self {
+        OwnLights(|| super::lights_owner::owner_and_ours().1)
+    }
 }
 
 /// Where the keyboard's effect goes: the host-link keyboard, or a fake in tests.
@@ -1514,9 +1532,19 @@ impl KeyboardLease {
                 // It may run although the reply was lost: hand it back when needed.
                 a.frame_sent(device);
                 self.effect_on = false;
+                if self.waits_for_own_hold(&err) {
+                    return Err(err);
+                }
                 self.failed(err)
             }
         }
+    }
+
+    /// A busy answer while Foxglove's own LampArray hold has the lights is how that hold
+    /// works (#1543): not a failed send, so no fallback comes of it. The lights owner holds
+    /// the sends until an event frees them.
+    fn waits_for_own_hold(&self, err: &DeviceError) -> bool {
+        lights_busy(err) && (self.own.0)()
     }
 
     /// One more failed effect: the error, or frames after [`FRAME_ERRORS`] in a row.
@@ -1547,7 +1575,12 @@ impl KeyboardLease {
             match a.update(id, SCENE_CONN, c.hue, c.sat, c.brightness, "0") {
                 Ok(shows) => return Ok(shows.is_some()),
                 // Gone (the keyboard was another one): take it again.
-                Err(_) => *self = KeyboardLease::default(),
+                Err(_) => {
+                    *self = KeyboardLease {
+                        own: self.own,
+                        ..KeyboardLease::default()
+                    }
+                }
             }
         }
         let lease = Lease {
@@ -1609,11 +1642,18 @@ impl KeyboardLease {
                 Err(e) => {
                     // It may have shown before the reply was lost: hand it back when needed.
                     a.frame_sent(device);
+                    if self.waits_for_own_hold(&e) {
+                        return Err(e);
+                    }
                     self.frame_errors += 1;
                     if self.frame_errors < FRAME_ERRORS {
                         return Err(e);
                     }
-                    eprintln!("Foxglove: {FRAME_ERRORS} scene frames failed ({e}); one colour for the keyboard until the scene takes it again");
+                    if lights_busy(&e) {
+                        self.stayed_busy = true;
+                    } else {
+                        eprintln!("Foxglove: {FRAME_ERRORS} scene frames failed ({e}); one colour for the keyboard until the scene takes it again");
+                    }
                     // Hands back whatever shows and puts the lease's colour on.
                     a.release_frames(device, light);
                     a.no_frames(device);
@@ -1646,13 +1686,31 @@ fn hand_back_tap(again: Arc<AtomicBool>) -> impl Fn(u64, &foxglove_link::link::R
     }
 }
 
+/// What a stretch of failed sends has logged: nothing yet (`None`), or the last busy state
+/// (`Some(None)` while only other errors came).
+type Logged = Option<Option<Holder>>;
+
+/// Whether a failed send is logged (`busy`: who has the lights, for a busy answer): once per
+/// stretch, and again when a busy keyboard's state changes (#1543).
+fn log_now(logged: &mut Logged, busy: Option<Holder>) -> bool {
+    match busy {
+        Some(_) => logged.replace(busy) != Some(busy),
+        None => {
+            let first = logged.is_none();
+            logged.get_or_insert(None);
+            first
+        }
+    }
+}
+
 /// The host-link keyboard under the scene's lease.
 struct AppKeyboard {
     lease: KeyboardLease,
     /// No keyboard was found: don't look again before this (frames keep coming).
     next_look: Option<Instant>,
     device: Option<String>,
-    error_logged: bool,
+    /// What this stretch of failed sends has logged ([`log_now`]); `None` after a good one.
+    logged: Logged,
     /// The scene's flag for sending the keyboard its frame again.
     again: Arc<AtomicBool>,
     /// The scene's flag for the keyboard drawing its effect itself ([`Outputs::keyboard_effects`]).
@@ -1676,7 +1734,7 @@ impl AppKeyboard {
             lease: KeyboardLease::default(),
             next_look: None,
             device: None,
-            error_logged: false,
+            logged: None,
             again,
             effects,
             effects_failed: false,
@@ -1730,6 +1788,30 @@ impl AppKeyboard {
             self.effects_failed = false;
             self.lease.lamps_sent = None; // it may have rebooted: its LED points again
         }
+    }
+
+    /// Logs a failed send ([`log_now`]): a busy keyboard says who has its lights as `what`
+    /// ("frame" or "effect"), any other error as `plain`. Never under the lease arbiter's lock.
+    fn log_failed(&mut self, what: &str, plain: &str, err: &DeviceError) {
+        if lights_busy(err) {
+            let (owner, ours) = super::lights_owner::owner_and_ours();
+            if log_now(&mut self.logged, Some(holder(owner, ours))) {
+                let line = super::lights_owner::windows_text(owner, ours);
+                eprintln!("{}", busy_words(what, owner, ours, &line));
+            }
+        } else if log_now(&mut self.logged, None) {
+            eprintln!("Foxglove: scene {plain} to the keyboard: {err}");
+        }
+    }
+
+    /// The log for [`FRAME_ERRORS`] frames that ended on a busy answer.
+    fn log_stayed_busy(&mut self) {
+        if !std::mem::take(&mut self.lease.stayed_busy) {
+            return;
+        }
+        let (owner, ours) = super::lights_owner::owner_and_ours();
+        let line = super::lights_owner::windows_text(owner, ours);
+        eprintln!("{}", stayed_busy_words(FRAME_ERRORS, owner, ours, &line));
     }
 
     /// Something of this scene now shows on the keyboard: an effect a quit left there is gone
@@ -1791,18 +1873,16 @@ impl KeyboardLights for AppKeyboard {
         };
         let again = self.again.clone();
         let shown = super::lighting_leases::with(|a| self.lease.show(a, &device, light, f, &again));
+        self.log_stayed_busy();
         match shown {
             Ok(drawn) => {
                 status().keyboard_frames += 1;
-                self.error_logged = false;
+                self.logged = None;
                 if drawn {
                     self.drew();
                 }
             }
-            Err(e) if !std::mem::replace(&mut self.error_logged, true) => {
-                eprintln!("Foxglove: scene colour to the keyboard: {e}");
-            }
-            Err(_) => {}
+            Err(e) => self.log_failed("frame", "colour", &e),
         }
     }
 
@@ -1830,7 +1910,7 @@ impl KeyboardLights for AppKeyboard {
         match sent {
             Ok(EffectSent::Done) => {
                 status().keyboard_effects += 1;
-                self.error_logged = false;
+                self.logged = None;
                 self.drew();
             }
             Ok(EffectSent::Waiting) => {}
@@ -1840,9 +1920,7 @@ impl KeyboardLights for AppKeyboard {
                 self.again.store(true, Ordering::Relaxed);
             }
             Err(err) => {
-                if !std::mem::replace(&mut self.error_logged, true) {
-                    eprintln!("Foxglove: scene effect to the keyboard: {err}");
-                }
+                self.log_failed("effect", "effect", &err);
                 // Tried again on the keyboard's next turn (bounded by FRAME_ERRORS).
                 self.again.store(true, Ordering::Relaxed);
             }
@@ -1914,6 +1992,8 @@ mod tests {
         releases: AtomicU32,
         /// Frames to fail (no answer) before taking them.
         failing: AtomicU32,
+        /// Failing frames and effects answer busy (someone has the lights, #1543) instead.
+        busy: AtomicBool,
         /// It draws SET_EFFECT effects (HELLO bit 19).
         effects: bool,
         /// The effect running, if any (a frame or a release ends it).
@@ -1945,6 +2025,7 @@ mod tests {
                 frames_sent: AtomicU32::new(0),
                 releases: AtomicU32::new(0),
                 failing: AtomicU32::new(0),
+                busy: AtomicBool::new(false),
                 effects: false,
                 effect: Mutex::new(None),
                 effect_ops: Mutex::new(Vec::new()),
@@ -1971,6 +2052,15 @@ mod tests {
             }
         }
 
+        /// How a failing frame or effect answers.
+        fn failure(&self) -> DeviceError {
+            if self.busy.load(Ordering::SeqCst) {
+                busy_answer()
+            } else {
+                DeviceError::Timeout
+            }
+        }
+
         fn hsb(&self) -> (bool, u16, u8, u8, String) {
             let s = self.state.lock().unwrap();
             (s.on, s.hue, s.sat, s.brightness, s.effect.id.clone())
@@ -1987,6 +2077,13 @@ mod tests {
         fn count(n: &AtomicU32) -> u32 {
             n.load(Ordering::SeqCst)
         }
+    }
+
+    /// A busy SET_FRAME or SET_EFFECT answer, as the link crate words it.
+    fn busy_answer() -> DeviceError {
+        DeviceError::Busy(
+            "the keyboard is busy: Windows Dynamic Lighting has its lights over USB".into(),
+        )
     }
 
     /// The test keyboard's LEDs per half (its frame is two of them).
@@ -2027,7 +2124,7 @@ mod tests {
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok()
             {
-                return Err(DeviceError::Timeout);
+                return Err(self.failure());
             }
             self.frames_sent.fetch_add(1, Ordering::SeqCst);
             *self.frame.lock().unwrap() = Some(frame.to_vec());
@@ -2061,7 +2158,7 @@ mod tests {
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok()
             {
-                return Err(DeviceError::Timeout);
+                return Err(self.failure());
             }
             self.effect_ops.lock().unwrap().push('E');
             *self.frame.lock().unwrap() = None;
@@ -2532,6 +2629,86 @@ mod tests {
         // And a notification no longer sends RELEASE.
         a.add(mute_lease(), &kb).unwrap();
         assert_eq!(Fake::count(&kb.releases), 1);
+    }
+
+    /// #1543: busy answers while Foxglove's own LampArray hold has the lights are no failed
+    /// frames or effects; the same answers with Windows holding them still fall back.
+    #[test]
+    fn busy_under_foxgloves_own_hold_is_no_failed_send() {
+        let again = Arc::new(AtomicBool::new(false));
+        let clock = Clock::starting_now();
+        let e = scan_effect(c(30));
+        let ours = || KeyboardLease {
+            own: OwnLights(|| true),
+            ..KeyboardLease::default()
+        };
+        let windows = || KeyboardLease {
+            own: OwnLights(|| false),
+            ..KeyboardLease::default()
+        };
+
+        let kb = Fake::with_frames();
+        kb.busy.store(true, Ordering::SeqCst);
+        kb.failing.store(FRAME_ERRORS * 2, Ordering::SeqCst);
+        let mut a = Arbiter::default();
+        let mut scene = ours();
+        for i in 0..FRAME_ERRORS * 2 {
+            let r = scene.show(&mut a, "kb", &kb, &one(c(30 + i as u16)), &again);
+            assert_eq!(r, Err(busy_answer()), "frame {i} waits");
+        }
+        assert!(!scene.stayed_busy);
+        // Freed: frames again, not one colour.
+        scene.show(&mut a, "kb", &kb, &one(c(80)), &again).unwrap();
+        assert_eq!(Fake::count(&kb.frames_sent), 1);
+
+        let kb = Fake::with_frames();
+        kb.busy.store(true, Ordering::SeqCst);
+        kb.failing.store(FRAME_ERRORS, Ordering::SeqCst);
+        let mut a = Arbiter::default();
+        let mut scene = windows();
+        for i in 1..FRAME_ERRORS {
+            let r = scene.show(&mut a, "kb", &kb, &one(c(30 + i as u16)), &again);
+            assert!(r.is_err(), "frame {i} failed");
+        }
+        scene.show(&mut a, "kb", &kb, &one(c(50)), &again).unwrap();
+        assert!(scene.stayed_busy, "its log says it stayed busy");
+        assert_eq!(scene.frames, Some(false));
+        assert_eq!(kb.hsb().1, 50);
+
+        let kb = Fake::with_effects();
+        kb.busy.store(true, Ordering::SeqCst);
+        kb.effect_failing
+            .store(FRAME_ERRORS * 2, Ordering::SeqCst);
+        let mut a = Arbiter::default();
+        let mut scene = ours();
+        for i in 0..FRAME_ERRORS * 2 {
+            let r = scene.show_effect(&mut a, "kb", &kb, &kb, &e, &clock, &again);
+            assert_eq!(r, Err(busy_answer()), "effect {i} waits");
+        }
+        assert_eq!(
+            scene
+                .show_effect(&mut a, "kb", &kb, &kb, &e, &clock, &again)
+                .unwrap(),
+            EffectSent::Done
+        );
+    }
+
+    #[test]
+    fn a_failing_stretch_logs_once_and_again_when_the_holder_changes() {
+        let mut logged = None;
+        let ours = Some(Holder::Ours);
+        let windows = Some(Holder::Windows);
+        assert!(log_now(&mut logged, ours));
+        assert!(!log_now(&mut logged, ours));
+        assert!(!log_now(&mut logged, None), "the stretch has its line");
+        assert!(!log_now(&mut logged, ours));
+        assert!(log_now(&mut logged, windows));
+        assert!(!log_now(&mut logged, windows));
+        // A good send ends the stretch.
+        logged = None;
+        assert!(log_now(&mut logged, None));
+        assert!(!log_now(&mut logged, None));
+        assert!(log_now(&mut logged, windows));
     }
 
     #[test]

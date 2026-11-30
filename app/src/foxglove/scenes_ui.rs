@@ -2821,6 +2821,13 @@ pub(crate) mod tests {
         );
         say(&mut owner, 0);
         assert_eq!(status_now(&owner), running, "released: running again");
+        // #1543: the same owner byte held by Foxglove itself pauses nothing.
+        owner.set_own(|_| true);
+        say(&mut owner, 1);
+        assert!(owner.yield_to(&again));
+        assert_eq!(status_now(&owner), running, "Foxglove's own hold");
+        say(&mut owner, 0);
+        owner.set_own(|_| false);
         say(&mut owner, 9);
         assert!(owner.yield_to(&again));
         assert_eq!(
