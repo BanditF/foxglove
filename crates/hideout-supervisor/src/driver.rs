@@ -1565,19 +1565,21 @@ impl Supervisor {
     }
 
     /// "Turn off <Module>" (the ladder's last step): saved as off, like the Modules page's
-    /// switch, then stopped.
-    pub fn turn_off(&self, id: &str) {
+    /// switch, then stopped. `Err` when the save failed: the app is stopped all the same, and
+    /// may be on again after Hideout restarts.
+    pub fn turn_off(&self, id: &str) -> Result<(), String> {
         // From the environment, so a lab hub's lab modules are known and saved too (#1076).
         let saved = Registry::open_from_env(&self.0.home)
             .map_err(|e| format!("{e:?}"))
             .and_then(|mut r| r.set_enabled(id, false).map_err(|e| format!("{e:?}")));
-        if let Err(e) = saved {
+        if let Err(e) = &saved {
             log::warn!("supervisor: {id}: off not saved: {e}");
         }
         self.feed(Ev::Disable { id: id.into() });
         // An app whose manifest can't be used has nothing for the policy to stop, so what it
         // left is ended here too (#1588).
         self.end_retired(id);
+        saved
     }
 
     /// "Remove from Hideout…" (product slice 6): the module is stopped first if it runs, then

@@ -206,7 +206,9 @@ impl Actions for Asked {
     }
     fn start_with_defaults(&self, _id: &str) {}
     fn go_back(&self, _id: &str) {}
-    fn turn_off(&self, _id: &str) {}
+    fn turn_off(&self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn turn_on(&self, id: &str) -> Result<(), String> {
         self.0.borrow_mut().push(format!("turn-on {id}"));
         Ok(())

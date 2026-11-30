@@ -96,7 +96,8 @@ impl hideout_shell::TabHooks for Hooks {
     }
 
     fn turn_off(&mut self, module: &str) {
-        self.0.turn_off(module);
+        // An unsaved off is logged by the supervisor.
+        let _ = self.0.turn_off(module);
     }
 
     fn check_for_updates(&mut self, module: &str) {

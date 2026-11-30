@@ -17,14 +17,15 @@ pub const TITLE: &str = hideout_shell::modules_list::TITLE;
 pub type Facts = Box<dyn Fn(&str) -> Option<serde_json::Value>>;
 
 /// What the page's buttons ask of the supervisor (Start normally, the ladder, Turn on); `None`
-/// on a hub without one. Turn on answers why a module wasn't turned on.
+/// on a hub without one. Turn on answers why a module wasn't turned on; Turn off, why the off
+/// wasn't saved (the module is stopped all the same).
 #[cfg(windows)]
 pub trait Actions {
     fn start_normally(&self);
     fn start_again(&self, id: &str);
     fn start_with_defaults(&self, id: &str);
     fn go_back(&self, id: &str);
-    fn turn_off(&self, id: &str);
+    fn turn_off(&self, id: &str) -> Result<(), String>;
     fn turn_on(&self, id: &str) -> Result<(), String>;
     /// A hand-over begins: the row is saved as on without starting it and held, so a hub that
     /// restarts before the app started brings it up. Fakes may do nothing.
@@ -177,7 +178,7 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn go_back(&self, id: &str) {
         hideout_supervisor::driver::Supervisor::go_back(self, id)
     }
-    fn turn_off(&self, id: &str) {
+    fn turn_off(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::turn_off(self, id)
     }
     fn turn_on(&self, id: &str) -> Result<(), String> {
@@ -533,12 +534,17 @@ impl ModulesPage {
                     false
                 }
                 (Does::TurnOff, Some(a)) => {
-                    a.turn_off(&id);
+                    match a.turn_off(&id) {
+                        Ok(()) => self.ask.clear_turn_on_failed(&id),
+                        // The supervisor logs why.
+                        Err(_) => self.ask.set_turn_off_unsaved(&id),
+                    }
                     self.set_enabled(&id, false);
                     false
                 }
                 (Does::TurnOn, Some(a)) => match a.turn_on(&id) {
                     Ok(()) => {
+                        self.ask.clear_turn_on_failed(&id);
                         self.set_enabled(&id, true);
                         // The legacy module's keyboard grant asks on the user's own Turn on.
                         if id == crate::keyboard_actions::MODULE {
@@ -829,7 +835,8 @@ impl ModulesPage {
         let was_running = self.installed.iter().any(|m| m.id == id && m.enabled);
         if was_running {
             if let Some(a) = self.actions.as_deref() {
-                a.turn_off(id);
+                // An unsaved off doesn't stop the update; the supervisor logs it.
+                let _ = a.turn_off(id);
             }
             self.set_enabled(id, false);
         }
@@ -1604,8 +1611,13 @@ mod tests {
         fn go_back(&self, id: &str) {
             self.0.borrow_mut().push(format!("go-back {id}"));
         }
-        fn turn_off(&self, id: &str) {
+        fn turn_off(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("turn-off {id}"));
+            // "m.stuck" is a module whose off can't be saved.
+            if id == "m.stuck" {
+                return Err("inventory not written".into());
+            }
+            Ok(())
         }
         fn turn_on(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("turn-on {id}"));
@@ -2164,6 +2176,56 @@ mod tests {
         assert_eq!(state(&mut page, "m.late"), Some(Some(Removal::Failed)));
     }
 
+    /// A Turn off that can't be saved says so under that row, not under one that was saved
+    /// (#1561); the line goes with a Turn on that works, and with the app leaving the list.
+    #[test]
+    fn an_unsaved_turn_off_says_so_under_the_row() {
+        use hideout_shell::modules_list::{Click, Does};
+        use hideout_supervisor::words::NOT_SAVED_APP;
+        let inst = |id: &str| Installed {
+            adopted: false,
+            id: id.into(),
+            name: id.into(),
+            version: "1.0.0".into(),
+            enabled: true,
+            dev: false,
+            dev_folder: None,
+        };
+        let log = Log::default();
+        let mut page = ModulesPage {
+            installed: vec![inst("m.stuck"), inst("m.fine")],
+            facts: None,
+            actions: Some(Box::new(log.clone())),
+            safe_by_closes: false,
+            restarts: Default::default(),
+            done: Default::default(),
+            ask: Default::default(),
+            told: Default::default(),
+            grant: None,
+            perm: None,
+            finder: None,
+            fresh: None,
+            discover: None,
+        };
+        let line = |p: &mut ModulesPage, id: &str| {
+            let rows = p.rows().0;
+            let row = rows.into_iter().find(|r| r.id == id).unwrap();
+            row.turn_on_note
+        };
+        page.on_click(Click::Primary("m.stuck".into(), Does::TurnOff));
+        page.on_click(Click::Primary("m.fine".into(), Does::TurnOff));
+        assert_eq!(*log.0.borrow(), ["turn-off m.stuck", "turn-off m.fine"]);
+        assert_eq!(line(&mut page, "m.stuck").as_deref(), Some(NOT_SAVED_APP));
+        assert_eq!(line(&mut page, "m.fine"), None);
+        page.on_click(Click::Primary("m.stuck".into(), Does::TurnOn));
+        assert_eq!(line(&mut page, "m.stuck"), None);
+        page.on_click(Click::Primary("m.stuck".into(), Does::TurnOff));
+        page.installed.retain(|m| m.id != "m.stuck");
+        page.ask
+            .retain_listed(|id| page.installed.iter().any(|m| m.id == id));
+        assert_eq!(page.ask.turn_on_line("m.stuck"), None);
+    }
+
     /// Without a supervisor (a second hub) the confirm removes nothing and the row stays.
     #[test]
     fn without_a_supervisor_remove_changes_nothing() {
@@ -2472,7 +2534,7 @@ mod tests {
         fn start_again(&self, _: &str) {}
         fn start_with_defaults(&self, _: &str) {}
         fn go_back(&self, _: &str) {}
-        fn turn_off(&self, id: &str) {
+        fn turn_off(&self, id: &str) -> Result<(), String> {
             let mut reg = hideout_registry::Registry::open_from_env(&self.home).unwrap();
             let rec = &reg.inventory.modules[id];
             self.log.borrow_mut().push(format!(
@@ -2482,6 +2544,7 @@ mod tests {
             ));
             // As the supervisor's turn off does: saved as off.
             reg.set_enabled(id, false).unwrap();
+            Ok(())
         }
         fn turn_on(&self, id: &str) -> Result<(), String> {
             self.log.borrow_mut().push(format!("turn-on {id}"));
@@ -3046,7 +3109,9 @@ mod tests {
         fn start_again(&self, _: &str) {}
         fn start_with_defaults(&self, _: &str) {}
         fn go_back(&self, _: &str) {}
-        fn turn_off(&self, _: &str) {}
+        fn turn_off(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
         fn turn_on(&self, _: &str) -> Result<(), String> {
             Ok(())
         }

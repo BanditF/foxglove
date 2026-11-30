@@ -324,7 +324,8 @@ impl Finder {
                     (Act::TurnOff, Some(ids)) => {
                         for id in &ids {
                             log::info!("finder: result: Turn off {id}");
-                            self.0.sup.turn_off(id);
+                            // An unsaved off is logged by the supervisor.
+                            let _ = self.0.sup.turn_off(id);
                         }
                     }
                     (Act::GoBack, Some(ids)) if ids.len() == 1 => {

@@ -2181,7 +2181,7 @@ mod tests {
         );
         let p = hideout_supervisor::win::Process::open(pid).unwrap();
         let _ = p.wait();
-        f.sup.turn_off(&f.id);
+        f.sup.turn_off(&f.id).unwrap();
         let reply = std::fs::read_to_string(&out).expect("the module got no reply");
         assert!(reply.starts_with("1\npermission.caller"), "{reply}");
         assert_eq!(state(&f).0.len(), 2, "a module changed its own grants");

@@ -144,7 +144,7 @@ fn a_fact_starts_the_module_once_in_a_job_with_its_clamped_caps() {
     );
     assert!(job.holds(&Process::open(pid).unwrap()).unwrap());
 
-    sup.turn_off(ID);
+    sup.turn_off(ID).unwrap();
     until_state(&h, &rx, &sup, "off");
     drop(job);
     drop(sup);

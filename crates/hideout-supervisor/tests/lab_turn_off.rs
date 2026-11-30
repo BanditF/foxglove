@@ -74,7 +74,7 @@ fn turning_off_a_lab_module_is_saved_and_holds_after_a_restart() {
     assert!(sup.knows(ART) && sup.knows(BEAT));
     assert!(!toml.exists(), "a lab hub's start wrote hideout.toml");
 
-    sup.turn_off(ART);
+    sup.turn_off(ART).unwrap();
     let text = std::fs::read_to_string(&toml).expect("Turn off didn't write hideout.toml");
     let saved = hideout_registry::hub_config::HubConfig::parse(&text).unwrap();
     assert_eq!(saved.enabled_set(ART), Some(false), "{text}");
