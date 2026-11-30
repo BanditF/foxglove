@@ -9,6 +9,10 @@ tests/hil/resilience.toml.
 
 Typing through the sink needs an unlocked PC (BLOCKED otherwise); the layer-key check runs either way.
 
+Both rows need the GAME layer off (it changes what the layer keys hold). Each presses the middle left
+thumb first and, when the keyboard answers with GAME in its layers, fails saying so and stops. Only a
+key press tells: a layer report comes on a change, and an app started later assumes layer 0 until one.
+
     python scripts/lab/resilience.py --row 2a --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, subprocess, time
@@ -46,6 +50,26 @@ TYPING = ['{ type_into_sink = { text = "qpfj", expect = "qpfj", via = [' + ', '.
     f'{{ press_position = {{ pos = {p}, state = "tap" }} }}' for p in (1, 11, 17, 23)) + '] } }']
 
 
+# Position 43 holds NUMBER, or under GAME the GAME+ layer, whose report lists GAME (3) as well. The
+# key types nothing either way, and the lab releases it also when the expectation fails. A press
+# whose report got lost is pressed again.
+GAME_ON = ['{ press_position = { pos = 43, state = "down" } }',
+           '{ expect_layer = { active_contains = [3], within_ms = 2000, retrigger = 43 } }',
+           '{ press_position = { pos = 43, state = "up" } }']
+
+
+def game_layer_on(env=None):
+    """True, with the failure recorded, when the keyboard reports the GAME layer on. A keyboard
+    that doesn't answer is left to the row's own checks."""
+    status, detail = suite('game-layer', GAME_ON, env)
+    if status != 'PASS':
+        return False
+    check('the GAME layer is off', False,
+          'the GAME layer is on, so the layer keys hold other layers: turn it off (Backspace + Esc, or '
+          f'SYSTEM + G) and run again; the keyboard reported {detail[1:2]}')
+    return True
+
+
 def typing():
     if locked():
         return check('typing on both halves', False, 'the PC is locked: the typing sink needs it unlocked', blocked=True)
@@ -58,6 +82,8 @@ if args.row == '2a':
     dump = cfg / 'panel.pbm'
     with App(args.app, cfg, {'FOXGLOVE_DUMP_PANEL': str(dump)}, real_keyboard=True) as app:
         time.sleep(15)  # the app takes the panel and streams it
+        if game_layer_on(app.env):
+            check.finish()  # leaving the block stops the test app and restarts the user's
         status, detail = suite('app-drives-panel', [f'{{ panel_dump = {{ path = "{dump.as_posix()}" }} }}'], app.env)
         check('the app drives the Info screen', status == 'PASS', detail)
         app.proc.kill()  # its own PID only: "End task", mid-stream
@@ -77,6 +103,8 @@ if args.row == '2a':
         # Leave the screen as the firmware would have it: give the panel back.
         suite('release', ['{ panel_release = {} }'])
 else:
+    if game_layer_on():
+        check.finish()
     # art_select refuses while pushed art shows, so a select that works means a built-in set.
     status, detail = suite('fresh-boot', ['{ art_select = { set = 0, restore = true } }'] + LAYER_KEYS)
     check('fresh boot: the right shows a built-in set (nothing pushed), keys work on both halves',
