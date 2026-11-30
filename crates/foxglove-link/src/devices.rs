@@ -691,11 +691,7 @@ fn busy_lights(owner: u8) -> DeviceError {
     let over = match Owner::from_byte(owner) {
         Owner::LampArrayUsb => "USB",
         Owner::LampArrayBle => "Bluetooth",
-        _ => {
-            return DeviceError::Busy(format!(
-                "{LIGHTS_BUSY} and didn't say who has its lights"
-            ))
-        }
+        _ => return DeviceError::Busy(format!("{LIGHTS_BUSY} and didn't say who has its lights")),
     };
     DeviceError::Busy(format!(
         "{LIGHTS_BUSY}: Windows Dynamic Lighting has its lights over {over}"
