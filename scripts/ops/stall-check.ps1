@@ -16,9 +16,10 @@
 # Rules (see docs/ops-stall-check.md): a no progress >90 min while work exists (grace 60 min after
 # a session start or a cleared freeze), b open non-draft PR idle >120 min with no cargo/rustc,
 # c local job (hideout-fuzz, python) past 180 min, e C: free <50 GB, g a session (up to 12 h) or agent
-# (up to 2 h) whose last reply is a usage-limit error that has not reset yet (by the message's time,
-# not the file's). a, b, c are reported only on two runs in a row; e and g at once. A PR labelled needs-human, needs-decision or blocked waits on the user: it is not
-# work and cannot be idle. llmster is a long-lived server, never work.
+# (up to 2 h) whose last reply is a usage-limit error, until 2 h after its limit resets (ages go by
+# the message's time, not the file's). a, b, c are reported only on two runs in a row; e and g at once.
+# A PR labelled needs-human, needs-decision or blocked waits on the user: it is not work and cannot be
+# idle. llmster is a long-lived server, never work.
 param(
     [string]$Repo = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [string]$Root,            # default: the folder that holds worktrees\ (next to the main checkout)
@@ -130,9 +131,10 @@ function Get-LimitReset($o, [string]$Text, [datetime]$At) {
 # A transcript's last lines in, the limit message out if its newest reply or prompt is a usage-limit
 # error that is still current, else $null. Only fixed-shape text leaves here (it goes into the Hub's
 # alarm). Current: the message is younger than -MaxAgeHours and its reset time (if it can be told)
-# has not passed. Both go by the message's own time, never the file's: metadata lines appended later
-# move the mtime. A record without a timestamp takes the nearest earlier line's, and only if no
-# line has one, -FileTime.
+# is less than 2 h past: a session sits idle after its reset until someone continues it, so an hourly
+# check must still see it. Both go by the message's own time, never the file's: metadata lines
+# appended later move the mtime. A record without a timestamp takes the nearest earlier line's, and
+# only if no line has one, -FileTime.
 function Get-LimitStop([string[]]$Tail, [datetime]$Now = (Get-Date), [datetime]$FileTime = $Now, [double]$MaxAgeHours = 12) {
     for ($i = $Tail.Count - 1; $i -ge 0; $i--) {
         if ($Tail[$i] -notmatch '"type":"(assistant|user)"') { continue }
@@ -149,7 +151,7 @@ function Get-LimitStop([string[]]$Tail, [datetime]$Now = (Get-Date), [datetime]$
         if ($null -eq $at) { $at = $FileTime }
         if (($Now - $at).TotalHours -ge $MaxAgeHours) { return $null }
         $reset = Get-LimitReset $o $t $at
-        if ($null -ne $reset -and $reset -le $Now) { return $null }
+        if ($null -ne $reset -and $Now -ge $reset.AddHours(2)) { return $null }
         if ($t -match 'resets ([A-Za-z0-9 :,]{1,30})') { $m += ", resets $($Matches[1].Trim())" }
         return $m
     }

@@ -207,14 +207,16 @@ try {
     $r4 = LimitLine 'resets 4am (America/Los_Angeles)' $said
     Check 'limit: old message, fresh file time -> quiet' (-not (Stops $r4 $sn))
     Check 'limit: before the reset -> current' (Stops $r4 ([datetime]'2026-11-09T03:59:00'))
-    Check 'limit: reset passed -> quiet' (-not (Stops $r4 ([datetime]'2026-11-09T04:00:00')))
+    Check 'limit: reset passed 1 h ago -> still current' (Stops $r4 ([datetime]'2026-11-09T05:00:00'))
+    Check 'limit: reset passed 3 h ago -> quiet' (-not (Stops $r4 ([datetime]'2026-11-09T07:00:00')))
+    Check 'limit: quiet from 2 h after the reset' ((Stops $r4 ([datetime]'2026-11-09T05:59:00')) -and -not (Stops $r4 ([datetime]'2026-11-09T06:00:00')))
     $rd = LimitLine 'resets Nov 9, 4:30pm (America/Los_Angeles). Switch to another model.' $said
-    Check 'limit: dated reset' ((Stops $rd ([datetime]'2026-11-09T09:00:00') 48) -and -not (Stops $rd ([datetime]'2026-11-09T16:30:00') 48))
+    Check 'limit: dated reset' ((Stops $rd ([datetime]'2026-11-09T09:00:00') 48) -and -not (Stops $rd ([datetime]'2026-11-09T18:30:00') 48))
     $ny = LimitLine 'resets Jan 2, 4am' ([datetime]'2026-12-31T22:00:00')
     Check 'limit: dated reset in the next year' (Stops $ny ([datetime]'2027-01-01T03:00:00'))
     Check 'limit: a far reset does not outlast the age window' (-not (Stops $ny ([datetime]'2027-01-01T10:00:00')))
     $ep = LimitLine 'resets 4am' $said ([datetime]'2026-11-08T23:00:00')
-    Check 'limit: resetsAt wins over the text' ((Stops $ep ([datetime]'2026-11-08T22:30:00')) -and -not (Stops $ep ([datetime]'2026-11-08T23:30:00')))
+    Check 'limit: resetsAt wins over the text' ((Stops $ep ([datetime]'2026-11-09T00:30:00')) -and -not (Stops $ep ([datetime]'2026-11-09T01:00:00')))
     foreach ($bad in 'resets soon', 'resets Foo 40, 4am', 'resets 19am', '') {
         $u = LimitLine $bad $said
         Check "limit: unreadable reset '$bad' counts while recent only" ((Stops $u $said.AddHours(11)) -and -not (Stops $u $said.AddHours(13)))
@@ -266,11 +268,15 @@ try {
     $oldLim = LimitLine 'resets 4am' ((Get-Date).AddDays(-22))
     Set-Content (Join-Path $sp 'ffff3333.jsonl') $oldLim, '{"type":"last-prompt"}' -Encoding UTF8
     Set-Content (Join-Path $sp 'abab4444.jsonl') (LimitLine 'resets soon' (Get-Date).AddMinutes(-5)), '{"type":"last-prompt"}' -Encoding UTF8
+    foreach ($c in @(@('cdcd5555', 1), @('efef6666', 3))) {
+        Set-Content (Join-Path $sp "$($c[0]).jsonl") (LimitLine 'resets 4am' (Get-Date).AddHours(-5) (Get-Date).AddHours(-$c[1])) -Encoding UTF8
+    }
     $null = & $ps @sa
     $j7 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     $who = @($j7.limits | ForEach-Object { $_.who }) -join ' '
     Check 'stall script: an old limit message in a fresh file is quiet' ($who -notmatch 'ffff3333')
     Check 'stall script: a current limit message alarms' ($who -match 'session abab4444' -and ($j7.alarm.lines -join ' ') -match 'abab4444')
+    Check 'stall script: reset passed 1 h ago still alarms, 3 h ago is quiet' ($who -match 'session cdcd5555' -and $who -notmatch 'efef6666')
     Set-Content (Join-Path $st 'stall-test.flag') 'x'
     $null = & $ps @sa
     $j6 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
