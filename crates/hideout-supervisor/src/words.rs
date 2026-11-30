@@ -1218,6 +1218,15 @@ pub fn waiting_for_ok(name: &str, n: usize) -> String {
 }
 /// Its second line.
 pub const RUNS_WITH_WHAT_YOU_ALLOWED: &str = "It runs with what you allowed until then.";
+/// That line's place when every waiting item has no switch (#1586): `n` items, `first` the
+/// line of the first. It doesn't say the new build asked: they may be left from earlier.
+pub fn waiting_no_switch(n: usize, first: &str) -> String {
+    if n == 1 {
+        format!("It is “{first}”. Hideout has nothing to turn on or off for it.")
+    } else {
+        format!("They include “{first}”. Hideout has nothing to turn on or off for them.")
+    }
+}
 
 /// What happened to a new build, for the Details history line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1933,6 +1942,14 @@ mod tests {
             RUNS_WITH_WHAT_YOU_ALLOWED,
             "It runs with what you allowed until then."
         );
+        assert_eq!(
+            waiting_no_switch(1, "Open a window"),
+            "It is \u{201c}Open a window\u{201d}. Hideout has nothing to turn on or off for it."
+        );
+        assert_eq!(
+            waiting_no_switch(2, "Open a window"),
+            "They include \u{201c}Open a window\u{201d}. Hideout has nothing to turn on or off for them."
+        );
         let d = "D:/out";
         assert_eq!(
             not_carried(NotCarried::DevModeOff, d),
@@ -1991,6 +2008,8 @@ mod tests {
             build_needs_ok("Foxglove"),
             build_asks_for_more("Foxglove", 3),
             RUNS_WITH_WHAT_YOU_ALLOWED.into(),
+            waiting_no_switch(1, "Open a window"),
+            waiting_no_switch(2, "Open a window"),
             SAFE_MODE_LINE.into(),
             SAFE_MODE_LINE_SET.into(),
             FIND_CULPRIT.into(),

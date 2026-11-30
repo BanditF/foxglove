@@ -1624,20 +1624,24 @@ impl PermUi {
             });
             if let Some(k) = kind {
                 let name = &e.view.listing.name;
-                // An update's line counts what the user can turn on; when everything new
-                // has no switch, it says so instead (#1534).
+                // When nothing that waits has a switch, the second line says so (#1534,
+                // #1586). Otherwise an update's line counts what the user can turn on, and a
+                // new build's title everything that waits.
                 let mut no_switch = None;
                 let cli = if matches!(k, HeaderKind::More | HeaderKind::MoreBuild) {
                     let all = asked_pending(&e.view);
                     let mut p = all.clone();
-                    if k == HeaderKind::More {
-                        p.retain(|i| has_switch(&i.raw));
-                        if p.is_empty() {
-                            no_switch = all
-                                .first()
-                                .map(|f| update_no_switch_body(all.len(), &f.line));
-                            p = all;
-                        }
+                    p.retain(|i| has_switch(&i.raw));
+                    if p.is_empty() {
+                        let body = if k == HeaderKind::More {
+                            update_no_switch_body
+                        } else {
+                            hideout_supervisor::words::waiting_no_switch
+                        };
+                        no_switch = all.first().map(|f| body(all.len(), &f.line));
+                    }
+                    if p.is_empty() || k == HeaderKind::MoreBuild {
+                        p = all;
                     }
                     p.first().map(|f| (p.len(), f.line.clone()))
                 } else {
@@ -5353,6 +5357,55 @@ appcontainer = true
             assert!(
                 !said.contains("until you allow") && !said.contains("told no"),
                 "{said}"
+            );
+        }
+    }
+
+    /// #1586: a new build whose waiting items all have no switch says that, not what was
+    /// allowed.
+    #[test]
+    fn a_new_build_header_with_nothing_to_switch_says_so() {
+        use hideout_supervisor::words::RUNS_WITH_WHAT_YOU_ALLOWED;
+        for (tag, more, title, body) in [
+            (
+                "ns-build-one",
+                &["ui.window"][..],
+                "Vulpes has 1 thing waiting for your OK",
+                "It is \u{201c}Open a window\u{201d}. Hideout has nothing to turn on or off for it."
+                    .to_string(),
+            ),
+            (
+                "ns-build-two",
+                &["ui.window", SCHEME][..],
+                "Vulpes has 2 things waiting for your OK",
+                format!(
+                    "They include \u{201c}{SCHEME_LINE}\u{201d}. Hideout has nothing to turn \
+                     on or off for them."
+                ),
+            ),
+            (
+                "ns-build-mixed",
+                &["provide:a.set", "ui.window"][..],
+                "Vulpes has 2 things waiting for your OK",
+                RUNS_WITH_WHAT_YOU_ALLOWED.to_string(),
+            ),
+        ] {
+            let mut f = updated_with_more(tag, more);
+            let e = &mut f.ui.entries[0];
+            e.enabled = true;
+            e.view.bound.as_mut().unwrap().attested.last_mut().unwrap().by =
+                hideout_registry::dev_folder::DEV_ATTESTED_BY.into();
+            assert_eq!(
+                header_kind(&e.view, true, true),
+                Some(HeaderKind::MoreBuild)
+            );
+            let drawn = drawn_top(&mut f);
+            assert!(drawn.iter().any(|l| l == title), "{tag}: {drawn:?}");
+            assert!(drawn.iter().any(|l| *l == body), "{tag}: {drawn:?}");
+            assert_eq!(
+                drawn.iter().any(|l| l == RUNS_WITH_WHAT_YOU_ALLOWED),
+                body == RUNS_WITH_WHAT_YOU_ALLOWED,
+                "{tag}: {drawn:?}"
             );
         }
     }
