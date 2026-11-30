@@ -311,10 +311,11 @@ const SECRETS_NOT_LISTED: &str = "This app is no longer in Hideout's list of app
     secret was read or changed. Add the app again, then enter its secrets again.";
 
 /// Told to a connected app that asks for a saved secret when the list of apps does not hold the
-/// addition it held when that app connected, or didn't say which it held.
-const SECRETS_OLDER_CONNECTION: &str = "Hideout can't tell that this is the app added now, so no \
-    saved secret was read or changed. Turn the app off and on again. If it still says this, \
-    choose Quit Hideout in the tray menu, then open Hideout again.";
+/// addition it held when that app connected, or didn't say which it held. It names quitting
+/// Hideout, since the user may find no Turn off for such an app (#1561).
+pub const SECRETS_OLDER_CONNECTION: &str = "Hideout can't tell that this is the app added now, so \
+    no saved secret was read or changed. Choose Quit Hideout in the tray menu, then open Hideout \
+    again.";
 
 /// Told when the list of apps can't be read, so the hub can't tell which saved secrets are an
 /// app's.
@@ -995,7 +996,8 @@ impl Router {
 
     /// Whether `module` is served its saved secrets: what its grants in memory say, and then
     /// whether every connection it has holds that. `None` when the router knows no such app.
-    fn secrets_access(&self, module: &str) -> Option<SecretsAccess> {
+    /// The panel host is told it, and the hub's Allow answers with it (#1561).
+    pub fn secrets_access(&self, module: &str) -> Option<SecretsAccess> {
         let granted = &self.modules.get(module)?.granted;
         let reads = |caps: &Caps| may_call(caps, "secrets.get", &Value::Null);
         if !reads(&Caps::parse(granted)) {

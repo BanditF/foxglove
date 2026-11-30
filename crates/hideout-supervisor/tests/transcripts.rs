@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hideout_supervisor::policy::{Cmd, Ev, Policy, State};
+use hideout_supervisor::policy::{Cmd, Ev, Policy, Staged, State};
 use hideout_supervisor::words;
 use serde_json::Value;
 
@@ -1041,6 +1041,49 @@ fn supervisor_transcripts_pass() {
     }
     assert!(failed.is_empty(), "failed:\n{}", failed.join("\n"));
     assert!(ran >= 22, "only {ran} ran");
+}
+
+/// #1561: whether a waiting update restarts the app on Review or by itself.
+#[test]
+fn a_waiting_update_says_what_it_restarts_on() {
+    let drained = |s: &mut Sim, busy: Option<&str>| {
+        s.ev(Ev::Drained {
+            id: ART.into(),
+            busy: busy.map(String::from),
+        });
+        s.p.staged_update(ART)
+    };
+    let asks = words::update_asks(Some("see every key you press"), false);
+    let mut s = Sim::new();
+    assert_eq!(s.p.staged_update(ART), None);
+    s.staged(Some(&asks));
+    assert_eq!(s.p.staged_update(ART), Some(Staged::OnReview));
+    s.ev(Ev::NotNow { id: ART.into() });
+    assert_eq!(s.p.staged_update(ART), Some(Staged::OnReview));
+    s.ev(Ev::Review { id: ART.into() });
+    assert_eq!(s.p.staged_update(ART), Some(Staged::OnItsOwn));
+    assert_eq!(drained(&mut s, Some("a save")), Some(Staged::OnItsOwn));
+    s.ev(Ev::Force { id: ART.into() });
+    assert_eq!(s.p.staged_update(ART), Some(Staged::OnItsOwn));
+    assert_eq!(drained(&mut s, None), Some(Staged::OnItsOwn));
+    s.ready(ART);
+    assert_eq!(s.p.staged_update(ART), None);
+
+    // One that adds nothing swaps without being asked.
+    let mut s = Sim::new();
+    s.staged(None);
+    assert_eq!(s.p.staged_update(ART), Some(Staged::OnItsOwn));
+
+    // Review does nothing once the instance ended.
+    let mut s = Sim::new();
+    s.staged(Some(&asks));
+    let instance = s.instances[ART];
+    s.ev(Ev::Exited {
+        id: ART.into(),
+        instance,
+        code: 1,
+    });
+    assert_eq!(s.p.staged_update(ART), None);
 }
 
 #[test]

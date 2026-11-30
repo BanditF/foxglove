@@ -26,5 +26,5 @@ pub use router::{
     IdentityLookup, LaunchCheck, ModuleEntry, NetLost, Origin, Out, Router, ServiceCall,
     ServiceError, Settings, Triggers, APPROVED_MAX, CALL_TIMEOUT, HOST_CONSUMER, MAX_HUB_QUEUED,
     MAX_INFLIGHT_PER_CALLER, MAX_INFLIGHT_PER_PROVIDER, MAX_LEASES_PER_CALLER, NOT_STARTED,
-    SHOW_GAP,
+    SECRETS_OLDER_CONNECTION, SHOW_GAP,
 };

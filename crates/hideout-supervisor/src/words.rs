@@ -726,7 +726,12 @@ pub fn every_string() -> Vec<String> {
         PIPE_LIVE_STREAM.into(),
         NOT_SAVED_STOPPED.into(),
         NOT_SAVED.into(),
-        not_saved_live_stream(),
+        NOT_SAVED_APP.into(),
+        not_saved_keeps_read("Art"),
+        not_saved_live_stream(None),
+        not_saved_live_stream(Some("Art")),
+        PIPE_SECRETS_LATER.into(),
+        allowed_secrets_later("Art"),
         STOPPED_UNSAVED.into(),
         stopped_unsaved_row(),
         stopped_unsaved_said("Art"),
@@ -892,9 +897,24 @@ pub const PIPE_NOT_RUNNING: &str = "not running; applies at the next start";
 pub const PIPE_STILL_RESTARTING: &str = "still restarting to apply; check the Apps page";
 /// The same place, when nothing here could tell whether the app runs.
 pub const PIPE_UNREACHED: &str =
-    "couldn't check if the app is running; if it is, turn it off and on again from the Apps page";
+    "couldn't check if the app is running; if it is, choose Turn off in its row's menu on the \
+    Apps page, then Turn on";
 /// The control pipe's line after a turn-off of saved secrets under a running app (#1534).
 pub const PIPE_KEEPS_READ: &str = "the running app keeps what it already read until it stops";
+/// The control pipe's line after a grant, when the running app connected before it and so is
+/// still refused its saved secrets (#1561).
+pub const PIPE_SECRETS_LATER: &str =
+    "the running app gets its saved secrets after you quit Hideout and open it again";
+
+/// The line after an Allow in the same case (the Apps page, an app's page).
+pub fn allowed_secrets_later(name: &str) -> String {
+    format!(
+        "Allowed. {name} is running, so it gets its saved secrets when it starts again, such as \
+         after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop \
+         while it's closed."
+    )
+}
+
 /// The control pipe's line after a turn-off of a permission to open or offer a live stream (#1534).
 pub const PIPE_LIVE_STREAM: &str =
     "a live stream already coming from an app may stay open until that app stops";
@@ -909,13 +929,21 @@ pub const PIPE_NOT_SAVED: &str =
 /// A turn-off that holds for now and couldn't be saved (the Access page, an app's page).
 pub const NOT_SAVED: &str = "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again.";
 
+/// The line under the row of a whole app turned off whose change couldn't be saved, and shown
+/// nowhere else (#1561). `hideout.toml` still says on, so a later read of it may turn the app on
+/// before any restart.
+pub const NOT_SAVED_APP: &str = "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again.";
+
 /// A turn-off that couldn't be saved, and the running app was stopped so it doesn't keep
 /// running as it was allowed before.
 pub const NOT_SAVED_STOPPED: &str = "Turned off for now, but the change couldn't be saved. The app was stopped. Starting it again may allow it again, so turn it off again first.";
 
 /// The Access page's line for a turn-off when nothing could tell whether the app runs.
 pub fn turned_off_unreached(name: &str) -> String {
-    format!("Turned off. If {name} is running, turn it off and on again to apply.")
+    format!(
+        "Turned off. If {name} is running, choose Turn off in its row's menu on the Apps page, \
+         then Turn on, to apply."
+    )
 }
 
 // ---- A copy from before a Hideout restart (#1534) ----------------------------------------------
@@ -1000,7 +1028,16 @@ pub fn turned_off_still_devices(name: &str) -> String {
 /// The status after turning off saved secrets while the app runs (#1534): no further read is
 /// answered, and what it read before stays with it.
 pub fn turned_off_keeps_read(name: &str) -> String {
-    format!("Turned off. {name} keeps anything it already read until it stops.")
+    format!("Turned off. {}", still_has_read(name))
+}
+
+/// [`turned_off_keeps_read`] for a turn-off that couldn't be saved (#1561).
+pub fn not_saved_keeps_read(name: &str) -> String {
+    format!("{NOT_SAVED} {}", still_has_read(name))
+}
+
+fn still_has_read(name: &str) -> String {
+    format!("{name} keeps anything it already read until it stops.")
 }
 
 /// The status after turning off a permission to open or offer a live stream (#1534). A provider
@@ -1012,8 +1049,10 @@ pub fn turned_off_live_stream(keeps_read: Option<&str>) -> String {
 }
 
 /// [`NOT_SAVED`] after a turn-off of a permission to open or offer a live stream (#1534).
-pub fn not_saved_live_stream() -> String {
-    format!("{NOT_SAVED} {LIVE_STREAM_MAY_STAY}")
+/// `keeps_read` names the app when [`not_saved_keeps_read`] applies too.
+pub fn not_saved_live_stream(keeps_read: Option<&str>) -> String {
+    let first = keeps_read.map_or_else(|| NOT_SAVED.into(), not_saved_keeps_read);
+    format!("{first} {LIVE_STREAM_MAY_STAY}")
 }
 
 const LIVE_STREAM_MAY_STAY: &str =
@@ -1088,8 +1127,8 @@ pub fn pipe_no_switch_revoke(items: &[&str], more: bool) -> String {
         String::new()
     };
     format!(
-        "hideout: {} {have} no switch, so nothing was turned off. To stop the app, turn it off \
-         in Apps.{again}",
+        "hideout: {} {have} no switch, so nothing was turned off. To stop the app, choose Turn \
+         off in its row's menu on the Apps page.{again}",
         items.join(", ")
     )
 }
@@ -1578,8 +1617,20 @@ mod tests {
             "Turned off. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
-            not_saved_live_stream(),
+            not_saved_live_stream(None),
             "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. A live stream already coming from an app may stay open until that app stops."
+        );
+        assert_eq!(
+            NOT_SAVED_APP,
+            "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again."
+        );
+        assert_eq!(
+            not_saved_keeps_read("Foxglove"),
+            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. Foxglove keeps anything it already read until it stops."
+        );
+        assert_eq!(
+            not_saved_live_stream(Some("Foxglove")),
+            "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
             PIPE_LIVE_STREAM,
@@ -1602,7 +1653,8 @@ mod tests {
             turned_off_still_devices("Foxglove"),
             turned_off_keeps_read("Foxglove"),
             turned_off_live_stream(Some("Foxglove")),
-            not_saved_live_stream(),
+            not_saved_keeps_read("Foxglove"),
+            not_saved_live_stream(Some("Foxglove")),
             PIPE_KEEPS_READ.to_string(),
             PIPE_LIVE_STREAM.to_string(),
         ];
@@ -1649,16 +1701,16 @@ mod tests {
         );
         assert_eq!(
             pipe_no_switch_revoke(&["ui.window"], true),
-            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, turn it off in Apps. To turn off other items, run the command again without it."
+            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, choose Turn off in its row's menu on the Apps page. To turn off other items, run the command again without it."
         );
         assert_eq!(
             pipe_no_switch_revoke(&["secrets.ref:vault", "ui.window"], true),
-            "hideout: secrets.ref:vault, ui.window have no switch, so nothing was turned off. To stop the app, turn it off in Apps. To turn off other items, run the command again without them."
+            "hideout: secrets.ref:vault, ui.window have no switch, so nothing was turned off. To stop the app, choose Turn off in its row's menu on the Apps page. To turn off other items, run the command again without them."
         );
         // #1586: with nothing else to turn off there is nothing to run again.
         assert_eq!(
             pipe_no_switch_revoke(&["ui.window"], false),
-            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, turn it off in Apps."
+            "hideout: ui.window has no switch, so nothing was turned off. To stop the app, choose Turn off in its row's menu on the Apps page."
         );
         assert_eq!(
             pipe_not_allowed_revoke(&["hub.notify"], false),
@@ -1994,6 +2046,11 @@ mod tests {
             PIPE_STOPPED_UNSAVED.into(),
             NOT_SAVED_STOPPED.into(),
             NOT_SAVED.into(),
+            NOT_SAVED_APP.into(),
+            PIPE_SECRETS_LATER.into(),
+            allowed_secrets_later("Foxglove"),
+            not_saved_keeps_read("Foxglove"),
+            not_saved_live_stream(Some("Foxglove")),
             PIPE_NOT_SAVED.into(),
             stopped_unsaved_row(),
             stopped_unsaved_said("Foxglove"),

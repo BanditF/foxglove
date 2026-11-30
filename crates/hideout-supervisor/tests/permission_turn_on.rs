@@ -161,7 +161,7 @@ fn declining_everything_still_lets_the_module_start_and_a_swapped_program_asks_a
     sup.turn_on(id).expect("declined items never block a start");
     // Ended by handle and waited for, so the program file is free to be replaced below.
     let running = sup.pid(id).map(|pid| Process::open(pid).unwrap());
-    sup.turn_off(id);
+    sup.turn_off(id).unwrap();
     if let Some(p) = running {
         p.kill(1);
         let _ = p.wait();
@@ -206,7 +206,7 @@ fn an_allow_starts_a_module_that_waited_for_the_ok_and_the_row_never_blames_a_cr
     sup.grant_listed(id, &code(), &all, &[], "dialog").unwrap();
     sup.turn_on(id).unwrap();
     let running = sup.pid(id).map(|pid| Process::open(pid).unwrap());
-    sup.turn_off(id);
+    sup.turn_off(id).unwrap();
     if let Some(p) = running {
         p.kill(1);
         let _ = p.wait();
@@ -459,7 +459,7 @@ fn a_planned_exits_helper_stays_the_modules_and_a_stop_ends_it() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(written(), "the helper's job was not written down");
-    sup.turn_off(&id);
+    sup.turn_off(&id).unwrap();
     assert!(
         ends_within(pid, 20),
         "turning the module off left its helper running"
@@ -611,7 +611,7 @@ fn taken_back(name: &str) -> (Folder, String, u32, u32, common::Reaped) {
 #[test]
 fn a_turn_off_after_a_hub_restart_ends_what_the_app_started_before_it() {
     let (_base, id, app, leftover, sup) = taken_back("restartoff");
-    sup.turn_off(&id);
+    sup.turn_off(&id).unwrap();
     assert!(ends_within(app, 20), "the app runs on");
     assert!(ends_within(leftover, 20), "what it started runs on");
     no_job_is_kept(&sup);
@@ -816,7 +816,7 @@ fn left_outlasts_a_manifest(name: &str, spoil: impl Fn(&str) -> String) {
         !ends_within(held.0[0].pid(), 2),
         "ended for its manifest alone"
     );
-    sup.turn_off(&id);
+    sup.turn_off(&id).unwrap();
     assert!(
         ends_within(held.0[0].pid(), 20),
         "turning it off left it running"
@@ -849,7 +849,7 @@ fn a_listed_job_that_cant_be_identified_is_left_alone() {
     let sup = common::start(&home, hub());
     assert_eq!(sup.retired_jobs(), 0);
     assert!(Instances::load(&home).jobs.is_empty());
-    sup.turn_off(&id);
+    sup.turn_off(&id).unwrap();
     assert!(held.0[0].running(), "an unidentified process was ended");
     drop(sup);
     drop(held);

@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use hideout_contract::capability::has_switch;
+use hideout_contract::capability::{has_switch, SecretsAccess};
 use hideout_registry::permission::{
     Group as RGroup, ItemState, View, REASON_NEVER, REASON_OVERLAP,
 };
@@ -31,6 +31,7 @@ use hideout_shell::theme::Tokens;
 use hideout_shell::tool_dialog::{tool_dialog_ui, ToolAnswer, ToolDialog};
 use hideout_supervisor::contain::Held;
 use hideout_supervisor::instances::{running_as, RunMode};
+use hideout_supervisor::policy::Staged;
 
 /// What the user pressed to open the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -726,6 +727,11 @@ pub fn read_again_on(id: &str) -> [String; 2] {
     ["state", "earlier"].map(|k| format!("module.{id}.{k}"))
 }
 
+/// Whether the app is allowed its saved secrets and a connection it has is still refused them.
+fn secrets_not_yet(hub: &Hub, id: &str) -> bool {
+    hub.read(|r| r.secrets_access(id)) == Some(SecretsAccess::NotYet)
+}
+
 /// What the page keeps for one module with something to show.
 struct Entry {
     id: String,
@@ -775,6 +781,8 @@ pub struct PermUi {
     standalone: Option<std::sync::Arc<dyn crate::handover::Standalone>>,
     /// Which apps safe mode holds (#1517); none without a supervisor.
     held: Option<HeldLookup>,
+    /// How an app's update waits (#1561); none without a supervisor.
+    updates: Option<UpdateLookup>,
     /// The note after a hand-over that did not happen, with Start again.
     pub(crate) retry: Option<String>,
     /// The app whose standalone copy is being closed, and the worker's answer when it comes.
@@ -803,6 +811,9 @@ pub type Starter = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sy
 /// the app has any fact (it was added a moment ago).
 pub type HeldLookup = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// How an app's update waits to be swapped in (#1561): the supervisor's answer.
+pub type UpdateLookup = std::sync::Arc<dyn Fn(&str) -> Option<Staged> + Send + Sync>;
+
 impl PermUi {
     pub fn new(home: &Path, hub: Hub) -> PermUi {
         let mut p = PermUi {
@@ -829,6 +840,7 @@ impl PermUi {
             first_hidden: Vec::new(),
             standalone: None,
             held: None,
+            updates: None,
             handover_notes: Vec::new(),
             retry: None,
             handing: Vec::new(),
@@ -853,6 +865,16 @@ impl PermUi {
 
     fn held(&self, id: &str) -> bool {
         self.held.as_ref().is_some_and(|h| h(id))
+    }
+
+    /// Lets the page know which apps an update is about to restart (#1561).
+    pub fn with_updates(mut self, updates: UpdateLookup) -> PermUi {
+        self.updates = Some(updates);
+        self
+    }
+
+    fn staged(&self, id: &str) -> Option<Staged> {
+        self.updates.as_ref().and_then(|u| u(id))
     }
 
     /// Whether a verified standalone copy of `id` is open now (an unsure case is not one).
@@ -1071,6 +1093,37 @@ impl PermUi {
                 })
             })
             .collect();
+        // The line about saved secrets holds only while the router still withholds them and
+        // no swap is about to restart the app.
+        let updates = self.updates.clone();
+        for e in &mut self.entries {
+            let later = hideout_supervisor::words::allowed_secrets_later(&e.view.listing.name);
+            if e.note.as_ref() != Some(&later) {
+                continue;
+            }
+            let swaps = updates.as_ref().and_then(|u| u(&e.id)) == Some(Staged::OnItsOwn);
+            if swaps || !secrets_not_yet(&self.hub, &e.id) {
+                e.note = None;
+            }
+        }
+    }
+
+    /// Says when a running copy that connected before this Allow gets its saved secrets
+    /// (#1561): only where the router says it doesn't get them yet. Nothing is said of an
+    /// app a swap restarts: by itself, or on the **Review** that `review` says this Allow was.
+    fn note_secrets_later(&mut self, id: &str, review: bool) {
+        let swaps = match self.staged(id) {
+            Some(Staged::OnItsOwn) => true,
+            Some(Staged::OnReview) => review,
+            None => false,
+        };
+        if swaps || !secrets_not_yet(&self.hub, id) {
+            return;
+        }
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+            let name = &e.view.listing.name;
+            e.note = Some(hideout_supervisor::words::allowed_secrets_later(name));
+        }
     }
 
     /// Whether the module still waits for the user's OK (pending items or a void binding).
@@ -1188,6 +1241,8 @@ impl PermUi {
                     self.keyboard(&d.id, keyboard);
                 }
                 self.refresh();
+                // Review... with no update waiting (Access > Change...) restarts nothing.
+                self.note_secrets_later(&d.id, how.then() == Then::Review);
                 Some(Done {
                     id: d.id,
                     code,
@@ -1371,6 +1426,9 @@ impl PermUi {
             }
         }
         self.refresh();
+        for d in &done {
+            self.note_secrets_later(&d.id, false);
+        }
         if !left.is_empty() {
             f.sections = left;
             self.first_run = Some(f);
@@ -1511,15 +1569,14 @@ impl PermUi {
             e.note = None;
         }
         self.refresh();
-        // The router already closed it: the section says Off whatever the file says.
+        let name = self
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.view.listing.name.clone())
+            .unwrap_or_else(|| id.to_string());
         match r {
             Ok(off) if off.keeps_read || live_stream => {
-                let name = self
-                    .entries
-                    .iter()
-                    .find(|e| e.id == id)
-                    .map(|e| e.view.listing.name.clone())
-                    .unwrap_or_else(|| id.to_string());
                 let said = if live_stream {
                     let keeps_read = off.keeps_read.then_some(name.as_str());
                     hideout_supervisor::words::turned_off_live_stream(keeps_read)
@@ -1534,10 +1591,13 @@ impl PermUi {
             Err(e) => {
                 log::warn!("permissions: {id}: turn off not saved ({e})");
                 // Stopped so it doesn't keep running as it was allowed before: said with it.
+                let keeps_read = e.keeps_read.then_some(name.as_str());
                 let note = if e.stopped {
                     hideout_supervisor::words::NOT_SAVED_STOPPED.to_string()
                 } else if live_stream {
-                    hideout_supervisor::words::not_saved_live_stream()
+                    hideout_supervisor::words::not_saved_live_stream(keeps_read)
+                } else if let Some(name) = keeps_read {
+                    hideout_supervisor::words::not_saved_keeps_read(name)
                 } else {
                     hideout_supervisor::words::NOT_SAVED.to_string()
                 };
@@ -3035,6 +3095,104 @@ mod tests {
         assert_eq!(note(&f), None);
     }
 
+    /// A copy of the app that connects before it is allowed anything.
+    fn connect_early(f: &mut Fx) -> hideout_router::ConnId {
+        let reg = Registry::open_from_env(&f.home).unwrap();
+        let mut conn = None;
+        f.ui.hub.act(|r| {
+            // As the supervisor sets the router up: no image is recorded for an app on a stdio
+            // connection, so a running one takes a wider grant only when it connects again.
+            r.set_identity_lookup(Box::new(|_, _| None));
+            r.load_registry(&reg);
+            let c = r.connect(hideout_router::Origin::Bridged(ID.into()));
+            let hello = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"api":"1.3","version":"1.0.0",
+                    "client":{"name":"vulpes","version":"1.0.0"}}});
+            conn = Some(c);
+            r.receive(c, &hello.to_string(), std::time::Instant::now())
+        });
+        conn.unwrap()
+    }
+
+    /// #1561: the first-run Allow says it too.
+    #[test]
+    fn a_first_run_allow_under_a_running_app_says_when_it_gets_its_saved_secrets() {
+        let mut f = fx("secrets-later-first", &["secrets"]);
+        connect_early(&mut f);
+        f.ui.open_first_run();
+        let d = &mut f.ui.first_run.as_mut().unwrap().sections[0];
+        d.set_checked("secrets", true);
+        for i in &mut d.items {
+            i.confirmed = i.checked;
+        }
+        let each = vec![(d.id.clone(), d.allowed())];
+        let done = f.ui.answer_first_run(FirstRunAnswer::Allow(each));
+        assert_eq!(done.len(), 1);
+        let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+        let later = hideout_supervisor::words::allowed_secrets_later("Vulpes");
+        assert_eq!(entry.note.as_ref(), Some(&later));
+    }
+
+    /// #1561: an Allow of saved secrets under a copy that connected without them says when
+    /// it gets them, for as long as that is so. A stopped app gets no line, nor does one a
+    /// waiting update is about to restart.
+    #[test]
+    fn an_allow_under_a_running_app_says_when_it_gets_its_saved_secrets() {
+        let mut f = fx("secrets-later", &["secrets"]);
+        let conn = connect_early(&mut f);
+        let staged = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let read = staged.clone();
+        f.ui = f.ui.with_updates(std::sync::Arc::new(move |id: &str| {
+            (id == ID).then(|| *read.lock().unwrap()).flatten()
+        }));
+        let waits = |s: Option<Staged>| *staged.lock().unwrap() = s;
+        let note = |f: &Fx| {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            entry.note.clone()
+        };
+        // An Allow with saved secrets ticked: they are sensitive, so never ticked by itself.
+        let allow = |f: &mut Fx, how: Opener| {
+            f.ui.open(ID, how);
+            let d = f.ui.dialog.as_mut().unwrap();
+            d.set_checked("secrets", true);
+            for i in &mut d.items {
+                i.confirmed = i.checked;
+            }
+            let a = d.allowed();
+            f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        };
+        let later = hideout_supervisor::words::allowed_secrets_later("Vulpes");
+        allow(&mut f, Opener::Change);
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        f.ui.refresh();
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        // Review... with no update waiting (Access > Change...) restarts nothing.
+        allow(&mut f, Opener::Review);
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        // An update waiting for Review: that Allow swaps it, another one doesn't.
+        waits(Some(Staged::OnReview));
+        allow(&mut f, Opener::Review);
+        assert_eq!(note(&f), None);
+        allow(&mut f, Opener::Change);
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        // A swap that goes ahead by itself: a line already there goes, and none is added.
+        waits(Some(Staged::OnItsOwn));
+        f.ui.refresh();
+        assert_eq!(note(&f), None);
+        for how in [Opener::Change, Opener::Review] {
+            allow(&mut f, how);
+            assert_eq!(note(&f), None, "{how:?}");
+        }
+        waits(None);
+        allow(&mut f, Opener::Change);
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        f.ui.hub.act(|r| r.disconnect(conn));
+        f.ui.refresh();
+        assert_eq!(note(&f), None);
+        allow(&mut f, Opener::Change);
+        assert_eq!(note(&f), None);
+    }
+
     /// #1534: turning off a permission to open or offer a live stream says a stream already
     /// coming may stay open; turning off anything else doesn't. When the app also keeps saved
     /// secrets it read, one line says both.
@@ -3091,7 +3249,7 @@ mod tests {
         f.ui.turn_off(ID, OPEN);
         assert_eq!(
             note(&f),
-            Some(hideout_supervisor::words::not_saved_live_stream())
+            Some(hideout_supervisor::words::not_saved_live_stream(None))
         );
         std::fs::remove_file(&lock).unwrap();
 
@@ -3103,11 +3261,77 @@ mod tests {
         let running = serde_json::Value::from("running");
         f.ui.hub
             .act(|r| r.publish(&format!("module.{ID}.state"), running));
+        std::fs::write(&lock, "").unwrap();
+        f.ui.turn_all_off(ID);
+        assert_eq!(
+            note(&f),
+            Some(hideout_supervisor::words::not_saved_live_stream(Some(
+                "Vulpes"
+            )))
+        );
+        std::fs::remove_file(&lock).unwrap();
         f.ui.turn_all_off(ID);
         assert_eq!(
             note(&f).as_deref(),
             Some("Turned off. Vulpes keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops.")
         );
+    }
+
+    /// #1561: a turn-off that couldn't be saved says what the running app keeps, and leaves the
+    /// item's Turn off drawn, so "turn it off again" can be done and is then saved.
+    #[test]
+    fn an_unsaved_turn_off_says_what_is_kept_and_leaves_turn_off_there() {
+        use hideout_shell::egui;
+        let mut f = fx("unsaved-keeps", &["secrets", "hub.notify"]);
+        let config = f.home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        allow_all(&mut f, Opener::TurnOn).unwrap();
+        let running = serde_json::Value::from("running");
+        f.ui.hub
+            .act(|r| r.publish(&format!("module.{ID}.state"), running));
+        let note = |f: &Fx| {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            entry.note.clone()
+        };
+        // The Turn off buttons of the page's section, by their accessible names.
+        let buttons = |f: &Fx| -> Vec<String> {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            let s = section_for(ID, &entry.view, entry.contains).unwrap();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let t = hideout_shell::theme::tokens(true);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    hideout_shell::permission_dialog_ui::section_ui(ui, &t, &s, true);
+                });
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            nodes
+                .iter()
+                .filter_map(|(_, n)| n.label())
+                .filter(|l| l.starts_with("Turn off: "))
+                .map(str::to_string)
+                .collect()
+        };
+        let before = buttons(&f);
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        let lock = f.home.join("inventory.lock");
+        std::fs::write(&lock, "").unwrap();
+        for _ in 0..2 {
+            f.ui.turn_off(ID, "secrets");
+            assert_eq!(
+                note(&f),
+                Some(hideout_supervisor::words::not_saved_keeps_read("Vulpes"))
+            );
+            assert_eq!(buttons(&f), before);
+        }
+        std::fs::remove_file(&lock).unwrap();
+        f.ui.turn_off(ID, "secrets");
+        assert!(!view(&f).granted.iter().any(|i| i.raw == "secrets"));
+        assert_eq!(buttons(&f).len(), 1);
     }
 
     /// An app that only starts on demand goes Idle after Allow, so its button is plain "Allow".

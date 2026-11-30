@@ -80,7 +80,7 @@ fn allow_all(sup: &common::Reaped, home: &Path, id: &str) {
 
 fn end(sup: &common::Reaped, id: &str) {
     let running = sup.pid(id).map(|pid| Process::open(pid).unwrap());
-    sup.turn_off(id);
+    sup.turn_off(id).unwrap();
     if let Some(p) = running {
         p.kill(1);
         let _ = p.wait();

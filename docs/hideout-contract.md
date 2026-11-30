@@ -2038,7 +2038,8 @@ started with it redirected has its own names. Windows works the installed folder
 an earlier addition left behind. It also notes the `addition` the list holds when an app connects
 (`initialize`) and serves that connection's `secrets.get` and `secrets.set` only while the list
 still holds the same one: a connection opened before another took the id neither reads nor
-writes the other's values, and is told to turn off and on again. When it can't tell which addition an app has, `secrets.get` and
+writes the other's values, and is told to quit Hideout and open it again. When it can't tell
+which addition an app has, `secrets.get` and
 `secrets.set` are refused with what to do next, and nothing is read or changed: an app that is
 no longer in the list is added again; for a list that can't be read the user tries again or
 installs the latest Hideout (a newer hub may have written it). If it still fails, the user can
