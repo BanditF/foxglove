@@ -183,6 +183,7 @@ fn streaming_is_red_and_live_and_a_lost_obs_lets_go() {
         client: Client::Plugin(perms.clone()),
         app_version: "test".into(),
         limits: Limits::default(),
+        denial: None,
     };
     let runner = Runner::start(spec, Config::default(), context, |_| {});
 

@@ -48,6 +48,10 @@ enum Command {
         /// user's lights back themselves (scripts/lab/lights_page.py, #677).
         #[arg(long)]
         keep_lights: bool,
+        /// Keep no note of the way back for the right half's picture or a kept place. For
+        /// scripts that note it themselves and put it back (scripts/lab/release_art.py).
+        #[arg(long)]
+        keep_art: bool,
     },
     Behaviors,
     Status,
@@ -978,6 +982,19 @@ fn main() -> Result<std::process::ExitCode> {
         } else {
             println!("PC_STATE: unknown (no HELLO bit 26)");
         }
+        // Who has the lights now (SET_FRAME's owner byte, read without changing anything):
+        // the keyboard's own effect, a LampArray, or the host link.
+        if hello.capabilities & capabilities::FRAMES != 0 {
+            match settings::frame_owner(&link) {
+                Ok(o) => println!(
+                    "LIGHTS_OWNER: {}",
+                    serde_json::json!({"owner": o.byte(), "lamp_array": o.lamp_array()})
+                ),
+                Err(e) => println!("LIGHTS_OWNER: error {e}"),
+            }
+        } else {
+            println!("LIGHTS_OWNER: unknown (no HELLO bit 14)");
+        }
         // The right's whole-screen rewrites since its power-on (#618), as the left last read
         // them; asked twice so the second answer is fresh.
         if hello.capabilities & foxglove_link::protocol::capabilities::RIGHT_REDRAWS != 0 {
@@ -1032,6 +1049,7 @@ fn main() -> Result<std::process::ExitCode> {
         only,
         non_interactive,
         keep_lights,
+        keep_art,
         ..
     } = cli.command
     else {
@@ -1124,10 +1142,22 @@ fn main() -> Result<std::process::ExitCode> {
                 "art_select_path".into(),
                 foxglove_lab::runner::art_select_path(runner.app.is_some(), &suite.cases),
             );
+            // The way back for each thing a step changes is noted before the change, and logged
+            // if the run is killed (changes.rs, #1449). The underglow is read now, before any
+            // step can darken it.
+            let mut changes =
+                foxglove_lab::changes::Changes::for_run(&runner.golden_dir, keep_lights, keep_art);
+            if !keep_lights && catalog.ids.contains_key("rgb_ug") {
+                match foxglove_lab::changes::read_underglow(&device) {
+                    Ok(before) => changes.underglow_before(before),
+                    Err(e) => println!("underglow not read before the run: {e:#}"),
+                }
+            }
+            runner.changes = Some(changes);
             // The look the keyboard had goes back when the suite ends, however it ends: the
             // guard restores on drop (a `?` out of this loop, Ctrl-C, a panic). A keymap without
             // `&rgb_ug` has nothing to restore; --keep-lights leaves the cases' look (#677).
-            let _lights = foxglove_lab::lights::Saved::for_run(
+            let lights = foxglove_lab::lights::Saved::for_run(
                 &device.link,
                 catalog.ids.get("rgb_ug").copied(),
                 keep_lights,
@@ -1138,6 +1168,8 @@ fn main() -> Result<std::process::ExitCode> {
                 report.cases.push(result);
                 report.write(&out)?;
             }
+            drop(lights); // restores now, so what is checked next is what the run leaves
+            runner.settle_changes();
         }
         Err(e) => {
             report

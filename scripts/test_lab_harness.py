@@ -258,6 +258,19 @@ class ReleaseGateScript(unittest.TestCase):
             self.assertIn(k.LAB_BUILD_COMMAND, (REPO / doc).read_text(encoding='utf-8'))
         self.assertIn('sitting.ps1" -LabApp $LabApp ', self.text)
 
+    def test_the_art_selects_run_in_a_lab_run_and_the_release_build_must_refuse(self):
+        """#1449: no release-suite case needs a permission only the user can give; the art selects
+        go through a lab build, and the release build is started only to be refused."""
+        for name in self.toml('release.toml')['include']:
+            for case in self.toml(name)['cases']:
+                self.assertFalse([s for s in case['steps'] if 'art_select' in s], case['name'])
+        art = self.toml('release-art.toml')['cases']
+        self.assertEqual([c['name'] for c in art], ['art-select-builtin', 'right-art-select-golden'])
+        for case in art:
+            self.assertIn('release', case['tags'])
+        self.assertIn("'scripts/lab/release_art.py', '--app', $LabApp, '--lab', $lab", self.text)
+        self.assertIn('python scripts/lab/release_refuses.py --release-app $App ', self.text)
+
     def test_resilience_runs_before_the_app_stages_after_the_app_exits(self):
         resilience = self.text.index("Write-Host '== Suite resilience")
         suite = self.text.index('Write-Host "== Suite $Suite"')

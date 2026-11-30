@@ -42,7 +42,7 @@ class Secret(unittest.TestCase):
         self.assertEqual(mock_subproc.run.call_args_list[0].kwargs['env']['FOXGLOVE_LAB_SECRET'], '')
 
 class Same(unittest.TestCase):
-    """labkit.same(): two halves' RGB_STATE must match within on/hue/sat/effect."""
+    """labkit.same(): two halves' RGB_STATE must match in on/hue/sat/brt/effect."""
 
     def test_equal_halves_return_true(self):
         a = [{'on': True, 'hue': 0, 'sat': 100, 'brt': 80, 'effect': 0},

@@ -506,7 +506,8 @@ class RestoreGuard(unittest.TestCase):
     def test_app_starts_the_guard_after_the_test_app(self):
         text = (LAB / 'labkit.py').read_text(encoding='utf-8')
         start = text.index('self.proc = subprocess.Popen([str(self.exe)]')
-        self.assertLess(start, text.index("with_name('restore_guard.py')"))
+        self.assertLess(start, text.index('self.guard = start_guard(self.proc.pid, self.previous)'))
+        self.assertIn("with_name('restore_guard.py')", text)
 
 
 if __name__ == '__main__':

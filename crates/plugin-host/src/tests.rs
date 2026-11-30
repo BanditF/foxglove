@@ -39,6 +39,7 @@ fn plugin(perms: &[&str]) -> Context {
         ),
         app_version: "0.3.0".into(),
         limits: Limits::default(),
+        denial: None,
     }
 }
 
@@ -266,6 +267,105 @@ fn tools_are_never_granted_secrets() {
     let out = run(ctx, &[i, call(2, "secrets.get", json!({"name": "token"}))]);
     assert_eq!(out[0]["result"]["granted"], json!(["devices.read"]));
     assert!(err(2, code::DENIED)(&out[1]));
+}
+
+/// An app's refusal words replace the host's on every call refused for want of a permission,
+/// and are asked about the permission that call needs. Where the app has none, and on a plugin
+/// connection (no words), the host's own stay.
+#[test]
+fn a_refusal_uses_the_apps_words_when_it_has_some() {
+    let asks = [
+        init(),
+        call(1, "lighting.set", json!({"device": "d"})),
+        call(2, "facts.get", json!({"key": "clock.time"})),
+        call(3, "facts.list", json!({"pattern": "*"})),
+        call(4, "facts.subscribe", json!({"pattern": "clock.*"})),
+        call(5, "facts.set", json!({"key": "weather.temp", "value": 1})),
+        call(6, "secrets.get", json!({"name": "token"})),
+        call(
+            7,
+            "net.open",
+            json!({"kind": "udp", "host": "127.0.0.1", "port": 5000}),
+        ),
+    ];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let mut ctx = plugin(&[]);
+    ctx.denial = Some(Arc::new(move |need: &Permission| {
+        log.lock().unwrap().push(String::from(need.clone()));
+        (*need != Permission::LightingWrite).then(|| "Ask in the app.".to_string())
+    }));
+    let out = run(ctx, &asks);
+    assert_eq!(
+        out[1]["error"]["message"],
+        json!("not permitted: needs lighting.write")
+    );
+    for line in &out[2..8] {
+        assert_eq!(line["error"]["code"], json!(code::DENIED), "{line}");
+        assert_eq!(line["error"]["message"], json!("Ask in the app."), "{line}");
+    }
+    assert_eq!(
+        seen.lock().unwrap()[..6],
+        [
+            "lighting.write",
+            "facts.read:clock.time",
+            "facts.read:*",
+            "facts.read:clock.*",
+            "facts.write:weather.temp",
+            "secrets",
+        ]
+    );
+    // A plugin connection has no words: today's text.
+    let out = run(plugin(&[]), &asks);
+    assert_eq!(
+        out[2]["error"]["message"],
+        json!("not permitted: needs facts.read covering clock.time")
+    );
+}
+
+/// A connection the app has ended answers nothing more, lines already read ahead included, and
+/// the app hears it is over.
+#[test]
+fn an_ended_connection_answers_nothing_more() {
+    struct Ends(Mutex<Vec<u64>>);
+    impl Devices for Ends {
+        fn call(&self, _: &str, _: Value) -> Result<Value, Error> {
+            closer().expect("set for this thread").close();
+            Ok(json!({}))
+        }
+        fn closed(&self, conn: u64) {
+            self.0.lock().unwrap().push(conn);
+        }
+    }
+    let shut = Arc::new(AtomicBool::new(false));
+    let flag = shut.clone();
+    let mine = Closer::new(move || flag.store(true, Ordering::SeqCst));
+    let app = Arc::new(Ends(Mutex::default()));
+    let mut ctx = plugin(&["lighting.write"]);
+    ctx.devices = app.clone();
+    let watched = mine.clone();
+    // On a thread of its own, as the pipe does: the closer belongs to the serving thread.
+    let out = std::thread::spawn(move || {
+        set_closer(Some(watched));
+        run(
+            ctx,
+            &[
+                init(),
+                call(1, "lighting.set", json!({"device": "d"})),
+                call(2, "ping", json!({})),
+            ],
+        )
+    })
+    .join()
+    .unwrap();
+    assert!(out.iter().all(|l| l["id"] != json!(2)), "{out:?}");
+    assert!(shut.load(Ordering::SeqCst), "the transport was told to end");
+    assert!(mine.ended());
+    assert_eq!(app.0.lock().unwrap().len(), 1);
+    // Ending it again does nothing.
+    shut.store(false, Ordering::SeqCst);
+    mine.close();
+    assert!(!shut.load(Ordering::SeqCst));
 }
 
 #[test]

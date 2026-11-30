@@ -3,7 +3,8 @@
 //! its back (#622), so a direct SELECT is undone; `art.select` (API 1.6, #630) is the app's own
 //! choice and sticks. Each call runs on its own thread with a time limit: the pipe has no
 //! read timeout. The behavior ids come from its `behaviors.list` too (#639), so the lab needn't
-//! open the Studio port the app may hold.
+//! open the Studio port the app may hold. `art.select` changes something, so the app takes it
+//! only in a lab run of a lab build, or once the user allowed this app file (#1449).
 use anyhow::{anyhow, Result};
 use foxglove_plugin_api::methods::ArtStatus;
 use serde_json::{json, Value};
@@ -61,6 +62,16 @@ impl std::fmt::Display for VersionMismatch {
 }
 impl std::error::Error for VersionMismatch {}
 
+/// The app refused a call for want of a permission (code 5): its message says what to allow.
+#[derive(Debug)]
+pub struct Denied(pub String);
+impl std::fmt::Display for Denied {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Denied {}
+
 /// The app over its named pipe; one connection per call.
 pub struct Pipe;
 
@@ -91,6 +102,9 @@ fn call(method: &'static str, params: Value) -> Result<Value> {
                 Outcome::Result(v) => Ok(v),
                 Outcome::Error(e) if e.code == foxglove_plugin_api::rpc::code::VERSION => {
                     Err(VersionMismatch(e.message).into())
+                }
+                Outcome::Error(e) if e.code == foxglove_plugin_api::rpc::code::DENIED => {
+                    Err(Denied(format!("{method}: {} (code {})", e.message, e.code)).into())
                 }
                 Outcome::Error(e) => Err(anyhow!("{method}: {} (code {})", e.message, e.code)),
             };

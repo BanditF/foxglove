@@ -5,8 +5,10 @@
 //! When an app is open on its own and the user allows it in Hideout, Hideout may close that copy
 //! and start the app inside Hideout. The allow dialog says so in one line; if the copy stays open
 //! (Hideout was in any doubt, the copy did not close, or someone else answered), a note on the
-//! Modules page says the copy is still open and offers **Start again**. The app's name always
-//! comes from the app's own manifest, never from here, and the one noun is "app".
+//! Modules page says the copy is still open and offers **Start again**. A Hideout running as
+//! administrator cannot close a copy that is known not to run that way: both lines then say so
+//! and name the step that works (quit the app from its tray icon). The app's name always comes
+//! from the app's own manifest, never from here, and the one noun is "app".
 
 /// The allow dialog's line, shown only when a standalone copy is open right now.
 pub fn dialog_line(app: &str) -> String {
@@ -16,9 +18,27 @@ pub fn dialog_line(app: &str) -> String {
     )
 }
 
+/// The allow dialog's line when this Hideout runs as administrator and the open copy is known
+/// not to: it cannot close that copy.
+pub fn admin_dialog_line(app: &str) -> String {
+    format!(
+        "{app} is open on its own right now. Hideout can't close it while running as \
+         administrator. Quit it from its tray icon before you allow. Your settings stay."
+    )
+}
+
 /// The note when the copy stayed open.
 pub fn refusal_line(app: &str) -> String {
-    format!("{app} is still open on its own. Close it, then press Start again.")
+    format!("{app} is still open on its own. Quit it from its tray icon, then press Start again.")
+}
+
+/// The note when the copy stayed open, this Hideout runs as administrator and the copy is known
+/// not to.
+pub fn admin_refusal_line(app: &str) -> String {
+    format!(
+        "{app} is still open on its own. Hideout can't close it while running as administrator. \
+         Quit it from its tray icon, then press Start again."
+    )
 }
 
 /// The quiet line while the copy is being asked to close.
@@ -41,11 +61,18 @@ pub struct Note {
     pub id: String,
     /// The app's name, from its manifest.
     pub name: String,
+    /// This Hideout runs as administrator and the copy is known not to: it cannot close the
+    /// copy, and the line says so. Words only.
+    pub cannot_close: bool,
 }
 
 impl Note {
     pub fn line(&self) -> String {
-        refusal_line(&self.name)
+        if self.cannot_close {
+            admin_refusal_line(&self.name)
+        } else {
+            refusal_line(&self.name)
+        }
     }
 }
 
@@ -116,8 +143,30 @@ mod tests {
         );
         assert_eq!(
             refusal_line("Gizmo"),
-            "Gizmo is still open on its own. Close it, then press Start again."
+            "Gizmo is still open on its own. Quit it from its tray icon, then press Start again."
         );
+        assert_eq!(
+            admin_dialog_line("Gizmo"),
+            "Gizmo is open on its own right now. Hideout can't close it while running as \
+             administrator. Quit it from its tray icon before you allow. Your settings stay."
+        );
+        assert_eq!(
+            admin_refusal_line("Gizmo"),
+            "Gizmo is still open on its own. Hideout can't close it while running as \
+             administrator. Quit it from its tray icon, then press Start again."
+        );
+    }
+
+    #[test]
+    fn the_note_says_administrator_only_when_it_is_told_to() {
+        let mut note = Note {
+            id: "gizmo".into(),
+            name: "Gizmo".into(),
+            cannot_close: false,
+        };
+        assert_eq!(note.line(), refusal_line("Gizmo"));
+        note.cannot_close = true;
+        assert_eq!(note.line(), admin_refusal_line("Gizmo"));
     }
 
     #[test]
@@ -125,6 +174,8 @@ mod tests {
         let words = [
             dialog_line("Gizmo"),
             refusal_line("Gizmo"),
+            admin_dialog_line("Gizmo"),
+            admin_refusal_line("Gizmo"),
             closing_line("Gizmo"),
             START_AGAIN.to_string(),
             start_again_label("Gizmo"),

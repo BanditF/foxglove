@@ -8,6 +8,7 @@ made-up process table, on made-up files in a temp folder.
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -73,7 +74,9 @@ class Proc:
 
 class Api:
     def call(self, method, params):
-        return {'devices': [{'id': 'kb', 'caps': ['lighting']}]} if method == 'devices.list' else {}
+        if method != 'devices.list':
+            return {}
+        return {'devices': [{'id': 'mouse', 'caps': ['lighting']}, {'id': 'kb', 'caps': ['lighting', 'settings']}]}
 
     def close(self):
         pass
@@ -90,6 +93,7 @@ class PutBack(unittest.TestCase):
         self.world = World(str(self.dir / 'user' / 'foxglove.exe'), str(self.dir / 'lab' / 'foxglove.exe'))
         self.set = []  # every lighting.set
         self.configs = 0
+        self.status = ''  # what `foxglove-lab status` prints
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
@@ -102,6 +106,8 @@ class PutBack(unittest.TestCase):
                 (labkit, 'rgb', lambda lab, env: READING), (pc_away, 'temp_config', self.temp_config),
                 (pc_away, 'users_keyboard', lambda: ''), (pc_away, 'require_app_ok', lambda: None),
                 (pc_away, 'require_real_keyboard', lambda: None), (pc_away, 'require_user_idle', lambda s: None),
+                (pc_away, 'lab_out', lambda *a, **k: (0, self.status, '')),
+                (labkit, 'lights_note', lambda pid=None: self.dir / 'lights.txt'),
                 (sys, 'argv', ['pc_away.py', '--app', self.world.lab, '--lab', self.world.lab])):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -130,7 +136,7 @@ class PutBack(unittest.TestCase):
         self.assertEqual(code, 0, said)
         self.assertIn(LIT, said)
         self.assertIn(BACK, said)
-        self.assertEqual([p['on'] for p in self.set], [False])
+        self.assertEqual([(p['device'], p['on']) for p in self.set], [('kb', False)])
         self.assertEqual(self.world.running, [self.world.user])
         self.assertNotIn('FOXGLOVE_PIPE', os.environ)
 
@@ -155,7 +161,7 @@ class PutBack(unittest.TestCase):
                 self.assertEqual(restore.call_count, 1)
                 self.assertNotIn(LIT, said)
                 self.assertIn('FAIL the underglow is as before the run', said)
-                self.assertIn("Set the underglow back on Foxglove's Lights page; before the run: ", said)
+                self.assertIn(labkit.underglow_way_back(READING), said)
                 self.assertIn(BACK, said)
 
     def test_a_keyboard_that_reads_otherwise_after_the_restore_fails(self):
@@ -222,12 +228,71 @@ class PutBack(unittest.TestCase):
         said_by_then = []
 
         def change(api, params):
+            self.assertEqual(params['device'], 'kb')
             said_by_then.append(sys.stdout.getvalue())
             raise RuntimeError('made-up: refused')
         self.real_steps(READING, change)
         self.assertEqual(len(said_by_then), 1)
         self.assertIn(f'the underglow before the run: {READING}.', said_by_then[0])
-        self.assertIn("If the run is killed first, set it back on Foxglove's Lights page.", said_by_then[0])
+        self.assertIn('lights: if this run is cut short, nothing puts them back. ' + labkit.underglow_way_back(READING),
+                      said_by_then[0])
+        self.assertIn(pc_away.HELD_WAY_BACK, said_by_then[0])
+        self.assertIn('half may be left lit and held by the PC', pc_away.HELD_WAY_BACK)
+
+    def left(self):
+        """What the run's note still says is not put back."""
+        note = self.dir / 'lights.txt'
+        return note.read_text(encoding='utf-8').splitlines() if note.exists() else []
+
+    def test_a_clean_end_leaves_no_note(self):
+        self.main()
+        self.assertEqual(self.left(), [])
+
+    def test_a_killed_run_has_the_way_back_on_record(self):
+        seen = []
+
+        def killed(args, check, app, cfg, hook, lights):
+            seen.extend(self.left())
+            check('a step', True, '')
+        self.main(killed)
+        self.assertEqual(seen, [pc_away.HELD_WAY_BACK])
+
+    def test_a_half_left_lit_and_held_by_the_pc_fails_with_the_way_back(self):
+        half = lambda lit, host: {'lit': lit, 'wanted': True, 'host': host}
+        for left, right, status in ((half(True, True), half(False, False), 'FAIL'),
+                                    (half(False, True), half(True, False), 'PASS'),
+                                    (half(False, False), None, 'BLOCKED')):
+            with self.subTest(status=status):
+                self.world.running = []  # none of the user's was running: nothing takes the keyboard back
+                (self.dir / 'lights.txt').unlink(missing_ok=True)
+                self.status = 'RGB_SHOWN: ' + json.dumps({'left': left, 'right': right})
+                code, said = self.main()
+                self.assertIn(f'{status} the keyboard is not left lit and held by the PC', said)
+                self.assertEqual(self.left(), [] if status == 'PASS' else [pc_away.HELD_WAY_BACK])
+                self.assertEqual(code, {'PASS': 0, 'FAIL': 1, 'BLOCKED': 2}[status], said)
+                if status != 'PASS':
+                    self.assertIn(pc_away.HELD_WAY_BACK, said.split(f'{status} the keyboard is not left')[1])
+
+    def test_a_missing_status_is_not_read_never_dark(self):
+        self.world.running = []
+        code, said = self.main()
+        self.assertIn('BLOCKED the keyboard is not left lit and held by the PC: not read.', said)
+
+    def test_who_has_the_lights_is_said_in_words(self):
+        self.assertEqual(pc_away.owner_words(None), 'not read')
+        self.assertEqual(pc_away.owner_words(0), "the keyboard's own effect")
+        self.assertIn('USB', pc_away.owner_words(1))
+        self.assertIn('9', pc_away.owner_words(9))
+        for out, words, warned in (('LIGHTS_OWNER: {"owner":1,"lamp_array":true}', 'LampArray over USB (the PC)', True),
+                                   ('LIGHTS_OWNER: unknown (no HELLO bit 14)', 'not read', False)):
+            with self.subTest(out=out), mock.patch.object(pc_away, 'lab_out', lambda *a, **k: (0, out, '')):
+                self.world.running = [self.world.user]
+                with mock.patch.object(pc_away, 'wait', lambda *a, **k: (True, [])), \
+                        mock.patch.object(pc_away, 'log_lines', lambda cfg, piece: []), \
+                        mock.patch.object(pc_away, 'rgb', lambda lab, env: []):
+                    code, said = self.main(False)
+                self.assertIn(f'who has the lights now: {words}', said)
+                self.assertEqual('the dark steps may fail' in said, warned, said)
 
     def test_lights_that_cannot_be_read_are_not_changed(self):
         change = mock.Mock()

@@ -9,6 +9,8 @@ license = "MIT"
 base64 = "0.22"
 foxglove-plugin-api = { path = "../plugin-api" }
 foxglove-devices = { path = "../devices" }
+# Which app file is on the other end of a pipe connection (MIT).
+hideout-tool-id = { path = "../hideout-tool-id" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

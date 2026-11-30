@@ -2,6 +2,7 @@
 pub mod app_api;
 pub mod appdata;
 pub mod behaviors;
+pub mod changes;
 pub mod health;
 pub mod host;
 pub mod host_lights;

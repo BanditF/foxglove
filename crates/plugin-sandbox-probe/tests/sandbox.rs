@@ -35,6 +35,7 @@ fn probe(mode: &str, sandbox: bool) -> i32 {
         client: Client::Plugin(vec![]),
         app_version: "test".into(),
         limits: Limits::default(),
+        denial: None,
     };
     let (tx, rx) = mpsc::channel();
     let runner = Runner::start(spec, Config::default(), context, move |s| {

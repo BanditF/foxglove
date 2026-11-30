@@ -96,7 +96,9 @@ The user's go for each flash; the release gate never flashes.
 
 - [ ] On-call flashes the candidate's **dev** pair (left first, then right; RESCUE.md).
 - [ ] `powershell -File scripts\release-test.ps1 -Firmware <candidate firmware folder> -NonInteractive -AllowApp`
-      with `FOXGLOVE_APP_OK=1`: verdict **PASS**, zero FAIL, zero known-red cases, and no
+      with `FOXGLOVE_APP_OK=1` and the real-device switches its header names
+      (`FOXGLOVE_LAB_REAL_KEYBOARD=1` for the art selects), a lab build and a release build of the
+      candidate: verdict **PASS**, zero FAIL, zero known-red cases, and no
       BLOCKED release case. `report.json` is schema `foxglove-lab-report` version 2, and
       `firmware.left` / `firmware.right` show the candidate's SHA and profile on both halves.
 - [ ] The 30-minute soak (`scripts/lab/soak.py`) on the same build.

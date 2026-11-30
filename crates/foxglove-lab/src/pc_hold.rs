@@ -90,20 +90,25 @@ impl<'a, T: Transport> Saved<'a, T> {
         }
     }
 
-    /// Puts the saved state back (once) and logs one line.
-    pub fn restore(&mut self) {
+    /// Puts the saved state back (once) and logs one line. True when this call did it: the
+    /// keyboard took the request.
+    pub fn restore(&mut self) -> bool {
         if std::mem::replace(&mut self.done, true) {
-            return;
+            return false;
         }
         let Some(r) = self.request() else {
             println!("PC state NOT restored: the saved state was unknown");
-            return;
+            return false;
         };
         match settings::pc_state(self.transport, &r) {
-            Ok(s) if s.status == 0 => println!("PC state restored: {}", describe(&s)),
+            Ok(s) if s.status == 0 => {
+                println!("PC state restored: {}", describe(&s));
+                return true;
+            }
             Ok(s) => println!("PC state NOT restored: status {}", s.status),
             Err(e) => println!("PC state NOT restored: {e:#}"),
         }
+        false
     }
 }
 

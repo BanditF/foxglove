@@ -4,6 +4,7 @@
 //! - [`module`]: the `module.toml` manifest (§4) and reading a module folder (§4.10 precedence)
 //! - [`legacy`]: today's `plugin.toml`/`kit.toml` (§4.10), as `foxglove-plugin-api` always read it
 //! - [`permission`]: Foxglove API v1 permissions, kept by the contract (§6.1)
+//! - [`path`]: Windows paths compared as text, for the one-run rule among others
 //! - [`capability`]: the full §6.1 grammar and the never-list (§6.6)
 //! - [`panel`]: the panel schema, `ui.register` trees and their caps (§5)
 //! - [`frame`]: direct-channel stream frames (§5.4, §8.4)
@@ -29,6 +30,7 @@ pub mod legacy;
 pub mod messages;
 pub mod module;
 pub mod panel;
+pub mod path;
 pub mod permission;
 pub mod release;
 pub mod services;

@@ -39,6 +39,13 @@ class AppLaunchesNeedOnCall(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('FOXGLOVE_APP_OK=1', r.stdout)
 
+    def test_the_release_gates_app_cases_refuse_without_the_ok(self):
+        for script, args in (('release_art.py', ('--app', SOME_EXE, '--lab', SOME_EXE, '--out', 'nowhere')),
+                             ('release_refuses.py', ('--release-app', SOME_EXE))):
+            r = run(script, *args)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn('FOXGLOVE_APP_OK=1', r.stdout)
+
     def test_the_real_microphone_cases_refuse_without_their_own_switch(self):
         """#1526: without FOXGLOVE_LAB_REAL_MIC=1 the refusal exits 2 (BLOCKED). The case itself is
         never run here: a test must not be able to reach the real microphone."""

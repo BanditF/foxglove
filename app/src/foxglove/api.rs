@@ -2,16 +2,18 @@
 //! reach the app's facts and devices. The listener sleeps in the kernel until a client
 //! connects; each client gets its own thread.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foxglove_devices::{Caps, Device as _};
 use foxglove_plugin_api::methods::{self, ClientInfo};
 use foxglove_plugin_api::permission::Permission;
 use foxglove_plugin_api::rpc::{code, Error};
-use foxglove_plugin_host::{Client, Context, Devices, Limits};
+use foxglove_plugin_host::{Approve, Client, Context, Denial, Devices, Limits};
 use serde_json::{json, Value};
 
+use super::outside_apps::{self, Apps, Peer, Refusal};
+use super::pipe_run::PipeRun;
 use super::wallpaper_leases::{Ended, Fail};
 use super::wallpaper_sync;
 
@@ -40,15 +42,7 @@ pub fn start() {
     let _ = super::services::spawn_supervised("api-pipe", move || {
         // A lab or test run serves only a name of its own, never the user's (#1528).
         let lab = super::lab_run::lab_run();
-        let result = foxglove_plugin_host::pipe::listen(lab, move || Context {
-            facts: super::devices::bus().facts().clone(),
-            devices: Arc::new(AppDevices),
-            client: Client::Tool(Arc::new(
-                move |client: &ClientInfo, asked: &[Permission]| approve(run, client, asked),
-            )),
-            app_version: env!("CARGO_PKG_VERSION").into(),
-            limits: Limits::default(),
-        });
+        let result = foxglove_plugin_host::pipe::listen(lab, move || context(run));
         match result {
             Err(e) if e.to_string() == foxglove_plugin_host::pipe::NOT_OWN_NAME => {
                 eprintln!("{}", super::lab_run::PIPE_REFUSED)
@@ -87,23 +81,56 @@ fn restore_on_connect() {
     });
 }
 
-/// What a tool is granted when it connects: `pipe_run::grant` decides, by the run (normal or
-/// lab, #1449) and never by anything the client says about itself. No prompt yet (#1142): a
-/// normal run grants what is asked for except the sensitive permissions (key events, raw HID,
-/// any network), which stay off until the per-tool permission dialog (contract §6.4) asks. A
-/// lab run of a lab build gets `pipe_run`'s lab rule instead (the free permissions and its
-/// list); a lab run is a test convenience, not a protection. What the normal rule grants is what
-/// any process of this user can already do: read the same state, or (`wallpaper.control`) pause
-/// Wallpaper Engine, which its own `-control pause` does too. The pipe admits this user only,
-/// not remote clients and not their low-integrity (sandboxed) processes (`plugin-host` pipe
-/// tests).
+/// What one connection of the pipe is served with.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn approve(
-    run: super::pipe_run::PipeRun,
-    _client: &ClientInfo,
-    asked: &[Permission],
-) -> Vec<Permission> {
-    super::pipe_run::grant(run, asked)
+fn context(run: PipeRun) -> Context {
+    let (approve, denial) = approval(run, outside_apps::apps().clone(), outside_apps::ThisPeer);
+    Context {
+        facts: super::devices::bus().facts().clone(),
+        devices: Arc::new(AppDevices),
+        client: Client::Tool(approve),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        limits: Limits::default(),
+        denial,
+    }
+}
+
+/// What a tool is granted when it connects, and how the calls it is then refused are worded.
+/// `pipe_run::grant` decides, by the run (normal or lab, #1449) and never by anything the client
+/// says about itself. A normal run gives the free permissions; one of the ask class only when the
+/// user allowed that app file in Settings, Other apps on this PC ([`outside_apps`]: otherwise it
+/// is left out and the app waits there for an answer); and never one of the never class (key
+/// events, raw HID, any network, files, `secrets`). A lab run of a lab build gets `pipe_run`'s
+/// lab rule instead (the free permissions and its list) and asks nobody. A lab run is a test
+/// convenience, not a protection: anyone who can start a lab build can have a lab run. The pipe
+/// admits this user only, not remote clients and not their low-integrity (sandboxed) processes
+/// (`plugin-host` pipe tests).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn approval(
+    run: PipeRun,
+    apps: Arc<Apps>,
+    peer: impl Peer + Send + Sync + 'static,
+) -> (Approve, Option<Denial>) {
+    // A build without the lab rule treats every run as a normal one.
+    if cfg!(feature = "lab-hooks") && run == PipeRun::Lab {
+        let approve: Approve = Arc::new(move |_: &ClientInfo, asked: &[Permission]| {
+            super::pipe_run::grant(run, asked, &[])
+        });
+        return (approve, None);
+    }
+    // What this connection asked for and was left out, for the words of its refusals.
+    let refusal: Arc<Mutex<Option<Refusal>>> = Arc::default();
+    let left_out = refusal.clone();
+    let approve: Approve = Arc::new(move |client: &ClientInfo, asked: &[Permission]| {
+        let answer = apps.answer(&client.name, asked, &peer);
+        *left_out.lock().unwrap_or_else(|e| e.into_inner()) = answer.refusal;
+        super::pipe_run::grant(run, asked, &answer.allowed)
+    });
+    let denial: Denial = Arc::new(move |need: &Permission| {
+        let refusal = refusal.lock().unwrap_or_else(|e| e.into_inner());
+        outside_apps::words(refusal.as_ref(), need)
+    });
+    (approve, Some(denial))
 }
 
 fn caps(c: Caps) -> Vec<String> {
@@ -1943,10 +1970,9 @@ mod parity_tests {
         assert_eq!(need("scene.start"), Some("lighting.write"));
     }
 
-    /// #1120 (API 1.15): the Wallpaper Engine lease calls need `wallpaper.control`, which a tool
-    /// is granted when it connects like any other that is not sensitive (#1142: no prompt yet;
-    /// the per-tool permission dialog will ask); the calls refuse bad input and
-    /// say why they fail with the codes the Arete side relies on.
+    /// #1120 (API 1.15): the Wallpaper Engine lease calls need `wallpaper.control`, which an app
+    /// outside Foxglove gets only once the user allowed it (#1449); the calls refuse bad input
+    /// and say why they fail with the codes the Arete side relies on.
     #[test]
     fn wallpaper_engine_calls_use_wallpaper_control() {
         let need = |m: &str| methods::find(m).and_then(|m| m.permission);
@@ -1958,18 +1984,35 @@ mod parity_tests {
             assert_eq!(need(m), Some("wallpaper.control"), "{m}");
         }
         assert!(!Permission::WallpaperControl.sensitive());
+        let apps = Arc::new(Apps::for_test("outside_apps_api_wallpaper"));
         let client = ClientInfo {
             name: "t".into(),
             version: "1".into(),
         };
-        assert_eq!(
-            approve(
-                crate::foxglove::pipe_run::PipeRun::Normal,
-                &client,
-                &[Permission::WallpaperControl]
-            ),
-            vec![Permission::WallpaperControl]
+        let asked = [Permission::WallpaperControl];
+        let ask = || {
+            let peer = outside_apps::fake::app(r"C:\Apps\Model\model.exe", "aa");
+            let (approve, denial) = approval(PipeRun::Normal, apps.clone(), peer);
+            let granted = approve(&client, &asked);
+            let words = denial.expect("a normal run words its refusals");
+            (granted, words(&Permission::WallpaperControl))
+        };
+        // Not yet allowed: left out, and the refusal says where to allow it.
+        let (granted, words) = ask();
+        assert!(granted.is_empty());
+        assert!(
+            words.unwrap().contains("Settings, Other apps on this PC"),
+            "the refusal says what to do"
         );
+        // Allowed in Settings, the next connection has it.
+        let row = apps.view().waiting.remove(0);
+        assert_eq!(
+            apps.allow(&row.file, row.version),
+            outside_apps::Done::Allowed
+        );
+        let (granted, words) = ask();
+        assert_eq!(granted, asked);
+        assert_eq!(words, None);
 
         let long = "x".repeat(WALLPAPER_REASON_MAX + 1);
         let e = AppDevices
@@ -2106,20 +2149,42 @@ mod tests {
             version: "1".into(),
         };
         // In a normal run and in a lab run alike (#1449).
-        for run in [
-            crate::foxglove::pipe_run::PipeRun::Normal,
-            crate::foxglove::pipe_run::PipeRun::Lab,
-        ] {
+        for run in [PipeRun::Normal, PipeRun::Lab] {
+            let apps = Arc::new(Apps::for_test("outside_apps_api_sensitive"));
+            let peer = outside_apps::fake::app(r"C:\Apps\Keys\keys.exe", "aa");
+            let (approve, _) = approval(run, apps.clone(), peer);
             assert_eq!(
-                approve(run, &client, &asked),
+                approve(&client, &asked),
                 vec![Permission::DevicesRead],
                 "{run:?}"
             );
+            // Nothing a yes could give was asked for, so there is nothing to ask.
+            assert!(apps.view().waiting.is_empty(), "{run:?}");
         }
         assert_eq!(
             caps(Caps::LAYERS | Caps::SCREENS),
             vec!["layers", "screens"]
         );
+    }
+
+    /// A lab run of a lab build asks nobody: no row, no wording of its own, and the lab list
+    /// whatever the user allowed (#1449). Every other build and run asks.
+    #[test]
+    fn only_a_lab_run_of_a_lab_build_asks_nobody() {
+        let client = ClientInfo {
+            name: "t".into(),
+            version: "1".into(),
+        };
+        let asked = [Permission::DevicesRead, Permission::LightingWrite];
+        let apps = Arc::new(Apps::for_test("outside_apps_api_lab"));
+        let peer = outside_apps::fake::app(r"C:\Apps\Lab\lab.exe", "aa");
+        let (approve, denial) = approval(PipeRun::Lab, apps.clone(), peer);
+        let granted = approve(&client, &asked);
+        let lab = cfg!(feature = "lab-hooks");
+        assert_eq!(denial.is_none(), lab);
+        assert_eq!(apps.view().waiting.is_empty(), lab);
+        assert_eq!(granted.contains(&Permission::LightingWrite), lab);
+        assert!(granted.contains(&Permission::DevicesRead));
     }
 
     /// `focus.get` lists the keyboards the focus knows (a fake one here, no device), and

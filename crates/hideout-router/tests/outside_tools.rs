@@ -418,7 +418,7 @@ fn tool_refusal_r3_names_the_program_and_where_to_review() {
 #[test]
 fn tool_refusal_r4_when_the_program_cannot_be_told() {
     let mut r = free_only();
-    let r4 = "Hideout couldn't check which program this is, so it may only read. Starting it again the usual way, not as administrator and not in a sandbox, may help. If it doesn't, nothing else will: this program can only read.";
+    let r4 = "Hideout can't confirm this program, so it may only read, even if you allowed it before. There is nothing to allow.";
     // No identity at all.
     let (c, _, _) = connect_asking(&mut r, "x", None, &["lighting.write"]);
     let out = call(
@@ -1301,7 +1301,7 @@ fn the_apps_page_lists_only_what_a_program_can_be_allowed() {
 // #1466 L2: a refused fact call and an ask-class `channel.open` say the tool refusal words.
 
 const R3_TAIL: &str = " yet. Open Hideout, go to Apps and press Review\u{2026} on its line. If there is no line, close this program and start it again, then try again.";
-const R4: &str = "Hideout couldn't check which program this is, so it may only read. Starting it again the usual way, not as administrator and not in a sandbox, may help. If it doesn't, nothing else will: this program can only read.";
+const R4: &str = "Hideout can't confirm this program, so it may only read, even if you allowed it before. There is nothing to allow.";
 /// A fact no program outside Hideout reads for free.
 const NOTE: &str = "notes.secret";
 

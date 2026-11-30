@@ -8,9 +8,11 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 LAB = Path(__file__).resolve().parent / 'lab'
 
@@ -77,7 +79,9 @@ class SlotReadFlow(unittest.TestCase):
     def run_flow(self, fake, body, dry_run=False):
         check = Check()
         with redirect_stdout(self.out):
-            ok = slot_read.run_with_backup(fake, check, 1, self.base, dry_run, body, retries=2, pause=0)
+            ok = slot_read.run_with_backup(fake, check, 1, self.base, dry_run, body, retries=2, pause=0,
+                                           changing=lambda: fake.calls.append('noted'),
+                                           restored_ok=lambda: fake.calls.append('note dropped'))
         return ok, check
 
     def test_pass_restores_original(self):
@@ -87,7 +91,8 @@ class SlotReadFlow(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(ran, [1])
         self.assertEqual(fake.places[1], b'original')
-        self.assertEqual(fake.calls, ['slot-read-backup', 'slot-read-write', 'slot-read-restore'])
+        self.assertEqual(fake.calls,
+                         ['slot-read-backup', 'noted', 'slot-read-write', 'slot-read-restore', 'note dropped'])
 
     def test_exception_in_test_still_restores(self):
         fake = FakeLab({1: b'original'})
@@ -120,6 +125,7 @@ class SlotReadFlow(unittest.TestCase):
         self.assertFalse(ok)
         text = self.out.getvalue()
         self.assertIn('MANUAL RESTORE NEEDED', text)
+        self.assertNotIn('note dropped', fake.calls)
         self.assertIn(self.base + '.bin', text)
         self.assertIn('--only slot-read-restore', text)
         self.assertTrue(Path(self.base + '.bin').read_bytes() == b'original', 'backup survives')
@@ -136,6 +142,24 @@ class SlotReadFlow(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(fake.calls, ['slot-read-backup', 'slot-read-verify'])
         self.assertEqual(fake.places[1], b'original')
+
+    def test_the_two_notes_are_one_line_each_and_name_the_way_back(self):
+        place, picture = slot_read.slot_ways(1, self.base)
+        self.assertNotIn('\n', place + picture)
+        self.assertIn(self.base + '.bin', place)
+        self.assertIn('--only slot-read-restore', place)
+        self.assertIn('pick your picture again', picture)
+
+    def test_the_lab_leaves_the_notes_to_this_script(self):
+        ran = []
+
+        def run(command, **kw):
+            ran.append(command)
+            return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with mock.patch.object(slot_read.subprocess, 'run', run):
+            slot_read.lab_step(types.SimpleNamespace(lab='foxglove-lab'), 'slot-read-write', {})
+        self.assertIn('--keep-art', ran[0])
 
     def test_pick_slot(self):
         base = str(Path(self.dir) / 'pick')

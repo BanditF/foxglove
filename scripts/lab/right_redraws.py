@@ -15,6 +15,10 @@ Needs Foxglove quit (foxglove-lab refuses while it runs: its scenes own the ligh
 on a build with HELLO bits 14 (frames) and 25 (main firmware since 1ebdf9d; 13ff04b has no bit 25:
 BLOCKED). Launches nothing; makes no input (frame-dot types nothing).
 
+A run that is killed leaves nothing to put back: the firmware hands the LEDs back by itself after 30 s
+without a frame (CONFIG_FOXGLOVE_HOST_FRAMES_TIMEOUT_S), or when USB is unplugged or the output changes,
+and the keyboard's own effect and on/off return. So it writes no lights note.
+
     python scripts/lab/right_redraws.py [--lab target/release/foxglove-lab.exe] [--cycles 3]
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """

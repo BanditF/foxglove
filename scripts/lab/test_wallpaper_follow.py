@@ -46,19 +46,32 @@ def _import_follow():
             return ok
         def finish(self): pass
 
+    lights = []  # what was asked of the lights, in order
+
+    def put_back(check, exe, lab, original):
+        lights.append(('put back', original))
+        return True
     argv = sys.argv
     # --app/--lab are checked for existence by their type= functions; --lab only feeds the stubs.
     lab = str(Path(labkit.__file__).resolve())
     sys.argv = ['wallpaper_follow.py', '--app', lab, '--lab', lab,
                 '--we', str(we), '--walls', 'w-a', 'w-b', 'w-c']
     with mock.patch.object(labkit, 'require_app_ok', lambda: None), mock.patch.object(labkit, 'require_real_keyboard', lambda: None),             mock.patch.object(labkit, 'Checks', Checks),             mock.patch.object(labkit, 'users_keyboard', lambda: ''),             mock.patch.object(labkit, 'temp_config', lambda prefix, store='': Path(tempfile.mkdtemp(prefix=prefix))),             mock.patch.object(labkit, 'rgb', lambda lab, env: state),             mock.patch.object(labkit, 'App', App), \
-            mock.patch.object(labkit, 'we_stand_in', lambda we: Path(we)),             mock.patch.object(labkit, 'restore_lights', lambda *a: None),             mock.patch.object(wallpaper_check, 'windows_accent', lambda: ((250, 191, 123), 'the test stub')),             mock.patch.object(wallpaper_check, 'picked_accent', lambda: (211, 159, 63)):
+            mock.patch.object(labkit, 'we_stand_in', lambda we: Path(we)),             mock.patch.object(labkit, 'lights_changing', lambda way: lights.append(('changing', way))),             mock.patch.object(labkit, 'put_lights_back', put_back),             mock.patch.object(wallpaper_check, 'windows_accent', lambda: ((250, 191, 123), 'the test stub')),             mock.patch.object(wallpaper_check, 'picked_accent', lambda: (211, 159, 63)):
         import wallpaper_follow
     sys.argv = argv
+    wallpaper_follow.lights, wallpaper_follow.reading = lights, state
     return wallpaper_follow
 
 
 wallpaper_follow = _import_follow()
+
+
+class Lights(unittest.TestCase):
+    def test_they_are_on_record_first_and_put_back_after_the_app(self):
+        was = wallpaper_follow.reading
+        self.assertEqual(wallpaper_follow.lights,
+                         [('changing', labkit.underglow_way_back(was)), ('put back', was)])
 
 
 class Near(unittest.TestCase):

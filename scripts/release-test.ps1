@@ -12,24 +12,34 @@
 # 5. The release suite on the keyboard (foxglove-lab run --suite release), with the app started
 #    again: its idle CPU case runs first and measures once the app has run 2 minutes (settle_s).
 # 6. With a lab build of this tree (#1449; -LabApp, default app\target\lab\release\foxglove.exe,
-#    so the app speaks this tree's API, #669) and FOXGLOVE_APP_OK=1: the app-level lab cases of the
-#    stability pass (scripts/lab/overlay_tray.py: #612/#620, #601/#622, #618 agent controls;
-#    api_tools.py: #617/#623; lights_page.py). They launch that build on a temp FOXGLOVE_CONFIG_DIR.
+#    so the app speaks this tree's API, #669) and FOXGLOVE_APP_OK=1: the app-level lab cases.
+#    scripts/lab/release_art.py runs the art selects through the app (tests/hil/release-art.toml):
+#    an app lets the lab tool make them with nobody clicking Allow only in a lab run of a lab build.
+#    Then the stability pass's cases (scripts/lab/overlay_tray.py: #612/#620, #601/#622, #618 agent
+#    controls; api_tools.py: #617/#623; lights_page.py). All launch that build on a temp
+#    FOXGLOVE_CONFIG_DIR.
 #    Without them the stage is BLOCKED. A -LabApp that is no file, or can't be confirmed as a lab
 #    build, ends the whole gate BLOCKED before its first stage: the user's app is not touched.
 #    Build the lab app from the repo root:
 #      cargo build --release --manifest-path app/Cargo.toml --features lab-hooks --target-dir app/target/lab
-#    -App is the release build (default: app\target\release\foxglove.exe): no stage starts it, and
-#    summary.txt names both. The release suite (5) runs against the app the user has running.
+#    The release suite (5) runs against the app the user has running.
 #    A lab app touches no real device and puts nothing on the desktop without On-call's switches
 #    (#1528): overlay_tray.py needs FOXGLOVE_LAB_REAL_KEYBOARD=1, FOXGLOVE_LAB_REAL_WINDOWS=1 and
-#    FOXGLOVE_LAB_REAL_TRAY=1, lights_page.py the keyboard switch (BLOCKED without them), and
-#    api_tools.py blocks its own device checks.
+#    FOXGLOVE_LAB_REAL_TRAY=1, release_art.py and lights_page.py the keyboard switch (BLOCKED
+#    without them). api_tools.py runs without them, but its lighting-sync check is BLOCKED without
+#    the keyboard switch and its case-zone check without FOXGLOVE_LAB_REAL_LIGHTS=1.
+# 7. With -App, the release build (default: app\target\release\foxglove.exe), and FOXGLOVE_APP_OK=1:
+#    scripts/lab/release_refuses.py starts it on a temp FOXGLOVE_CONFIG_DIR where nothing is
+#    allowed, and a light write and an art select must both be refused (#1449). It needs no
+#    real-device switch. No other stage starts that build; summary.txt names both builds.
 # foxglove-lab saves the underglow (RGB_STATE) when each suite starts and puts it back when it ends,
 # also after a failure or Ctrl-C (crates/foxglove-lab/src/lights.rs; two log lines: "lights saved",
 # "lights restored"). On-call no longer restores the user's look by hand after a gate run (#618
 # follow-up; resilience's right-relink case left 19/100/20 behind).
-# 7. With -Sitting (and FOXGLOVE_APP_OK=1): the 0.2 sitting's former user steps, hands-free
+# After any lab run that was killed or failed, read %LOCALAPPDATA%\Foxglove\lab-restore.log and
+# follow it: a lab script's case or a foxglove-lab suite lists there each thing it left changed,
+# with the way back.
+# 8. With -Sitting (and FOXGLOVE_APP_OK=1): the 0.2 sitting's former user steps, hands-free
 #    (scripts/lab/sitting.ps1; docs/test-lab/sitting-0.2-h-i-r.md): about 25 minutes more, with
 #    the PC unlocked and the user away (real clicks, the focus, the keyboard untouched).
 # The 30-minute soak (scripts/lab/soak.py) is separate: it is the sitting's exit check (#618).
@@ -226,6 +236,7 @@ try {
     elseif (-not $appOk) { $blocked += 'app lab cases (they launch the app: FOXGLOVE_APP_OK=1, On-call)' }
     else {
         $cases = @(
+            @{ Name = 'release_art'; Args = @('scripts/lab/release_art.py', '--app', $LabApp, '--lab', $lab, '--out', (Join-Path $out 'release-art')) },
             @{ Name = 'overlay_tray'; Args = @('scripts/lab/overlay_tray.py', '--app', $LabApp, '--lab', $lab) },
             @{ Name = 'api_tools'; Args = @('scripts/lab/api_tools.py', '--app', $LabApp) },
             @{ Name = 'lights_page'; Args = @('scripts/lab/lights_page.py', '--app', $LabApp, '--lab', $lab) }
@@ -235,6 +246,14 @@ try {
             python @($c.Args) | Tee-Object -FilePath (Join-Path $out "$name.txt")
             if ($LASTEXITCODE -eq 2) { $blocked += $name } elseif ($LASTEXITCODE) { $failed += $name }
         }
+    }
+
+    Write-Host '== The release build refuses an app nobody allowed' -ForegroundColor Cyan
+    if (-not $App) { $blocked += 'release_refuses (no release build: build it from the repo root (cargo build --release --manifest-path app/Cargo.toml) or name it with -App, then run again)' }
+    elseif (-not $appOk) { $blocked += 'release_refuses (it launches the app: FOXGLOVE_APP_OK=1, On-call)' }
+    else {
+        python scripts/lab/release_refuses.py --release-app $App | Tee-Object -FilePath (Join-Path $out 'release_refuses.txt')
+        if ($LASTEXITCODE -eq 2) { $blocked += 'release_refuses' } elseif ($LASTEXITCODE) { $failed += 'release_refuses' }
     }
 
     if ($Sitting) {
