@@ -1598,7 +1598,8 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   (`devices.read`, `gpu.status`, and the fact reads in the hub's free list, `mic.state` among them),
   and leaves everything else out. Each permission has a class for a tool: free, ask (the user may allow it in the
   tool dialog below; until then it is refused in words that say what to do next) or never (key-level
-  permissions, `secrets`, network, files, wildcard agents and keys-class or unknown-class
+  permissions, `secrets`, network, files, `apps.watch:`, the app facts (every `facts.read` pattern
+  inside `apps.*`), wildcard agents and keys-class or unknown-class
   channels; only an app can hold these). The channel's class comes from the catalog, never from
   the tool. A tool's own name never grants anything: a name that says it is an MCP client only
   narrows what it may get. The name is only text to show, untrusted, cleaned and cut. What the

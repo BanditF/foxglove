@@ -34,7 +34,8 @@
 //! - an ask permission is given only when the user allowed it to that app file in Settings
 //!   ([`super::outside_apps`]);
 //! - a never permission (key events, raw HID, any network, files, `secrets`, writes to a
-//!   device's own facts) is never given, whatever any list says.
+//!   device's own facts, `apps.watch` and the app facts) is never given, whatever any list
+//!   says.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path};
@@ -302,6 +303,7 @@ mod tests {
         "app.windows",
         "wallpaper.control",
         "apps.watch:example.exe",
+        "facts.read:apps.*",
     ];
 
     const SENSITIVE: &[&str] = &["key.events", "hid.raw", "net"];
@@ -325,6 +327,8 @@ mod tests {
         "net.listen:tcp:127.0.0.1:9000",
         "files",
         "secrets",
+        "apps.watch:example.exe",
+        "facts.read:apps.*",
     ];
 
     /// The normal rule over every kind of permission (#1449): a free one is given, an ask one
