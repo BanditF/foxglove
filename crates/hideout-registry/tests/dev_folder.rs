@@ -10,19 +10,16 @@ use hideout_registry::inventory::IdentityClass;
 use hideout_registry::keyboard::{canonical_path, same_path, VoidReason};
 use hideout_registry::Registry;
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
+
 const NOW: &str = "2026-11-19T12:00:00Z";
 const LATER: &str = "2026-11-19T20:40:00Z";
 const ID: &str = "foxglove";
 
-fn temp(name: &str) -> PathBuf {
-    // Not %TEMP%: a dev folder must not be writable by other accounts, and a PC's temp folder
-    // often is (sandbox users, services).
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("hideout-devfolder-tests")
-        .join(format!("{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> Scratch {
+    Scratch::new("hideout-devfolder-tests", name)
 }
 
 fn manifest(exe: &std::path::Path) -> String {
@@ -40,6 +37,8 @@ struct Fx {
     out: PathBuf,
     exe: PathBuf,
     reg: Registry,
+    /// The three folders. Last, so the registry goes first.
+    _folders: [Scratch; 3],
 }
 
 /// An adopted app at `<out>\foxglove.exe`, with `out` marked as a dev folder.
@@ -54,10 +53,11 @@ fn fx(name: &str) -> Fx {
     reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.add_dev_folder(&out.display().to_string()).unwrap();
     Fx {
-        home,
-        out,
+        home: home.to_path_buf(),
+        out: out.to_path_buf(),
         exe,
         reg,
+        _folders: [out, folder, home],
     }
 }
 
@@ -433,7 +433,8 @@ fn a_path_change_inside_the_folder_keeps_the_chain_and_one_outside_ends_it() {
     allow(&mut g, "dialog", &["hub.notify", "ui.window"]);
     let (p0, h0) = g.reg.current_program(ID).unwrap();
     g.reg.allow_keyboard(ID, &p0, &h0, NOW).unwrap();
-    let outside = temp("kb-path-elsewhere").join("foxglove.exe");
+    let elsewhere = temp("kb-path-elsewhere");
+    let outside = elsewhere.join("foxglove.exe");
     std::fs::write(&outside, b"build 2").unwrap();
     let dir = g.reg.module_dir(ID, "1.0.0");
     std::fs::write(dir.join("module.toml"), manifest(&outside)).unwrap();
@@ -816,7 +817,8 @@ fn a_junction_out_of_the_folder_or_an_alias_into_it_never_matches_by_spelling() 
     std::fs::remove_dir(&link).unwrap();
     // A junction to the folder from elsewhere: its raw spelling is another path and never
     // matches; its canonical form is the folder's own.
-    let alias = temp("junction-alias").join("in");
+    let aliases = temp("junction-alias");
+    let alias = aliases.join("in");
     junction(&alias, &f.out);
     let raw = alias.join("foxglove.exe").display().to_string();
     assert!(f.reg.dev_folder_for(&raw).is_none());
@@ -824,6 +826,44 @@ fn a_junction_out_of_the_folder_or_an_alias_into_it_never_matches_by_spelling() 
     let via = canonical_path(&alias.join("foxglove.exe")).unwrap();
     assert!(same_path(&via, &canon_exe));
     assert!(f.reg.dev_folder_for(&via).is_some());
+}
+
+/// The folders go when a test fails too, also with a name in them that is not Unicode, and a
+/// junction in them takes nothing where it leads.
+#[test]
+fn a_failed_test_leaves_no_folder_behind() {
+    use std::os::windows::ffi::OsStringExt;
+    let outside = temp("cleanup-outside");
+    std::fs::write(outside.join("keep"), b"x").unwrap();
+    let mut made = None;
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let base = temp("cleanup");
+        let bad = base.join(std::ffi::OsString::from_wide(&[0x62, 0xD800, 0x64]));
+        std::fs::create_dir(bad).unwrap();
+        junction(&base.join("link"), &outside);
+        made = Some(base.to_path_buf());
+        panic!("a test that fails, on purpose");
+    }));
+    assert!(failed.is_err());
+    let made = made.expect("the folder was filled before the failure");
+    assert!(!made.exists(), "{}", made.display());
+    assert!(outside.join("keep").exists(), "the junction was followed");
+}
+
+/// What a test's folder removes stays inside the build target's tmp folder.
+#[test]
+fn a_test_folder_name_is_one_folder_name() {
+    // None of these leads to a folder worth keeping, should the check ever let one through.
+    for (group, name) in [
+        ("..", "a"),
+        ("", "a"),
+        ("g/h", "a"),
+        ("g", "a/b"),
+        ("g", ""),
+    ] {
+        let refused = std::panic::catch_unwind(|| drop(Scratch::new(group, name))).is_err();
+        assert!(refused, "{group:?} {name:?}");
+    }
 }
 
 #[test]
@@ -883,7 +923,8 @@ mod settings {
     fn try_add_says_why_in_a_value_and_writes_nothing_when_refused() {
         let home = temp("try-home");
         let mut reg = Registry::open(&home, true).unwrap();
-        let gone = temp("try-gone").join("nope");
+        let parent = temp("try-gone");
+        let gone = parent.join("nope");
         assert!(matches!(
             reg.try_add_dev_folder(&gone.display().to_string()),
             Err(DevFolderRefusal::NotAFolder)
@@ -903,7 +944,8 @@ mod settings {
         );
         assert_eq!(reg.dev_folders(), vec![a.path]);
         // Mode off: refused before anything else, nothing written.
-        let mut off = Registry::open(&temp("try-off"), false).unwrap();
+        let off_home = temp("try-off");
+        let mut off = Registry::open(&off_home, false).unwrap();
         assert!(matches!(
             off.try_add_dev_folder(&ok.display().to_string()),
             Err(DevFolderRefusal::ModeOff)
@@ -913,7 +955,8 @@ mod settings {
 
     #[test]
     fn the_old_string_api_keeps_its_words() {
-        let mut reg = Registry::open(&temp("old-home"), true).unwrap();
+        let home = temp("old-home");
+        let mut reg = Registry::open(&home, true).unwrap();
         let e = format!("{:?}", reg.add_dev_folder(r"C:\").unwrap_err());
         assert!(
             e.contains("a drive is too much to trust as a dev folder"),
@@ -1000,8 +1043,8 @@ mod settings {
         }
     }
 
-    fn fake_reg(name: &str, d: Drives, s: &Fake) -> Registry {
-        Registry::open(&temp(name), true)
+    fn fake_reg(home: &std::path::Path, d: Drives, s: &Fake) -> Registry {
+        Registry::open(home, true)
             .unwrap()
             .with_dev_probes(probes(d, s))
     }
@@ -1019,7 +1062,8 @@ mod settings {
 
     #[test]
     fn a_drive_that_is_not_the_pcs_own_is_refused_by_kind_and_nothing_is_written() {
-        let dir = temp("kind-dir").display().to_string();
+        let folder = temp("kind-dir");
+        let dir = folder.display().to_string();
         let local = Fake::all(SyncAnswer::Local);
         let d = |fixed, bus, remote| Drives { fixed, bus, remote };
         let cases = [
@@ -1033,7 +1077,8 @@ mod settings {
             (d(false, None, true), NotLocalKind::Network),
         ];
         for (i, (dr, want)) in cases.into_iter().enumerate() {
-            let mut reg = fake_reg(&format!("kind-home{i}"), dr, &local);
+            let home = temp(&format!("kind-home{i}"));
+            let mut reg = fake_reg(&home, dr, &local);
             match reg.try_add_dev_folder(&dir) {
                 Err(DevFolderRefusal::NotLocal(k)) => assert_eq!(k, want, "case {i}"),
                 other => panic!("case {i}: {other:?}"),
@@ -1041,7 +1086,8 @@ mod settings {
             assert!(reg.dev_folders().is_empty(), "case {i}");
         }
         // The same folder on an internal fixed drive is added.
-        let mut reg = fake_reg("kind-ok", INTERNAL, &local);
+        let home = temp("kind-ok");
+        let mut reg = fake_reg(&home, INTERNAL, &local);
         assert!(reg.try_add_dev_folder(&dir).is_ok());
     }
 
@@ -1069,9 +1115,11 @@ mod settings {
 
     #[test]
     fn a_cloud_synced_folder_is_refused_on_add_and_nothing_is_written() {
-        let dir = temp("cloud-dir").display().to_string();
+        let folder = temp("cloud-dir");
+        let dir = folder.display().to_string();
         let s = Fake::all(SyncAnswer::Synced);
-        let mut reg = fake_reg("cloud-home", INTERNAL, &s);
+        let home = temp("cloud-home");
+        let mut reg = fake_reg(&home, INTERNAL, &s);
         assert!(matches!(
             reg.try_add_dev_folder(&dir),
             Err(DevFolderRefusal::Cloud)
@@ -1143,7 +1191,8 @@ mod settings {
     #[test]
     fn a_folder_inside_a_listed_one_is_refused_and_a_parent_is_allowed() {
         let local = Fake::all(SyncAnswer::Local);
-        let mut reg = fake_reg("nest-home", INTERNAL, &local);
+        let home = temp("nest-home");
+        let mut reg = fake_reg(&home, INTERNAL, &local);
         let parent = temp("nest-parent");
         let child = parent.join("child");
         std::fs::create_dir_all(&child).unwrap();
@@ -1162,7 +1211,8 @@ mod settings {
                 .was_listed
         );
         // The other order: child first, then its parent. Both rows stay; the child says where.
-        let mut reg = fake_reg("nest-home2", INTERNAL, &local);
+        let home2 = temp("nest-home2");
+        let mut reg = fake_reg(&home2, INTERNAL, &local);
         let c = reg
             .try_add_dev_folder(&child.display().to_string())
             .unwrap();
@@ -1180,7 +1230,8 @@ mod settings {
     #[test]
     fn a_listed_parent_that_is_ignored_does_not_block_a_child() {
         let s = Fake::all(SyncAnswer::Local);
-        let mut reg = fake_reg("nest-ignored", INTERNAL, &s);
+        let home = temp("nest-ignored");
+        let mut reg = fake_reg(&home, INTERNAL, &s);
         let parent = temp("nest-ign-parent");
         let child = parent.join("child");
         std::fs::create_dir_all(&child).unwrap();
@@ -1221,7 +1272,8 @@ mod settings {
             .unwrap();
         assert!(st.status.success(), "mklink failed: {st:?}");
         let s = Fake::all(SyncAnswer::Local);
-        let mut reg = fake_reg("badname-home", INTERNAL, &s);
+        let home = temp("badname-home");
+        let mut reg = fake_reg(&home, INTERNAL, &s);
         assert!(matches!(
             reg.try_add_dev_folder(&link.display().to_string()),
             Err(DevFolderRefusal::NameUnreadable)
@@ -1231,8 +1283,9 @@ mod settings {
 
     #[test]
     fn the_real_probes_let_an_ordinary_folder_through() {
-        let mut reg = Registry::open(&temp("real-home"), true).unwrap();
-        let r = reg.try_add_dev_folder(&temp("real-dir").display().to_string());
+        let (home, dir) = (temp("real-home"), temp("real-dir"));
+        let mut reg = Registry::open(&home, true).unwrap();
+        let r = reg.try_add_dev_folder(&dir.display().to_string());
         assert!(r.is_ok(), "{r:?}");
     }
 

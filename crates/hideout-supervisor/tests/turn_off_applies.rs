@@ -22,21 +22,20 @@ use hideout_supervisor::policy::Ev;
 use hideout_supervisor::words;
 use serde_json::Value;
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
+
 const NOW: &str = "2026-11-25T12:00:00Z";
 
-fn temp(name: &str) -> PathBuf {
-    // Not %TEMP%: a dev folder must not be writable by other accounts.
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("hideout-turn-off-applies")
-        .join(format!("{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> Scratch {
+    Scratch::new("hideout-turn-off-applies", name)
 }
 
 /// An app allowed any network, a keyboard and notifications, in a hub that contains apps. Its
-/// program (the second path) is removed before a supervisor starts: nothing of it can ever start.
-fn fixture(id: &str) -> (PathBuf, PathBuf) {
+/// program (the last path) is removed before a supervisor starts: nothing of it can ever start.
+/// Returns (the folders, home, program).
+fn fixture(id: &str) -> ([Scratch; 3], PathBuf, PathBuf) {
     let out = temp("out");
     let exe = out.join("app.exe");
     std::fs::write(&exe, b"build 1").unwrap();
@@ -56,7 +55,7 @@ fn fixture(id: &str) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     let home = temp("home");
-    std::env::set_var("HIDEOUT_CONFIG_DIR", &home);
+    std::env::set_var("HIDEOUT_CONFIG_DIR", home.as_os_str());
     std::env::set_var("HIDEOUT_DEV_MODE", "1");
     let mut reg = Registry::open(&home, true).unwrap();
     reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
@@ -70,7 +69,8 @@ fn fixture(id: &str) -> (PathBuf, PathBuf) {
     let mut text = std::fs::read_to_string(&toml).unwrap_or_default();
     text.push_str("\n[supervisor]\nappcontainer = true\n");
     std::fs::write(&toml, text).unwrap();
-    (home, exe)
+    let at = home.to_path_buf();
+    ([out, folder, home], at, exe)
 }
 
 fn hub(home: &Path) -> Hub {
@@ -109,7 +109,7 @@ fn runs(sup: &Supervisor, id: &str, n: u64) {
 fn a_turn_off_that_changes_containment_reaches_the_app_that_runs() {
     let id = format!("turn-off-{}", std::process::id());
     let id = id.as_str();
-    let (home, exe) = fixture(id);
+    let (_folders, home, exe) = fixture(id);
     let h = hub(&home);
 
     // No supervisor on this folder yet: nothing can tell whether the app runs, and nothing

@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use hideout_registry::keyboard::VoidReason;
 use hideout_registry::{DevFlags, Failure, Registry};
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
+
 const NOW: &str = "2026-11-19T12:00:00Z";
 const LATER: &str = "2026-11-19T20:40:00Z";
 const ID: &str = "foxglove";
@@ -22,14 +26,8 @@ const FOLDERS_ONLY: DevFlags = DevFlags {
     folders: true,
 };
 
-fn temp(name: &str) -> PathBuf {
-    // Not %TEMP%: a dev folder must not be writable by other accounts.
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("hideout-devflags-tests")
-        .join(format!("{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> Scratch {
+    Scratch::new("hideout-devflags-tests", name)
 }
 
 fn sideload_folder() -> PathBuf {
@@ -42,8 +40,8 @@ fn id_of(f: &Failure) -> String {
 }
 
 /// An adopted app at `<out>\foxglove.exe`, `out` a dev folder and the app enrolled by a window
-/// Allow, all made with both switches on. Returns (home, exe).
-fn enrolled(name: &str) -> (PathBuf, PathBuf) {
+/// Allow, all made with both switches on. Returns (the folders, home, exe).
+fn enrolled(name: &str) -> ([Scratch; 3], PathBuf, PathBuf) {
     let out = temp(&format!("{name}-out"));
     let exe = out.join("foxglove.exe");
     std::fs::write(&exe, b"build 1").unwrap();
@@ -68,7 +66,8 @@ fn enrolled(name: &str) -> (PathBuf, PathBuf) {
         .unwrap();
     reg.set_enabled(ID, true).unwrap();
     assert!(reg.dev_folder_of(ID).is_some(), "the fixture is enrolled");
-    (home, exe)
+    let at = home.to_path_buf();
+    ([out, folder, home], at, exe)
 }
 
 #[test]
@@ -137,7 +136,7 @@ fn neither_switch_allows_either_path() {
 
 #[test]
 fn unsigned_alone_does_not_carry_an_enrolled_dev_folder_app() {
-    let (home, exe) = enrolled("carry-unsigned");
+    let (_folders, home, exe) = enrolled("carry-unsigned");
     // The same home read with only the sideload switch: the enrolment ends, on disk.
     let mut reg = Registry::open_with(&home, UNSIGNED_ONLY).unwrap();
     assert!(reg.inventory.modules[ID].identity.is_none());
@@ -150,7 +149,7 @@ fn unsigned_alone_does_not_carry_an_enrolled_dev_folder_app() {
 
 #[test]
 fn dev_folders_alone_carry_an_enrolled_app_over_a_rebuild() {
-    let (home, exe) = enrolled("carry-folders");
+    let (_folders, home, exe) = enrolled("carry-folders");
     let reg = Registry::open_with(&home, FOLDERS_ONLY).unwrap();
     assert!(reg.dev_folder_of(ID).is_some());
     std::fs::write(&exe, b"build 2").unwrap();

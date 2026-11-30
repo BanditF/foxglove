@@ -9,6 +9,8 @@
 #![cfg(feature = "lab-switches")]
 
 mod common;
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -16,7 +18,7 @@ use std::sync::mpsc;
 use hideout_registry::Registry;
 use hideout_router::server::{folder_suffix, Hub};
 use hideout_router::{Router, Settings};
-use hideout_supervisor::win::Process;
+use scratch::Scratch;
 
 const NOW: &str = "2026-11-20T12:00:00Z";
 const ID: &str = "foxglove";
@@ -29,12 +31,10 @@ fn hub(home: &Path) -> Hub {
     hub
 }
 
-/// The app at `<base>\out\foxglove.exe`; enrolled in a dev folder when `dev`.
-fn fixture(tag: &str, dev: bool) -> (PathBuf, PathBuf) {
-    // Not %TEMP%: a dev folder must not be writable by other accounts.
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("hideout-devren-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+/// The app at `<base>\out\foxglove.exe`; enrolled in a dev folder when `dev`. Returns
+/// (base, home, exe): bind `base` first, so it goes after the supervisor that holds the exe.
+fn fixture(tag: &str, dev: bool) -> (Scratch, PathBuf, PathBuf) {
+    let base = Scratch::new("hideout-devren", tag);
     let out = base.join("out");
     std::fs::create_dir_all(&out).unwrap();
     let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -63,42 +63,33 @@ fn fixture(tag: &str, dev: bool) -> (PathBuf, PathBuf) {
             .unwrap();
     }
     reg.set_enabled(ID, true).unwrap();
-    (home, exe)
-}
-
-fn stop(sup: common::Reaped, pid: u32) {
-    let p = Process::open(pid).unwrap();
-    p.kill(1);
-    let _ = p.wait();
-    drop(sup);
+    (base, home, exe)
 }
 
 #[test]
 fn a_running_dev_app_can_be_renamed_aside_but_not_written() {
-    let (home, exe) = fixture("dev", true);
+    let (_base, home, exe) = fixture("dev", true);
     // Developer mode is the hub's own environment switch; the other test in this file is not an
     // enrolled app, so it stays strict whichever way this variable reads while both run.
     std::env::set_var("HIDEOUT_DEV_MODE", "1");
     let sup = common::start(&home, hub(&home));
-    let pid = sup.pid(ID).expect("not started");
+    assert!(sup.pid(ID).is_some(), "not started");
     assert!(std::fs::write(&exe, b"x").is_err(), "overwritten");
     std::fs::rename(&exe, exe.with_extension("old")).expect("rename aside while running");
     std::fs::write(&exe, b"new build").expect("the new build lands at the name");
-    stop(sup, pid);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    drop(sup);
 }
 
 #[test]
 fn a_running_app_outside_a_dev_folder_keeps_the_strict_pin() {
-    let (home, exe) = fixture("strict", false);
+    let (_base, home, exe) = fixture("strict", false);
     let sup = common::start(&home, hub(&home));
-    let pid = sup.pid(ID).expect("not started");
+    assert!(sup.pid(ID).is_some(), "not started");
     assert!(std::fs::write(&exe, b"x").is_err(), "overwritten");
     assert!(
         std::fs::rename(&exe, exe.with_extension("old")).is_err(),
         "renamed"
     );
     assert!(std::fs::remove_file(&exe).is_err(), "deleted");
-    stop(sup, pid);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    drop(sup);
 }
