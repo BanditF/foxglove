@@ -112,7 +112,13 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) 
         open_of(held, switched.iter().copied()),
         words::pipe_not_limited_listed,
     ));
-    s.push_str(&no_switch_line(switched.iter().copied()));
+    // Allowed items aren't listed: those with no switch are named all the same (#1586).
+    let named: BTreeSet<&str> = switched
+        .iter()
+        .copied()
+        .chain(granted.iter().map(String::as_str))
+        .collect();
+    s.push_str(&no_switch_line(named.into_iter()));
     s.push_str(&format!(
         "List code {}. To allow: hideout modules grant {} --all-listed --listed {}\n",
         l.code(),
@@ -1886,6 +1892,26 @@ mod tests {
         let never = fx_asking("allcant", &own(), true, &["modules.manage"]);
         answer(&never, "deny", "modules.manage");
         assert_eq!(all(&never), (DONE, nothing.to_string()));
+    }
+
+    /// #1586: `permissions` names an allowed item with no switch, though it lists no row for it.
+    #[test]
+    fn permissions_names_the_allowed_items_with_no_switch() {
+        let start = words::pipe_no_switch_listed("");
+        let lines = |f: &Fx| -> Vec<String> {
+            let (c, listed) = permissions(&f.paths.root, &f.id);
+            assert_eq!(c, DONE, "{listed}");
+            let named = listed.lines().filter(|l| l.starts_with(&start));
+            named.map(str::to_string).collect()
+        };
+        let only = fx_asking("allowednoswitch", &own(), true, &["ui.window"]);
+        answer(&only, "grant", "ui.window");
+        assert_eq!(lines(&only), [words::pipe_no_switch_listed("ui.window")]);
+        // One allowed, one waiting: one line, each named once.
+        let both = fx_asking("bothnoswitch", &own(), true, &NO_SWITCH);
+        answer(&both, "grant", "ui.window");
+        let said = words::pipe_no_switch_listed(&NO_SWITCH.join(", "));
+        assert_eq!(lines(&both), [said]);
     }
 
     /// #1534: an item with no switch is never queued by name; the whole list still is.
