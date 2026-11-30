@@ -49,9 +49,9 @@ impl Router {
                 Some(_) => log::debug!(
                     "router: {module} sent {method} to a holder not allowed it; dropped"
                 ),
-                None => log::debug!(
-                    "router: {module} sent {method} to unknown lease {lease}; dropped"
-                ),
+                None => {
+                    log::debug!("router: {module} sent {method} to unknown lease {lease}; dropped")
+                }
             }
             return;
         }
