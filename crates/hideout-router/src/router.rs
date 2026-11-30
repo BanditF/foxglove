@@ -18,8 +18,8 @@ use crate::channels::{Consumer, Handed, HandedOut};
 use crate::checks::HUB_OWNED;
 use crate::checks::LEGACY_FOXGLOVE_ID;
 use crate::checks::{
-    adopted_area_ok, covers, event_permission, legacy_foxglove_ok, may_call, needed_capability,
-    never_name, overlap, still_holds, watches_app, Caps, ADOPTED_AREAS, FIRST_PARTY_AREAS,
+    adopted_area_ok, covers, legacy_foxglove_ok, may_call, needed_capability, never_name, overlap,
+    still_holds, watches_app, Caps, ADOPTED_AREAS, FIRST_PARTY_AREAS,
 };
 
 /// Calls one connection may have waiting for a provider to start (§4.6); more answer error 3.
@@ -59,6 +59,7 @@ pub use activation::Triggers;
 mod apps;
 mod asked;
 pub use asked::Asked;
+mod events;
 mod hub_queue;
 pub use hub_queue::{MAX_HUB_QUEUED, NOT_STARTED};
 mod services;
@@ -4535,42 +4536,7 @@ impl Router {
             m if HUB_OWNED.iter().any(|p| covers(p, m)) => {
                 log::warn!("router: {module} sent {m}, a hub-owned name; dropped");
             }
-            m => {
-                let need = event_permission(m);
-                // Who may hear an event that takes a permission, however it is sent.
-                let may_hear = |c: &Conn, need: &Capability| c.who != Who::New && c.caps.has(need);
-                // An event for one lease's holder only (§8.8, v1.3), and only while that
-                // holder has the event's permission, if it takes one (v1.28).
-                if let Some(lease) = params.get("to").and_then(Value::as_str) {
-                    let msg = json!({"jsonrpc": "2.0", "method": m, "params": params});
-                    match self.leases.get(&(module.clone(), lease.to_string())) {
-                        Some(l)
-                            if need.as_ref().is_none_or(|need| {
-                                (self.conns.get(&l.holder)).is_some_and(|c| may_hear(c, need))
-                            }) =>
-                        {
-                            out.push(Out::Send(l.holder, msg))
-                        }
-                        Some(_) => log::debug!(
-                            "router: {module} sent {m} to a holder not allowed it; dropped"
-                        ),
-                        None => log::debug!(
-                            "router: {module} sent {m} to unknown lease {lease}; dropped"
-                        ),
-                    }
-                    return;
-                }
-                let Some(need) = need else {
-                    log::debug!("router: {module} sent {m}, which has no audience; dropped");
-                    return;
-                };
-                let msg = json!({"jsonrpc": "2.0", "method": m, "params": params});
-                for (k, c) in &self.conns {
-                    if *k != conn && may_hear(c, &need) {
-                        out.push(Out::Send(*k, msg.clone()));
-                    }
-                }
-            }
+            m => self.pass_on(conn, &module, m, params, out),
         }
     }
 
@@ -5292,7 +5258,7 @@ impl Router {
             });
         }
         for (n, (c, pattern)) in &self.subs {
-            if key_matches(pattern, key) {
+            if key_matches(pattern, key) && !self.withdrawn(*c) {
                 out.push(Out::Send(
                     *c,
                     json!({"jsonrpc": "2.0", "method": "facts.changed",

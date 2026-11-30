@@ -4,8 +4,9 @@
 //! the hub serves nothing under it, and then nothing the hub does follows the switch. Which of
 //! these are listed with no switch is the product's answer (`has_switch`), and each must be one
 //! that nothing follows. A switch the hub can't make limit the app, in a way the app can run,
-//! keeps its "Not limited" mark. A new variant doesn't compile until it has a row. Mock apps, an
-//! in-memory secret store and no window, process, device or network.
+//! keeps its "Not limited" mark. What is held under a switch (a lease, a channel, a stream, a
+//! subscription) ends when it is turned off. A new variant doesn't compile until it has a row.
+//! Mock apps, an in-memory secret store and no window, process, device or network.
 #![cfg(windows)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -408,6 +409,8 @@ struct Peer<'a> {
     holds: &'a [&'a str],
     methods: &'a [&'a str],
     channels: &'a [&'a str],
+    /// Events it may send besides: held and listed in its catalog entry, not registered.
+    events: &'a [&'a str],
 }
 
 impl Default for Peer<'_> {
@@ -417,6 +420,7 @@ impl Default for Peer<'_> {
             holds: &[],
             methods: &[],
             channels: &[],
+            events: &[],
         }
     }
 }
@@ -425,14 +429,11 @@ impl Bench {
     fn new(app: App, register: Value, peer: Peer) -> Bench {
         let mut router = router();
         add_app(&mut router, &app);
-        let provides: Vec<String> = peer
-            .methods
-            .iter()
-            .map(|m| format!("provide:{m}"))
-            .collect();
+        let areas: Vec<&str> = peer.methods.iter().chain(peer.events).copied().collect();
+        let provides: Vec<String> = areas.iter().map(|a| format!("provide:{a}")).collect();
         let mut holds: Vec<&str> = provides.iter().map(String::as_str).collect();
         holds.extend(peer.holds);
-        router.add_module(entry(PEER, peer.holder, &holds, peer.methods));
+        router.add_module(entry(PEER, peer.holder, &holds, &areas));
         let registers = json!({"methods": peer.methods, "channels": peer.channels});
         let peer = join(&mut router, PEER, registers);
         let app_conn = join(&mut router, APP, register);
@@ -542,6 +543,67 @@ fn switched(bench: &mut Bench, permission: &str, mut served: impl FnMut(&mut Ben
     );
 }
 
+/// Every message `method` that `out` sends `conn`.
+fn every(out: &[Out], conn: ConnId, method: &str) -> Vec<Value> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Send(c, v) if *c == conn && v["method"] == method => Some(v.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `out` tells `provider` that the lease `L2` ended with the permission, once.
+fn told_lease_ended(out: &[Out], provider: ConnId, what: &str) {
+    let closed = every(out, provider, "lease.closed");
+    assert_eq!(closed.len(), 1, "{what}: {out:?}");
+    let ended = json!({"lease": "L2", "reason": "revoked"});
+    assert_eq!(closed[0]["params"], ended, "{what}");
+}
+
+/// A lease the app takes while allowed, in the peer's answer to `method`, ends when the
+/// permission is turned off.
+fn lease_ends(bench: &mut Bench, permission: &str, method: &str, params: Value) {
+    bench.allow(permission);
+    let (id, out) = bench.request(bench.app, method, params);
+    let Some(call) = sent(&out, bench.peer, method) else {
+        panic!("{permission}: {method}: {out:?}");
+    };
+    let out = bench.reply(bench.peer, &call, json!({"lease": "L2"}));
+    let answer = answer_to(&out, bench.app, id).expect("an answer");
+    assert_eq!(answer["result"]["lease"], "L2", "{permission}: {method}");
+    assert!(sent(&out, bench.peer, "lease.closed").is_none(), "{out:?}");
+    let out = bench.turn_off(permission);
+    told_lease_ended(&out, bench.peer, &format!("{permission}: {method}"));
+}
+
+/// A channel `consumer` is handed by `provider` (the app `module`) while `permission` is
+/// allowed ends when it is turned off: the provider is told so, once.
+fn channel_ends(
+    bench: &mut Bench,
+    permission: &str,
+    consumer: ConnId,
+    provider: ConnId,
+    module: &str,
+) {
+    bench.allow(permission);
+    let params = json!({"module": module, "channel": "feed"});
+    let (id, out) = bench.request(consumer, "channel.open", params);
+    let Some(create) = sent(&out, provider, "channel.create") else {
+        panic!("{permission}: {out:?}");
+    };
+    let pipe = json!({"pipe": r"\\.\pipe\hideout-ch-1-0-a-b"});
+    let out = bench.reply(provider, &create, pipe);
+    let answer = answer_to(&out, consumer, id).expect("an answer");
+    assert!(answer.get("result").is_some(), "{permission}: {answer}");
+    assert!(sent(&out, provider, "channel.closed").is_none(), "{out:?}");
+    let out = bench.turn_off(permission);
+    let closed = every(&out, provider, "channel.closed");
+    assert_eq!(closed.len(), 1, "{permission}: {out:?}");
+    assert_eq!(closed[0]["params"]["channel"], "feed", "{permission}");
+    assert_eq!(closed[0]["params"]["reason"], "revoked", "{permission}");
+}
+
 /// An app with the trigger `trigger`, not running, is started by `key` only while allowed.
 fn starts_only_while_allowed(permission: &str, trigger: &str, key: &str) {
     for (allow, turn_off) in [(false, false), (true, false), (true, true)] {
@@ -577,7 +639,18 @@ fn starts_only_while_allowed(permission: &str, trigger: &str, key: &str) {
 /// and an event that needs no permission still arrives there.
 fn event(permission: &str, event: &'static str) {
     const UNGATED: &str = "example.helper.changed";
-    let mut bench = Bench::calling(permission, &[HELPER]);
+    let mut bench = Bench::new(
+        App {
+            asks: &[permission],
+            ..App::default()
+        },
+        json!({}),
+        Peer {
+            methods: &[HELPER],
+            events: &[event, UNGATED],
+            ..Peer::default()
+        },
+    );
     let (_, out) = bench.request(bench.app, HELPER, json!({}));
     let call = sent(&out, bench.peer, HELPER).expect("forwarded");
     bench.reply(bench.peer, &call, json!({"lease": "L1"}));
@@ -628,6 +701,7 @@ fn method_rows(permission: &str) -> Vec<&'static str> {
                 switched(&mut bench, permission, |b| {
                     b.forwarded(method.name, json!({}))
                 });
+                lease_ends(&mut bench, permission, method.name, json!({}));
             }
             Kind::Event => event(permission, method.name),
         }
@@ -652,6 +726,7 @@ fn lighting_lease(permission: &str) -> Vec<&'static str> {
         },
     );
     switched(&mut bench, permission, |b| b.forwarded(METHOD, json!({})));
+    lease_ends(&mut bench, permission, METHOD, json!({}));
     vec![]
 }
 
@@ -695,23 +770,36 @@ fn provide(permission: &str) -> Vec<&'static str> {
         !served(&mut bench),
         "{permission}: served after it was turned off"
     );
+    // A lease it handed out while allowed ends with the permission.
+    bench.allow(permission);
+    let register = json!({"methods": [METHOD], "facts": [], "channels": [], "apis": {}});
+    bench.request(bench.app, "module.register", register);
+    let (_, out) = bench.request(bench.peer, METHOD, json!({}));
+    let call = sent(&out, bench.app, METHOD).expect("forwarded");
+    let out = bench.reply(bench.app, &call, json!({"lease": "L2"}));
+    assert!(sent(&out, bench.app, "lease.closed").is_none(), "{out:?}");
+    let out = bench.turn_off(permission);
+    told_lease_ended(&out, bench.app, permission);
     vec![]
 }
 
 fn channel_offer(permission: &str) -> Vec<&'static str> {
     let open = format!("channel.open:{APP}/feed");
-    let mut bench = Bench::new(
-        App {
-            asks: &[permission],
-            manifest: "provides = [\"channel:feed\"]\n",
-            ..App::default()
-        },
-        json!({"channels": ["feed"]}),
-        Peer {
-            holds: &[&open],
-            ..Peer::default()
-        },
-    );
+    let offering = || {
+        Bench::new(
+            App {
+                asks: &[permission],
+                manifest: "provides = [\"channel:feed\"]\n",
+                ..App::default()
+            },
+            json!({"channels": ["feed"]}),
+            Peer {
+                holds: &[&open],
+                ..Peer::default()
+            },
+        )
+    };
+    let mut bench = offering();
     switched(&mut bench, permission, |b| {
         let params = json!({"module": APP, "channel": "feed"});
         let (id, out) = b.request(b.peer, "channel.open", params);
@@ -722,22 +810,28 @@ fn channel_offer(permission: &str) -> Vec<&'static str> {
         assert_eq!(answer["error"]["code"], -32601, "{answer}");
         false
     });
+    let mut bench = offering();
+    let (consumer, provider) = (bench.peer, bench.app);
+    channel_ends(&mut bench, permission, consumer, provider, APP);
     vec![]
 }
 
 fn channel_open(permission: &str) -> Vec<&'static str> {
-    let mut bench = Bench::new(
-        App {
-            asks: &[permission],
-            ..App::default()
-        },
-        json!({}),
-        Peer {
-            holds: &["channel.offer:feed"],
-            channels: &["feed"],
-            ..Peer::default()
-        },
-    );
+    let opening = || {
+        Bench::new(
+            App {
+                asks: &[permission],
+                ..App::default()
+            },
+            json!({}),
+            Peer {
+                holds: &["channel.offer:feed"],
+                channels: &["feed"],
+                ..Peer::default()
+            },
+        )
+    };
+    let mut bench = opening();
     switched(&mut bench, permission, |b| {
         let params = json!({"module": PEER, "channel": "feed"});
         let (id, out) = b.request(b.app, "channel.open", params);
@@ -748,6 +842,9 @@ fn channel_open(permission: &str) -> Vec<&'static str> {
         assert_eq!(answer["error"]["code"], 5, "{answer}");
         false
     });
+    let mut bench = opening();
+    let (consumer, provider) = (bench.app, bench.peer);
+    channel_ends(&mut bench, permission, consumer, provider, PEER);
     vec![]
 }
 
@@ -771,6 +868,7 @@ fn gpu_status(permission: &str) -> Vec<&'static str> {
     switched(&mut bench, permission, |b| {
         b.forwarded("gpu.status", json!({}))
     });
+    lease_ends(&mut bench, permission, "gpu.status", json!({}));
     // Not a row of the method table.
     event(permission, "gpu.changed");
     vec![]
@@ -787,6 +885,8 @@ fn gpu_request(permission: &str) -> Vec<&'static str> {
         switched(&mut bench, permission, |b| {
             b.forwarded("gpu.request", json!({"class": class, "why": "x"}))
         });
+        let params = json!({"class": class, "why": "x"});
+        lease_ends(&mut bench, permission, "gpu.request", params);
     }
     let mut bench = Bench::calling(permission, &["gpu.request"]);
     bench.allow(permission);
@@ -804,6 +904,8 @@ fn ai_ask(permission: &str) -> Vec<&'static str> {
     switched(&mut bench, permission, |b| {
         b.forwarded("ai.ask", json!({"agent": "helper", "prompt": "x"}))
     });
+    let params = json!({"agent": "helper", "prompt": "x"});
+    lease_ends(&mut bench, permission, "ai.ask", params);
     bench.allow(permission);
     assert!(!bench.forwarded("ai.ask", json!({"agent": "other", "prompt": "x"})));
     vec![]
@@ -814,6 +916,8 @@ fn image_generate(permission: &str) -> Vec<&'static str> {
     switched(&mut bench, permission, |b| {
         b.forwarded("image.generate", json!({"prompt": "x"}))
     });
+    let params = json!({"prompt": "x"});
+    lease_ends(&mut bench, permission, "image.generate", params);
     vec![]
 }
 
@@ -833,6 +937,7 @@ fn modules_manage(permission: &str) -> Vec<&'static str> {
     switched(&mut bench, permission, |b| {
         b.forwarded("modules.list", json!({}))
     });
+    lease_ends(&mut bench, permission, "modules.list", json!({}));
     vec![]
 }
 
@@ -1059,9 +1164,21 @@ fn net_listen(permission: &str) -> Vec<&'static str> {
 }
 
 /// All the hub does when a connected app that asks for `permission` tries everything, and when
-/// a peer sends every event: with the permission allowed, or not.
+/// a peer sends every event (it may send each one that takes a permission): with the permission
+/// allowed, or not.
 fn everything(permission: &str, allowed: bool) -> Vec<Vec<Out>> {
     let base: &[&str] = if allowed { &[permission] } else { &[] };
+    let events: Vec<&str> = METHODS
+        .iter()
+        .filter(|m| m.kind == Kind::Event)
+        .map(|m| m.name)
+        .chain(["gpu.changed"])
+        .collect();
+    let gated: Vec<&str> = events
+        .iter()
+        .copied()
+        .filter(|name| event_permission(name).is_some())
+        .collect();
     let mut bench = Bench::new(
         App {
             asks: &[permission],
@@ -1069,7 +1186,10 @@ fn everything(permission: &str, allowed: bool) -> Vec<Vec<Out>> {
             ..App::default()
         },
         json!({}),
-        Peer::default(),
+        Peer {
+            events: &gated,
+            ..Peer::default()
+        },
     );
     let mut calls: Vec<(&str, Value)> = METHODS
         .iter()
@@ -1103,11 +1223,6 @@ fn everything(permission: &str, allowed: bool) -> Vec<Vec<Out>> {
     for (method, params) in calls {
         seen.push(bench.request(bench.app, method, params).1);
     }
-    let events = METHODS
-        .iter()
-        .filter(|m| m.kind == Kind::Event)
-        .map(|m| m.name)
-        .chain(["gpu.changed"]);
     for name in events {
         seen.push(bench.notify(bench.peer, name, json!({})));
     }
