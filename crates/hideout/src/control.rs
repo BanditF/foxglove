@@ -206,16 +206,16 @@ fn saved(home: &Path, id: &str) -> Option<Saved> {
 
 /// The refusal of a revoke whose named `items` can't all be turned off (#1586): a line for each
 /// kind of them, or `None` when each is allowed and has a switch. `held`: what the running app
-/// holds; `keyboard`: the request also turns off the keyboard permission.
+/// holds; `keyboard_on`: the request also turns off the keyboard permission.
 fn refused_revoke(
     saved: &Saved,
     held: &[String],
     items: &[String],
-    keyboard: bool,
+    keyboard_on: bool,
 ) -> Option<String> {
     let (mut cant, mut stuck, mut off) = (Vec::new(), Vec::new(), Vec::new());
     // Whether the request also names something that can be turned off.
-    let mut more = keyboard;
+    let mut more = keyboard_on;
     for i in items.iter().collect::<BTreeSet<_>>() {
         let held = held.contains(i);
         let allowed = held || saved.granted.contains(i);
@@ -375,10 +375,17 @@ pub fn handle(
             // --all leaves items with no switch as saved.
             let saved = saved(home, id);
             let held = hub.read(|r| r.module_grants(id));
+            // `--keyboard` turns something off only where that permission is on.
+            let keyboard_on = keyboard && crate::keyboard_actions::is_on(home, hub, id);
             if !all_items {
+                if items.is_empty() && !keyboard_on {
+                    let named = ["the keyboard permission"];
+                    let said = words::pipe_not_allowed_revoke(&named, false);
+                    return (REFUSED, format!("{said}\n"));
+                }
                 let refused = saved
                     .as_ref()
-                    .and_then(|s| refused_revoke(s, &held, &items, keyboard));
+                    .and_then(|s| refused_revoke(s, &held, &items, keyboard_on));
                 if let Some(said) = refused {
                     return (REFUSED, said);
                 }
@@ -412,7 +419,8 @@ pub fn handle(
                         let named: BTreeSet<&str> =
                             e.not_allowed.iter().map(String::as_str).collect();
                         let named: Vec<&str> = named.into_iter().collect();
-                        let more = keyboard || items.iter().any(|i| !e.not_allowed.contains(i));
+                        let rest = items.iter().any(|i| !e.not_allowed.contains(i));
+                        let more = keyboard_on || rest;
                         let said = words::pipe_not_allowed_revoke(&named, more);
                         return (REFUSED, format!("{said}\n"));
                     }
@@ -426,7 +434,7 @@ pub fn handle(
                     }
                 }
             }
-            if keyboard {
+            if keyboard_on {
                 if let Err(e) = crate::keyboard_actions::turn_off(home, hub, id) {
                     return (REFUSED, format!("hideout: {e}\n"));
                 }
@@ -434,7 +442,7 @@ pub fn handle(
             let mut out = String::new();
             if let Some(off) = off {
                 let wait = hideout_supervisor::driver::APPLY_WAIT;
-                out.push_str(&if all_items && !keyboard && nothing_on {
+                out.push_str(&if all_items && !keyboard_on && nothing_on {
                     let first = words::pipe_nothing_turned_off(off.left.len());
                     turned_off_after(first, off, wait)
                 } else {
@@ -450,7 +458,7 @@ pub fn handle(
                     out.push('\n');
                 }
             }
-            if keyboard {
+            if keyboard_on {
                 out.push_str("keyboard grant turned off\n");
             }
             (DONE, out)
@@ -1146,9 +1154,12 @@ mod tests {
             (c, t),
             (DONE, format!("turned off; still allowed: 0\n{said}"))
         );
-        // Not held any more: no line.
+        // Not held any more: no line, and nothing left to turn off.
         let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
-        assert_eq!((c, t.as_str()), (DONE, "turned off; still allowed: 0\n"));
+        assert_eq!(
+            (c, t.as_str()),
+            (DONE, "nothing turned off; still allowed: 0\n")
+        );
 
         grant_all(&f);
         let (c, t) = ask(&f.pipe, &format!("revoke {} --all", f.id));
@@ -1707,7 +1718,7 @@ mod tests {
         let two = words::pipe_no_switch_revoke(&NO_SWITCH, true);
         for (line, said) in [
             (format!("revoke {} ui.window", f.id), &alone),
-            (format!("revoke {} ui.window --keyboard", f.id), &one),
+            (format!("revoke {} ui.window --keyboard", f.id), &alone),
             (format!("revoke {} hub.notify ui.window", f.id), &one),
             (
                 format!(
@@ -1887,7 +1898,7 @@ mod tests {
         // Allowed beside it: the next step is to leave the other out.
         answer(&f, "grant", "devices.read");
         refused("devices.read hub.notify", off(&["hub.notify"], true));
-        refused("hub.notify --keyboard", off(&["hub.notify"], true));
+        refused("hub.notify --keyboard", off(&["hub.notify"], false));
         refused("devices.read modules.manage", cant(true));
         // A line for each kind.
         refused(
@@ -1957,6 +1968,26 @@ mod tests {
         let never = fx_asking("allcant", &own(), true, &["modules.manage"]);
         answer(&never, "deny", "modules.manage");
         assert_eq!(all(&never), (DONE, nothing.to_string()));
+    }
+
+    /// #1586: `--keyboard` counts only where that permission is on.
+    #[test]
+    fn the_pipe_says_nothing_of_a_keyboard_permission_that_is_off() {
+        let f = fx_asking("keyboardoff", &own(), true, &["hub.notify"]);
+        let all = || ask(&f.pipe, &format!("revoke {} --all --keyboard", f.id));
+        let before = (saved_bytes(&f), routed(&f));
+        // Named alone: refused, and nothing changes.
+        let (c, t) = ask(&f.pipe, &format!("revoke {} --keyboard", f.id));
+        let said = "hideout: the keyboard permission is not allowed, so nothing was turned \
+                    off. To see what is allowed, check the Apps page.\n";
+        assert_eq!((c, t.as_str()), (REFUSED, said));
+        assert_eq!((saved_bytes(&f), routed(&f)), before);
+        // With everything: it reads as a turn-off of everything alone.
+        let nothing = "nothing turned off; still allowed: 0\n";
+        assert_eq!(all(), (DONE, nothing.to_string()));
+        answer(&f, "grant", "hub.notify");
+        let off = "turned off; still allowed: 0\n";
+        assert_eq!(all(), (DONE, off.to_string()));
     }
 
     /// #1586: `permissions` names an allowed item with no switch, though it lists no row for it.
