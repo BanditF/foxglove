@@ -195,6 +195,35 @@ try {
     Check 'limit: later activity clears it' ($null -eq (Get-LimitStop @($limRec, '{"type":"user","message":{"content":"go on"}}')))
     Check 'limit: quoted inside a tool result does not count' ($null -eq (Get-LimitStop @(('{"type":"user","message":{"content":' + (ConvertTo-Json $limRec) + '}}'))))
     Check 'limit: other API errors do not count' ($null -eq (Get-LimitStop @($limRec -replace 'hit your weekly limit', 'lost the connection')))
+    # Currency (invented records): the message's own time and reset decide, never the file's mtime.
+    function LimitLine([string]$Reset, $At, $Epoch) {
+        $o = [ordered]@{ type = 'assistant'; isApiErrorMessage = $true; message = @{ content = @(@{ type = 'text'; text = "You've hit your weekly limit - $Reset" }) } }
+        if ($At) { $o.timestamp = ([datetime]$At).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'") }
+        if ($Epoch) { $o.quotaLimits = @{ resetsAt = ([DateTimeOffset]([datetime]$Epoch)).ToUnixTimeSeconds() } }
+        $o | ConvertTo-Json -Depth 5 -Compress
+    }
+    function Stops($line, $now, $hours = 12) { $null -ne (Get-LimitStop @($line) -Now $now -FileTime $now -MaxAgeHours $hours) }
+    $said = [datetime]'2026-11-08T22:00:00'
+    $r4 = LimitLine 'resets 4am (America/Los_Angeles)' $said
+    Check 'limit: old message, fresh file time -> quiet' (-not (Stops $r4 $sn))
+    Check 'limit: before the reset -> current' (Stops $r4 ([datetime]'2026-11-09T03:59:00'))
+    Check 'limit: reset passed -> quiet' (-not (Stops $r4 ([datetime]'2026-11-09T04:00:00')))
+    $rd = LimitLine 'resets Nov 9, 4:30pm (America/Los_Angeles). Switch to another model.' $said
+    Check 'limit: dated reset' ((Stops $rd ([datetime]'2026-11-09T09:00:00') 48) -and -not (Stops $rd ([datetime]'2026-11-09T16:30:00') 48))
+    $ny = LimitLine 'resets Jan 2, 4am' ([datetime]'2026-12-31T22:00:00')
+    Check 'limit: dated reset in the next year' (Stops $ny ([datetime]'2027-01-01T03:00:00'))
+    Check 'limit: a far reset does not outlast the age window' (-not (Stops $ny ([datetime]'2027-01-01T10:00:00')))
+    $ep = LimitLine 'resets 4am' $said ([datetime]'2026-11-08T23:00:00')
+    Check 'limit: resetsAt wins over the text' ((Stops $ep ([datetime]'2026-11-08T22:30:00')) -and -not (Stops $ep ([datetime]'2026-11-08T23:30:00')))
+    foreach ($bad in 'resets soon', 'resets Foo 40, 4am', 'resets 19am', '') {
+        $u = LimitLine $bad $said
+        Check "limit: unreadable reset '$bad' counts while recent only" ((Stops $u $said.AddHours(11)) -and -not (Stops $u $said.AddHours(13)))
+    }
+    Check 'limit: an agent age window is 2 h' (-not (Stops (LimitLine 'resets soon' $said) $said.AddHours(3) 2))
+    $bare = LimitLine 'resets soon'
+    $before = '{"type":"user","timestamp":"2026-11-01T10:00:00.000Z","message":{"content":"go"}}'
+    Check 'limit: no timestamp takes the earlier line''s' ($null -eq (Get-LimitStop @($before, '{"type":"attachment"}', $bare) -Now $sn -FileTime $sn))
+    Check 'limit: no timestamp anywhere takes the file time' ((Stops $bare $sn) -and $null -eq (Get-LimitStop @($bare) -Now $sn -FileTime $sn.AddHours(-13)))
     $rr = Join-Path $tmp 'root'; New-Item -ItemType Directory (Join-Path $rr 'worktrees\worktrees'), (Join-Path $rr 'worktrees\w'), (Join-Path $rr 'foxglove') | Out-Null
     Check 'root: from a worktree, stray worktrees\worktrees ignored' ((Find-StallRoot (Join-Path $rr 'worktrees\w')) -eq $rr)
     Check 'root: from the main checkout' ((Find-StallRoot (Join-Path $rr 'foxglove')) -eq $rr)
@@ -233,6 +262,15 @@ try {
     $j5 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: subagent transcripts count as progress' ($j5.progress.session_min -le 1)
     Check 'stall script: a subagent limit stop alarms' ($j5.action -eq 'alarm' -and ($j5.alarm.lines -join ' ') -match 'agent eeee2222 \(hit your weekly limit')
+    # An old limit message in a file whose mtime is fresh (metadata appended), and a current one.
+    $oldLim = LimitLine 'resets 4am' ((Get-Date).AddDays(-22))
+    Set-Content (Join-Path $sp 'ffff3333.jsonl') $oldLim, '{"type":"last-prompt"}' -Encoding UTF8
+    Set-Content (Join-Path $sp 'abab4444.jsonl') (LimitLine 'resets soon' (Get-Date).AddMinutes(-5)), '{"type":"last-prompt"}' -Encoding UTF8
+    $null = & $ps @sa
+    $j7 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
+    $who = @($j7.limits | ForEach-Object { $_.who }) -join ' '
+    Check 'stall script: an old limit message in a fresh file is quiet' ($who -notmatch 'ffff3333')
+    Check 'stall script: a current limit message alarms' ($who -match 'session abab4444' -and ($j7.alarm.lines -join ' ') -match 'abab4444')
     Set-Content (Join-Path $st 'stall-test.flag') 'x'
     $null = & $ps @sa
     $j6 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
