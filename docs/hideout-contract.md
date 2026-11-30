@@ -2448,7 +2448,9 @@ Rules:
     restarts. While the hub runs, Windows tells it when processes start or end in a listed job,
     and it writes them down anew and hands them the job; when they can't be listed, or none is
     found, what was written stays (#1588). A starting hub ends the listed jobs of a module that
-    may not run; the others a later stop, turn-off or Remove ends.
+    is off, no longer installed or has nothing to run. A module that is on keeps them, listed,
+    while its manifest can't be read or needs a newer hub (#1588). A later stop, turn-off or
+    Remove ends what stays listed.
   - A written job name is opened for a module only if it has the form the hub gives that
     module's jobs: its user (with the hub folder's suffix), the module's id and an instance
     number.

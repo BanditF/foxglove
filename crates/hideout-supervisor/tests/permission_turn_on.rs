@@ -764,6 +764,51 @@ fn a_listed_job_of_an_app_that_is_off_is_ended_at_the_start() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
+/// #1588: an app that is on, whose manifest `spoil` makes unusable, keeps what it left when a
+/// hub starts, and turning it off still ends it.
+fn left_outlasts_a_manifest(name: &str, spoil: impl Fn(&str) -> String) {
+    let (home, exe, id) = adopted_home(name);
+    Registry::open(&home, true)
+        .unwrap()
+        .set_enabled(&id, true)
+        .unwrap();
+    let dir = home.join("modules").join(&id).join("1.0.0");
+    let manifest = dir.join("module.toml");
+    let was = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, spoil(&was)).unwrap();
+    assert!(Registry::open(&home, true).unwrap().manifest(&id).is_none());
+    let (job, p) = in_a_left_job(&exe, &id);
+    list_left(&home, &id, &job, &p, 0);
+    let held = Ended(vec![p]);
+    let sup = common::start(&home, hub());
+    assert_eq!(sup.retired_jobs(), 1, "the listed job was lost");
+    assert!(
+        !ends_within(held.0[0].pid(), 2),
+        "ended for its manifest alone"
+    );
+    sup.turn_off(&id);
+    assert!(
+        ends_within(held.0[0].pid(), 20),
+        "turning it off left it running"
+    );
+    no_job_is_kept(&sup);
+    drop(sup);
+    drop(held);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+#[test]
+fn what_an_app_left_outlasts_a_manifest_that_cant_be_read() {
+    left_outlasts_a_manifest("listedunread", |_| "not a manifest".into());
+}
+
+#[test]
+fn what_an_app_left_outlasts_a_manifest_that_needs_a_newer_hub() {
+    left_outlasts_a_manifest("listednewer", |m| {
+        m.replace("hub = \"1.0\"", "hub = \"99.0\"")
+    });
+}
+
 /// #1516: a listed job none of whose recorded processes is the one running is not taken for
 /// the app's: nothing in it is ended.
 #[test]

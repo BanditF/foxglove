@@ -844,16 +844,22 @@ impl Supervisor {
         let mut known = Vec::new();
         let mut later = Vec::new();
         let mut runnable = BTreeSet::new();
+        // Apps that are on, whose manifest can't be used for now.
+        let mut unusable = BTreeSet::new();
         if let Some(reg) = &reg {
             for id in reg.inventory.modules.keys() {
                 let manifest = match read_manifest(reg, id) {
                     Read::NeedsHub(evs) => {
+                        unusable.extend(reg.hub.enabled(id).then(|| id.clone()));
                         known.extend(evs.into_iter().take(1));
                         later.push(Ev::NeedsHub { id: id.clone() });
                         continue;
                     }
                     Read::Module(m) => m,
                 };
+                if manifest.is_none() && reg.hub.enabled(id) {
+                    unusable.insert(id.clone());
+                }
                 later.extend(depends_event(id, manifest.as_ref()));
                 let (entry, ev) = known_event(reg, id, manifest.as_ref());
                 if let Some(e) = entry.filter(|e| e.activate_on_call || e.name != *id) {
@@ -871,8 +877,12 @@ impl Supervisor {
                 known.push(ev);
             }
         }
-        // Before anything is saved or settled, so a stop reaches them (#1516).
-        sup.list_again(old.jobs, |id| reg.is_some() && !runnable.contains(id));
+        // Before anything is saved or settled, so a stop reaches them (#1516). What an app left
+        // is ended here when it is off, no longer installed or has nothing to run; one that is
+        // on keeps it while its manifest can't be read or needs a newer hub (#1588).
+        sup.list_again(old.jobs, |id| {
+            reg.is_some() && !runnable.contains(id) && !unusable.contains(id)
+        });
         // Take back first, so `Known` never starts a second instance of a module still running
         // (§7.9), and nothing starts beside a copy that couldn't be settled (#1534).
         // `told`: what the rows say of the last hub's copies, fed before `Known`.
@@ -1553,6 +1563,9 @@ impl Supervisor {
             log::warn!("supervisor: {id}: off not saved: {e}");
         }
         self.feed(Ev::Disable { id: id.into() });
+        // An app whose manifest can't be used has nothing for the policy to stop, so what it
+        // left is ended here too (#1588).
+        self.end_retired(id);
     }
 
     /// "Remove from Hideout…" (product slice 6): the module is stopped first if it runs, then
