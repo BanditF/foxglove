@@ -331,6 +331,14 @@ pub fn tool_free_fact(pattern: &str) -> bool {
     })
 }
 
+/// Whether the fact key or pattern `pattern` lies wholly inside `apps.*`, where the hub writes
+/// what it sees of other programs ([`crate::module::APP_FACTS`]). A program outside Hideout
+/// reads none of it (S1). A wider pattern such as `*` is not inside: whoever answers one leaves
+/// these keys out.
+pub fn app_fact_pattern(pattern: &str) -> bool {
+    pattern.starts_with("apps.")
+}
+
 /// Plain words for a fact pattern in a consent line: (pattern, what reading it is, what
 /// publishing it is). Display only: a grant is always for the exact pattern string, whatever
 /// these words say, and a lookup is an exact, case-sensitive match of the whole pattern, so a
@@ -1185,6 +1193,25 @@ mod tests {
         );
         assert!(!g.unsandboxed(), "scoped network keeps the sandbox");
         assert!(Grant(vec![Permission::Net]).unsandboxed() && Permission::Net.sensitive());
+    }
+
+    /// The app facts, and every pattern inside `apps.*`, are what [`app_fact_pattern`] names;
+    /// a wider or look-alike pattern is not.
+    #[test]
+    fn app_fact_patterns_lie_wholly_inside_apps() {
+        for prefix in crate::module::APP_FACTS {
+            for s in [
+                prefix.to_string(),
+                format!("{prefix}*"),
+                format!("{prefix}obs64"),
+            ] {
+                assert!(app_fact_pattern(&s), "{s}");
+            }
+        }
+        assert!(app_fact_pattern("apps.*"));
+        for s in ["*", "apps", "apps*", "appsx.y", "app.windows", "mic.apps."] {
+            assert!(!app_fact_pattern(s), "{s}");
+        }
     }
 
     #[test]

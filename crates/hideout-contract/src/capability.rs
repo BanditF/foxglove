@@ -220,6 +220,9 @@ pub fn tool_class(cap: &Capability, risk: Option<&str>) -> ToolClass {
             Permission::FactsRead(pat) => {
                 if crate::permission::tool_free_fact(pat) {
                     Free
+                } else if crate::permission::app_fact_pattern(pat) {
+                    // Which other programs run is never a program outside Hideout's to read.
+                    Never
                 } else {
                     Ask
                 }
@@ -244,9 +247,9 @@ pub fn tool_class(cap: &Capability, risk: Option<&str>) -> ToolClass {
             | Permission::FocusWrite
             | Permission::AudioInputsMute
             | Permission::AppWindows
-            | Permission::WallpaperControl
-            | Permission::AppsWatch(_) => Ask,
-            Permission::KeyEvents
+            | Permission::WallpaperControl => Ask,
+            Permission::AppsWatch(_)
+            | Permission::KeyEvents
             | Permission::HidRaw
             | Permission::Net
             | Permission::NetConnect { .. }
@@ -472,7 +475,12 @@ mod tests {
             ("focus.write", None, Ask),
             ("app.windows", None, Ask),
             ("wallpaper.control", None, Ask),
-            ("apps.watch:example.exe", None, Ask),
+            ("apps.watch:example.exe", None, Never),
+            ("facts.read:apps.*", None, Never),
+            ("facts.read:apps.running.*", None, Never),
+            ("facts.read:apps.running.obs64", None, Never),
+            ("facts.read:apps.seen.x", None, Never),
+            ("facts.read:appsx.y", None, Ask),
             ("audio.inputs.read", None, Ask),
             ("facts.read:mic.state", None, Free),
             ("facts.read:mic.endpoint_name", None, Ask),

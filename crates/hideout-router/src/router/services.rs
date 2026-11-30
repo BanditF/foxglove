@@ -28,7 +28,8 @@ pub struct ServiceCall {
     pub call: u64,
     /// The connection that called: a stream belongs to it, and events go to it alone.
     pub conn: ConnId,
-    /// Who called, for the log: a module id or a tool's name.
+    /// Who called, for the log only: `module:<id>`, or `tool “name”` with a program's own
+    /// name cleaned and cut.
     pub caller: String,
     pub method: String,
     pub params: Value,
@@ -285,11 +286,7 @@ impl Router {
         now: Instant,
         out: &mut Vec<Out>,
     ) {
-        let caller = match who {
-            Who::Module { id, .. } => id.clone(),
-            Who::Tool { name, .. } => name.clone(),
-            Who::New => String::new(),
-        };
+        let caller = self.caller_for_log(conn);
         let shown = self.shown_name(who);
         let tool = |cap: &Capability, does: &str| self.tool_service_words(conn, who, cap, does);
         let revoked = self.conns.get(&conn).is_some_and(|c| c.revoked);

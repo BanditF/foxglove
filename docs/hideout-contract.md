@@ -25,6 +25,12 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.28, clarification** (#1518, which programs run is not an outside program's to read),
+  hub-side only: `apps.watch:` and the `facts.read:` patterns inside the app facts (`apps.*`) are
+  never-class for a program outside Hideout, a kept Allow of one is dropped, and a
+  `facts.read:*` it was allowed leaves the app facts out (§6.4, S1); `channel.create`'s
+  `consumer` carries a program's name cleaned and cut (§8.4); readers decide nothing by a lease
+  holder's name (§8.5). No new message, field, manifest key or version.
 - **1.28, clarification** (#1584, an app's events need an app that may send them), hub-side only:
   a provider's event is passed on only while the sending connection is ready, its version isn't
   withdrawn, and it may provide the event's name (§6.3) by a grant still switched on; a `to`
@@ -988,9 +994,9 @@ item shows:
   exits, and new top-level windows), never a timer; an app counts as started once it creates a
   window, a hidden one included. With nothing to watch it does not run.
 - (v1.7) `apps.*` facts are the hub's: a module can't register them (`permission.provider`) or
-  `facts.set` them (error 5). A module holding `apps.watch:<name>.exe` may `facts.get` and
-  `facts.subscribe` `apps.running.<name>` and `apps.seen.<name>` (exact keys); `facts.read`
-  covering them also works.
+  `facts.set` them (error 5). A module holding `apps.watch:<name>.exe` (never a program outside
+  Hideout) may `facts.get` and `facts.subscribe` `apps.running.<name>` and `apps.seen.<name>`
+  (exact keys); `facts.read` covering them also works.
 - (v1.13) The same permission lets a module call `apps.watch {exe}` (§8.12): the app's
   `apps.running.<name>` as Foxglove API 1.3's answer and events, `app.window.appeared` and
   `app.window.closed`.
@@ -1710,6 +1716,9 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   "connect to “{host}” port {port}" ("connect to an unnamed host port {port}" when no
   host is left; "listen on port {port} on this PC" for `udp` and `tcp-listen`);
   `audio.inputs.set_mute` is R3, R4 or R5 with "mute and unmute your microphone".
+  (#1518) An outside program never reads the app facts (`apps.*`): `apps.watch:` and
+  `facts.read:` patterns inside them are never-class, a `facts.read:*` it was allowed leaves
+  them out, and a read of one is R2 with “see which other programs are running”.
   (#1492) Everything a tool sent is shown cleaned, on one line, cut and inside “ ” quotes:
   its name (40 characters), a status key or pattern and a host (60). Double quote marks in
   it are dropped, so the words after the closing mark are always Hideout's; an apostrophe
@@ -2669,7 +2678,9 @@ Rules:
   `permission.provider`; an Allow serves it without a second registration.
 - A consumer calls `channel.open {module, channel}`. The hub checks `channel.open:<module>/<channel>`,
   then calls `channel.create {channel, consumer, nonce}` on the provider. The provider creates a
-  one-time named pipe with a current-user ACL and answers `{pipe}`.
+  one-time named pipe with a current-user ACL and answers `{pipe}`. (#1518) `consumer` is for
+  the provider's log only: `module:<id>`, or `tool:` and the program's own name, cleaned to one
+  line and at most 40 characters; a provider decides nothing by it.
 - The hub returns `{pipe, nonce}` to the consumer and steps out.
 - The consumer connects and sends the nonce first. Then frames flow directly:
   `u32 little-endian length` + payload. Either side closing ends the channel.
@@ -2825,7 +2836,8 @@ Rules:
   family a resume (the last one failed). With no names anywhere the family is then kept as
   `[]` instead of removed, which the tray reads as "Resume is still worth offering"; it is
   never "held by someone", and names from any provider replace the `[]` as usual. It ends
-  with the provider's connection.
+  with the provider's connection. (#1518) Readers show a holder name as text and decide nothing
+  by it; a typed holder is not planned until a reader needs to act on the kind.
 - **Resume (v1.17, #1142).** The user can end every live lease of one family at a provider at
   once: from the hub's tray (for a family the hub has words for, `wallpaper-engine`: *Resume
   wallpapers*), or in the provider's own page, which calls `lease.end {family}` (M → H); the

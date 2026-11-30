@@ -1924,3 +1924,283 @@ fn a_service_refusal_names_a_tool_cleaned_and_cut() {
         format!("Hideout hasn't let this program mute and unmute your microphone{R3_TAIL}")
     );
 }
+
+// ---- #1518: which other programs run is never a program outside Hideout's to read (S1) ----
+
+/// What such a program is told when it asks (R2).
+const NOT_WHICH_RUN: &str = "Hideout never lets a program outside Hideout see which other programs are running. Only an app you allowed in Hideout can.";
+
+/// Permissions that would tell a program whether another program runs.
+const APP_ASKS: [&str; 5] = [
+    "apps.watch:obs64.exe",
+    "facts.read:apps.*",
+    "facts.read:apps.running.*",
+    "facts.read:apps.running.obs64",
+    "facts.read:apps.seen.obs64",
+];
+
+fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+/// A ready Hideout app `id` that was allowed `perms`.
+fn allowed_app(r: &mut Router, id: &str, perms: &[&str]) -> ConnId {
+    let mut e = entry(id, &[]);
+    e.granted = owned(perms);
+    r.add_module(e);
+    r.set_token(id, "tok");
+    let c = r.connect(Origin::Pipe);
+    r.set_peer_pid(c, 5151);
+    let init = json!({"id":id,"version":"0.1.0","instance":"i","token":"tok",
+        "hub":"1.3","api":{}});
+    let out = call(r, c, 0, "initialize", init);
+    assert!(sends(&out, c)[0].get("result").is_some(), "{out:?}");
+    let reg = json!({"methods":[],"facts":[],"channels":[],"apis":{}});
+    let out = call(r, c, 1, "module.register", reg);
+    assert!(sends(&out, c)[0].get("result").is_some(), "{out:?}");
+    r.receive(
+        c,
+        r#"{"jsonrpc":"2.0","method":"module.ready","params":{"instance":"i"}}"#,
+        Instant::now(),
+    );
+    c
+}
+
+/// A router where the hub has seen a program run, and one program outside Hideout that the
+/// user allowed to read every status.
+fn reading_everything() -> (Router, ConnId, ToolId) {
+    let mut r = free_only();
+    r.publish("apps.seen.obs64", json!(true));
+    r.publish("apps.running.obs64", json!(true));
+    r.publish(NOTE, json!(1));
+    let id = tool(r"C:\Tools\reader.exe", "aa");
+    let (c, _, _) = connect_asking(&mut r, "Reader", Some(id.clone()), &["facts.read:*"]);
+    r.set_tool_grants(&id, &[cap("facts.read:*")]);
+    (r, c, id)
+}
+
+/// Every fact read that names a key or pattern inside `apps.*`, a key nothing set included,
+/// gets the same words.
+fn app_reads_are_refused(r: &mut Router, c: ConnId) {
+    let reads = [
+        ("facts.get", "key", "apps.running.obs64"),
+        ("facts.get", "key", "apps.seen.obs64"),
+        ("facts.get", "key", "apps.running.nothing"),
+        ("facts.list", "pattern", "apps.*"),
+        ("facts.list", "pattern", "apps.running.*"),
+        ("facts.list", "pattern", "apps.running.obs64"),
+        ("facts.subscribe", "pattern", "apps.*"),
+        ("facts.subscribe", "pattern", "apps.running.*"),
+        ("facts.subscribe", "pattern", "apps.running.obs64"),
+    ];
+    for (i, (method, field, name)) in reads.into_iter().enumerate() {
+        let out = call(r, c, 20 + i as i64, method, json!({ field: name }));
+        assert_eq!(
+            reason(&out, c),
+            (5, NOT_WHICH_RUN.to_string()),
+            "{method} {name}"
+        );
+    }
+}
+
+/// What must hold: no approver and no Allow gives a program outside Hideout a permission that
+/// tells it which programs run, and none is put before the user.
+#[test]
+fn which_programs_run_is_never_granted_or_asked_about() {
+    let mut asks = vec!["devices.read"];
+    asks.extend(APP_ASKS);
+    // An approver that says yes to everything: the router's own rule still holds.
+    let mut all = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    for name in ["some-tool", "mcp:some-agent"] {
+        let id = tool(r"C:\Tools\a.exe", "aa");
+        let (c, _, res) = connect_asking(&mut all, name, Some(id), &asks);
+        assert_eq!(res["granted"], json!(["devices.read"]), "{name}");
+        app_reads_are_refused(&mut all, c);
+    }
+    assert!(all.approved_tools().is_empty());
+    let mut r = free_only();
+    let id = tool(r"C:\Tools\a.exe", "aa");
+    let (_, out, res) = connect_asking(&mut r, "a", Some(id), &asks);
+    assert_eq!(res["granted"], json!(["devices.read"]));
+    assert!(!out.contains(&Out::ToolAsk), "{out:?}");
+    assert!(r.tool_asks().is_empty());
+    // Beside something the user can allow, only that is put before them and only that is given.
+    let id = tool(r"C:\Tools\b.exe", "bb");
+    let mut asks = vec!["lighting.write"];
+    asks.extend(APP_ASKS);
+    let (c, _, _) = connect_asking(&mut r, "b", Some(id.clone()), &asks);
+    let queued = r.tool_asks();
+    assert_eq!(queued.len(), 1);
+    let raws: Vec<&str> = queued[0].items.iter().map(|i| i.raw.as_str()).collect();
+    assert_eq!(raws, ["lighting.write"]);
+    let allow: Vec<_> = asks.iter().map(|s| cap(s)).collect();
+    let out = r.set_tool_grants(&id, &allow);
+    assert_eq!(
+        sends(&out, c)[0]["params"],
+        json!({"added": ["lighting.write"]})
+    );
+    assert_eq!(r.approved_tools(), [(id, owned(&["lighting.write"]))]);
+    app_reads_are_refused(&mut r, c);
+}
+
+/// What must hold: a kept Allow of such a permission is dropped when the record is loaded; the
+/// rest of the record holds, and a record holding nothing else leaves no line.
+#[test]
+fn a_kept_allow_that_tells_which_programs_run_is_dropped() {
+    let mut r = free_only();
+    let a = tool(r"C:\Tools\a.exe", "aa");
+    let b = tool(r"C:\Tools\b.exe", "bb");
+    let mut kept = APP_ASKS.to_vec();
+    kept.push("lighting.write");
+    r.load_tools(vec![
+        (a.image_path.clone(), "aa".into(), owned(&kept)),
+        (b.image_path.clone(), "bb".into(), owned(&APP_ASKS)),
+    ]);
+    assert_eq!(
+        r.approved_tools(),
+        [(a.clone(), owned(&["lighting.write"]))]
+    );
+    assert!(r.tool_items(&owned(&APP_ASKS)).is_empty());
+    let drawn: Vec<String> = r
+        .tool_items(&owned(&kept))
+        .into_iter()
+        .map(|i| i.raw)
+        .collect();
+    assert_eq!(drawn, ["lighting.write"]);
+    let (cb, out, res) = connect_asking(&mut r, "b", Some(b), &APP_ASKS);
+    assert_eq!(res["granted"], json!([]));
+    assert!(!out.contains(&Out::ToolAsk), "{out:?}");
+    let (ca, _, res) = connect_asking(&mut r, "a", Some(a), &kept);
+    assert_eq!(res["granted"], json!(["lighting.write"]));
+    assert!(r.tool_asks().is_empty());
+    app_reads_are_refused(&mut r, ca);
+    app_reads_are_refused(&mut r, cb);
+}
+
+/// What must hold: `facts.read:*` leaves the app facts out of every road a status takes to a
+/// program outside Hideout, while an app that may read them still does.
+#[test]
+fn reading_every_status_still_leaves_out_which_programs_run() {
+    let (mut r, c, _) = reading_everything();
+    app_reads_are_refused(&mut r, c);
+    let out = call(&mut r, c, 1, "facts.list", json!({"pattern": "*"}));
+    let listed = sends(&out, c).remove(0);
+    let keys: Vec<&str> = listed["result"]["facts"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|f| f["key"].as_str())
+        .collect();
+    assert!(keys.contains(&NOTE), "{keys:?}");
+    assert!(!keys.iter().any(|k| k.starts_with("apps.")), "{keys:?}");
+
+    let every = allowed_app(&mut r, "example.reader", &["facts.read:*"]);
+    let one = allowed_app(&mut r, "example.watcher", &["apps.watch:obs64.exe"]);
+    subscribe(&mut r, c, "*");
+    subscribe(&mut r, every, "*");
+    subscribe(&mut r, one, "apps.running.obs64");
+    for value in [json!(false), json!(true), Value::Null] {
+        let out = r.publish("apps.running.obs64", value.clone());
+        assert!(sends(&out, c).is_empty(), "{out:?}");
+        for app in [every, one] {
+            let heard = closed(&out, app, "facts.changed");
+            assert_eq!(heard.len(), 1, "{out:?}");
+            assert_eq!(heard[0]["value"], value, "{out:?}");
+        }
+    }
+    let out = r.publish("apps.seen.other", json!(true));
+    assert!(sends(&out, c).is_empty(), "{out:?}");
+    // Every other status still reaches the program.
+    let out = r.publish(NOTE, json!(2));
+    let heard = closed(&out, c, "facts.changed");
+    assert_eq!(heard.len(), 1, "{out:?}");
+    assert_eq!(heard[0]["key"], NOTE);
+    // The app reads the value itself, too.
+    let key = json!({"key": "apps.seen.obs64"});
+    let out = call(&mut r, every, 9, "facts.get", key);
+    assert_eq!(sends(&out, every)[0]["result"]["value"], json!(true));
+}
+
+/// What must hold: the words for such a read are the same for a program the user forgot and
+/// for one the hub can't tell, and a forgotten program's subscription tells it nothing more.
+#[test]
+fn which_programs_run_is_refused_in_the_same_words_to_any_program() {
+    let (mut r, c, id) = reading_everything();
+    let every = subscribe(&mut r, c, "*");
+    let out = r.forget_tool(&id.image_path);
+    assert_eq!(
+        sends(&out, c)[0]["params"],
+        json!({"added": [], "ended": [every]}),
+        "{out:?}"
+    );
+    let out = r.publish("apps.running.obs64", json!(false));
+    assert!(sends(&out, c).is_empty(), "{out:?}");
+    app_reads_are_refused(&mut r, c);
+    // A program the hub can't tell.
+    let (c, _, _) = connect_asking(&mut r, "x", None, &APP_ASKS);
+    app_reads_are_refused(&mut r, c);
+}
+
+/// What must hold (contract section 8.4): a channel's provider hears a program's own name as
+/// one clean, cut line with no quote mark, after `tool:`; an app is named by its id.
+#[test]
+fn a_channel_provider_hears_a_program_name_cleaned_and_cut() {
+    let mut r = free_only();
+    let p = provider(&mut r, FEED, &[], &["status"]);
+    let perm = format!("channel.open:{FEED}/status");
+    let consumer = |r: &mut Router, name: &str, path: &str| {
+        let id = tool(path, "aa");
+        let (c, _, _) = connect_asking(r, name, Some(id.clone()), &[&perm]);
+        r.set_tool_grants(&id, &[cap(&perm)]);
+        let (_, create) = open_status(r, c, p);
+        create["params"]["consumer"]
+            .as_str()
+            .expect("a consumer")
+            .to_string()
+    };
+    let odd = format!("ab\ncd\u{7}\u{202e}\u{201c}ef\u{201d}\"{}", "x".repeat(100));
+    let said = consumer(&mut r, &odd, r"C:\Tools\odd.exe");
+    let name = said.strip_prefix("tool:").expect("a program");
+    assert!(name.starts_with("ab cdef"), "{name:?}");
+    assert_eq!(name.chars().count(), Router::LOG_NAME_MAX, "{name:?}");
+    assert!(name.ends_with('\u{2026}'), "{name:?}");
+    assert!(
+        !name.chars().any(|c| c.is_control()
+            || c == '\u{202e}'
+            || hideout_contract::module::QUOTE_MARKS.contains(&c)),
+        "{name:?}"
+    );
+    let blank = consumer(&mut r, "\u{200b} \u{202e}", r"C:\Tools\blank.exe");
+    assert_eq!(blank, "tool:A program");
+    let app = allowed_app(&mut r, "example.reader", &[&perm]);
+    let (_, create) = open_status(&mut r, app, p);
+    assert_eq!(create["params"]["consumer"], "module:example.reader");
+}
+
+/// What must hold (contract section 8.3): a host service hears who called in the form the log
+/// shows.
+#[test]
+fn a_host_service_hears_the_caller_in_the_log_form() {
+    let mut r = free_only();
+    r.serve(&hideout_router::host_methods());
+    let name = format!("ab\ncd\u{202e}\u{201d} {}", "x".repeat(100));
+    let id = tool(r"C:\Tools\mute.exe", "aa");
+    let mute = "audio.inputs.mute";
+    let (c, _, _) = connect_asking(&mut r, &name, Some(id.clone()), &[mute]);
+    r.set_tool_grants(&id, &[cap(mute)]);
+    let caller = |r: &mut Router, c: ConnId| {
+        let out = call(r, c, 2, "audio.inputs.set_mute", json!({"muted": true}));
+        out.iter()
+            .find_map(|o| match o {
+                Out::Service(s) => Some(s.caller.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{out:?}"))
+    };
+    assert_eq!(
+        caller(&mut r, c),
+        format!("tool {}", Router::log_name(&name))
+    );
+    let app = allowed_app(&mut r, "example.muter", &[mute]);
+    assert_eq!(caller(&mut r, app), "module:example.muter");
+}
