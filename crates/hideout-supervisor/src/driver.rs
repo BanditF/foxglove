@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hideout_contract::capability::has_switch;
+use hideout_registry::hub_config::HubConfig;
 use hideout_registry::{NoAddition, Registry};
 use hideout_router::server::{user, Hub};
 use hideout_router::{ModuleEntry, Out};
@@ -25,7 +26,7 @@ use crate::contain::{Held, Open};
 use crate::instances::{
     self, Instances, Left, Listed, Match, Member, Record, RunMode, Seen, TakeBack,
 };
-use crate::policy::{Applied, Cmd, Ev, Policy};
+use crate::policy::{Applied, Cmd, Ev, Policy, Staged};
 use crate::sha256_file;
 use crate::win::{self, Caps, Job, Process, Watch};
 use crate::words;
@@ -2108,6 +2109,11 @@ impl Supervisor {
         self.0.policy.lock().unwrap().held(id)
     }
 
+    /// How an update of the running `id` waits ([`Policy::staged_update`]).
+    pub fn staged_update(&self, id: &str) -> Option<Staged> {
+        self.0.policy.lock().unwrap().staged_update(id)
+    }
+
     /// A round of finding the module that breaks Hideout (§7.10, #1033): in safe mode only
     /// `on` starts; the modules out of it stop for the session (nothing saved changes). `None`
     /// ends the rounds: nothing runs until Start normally.
@@ -3598,8 +3604,19 @@ fn turn_off(
     };
     let mut reg = match open() {
         Ok(r) => r,
-        // Nothing says how it is contained: it counts as changed.
-        Err(e) => return Err(not_recorded(format!("{e:?}"), true, false)),
+        // Nothing says what was recorded: the containment counts as changed, and of what the
+        // app held only the router's grants are known.
+        Err(e) => {
+            let after = left_by(&routed, items);
+            let contains = matches!(
+                HubConfig::load(&home.join("hideout.toml")),
+                Ok(Ok(c)) if c.appcontainer()
+            );
+            let had = [Some(&routed), None];
+            // Asked before the app is stopped for it.
+            let keeps = keeps_read_unsaved(home, hub, id, contains, had, &after);
+            return Err(not_recorded(format!("{e:?}"), true, keeps));
+        }
     };
     let mut before = reg.inventory.modules.get(id).map(|m| m.granted.clone());
     // A named item the app held that the record no longer allows counts as allowed: it is
@@ -3626,22 +3643,11 @@ fn turn_off(
         Ok(left) => left,
         Err(e) => {
             // What would have been left, had it been recorded.
-            let after: Vec<String> = before
-                .iter()
-                .flatten()
-                .filter(|g| match items {
-                    Some(off) => !off.contains(g),
-                    None => !has_switch(g),
-                })
-                .cloned()
-                .collect();
+            let after = left_by(before.as_deref().unwrap_or_default(), items);
             let changes = contains && before.as_ref().is_none_or(|b| differs(b, &after));
-            let running = || instances::running_as(home, id);
-            let now = mode_after_turn_off(contains, false, || false, running);
-            let held = Held::of(contains, &after).as_run(now);
             let had = [Some(&routed), before.as_ref()];
             // Asked before the app may be stopped for it.
-            let keeps = keeps_read(hub, id, had, &after, !held.not_limited("secrets"));
+            let keeps = keeps_read_unsaved(home, hub, id, contains, had, &after);
             return Err(not_recorded(format!("{e:?}"), changes, keeps));
         }
     };
@@ -3690,6 +3696,33 @@ fn turn_off(
         applies,
         keeps_read,
     })
+}
+
+/// What turning off `items` leaves of `held`; `None` is every item that has a switch.
+fn left_by(held: &[String], items: Option<&[String]>) -> Vec<String> {
+    held.iter()
+        .filter(|g| match items {
+            Some(off) => !off.contains(g),
+            None => !has_switch(g),
+        })
+        .cloned()
+        .collect()
+}
+
+/// [`keeps_read`] for a turn-off that could not be recorded: `after` is what it would have
+/// left, and the app runs on as it does now.
+fn keeps_read_unsaved(
+    home: &Path,
+    hub: &Hub,
+    id: &str,
+    contains: bool,
+    had: [Option<&Vec<String>>; 2],
+    after: &[String],
+) -> bool {
+    let running = || instances::running_as(home, id);
+    let now = mode_after_turn_off(contains, false, || false, running);
+    let held = Held::of(contains, after).as_run(now);
+    keeps_read(hub, id, had, after, !held.not_limited("secrets"))
 }
 
 /// How an app counts for the reply to a turn-off; nothing is asked while the containment

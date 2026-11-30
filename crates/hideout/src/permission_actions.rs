@@ -31,6 +31,7 @@ use hideout_shell::theme::Tokens;
 use hideout_shell::tool_dialog::{tool_dialog_ui, ToolAnswer, ToolDialog};
 use hideout_supervisor::contain::Held;
 use hideout_supervisor::instances::{running_as, RunMode};
+use hideout_supervisor::policy::Staged;
 
 /// What the user pressed to open the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -780,6 +781,8 @@ pub struct PermUi {
     standalone: Option<std::sync::Arc<dyn crate::handover::Standalone>>,
     /// Which apps safe mode holds (#1517); none without a supervisor.
     held: Option<HeldLookup>,
+    /// How an app's update waits (#1561); none without a supervisor.
+    updates: Option<UpdateLookup>,
     /// The note after a hand-over that did not happen, with Start again.
     pub(crate) retry: Option<String>,
     /// The app whose standalone copy is being closed, and the worker's answer when it comes.
@@ -808,6 +811,9 @@ pub type Starter = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sy
 /// the app has any fact (it was added a moment ago).
 pub type HeldLookup = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// How an app's update waits to be swapped in (#1561): the supervisor's answer.
+pub type UpdateLookup = std::sync::Arc<dyn Fn(&str) -> Option<Staged> + Send + Sync>;
+
 impl PermUi {
     pub fn new(home: &Path, hub: Hub) -> PermUi {
         let mut p = PermUi {
@@ -834,6 +840,7 @@ impl PermUi {
             first_hidden: Vec::new(),
             standalone: None,
             held: None,
+            updates: None,
             handover_notes: Vec::new(),
             retry: None,
             handing: Vec::new(),
@@ -858,6 +865,16 @@ impl PermUi {
 
     fn held(&self, id: &str) -> bool {
         self.held.as_ref().is_some_and(|h| h(id))
+    }
+
+    /// Lets the page know which apps an update is about to restart (#1561).
+    pub fn with_updates(mut self, updates: UpdateLookup) -> PermUi {
+        self.updates = Some(updates);
+        self
+    }
+
+    fn staged(&self, id: &str) -> Option<Staged> {
+        self.updates.as_ref().and_then(|u| u(id))
     }
 
     /// Whether a verified standalone copy of `id` is open now (an unsure case is not one).
@@ -1076,19 +1093,31 @@ impl PermUi {
                 })
             })
             .collect();
-        // The line about saved secrets holds only while the router still withholds them.
+        // The line about saved secrets holds only while the router still withholds them and
+        // no swap is about to restart the app.
+        let updates = self.updates.clone();
         for e in &mut self.entries {
             let later = hideout_supervisor::words::allowed_secrets_later(&e.view.listing.name);
-            if e.note.as_ref() == Some(&later) && !secrets_not_yet(&self.hub, &e.id) {
+            if e.note.as_ref() != Some(&later) {
+                continue;
+            }
+            let swaps = updates.as_ref().and_then(|u| u(&e.id)) == Some(Staged::OnItsOwn);
+            if swaps || !secrets_not_yet(&self.hub, &e.id) {
                 e.note = None;
             }
         }
     }
 
     /// Says when a running copy that connected before this Allow gets its saved secrets
-    /// (#1561): only where the router says it doesn't get them yet.
-    fn note_secrets_later(&mut self, id: &str) {
-        if !secrets_not_yet(&self.hub, id) {
+    /// (#1561): only where the router says it doesn't get them yet. Nothing is said of an
+    /// app a swap restarts: by itself, or on the **Review** that `review` says this Allow was.
+    fn note_secrets_later(&mut self, id: &str, review: bool) {
+        let swaps = match self.staged(id) {
+            Some(Staged::OnItsOwn) => true,
+            Some(Staged::OnReview) => review,
+            None => false,
+        };
+        if swaps || !secrets_not_yet(&self.hub, id) {
             return;
         }
         if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
@@ -1212,10 +1241,8 @@ impl PermUi {
                     self.keyboard(&d.id, keyboard);
                 }
                 self.refresh();
-                // Review… swaps the program and starts it again, so nothing is said there.
-                if how.then() != Then::Review {
-                    self.note_secrets_later(&d.id);
-                }
+                // Review... with no update waiting (Access > Change...) restarts nothing.
+                self.note_secrets_later(&d.id, how.then() == Then::Review);
                 Some(Done {
                     id: d.id,
                     code,
@@ -1400,7 +1427,7 @@ impl PermUi {
         }
         self.refresh();
         for d in &done {
-            self.note_secrets_later(&d.id);
+            self.note_secrets_later(&d.id, false);
         }
         if !left.is_empty() {
             f.sections = left;
@@ -3068,11 +3095,8 @@ mod tests {
         assert_eq!(note(&f), None);
     }
 
-    /// #1561: an Allow of saved secrets under a copy that connected without them says when
-    /// it gets them, for as long as that is so. A stopped app, and Review, get no line.
-    #[test]
-    fn an_allow_under_a_running_app_says_when_it_gets_its_saved_secrets() {
-        let mut f = fx("secrets-later", &["secrets"]);
+    /// A copy of the app that connects before it is allowed anything.
+    fn connect_early(f: &mut Fx) -> hideout_router::ConnId {
         let reg = Registry::open_from_env(&f.home).unwrap();
         let mut conn = None;
         f.ui.hub.act(|r| {
@@ -3087,6 +3111,41 @@ mod tests {
             conn = Some(c);
             r.receive(c, &hello.to_string(), std::time::Instant::now())
         });
+        conn.unwrap()
+    }
+
+    /// #1561: the first-run Allow says it too.
+    #[test]
+    fn a_first_run_allow_under_a_running_app_says_when_it_gets_its_saved_secrets() {
+        let mut f = fx("secrets-later-first", &["secrets"]);
+        connect_early(&mut f);
+        f.ui.open_first_run();
+        let d = &mut f.ui.first_run.as_mut().unwrap().sections[0];
+        d.set_checked("secrets", true);
+        for i in &mut d.items {
+            i.confirmed = i.checked;
+        }
+        let each = vec![(d.id.clone(), d.allowed())];
+        let done = f.ui.answer_first_run(FirstRunAnswer::Allow(each));
+        assert_eq!(done.len(), 1);
+        let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+        let later = hideout_supervisor::words::allowed_secrets_later("Vulpes");
+        assert_eq!(entry.note.as_ref(), Some(&later));
+    }
+
+    /// #1561: an Allow of saved secrets under a copy that connected without them says when
+    /// it gets them, for as long as that is so. A stopped app gets no line, nor does one a
+    /// waiting update is about to restart.
+    #[test]
+    fn an_allow_under_a_running_app_says_when_it_gets_its_saved_secrets() {
+        let mut f = fx("secrets-later", &["secrets"]);
+        let conn = connect_early(&mut f);
+        let staged = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let read = staged.clone();
+        f.ui = f.ui.with_updates(std::sync::Arc::new(move |id: &str| {
+            (id == ID).then(|| *read.lock().unwrap()).flatten()
+        }));
+        let waits = |s: Option<Staged>| *staged.lock().unwrap() = s;
         let note = |f: &Fx| {
             let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
             entry.note.clone()
@@ -3107,11 +3166,27 @@ mod tests {
         assert_eq!(note(&f).as_ref(), Some(&later));
         f.ui.refresh();
         assert_eq!(note(&f).as_ref(), Some(&later));
+        // Review... with no update waiting (Access > Change...) restarts nothing.
+        allow(&mut f, Opener::Review);
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        // An update waiting for Review: that Allow swaps it, another one doesn't.
+        waits(Some(Staged::OnReview));
         allow(&mut f, Opener::Review);
         assert_eq!(note(&f), None);
         allow(&mut f, Opener::Change);
         assert_eq!(note(&f).as_ref(), Some(&later));
-        f.ui.hub.act(|r| r.disconnect(conn.unwrap()));
+        // A swap that goes ahead by itself: a line already there goes, and none is added.
+        waits(Some(Staged::OnItsOwn));
+        f.ui.refresh();
+        assert_eq!(note(&f), None);
+        for how in [Opener::Change, Opener::Review] {
+            allow(&mut f, how);
+            assert_eq!(note(&f), None, "{how:?}");
+        }
+        waits(None);
+        allow(&mut f, Opener::Change);
+        assert_eq!(note(&f).as_ref(), Some(&later));
+        f.ui.hub.act(|r| r.disconnect(conn));
         f.ui.refresh();
         assert_eq!(note(&f), None);
         allow(&mut f, Opener::Change);

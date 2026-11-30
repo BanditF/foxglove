@@ -43,6 +43,11 @@ pub trait Actions {
     fn held_lookup(&self) -> Option<crate::permission_actions::HeldLookup> {
         None
     }
+    /// How an app's update waits, as a handle the permissions ask (#1561). `None`: no update
+    /// ever waits.
+    fn update_lookup(&self) -> Option<crate::permission_actions::UpdateLookup> {
+        None
+    }
     /// Turn on as a handle any thread can call, so a hand-over's worker can start the app itself
     /// when its copy has gone (the page may not be on screen then). `None`: the page starts it.
     fn starter(&self) -> Option<crate::permission_actions::Starter> {
@@ -203,6 +208,12 @@ impl Actions for hideout_supervisor::driver::Supervisor {
         let me = self.clone();
         Some(std::sync::Arc::new(move |id: &str| {
             hideout_supervisor::driver::Supervisor::held(&me, id)
+        }))
+    }
+    fn update_lookup(&self) -> Option<crate::permission_actions::UpdateLookup> {
+        let me = self.clone();
+        Some(std::sync::Arc::new(move |id: &str| {
+            hideout_supervisor::driver::Supervisor::staged_update(&me, id)
         }))
     }
     fn check_for_updates(&self, id: &str) {
@@ -542,30 +553,36 @@ impl ModulesPage {
                     self.set_enabled(&id, false);
                     false
                 }
-                (Does::TurnOn, Some(a)) => match a.turn_on(&id) {
-                    Ok(()) => {
-                        self.ask.clear_turn_on_failed(&id);
-                        self.set_enabled(&id, true);
-                        // The legacy module's keyboard grant asks on the user's own Turn on.
-                        if id == crate::keyboard_actions::MODULE {
-                            if let Some(g) = self.grant.as_mut() {
-                                g.after_turn_on();
+                (Does::TurnOn, Some(a)) => {
+                    // The next try: the row's earlier line goes, however this one ends.
+                    self.ask.clear_turn_on_failed(&id);
+                    match a.turn_on(&id) {
+                        Ok(()) => {
+                            self.set_enabled(&id, true);
+                            // The legacy module's keyboard grant asks on the user's own Turn on.
+                            if id == crate::keyboard_actions::MODULE {
+                                if let Some(g) = self.grant.as_mut() {
+                                    g.after_turn_on();
+                                }
                             }
+                            false
                         }
-                        false
-                    }
-                    // Waiting for the user's OK: Turn on… opens the dialog (Allow then turns it on).
-                    Err(_) if self.perm.as_ref().is_some_and(|p| p.needs_ok(&id)) => {
-                        if let Some(p) = self.perm.as_mut() {
-                            p.open(&id, crate::permission_actions::Opener::TurnOn);
+                        // Waiting for the user's OK: Turn on… opens the dialog (Allow then turns
+                        // it on).
+                        Err(_) if self.perm.as_ref().is_some_and(|p| p.needs_ok(&id)) => {
+                            if let Some(p) = self.perm.as_mut() {
+                                p.open(&id, crate::permission_actions::Opener::TurnOn);
+                            }
+                            false
                         }
-                        false
+                        Err(why) => {
+                            log::warn!(
+                                "Modules page: {id} not turned on ({why}); opening its page"
+                            );
+                            true
+                        }
                     }
-                    Err(why) => {
-                        log::warn!("Modules page: {id} not turned on ({why}); opening its page");
-                        true
-                    }
-                },
+                }
             },
         };
         if let (true, Some(id)) = (open, id) {
@@ -1456,6 +1473,11 @@ pub fn pages(
         Some(held) => perm.map(|p| p.with_held(held)),
         None => perm,
     };
+    // And which apps a waiting update restarts (#1561).
+    let perm = match actions.as_deref().and_then(|a| a.update_lookup()) {
+        Some(updates) => perm.map(|p| p.with_updates(updates)),
+        None => perm,
+    };
     vec![Box::new(ModulesPage {
         installed,
         facts,
@@ -1613,8 +1635,8 @@ mod tests {
         }
         fn turn_off(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("turn-off {id}"));
-            // "m.stuck" is a module whose off can't be saved.
-            if id == "m.stuck" {
+            // "m.stuck" is a module whose off can't be saved; "m.broken", off nor on.
+            if id == "m.stuck" || id == "m.broken" {
                 return Err("inventory not written".into());
             }
             Ok(())
@@ -1622,7 +1644,7 @@ mod tests {
         fn turn_on(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("turn-on {id}"));
             // "m.nosave" is a module whose row can't be saved as on.
-            if id == "m.nosave" {
+            if id == "m.nosave" || id == "m.broken" {
                 return Err("inventory not written".into());
             }
             Ok(())
@@ -2177,7 +2199,7 @@ mod tests {
     }
 
     /// A Turn off that can't be saved says so under that row, not under one that was saved
-    /// (#1561); the line goes with a Turn on that works, and with the app leaving the list.
+    /// (#1561); the line goes with the next Turn on, and with the app leaving the list.
     #[test]
     fn an_unsaved_turn_off_says_so_under_the_row() {
         use hideout_shell::modules_list::{Click, Does};
@@ -2192,8 +2214,9 @@ mod tests {
             dev_folder: None,
         };
         let log = Log::default();
+        let fresh = Fresh::default();
         let mut page = ModulesPage {
-            installed: vec![inst("m.stuck"), inst("m.fine")],
+            installed: vec![inst("m.stuck"), inst("m.fine"), inst("m.broken")],
             facts: None,
             actions: Some(Box::new(log.clone())),
             safe_by_closes: false,
@@ -2204,7 +2227,7 @@ mod tests {
             grant: None,
             perm: None,
             finder: None,
-            fresh: None,
+            fresh: Some(fresh.clone()),
             discover: None,
         };
         let line = |p: &mut ModulesPage, id: &str| {
@@ -2219,10 +2242,16 @@ mod tests {
         assert_eq!(line(&mut page, "m.fine"), None);
         page.on_click(Click::Primary("m.stuck".into(), Does::TurnOn));
         assert_eq!(line(&mut page, "m.stuck"), None);
+        // A Turn on that fails too: the line about the Turn off doesn't outlive it.
+        page.on_click(Click::Primary("m.broken".into(), Does::TurnOff));
+        assert_eq!(line(&mut page, "m.broken").as_deref(), Some(NOT_SAVED_APP));
+        page.on_click(Click::Primary("m.broken".into(), Does::TurnOn));
+        assert_eq!(line(&mut page, "m.broken"), None);
+        // A new list without the app: the page drops its line.
         page.on_click(Click::Primary("m.stuck".into(), Does::TurnOff));
-        page.installed.retain(|m| m.id != "m.stuck");
-        page.ask
-            .retain_listed(|id| page.installed.iter().any(|m| m.id == id));
+        assert!(page.ask.turn_on_line("m.stuck").is_some());
+        assert!(fresh.put(vec![inst("m.fine")]));
+        page.rows();
         assert_eq!(page.ask.turn_on_line("m.stuck"), None);
     }
 

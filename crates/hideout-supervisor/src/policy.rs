@@ -353,6 +353,15 @@ pub enum Applied {
     Stopped,
 }
 
+/// What a running app's waiting update restarts it on ([`Policy::staged_update`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staged {
+    /// The user's **Review**: nothing restarts the app before it.
+    OnReview,
+    /// Nothing more of the user: the swap restarts it, now or once it is idle.
+    OnItsOwn,
+}
+
 /// Where a waiting update is (§7.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -538,6 +547,19 @@ impl Policy {
     /// held module starts nothing, also by hand (#1517).
     pub fn held(&self, id: &str) -> bool {
         self.safe_mode && !self.round.as_ref().is_some_and(|r| r.contains(id))
+    }
+
+    /// How an update of the running `id` waits to be swapped in (§7.6); `None`: none does.
+    /// The state fact reads "running" for some of these, so it can't be asked instead.
+    pub fn staged_update(&self, id: &str) -> Option<Staged> {
+        let s = self.slots.get(id)?;
+        match s.update.as_ref()?.phase {
+            // As [`Policy::waiting_update`]: **Review** does nothing once the instance ended.
+            Phase::Review | Phase::Deferred => (!s.ended).then_some(Staged::OnReview),
+            Phase::Draining | Phase::Forced | Phase::Busy | Phase::Swapping => {
+                Some(Staged::OnItsOwn)
+            }
+        }
     }
 
     /// `module.<id>.held` (#1517): `true` while held, else null, so a surface hides a button

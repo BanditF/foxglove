@@ -50,7 +50,7 @@ fn fixture(id: &str) -> ([Scratch; 3], PathBuf, PathBuf) {
             "id = \"{id}\"\nname = \"Fox\"\nversion = \"1.0.0\"\nkind = \"adopted\"\n\
              family = \"foxglove\"\nhub = \"1.0\"\nrun = [\"{exe_s}\"]\n\
              api = {{ foxglove = \"1.0\" }}\n\
-             permissions = [\"hub.notify\", \"net\", \"device.hid:keyboard\"]\n"
+             permissions = [\"hub.notify\", \"net\", \"device.hid:keyboard\", \"secrets\"]\n"
         ),
     )
     .unwrap();
@@ -173,11 +173,14 @@ fn a_turn_off_that_changes_containment_reaches_the_app_that_runs() {
     );
 
     // It runs, and a turn-off can't be recorded (the hub's records don't read): it is stopped
-    // and not started again, and the caller hears both.
+    // and not started again, and the caller hears both. What it read of its saved secrets goes
+    // with it: it keeps nothing.
     assert_eq!(fact(&h, id, "state"), Value::String("running".into()));
+    // A second router, which still holds what the record allows, for the end of this test.
+    let other = hub(&home);
     std::fs::write(home.join("inventory.json"), b"not json").unwrap();
-    let e = revoke_items_in(&home, &h, id, Some(&["hub.notify".to_string()])).unwrap_err();
-    assert!(e.stopped, "{e:?}");
+    let e = revoke_items_in(&home, &h, id, Some(&["secrets".to_string()])).unwrap_err();
+    assert!(e.stopped && !e.keeps_read, "{e:?}");
     assert!(!e.why.is_empty());
     assert_eq!(
         fact(&h, id, "state"),
@@ -192,4 +195,10 @@ fn a_turn_off_that_changes_containment_reaches_the_app_that_runs() {
     // Nothing runs now: a second failure has nothing to stop and says so.
     let e = revoke_items_in(&home, &h, id, Some(&["hub.notify".to_string()])).unwrap_err();
     assert!(!e.stopped, "{e:?}");
+
+    // The records don't read, and nothing stops a copy that is said to run: the router's
+    // grants still say that it may hold saved secrets it read.
+    other.act(|r| r.publish(&format!("module.{id}.state"), "running".into()));
+    let e = revoke_items_in(&home, &other, id, Some(&["secrets".to_string()])).unwrap_err();
+    assert!(!e.stopped && e.keeps_read, "{e:?}");
 }

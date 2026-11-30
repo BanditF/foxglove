@@ -370,6 +370,11 @@ mod tests {
     /// A folder of its own with one app in a hub folder, asking for `net` and waiting; returns
     /// (the folder, the hub folder).
     fn one_app(name: &str) -> (PathBuf, PathBuf) {
+        app_asking(name, "net")
+    }
+
+    /// [`one_app`], asking for `item`.
+    fn app_asking(name: &str, item: &str) -> (PathBuf, PathBuf) {
         std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
         let base =
             std::env::temp_dir().join(format!("hideout-access-{name}-{}", std::process::id()));
@@ -388,7 +393,7 @@ mod tests {
             format!(
                 "id = \"example.lab.access\"\nname = \"Art\"\nversion = \"1.0.0\"\n\
                  kind = \"adopted\"\nfamily = \"arete\"\nhub = \"1.0\"\nrun = [\"{exe}\"]\n\
-                 api = {{ arete = \"1.0\" }}\npermissions = [\"net\"]\n"
+                 api = {{ arete = \"1.0\" }}\npermissions = [\"{item}\"]\n"
             ),
         )
         .unwrap();
@@ -477,6 +482,38 @@ mod tests {
         p.turn_off("example.lab.access", "net");
         assert_eq!((p.note.take(), p.said.len()), (None, 0));
         assert!(take_turned_off());
+        std::fs::remove_dir_all(&base).unwrap();
+
+        // #1534: saved secrets turned off for a running app, and the turn-off can't be saved:
+        // the note says what the app keeps.
+        let id = "example.lab.access";
+        let (base, home) = app_asking("keeps-read", "secrets");
+        let config = home.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        let mut reg = Registry::open(&home, true).unwrap();
+        let list = reg.permission_list(id).unwrap();
+        let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
+        let now = "2026-11-13T00:00:00Z";
+        reg.approve_listed(id, list.code(), &all, &[], now, "dialog", false)
+            .unwrap();
+        reg.set_enabled(id, true).unwrap();
+        let mut router =
+            hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
+        router.load_registry(&reg);
+        drop(reg);
+        let (events, _rx) = std::sync::mpsc::channel();
+        let hub = Hub::new(router, events);
+        hub.act(|r| r.publish(&format!("module.{id}.state"), "running".into()));
+        let mut p = AccessPage::new(home.clone(), hub);
+        // Another writer holds the record.
+        std::fs::write(home.join("inventory.lock"), "").unwrap();
+        p.turn_off(id, "secrets");
+        let said = hideout_supervisor::words::not_saved_keeps_read("Art");
+        assert_eq!(p.note.as_ref(), Some(&said));
+        assert_eq!(p.said, vec![said]);
+        take_turned_off();
         std::fs::remove_dir_all(&base).unwrap();
     }
 }
