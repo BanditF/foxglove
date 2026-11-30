@@ -9,10 +9,11 @@
 //! running hub notices the new inventory (`inventory_watch`) and shows the module's tile and
 //! page; registering again updates the version and keeps the grants. When the app is not the
 //! one listed under its id, the secrets saved earlier under that id are set aside first; if that
-//! fails, nothing is registered.
+//! fails, nothing is registered. Any failure after such a try says they may have been set aside.
 //!
 //! [`register_adopted`]: hideout_registry::Registry::register_adopted
 
+use std::cell::Cell;
 use std::path::Path;
 
 use hideout_contract::module::{Context, Module};
@@ -24,8 +25,8 @@ pub const NOT_SET_ASIDE: &str = "Hideout couldn't set aside secrets saved earlie
     again. If you keep the earlier one, enter any it says aren't saved. If this keeps \
     happening, restart the PC, then run it again.";
 
-/// [`run`]'s whole answer when those secrets were set aside but the list of apps couldn't be
-/// saved then.
+/// [`run`]'s whole answer when those secrets may have been set aside but the registration then
+/// failed: the list of apps couldn't be saved, or a later step did not finish.
 pub const ASIDE_NOT_SAVED: &str = "Hideout couldn't save its list of apps, so nothing was added \
     or updated, but secrets saved earlier under this app's name may have been set aside. Run \
     this again, then enter the app's secrets again. If you keep the earlier one, enter any it \
@@ -35,8 +36,14 @@ pub const ASIDE_NOT_SAVED: &str = "Hideout couldn't save its list of apps, so no
 pub const SECRETS_NOT_USED: &str = "If you saved secrets for this app, Hideout won't use them \
     now. Enter them again, also if you go back to the earlier one.";
 
+/// The file `--adopt` leaves in the hub folder once it tried to set earlier secrets aside
+/// (#1553). It is empty: it names no app. A running hub's folder watch sees it, takes it away
+/// and has every app's settings form ask again which secrets are saved.
+pub const RECHECK_MARKER: &str = "secrets-recheck";
+
 /// What `--adopt` prints when it registers: [`run`]'s line, then [`SECRETS_NOT_USED`] when the
 /// app was listed already and now has another addition (`hideout_registry::secrets_addition`).
+/// A try at setting secrets aside, however it ended, leaves [`RECHECK_MARKER`].
 pub fn command(
     home: &Path,
     folder: &Path,
@@ -48,13 +55,34 @@ pub fn command(
         let addition = secrets_addition(home, &id).ok()?;
         Some((id, addition))
     });
-    let mut lines = vec![run(home, folder, now, set_aside)?];
+    let tried = Cell::new(false);
+    let noted = |id: &str, keep: &str| {
+        tried.set(true);
+        set_aside(id, keep)
+    };
+    let ran = run(home, folder, now, &noted);
+    // Last, so that the hub asks once the values have moved.
+    if tried.get() {
+        if let Err(e) = mark_recheck(home) {
+            log::warn!("adopt: a running hub was not told to ask about secrets again: {e}");
+        }
+    }
+    let mut lines = vec![ran?];
     let changed =
         before.is_some_and(|(id, was)| secrets_addition(home, &id).is_ok_and(|is| is != was));
     if changed {
         lines.push(SECRETS_NOT_USED.to_string());
     }
     Ok(lines)
+}
+
+/// Writes [`RECHECK_MARKER`] into the hub folder `home` by a temp file and a rename, with the
+/// folder's private rights.
+fn mark_recheck(home: &Path) -> std::io::Result<()> {
+    hideout_acl::create_private_dir_all(home)?;
+    let temp = home.join(format!("{RECHECK_MARKER}.tmp"));
+    std::fs::write(&temp, b"")?;
+    std::fs::rename(&temp, home.join(RECHECK_MARKER))
 }
 
 /// The id the app file in `folder` names, if it can be read.
@@ -66,7 +94,7 @@ fn named_in(folder: &Path) -> Option<String> {
 /// Registers the adopted module in `folder` into the hub folder `home`. The answer is the line
 /// to print: the module's id and version, or why it was refused. `set_aside` is how the secrets
 /// saved earlier under the id are set aside ([`SetAside`]); when it fails the answer is
-/// [`NOT_SET_ASIDE`], and [`ASIDE_NOT_SAVED`] when the list can't be saved right after.
+/// [`NOT_SET_ASIDE`], and [`ASIDE_NOT_SAVED`] when anything else fails once it was tried.
 pub fn run(home: &Path, folder: &Path, now: &str, set_aside: SetAside) -> Result<String, String> {
     let text = std::fs::read_to_string(folder.join("module.toml"))
         .map_err(|e| format!("{}: {e}", folder.join("module.toml").display()))?;
@@ -88,11 +116,22 @@ pub fn run(home: &Path, folder: &Path, now: &str, set_aside: SetAside) -> Result
         }
     }
     let mut reg = Registry::open_from_env(home).map_err(|e| format!("registry not read: {e}"))?;
+    // Whether setting earlier secrets aside was tried: a later failure must not read as if
+    // nothing had moved.
+    let tried = Cell::new(false);
+    let noted = |id: &str, keep: &str| {
+        tried.set(true);
+        set_aside(id, keep)
+    };
     let m = reg
-        .register_adopted(folder, now, set_aside)
+        .register_adopted(folder, now, &noted)
         .map_err(|e| match e {
             Failure::SecretsNotSetAside(_) => NOT_SET_ASIDE.to_string(),
             Failure::SecretsAsideNotSaved(_) => ASIDE_NOT_SAVED.to_string(),
+            e if tried.get() => {
+                log::warn!("adopt: {id}: not registered after setting secrets aside: {e}");
+                ASIDE_NOT_SAVED.to_string()
+            }
             e => format!("not registered: {e}"),
         })?;
     Ok(format!(
@@ -222,6 +261,104 @@ mod tests {
              again, then enter the app's secrets again. If you keep the earlier one, enter any \
              it says aren't saved. If this keeps happening, restart the PC, then run it again."
         );
+    }
+
+    /// Anything that fails once the earlier secrets were tried to be set aside says they may
+    /// have been, not only a list that can't be saved right then (#1553).
+    #[test]
+    fn a_failure_after_setting_aside_says_they_may_have_moved() {
+        let home = temp("late-home");
+        let install = temp("late-install");
+        let (one, two) = (install.join("one.exe"), install.join("two.exe"));
+        std::fs::write(&one, b"1").unwrap();
+        std::fs::write(&two, b"2").unwrap();
+        let calls = Cell::new(0);
+        let counts = |_: &str, _: &str| -> Result<(), String> {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        run(&home, &folder("late-one", "adopted", &one), NOW, &counts).unwrap();
+        // The same id from another program, as a new version.
+        let other = folder("late-two", "adopted", &two);
+        let file = other.join("module.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("0.1.0", "0.2.0")).unwrap();
+        let reg = Registry::open_from_env(&home).unwrap();
+        let id = reg.inventory.modules.keys().next().unwrap().clone();
+        // A file where the new version's folder goes, so that making the folder fails.
+        let in_the_way = reg.module_dir(&id, "0.2.0");
+        drop(reg);
+        std::fs::write(&in_the_way, b"x").unwrap();
+        calls.set(0);
+        assert_eq!(
+            run(&home, &other, NOW, &counts),
+            Err(ASIDE_NOT_SAVED.to_string())
+        );
+        // Both passes ran: before the list was saved with the new addition, and after.
+        assert_eq!(calls.get(), 2);
+        let reg = Registry::open_from_env(&home).unwrap();
+        assert_eq!(reg.inventory.modules[&id].version, "0.1.0");
+        drop(reg);
+        // The same when the list can't be saved at the very end: the folder where the save
+        // writes its new file appears only after the second pass began.
+        std::fs::remove_file(&in_the_way).unwrap();
+        let tmp = home.join("inventory.json.tmp");
+        calls.set(0);
+        let blocks = |_: &str, _: &str| -> Result<(), String> {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+        assert_eq!(
+            run(&home, &other, NOW, &blocks),
+            Err(ASIDE_NOT_SAVED.to_string())
+        );
+        assert_eq!(calls.get(), 2);
+        std::fs::remove_dir(&tmp).unwrap();
+        let reg = Registry::open_from_env(&home).unwrap();
+        assert_eq!(reg.inventory.modules[&id].version, "0.1.0");
+    }
+
+    /// A refusal before any set-aside keeps its own words and never tries one.
+    #[test]
+    fn a_refusal_before_the_set_aside_keeps_its_own_words() {
+        let home = temp("early-home");
+        let missing = temp("early-install").join("missing.exe");
+        let gone = folder("early-gone", "adopted", &missing);
+        let calls = Cell::new(0);
+        let counts = |_: &str, _: &str| -> Result<(), String> {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        let e = run(&home, &gone, NOW, &counts).unwrap_err();
+        assert!(e.starts_with("not registered: "), "{e}");
+        assert_eq!(calls.get(), 0);
+    }
+
+    /// `--adopt` leaves the empty marker for a running hub whenever it tried to set secrets
+    /// aside, whether or not that worked, and none for a refusal before the try (#1553).
+    #[test]
+    fn a_try_at_setting_aside_leaves_the_marker_for_the_hub() {
+        let install = temp("mark-install");
+        let exe = install.join("tool.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let ok = folder("mark-ok", "adopted", &exe);
+        let fails: SetAside = &|_, _| Err("the store can't be listed".to_string());
+        let works: SetAside = &|_, _| Ok(());
+        for (name, aside) in [("mark-fails", fails), ("mark-works", works)] {
+            let home = temp(name);
+            let _ = command(&home, &ok, NOW, aside);
+            let marker = std::fs::read(home.join(RECHECK_MARKER)).expect(name);
+            assert!(marker.is_empty(), "{name}");
+            assert!(!home.join(format!("{RECHECK_MARKER}.tmp")).exists());
+        }
+        // Refused before any try: no marker.
+        let home = temp("mark-early");
+        let gone = folder("mark-gone", "adopted", &install.join("missing.exe"));
+        assert!(command(&home, &gone, NOW, works).is_err());
+        assert!(!home.join(RECHECK_MARKER).exists());
     }
 
     /// `--adopt` says saved secrets won't be used only for an app that was listed and now has

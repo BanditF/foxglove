@@ -545,6 +545,8 @@ fn watch_inventory(
     let mut additions = BTreeMap::new();
     // The last read here failed: what a form was told meanwhile may be old.
     let mut unread = false;
+    // A marker `--adopt` left while no hub watched: every form starts fresh anyway.
+    let _ = std::fs::remove_file(at.join(crate::adopt::RECHECK_MARKER));
     if let Ok(reg) = hideout_registry::Registry::open_from_env(&at) {
         rebuilds.sync(&reg, &sup);
         additions = additions_of(&reg);
@@ -584,13 +586,12 @@ fn watch_inventory(
                 }
             };
             // An app added anew has none of the earlier saved secrets: its form asks again. So
-            // does every app's after a failed read.
+            // does every app's after a failed read, or after `--adopt` tried to set some aside
+            // (its marker is taken away here, so that one try asks once).
             let now = additions_of(&reg);
-            let all = std::mem::take(&mut unread);
-            for (id, addition) in &now {
-                if all || additions.get(id) != Some(addition) {
-                    side.secrets_stale(id);
-                }
+            let marker = std::fs::remove_file(at.join(crate::adopt::RECHECK_MARKER)).is_ok();
+            for id in ask_again(&additions, &now, std::mem::take(&mut unread), marker) {
+                side.secrets_stale(&id);
             }
             additions = now;
             // A dev-folder move whose chain no longer holds goes void on disk before the file is
@@ -673,6 +674,21 @@ fn additions_of(reg: &hideout_registry::Registry) -> BTreeMap<String, Option<Str
         .modules
         .iter()
         .map(|(id, m)| (id.clone(), m.addition.clone()))
+        .collect()
+}
+
+/// The ids whose settings forms ask again which secrets are saved: every one of `now` after a
+/// failed read (`unread`) or `--adopt`'s marker (`marker`), else those whose addition is not
+/// the one `before` held.
+fn ask_again(
+    before: &BTreeMap<String, Option<String>>,
+    now: &BTreeMap<String, Option<String>>,
+    unread: bool,
+    marker: bool,
+) -> Vec<String> {
+    now.iter()
+        .filter(|(id, addition)| unread || marker || before.get(*id) != Some(*addition))
+        .map(|(id, _)| id.clone())
         .collect()
 }
 
@@ -966,6 +982,83 @@ mod tests {
             form_shows(&mut host, &mut feed, &wakes, false),
             "the form still says saved"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1553: after `--adopt`'s marker or a failed read every listed app is asked about again,
+    /// else only one whose addition changed.
+    #[test]
+    fn the_marker_has_every_listed_app_ask_again() {
+        let held = |second: &str| {
+            BTreeMap::from([
+                ("example.one".to_string(), Some("1".to_string())),
+                ("example.two".to_string(), Some(second.to_string())),
+            ])
+        };
+        let before = held("2");
+        let every = ["example.one", "example.two"];
+        assert_eq!(ask_again(&before, &before, false, true), every);
+        assert_eq!(ask_again(&before, &before, true, false), every);
+        assert!(ask_again(&before, &before, false, false).is_empty());
+        assert_eq!(
+            ask_again(&before, &held("3"), false, false),
+            ["example.two"]
+        );
+    }
+
+    /// #1553, window-free, the watch's own wiring on a temp folder: a marker found at the start
+    /// goes, and one written later has a form that showed a saved secret ask again, though the
+    /// list of apps did not change. Stop event: the feed's wake; 10 s is the fallback only.
+    #[cfg(windows)]
+    #[test]
+    fn a_form_asks_about_secrets_again_after_the_adopt_marker() {
+        use hideout_shell::hideout_panels::PanelHost;
+        let base = std::env::temp_dir().join(format!("hideout-rs-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        add_vault(&home, &base.join("app"), "0.1.0");
+        let saved = Saved::default();
+        let mut router = Router::new(Settings::default(), approver(false));
+        keep_secrets(&mut router, &home, "", Box::new(saved.clone()));
+        router.load_registry(&hideout_registry::Registry::open_from_env(&home).unwrap());
+        let (events, rx) = mpsc::channel();
+        let hub = Hub::new(router, events);
+        hub.set_folder_suffix(&hideout_router::server::folder_suffix(&home));
+        let (side, mut feed) = panel_feed::feed(hub.clone());
+        let (woke, wakes) = mpsc::channel::<()>();
+        let woke = std::sync::Mutex::new(woke);
+        feed.set_waker(Box::new(move || {
+            let _ = woke.lock().unwrap().send(());
+        }));
+        let answers = side.clone();
+        std::thread::spawn(move || {
+            for o in rx {
+                answers.on_router(&o);
+            }
+        });
+        let sup = Supervisor::start(&home, hub.clone());
+        let fresh = crate::modules_page::Fresh::default();
+        let marker = home.join(crate::adopt::RECHECK_MARKER);
+        std::fs::write(&marker, b"").unwrap();
+        watch_inventory(&home, side, hub.clone(), sup, fresh, no_apps(&home));
+        assert!(!marker.exists(), "the marker found at the start stayed");
+        hub.act(|r| r.set_secret(VAULT, "token", Some("one".into()), 1));
+        let mut host = PanelHost::default();
+        assert!(
+            form_shows(&mut host, &mut feed, &wakes, true),
+            "the form never showed it"
+        );
+
+        // What `--adopt` leaves after a try: the value gone from its name, the app's record as
+        // it was, and the marker.
+        let moved = saved.names().remove(0);
+        hideout_router::secrets::SecretStore::set(&mut saved.clone(), &moved, None).unwrap();
+        std::fs::write(&marker, b"").unwrap();
+        assert!(
+            form_shows(&mut host, &mut feed, &wakes, false),
+            "the form still says saved"
+        );
+        assert!(!marker.exists(), "the marker stayed");
         let _ = std::fs::remove_dir_all(&base);
     }
 

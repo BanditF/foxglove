@@ -143,6 +143,22 @@ pub mod words {
              aren't saved. If updating keeps failing, restart the PC, then try again."
         )
     }
+    /// [`changed`] once setting aside secrets saved earlier under the id was tried. It does
+    /// not claim the app wasn't added: removing a new record is best-effort.
+    pub fn changed_aside_add(name: &str) -> String {
+        format!(
+            "{name} changed while Hideout was adding it. Secrets saved earlier for it may have \
+             been set aside. Try again, then enter its secrets again."
+        )
+    }
+    /// The same for an update.
+    pub fn changed_aside_update(name: &str) -> String {
+        format!(
+            "{name} changed while Hideout was updating it. Secrets saved earlier for it may \
+             have been set aside. Choose Update in Hideout to try again, then enter its secrets \
+             again."
+        )
+    }
     /// The accessible name of a Found card's Update button.
     pub fn update_label(name: &str) -> String {
         format!("Update {name} in Hideout")
@@ -599,6 +615,23 @@ pub fn add(
     let before: Option<Vec<String>> = hideout_registry::Registry::open_from_env(home)
         .ok()
         .map(|r| r.inventory.modules.keys().cloned().collect());
+    // Whether setting earlier secrets aside was tried: a refusal after that says they may have
+    // been.
+    let tried = std::cell::Cell::new(false);
+    let noted = |id: &str, keep: &str| {
+        tried.set(true);
+        set_aside(id, keep)
+    };
+    // The app is not as it was shown, found out once it was handed to the adopt code.
+    let changed_late = || {
+        if !tried.get() {
+            words::changed(&c.name)
+        } else if c.update_of.is_some() {
+            words::changed_aside_update(&c.name)
+        } else {
+            words::changed_aside_add(&c.name)
+        }
+    };
     let done = match (&c.origin, &c.text) {
         (Origin::Folder(f), Some(text)) => {
             // Still the same file, byte for byte (name, program and permissions too)...
@@ -636,7 +669,7 @@ pub fn add(
             let staged = std::fs::create_dir_all(&dir)
                 .and_then(|()| std::fs::write(dir.join("module.toml"), &text))
                 .map_err(|e| format!("{}: {e}", dir.display()))
-                .and_then(|()| crate::adopt::run(home, &dir, now, set_aside));
+                .and_then(|()| crate::adopt::run(home, &dir, now, &noted));
             let _ = std::fs::remove_dir_all(&dir);
             // An update re-registered a record that had grants: check them now, whatever the
             // read-back below says, so no earlier Allow stays on a program it was not given for.
@@ -650,17 +683,17 @@ pub fn add(
                 if let Ok(line) = &staged {
                     drop_stray(home, line, before.as_deref());
                 }
-                return Err(words::changed(&c.name));
+                return Err(changed_late());
             }
             staged
         }
         (Origin::Folder(_), None) => return Err(words::changed(&c.name)),
         (Origin::Product(found), _) => {
-            match find_installed::adopt(m, home, staging, found, now, set_aside) {
+            match find_installed::adopt(m, home, staging, found, now, &noted) {
                 // Registered, but not the text that was staged: the same words as a changed file.
                 Err(why) if why.ends_with(find_installed::SWAPPED) => {
                     log::warn!("discover: {} not added: {why}", c.id);
-                    return Err(words::changed(&c.name));
+                    return Err(changed_late());
                 }
                 other => other,
             }
@@ -674,7 +707,7 @@ pub fn add(
                 c.id
             );
             drop_stray(home, &line, before.as_deref());
-            Err(words::changed(&c.name))
+            Err(changed_late())
         }
         Err(why) if why == crate::adopt::NOT_SET_ASIDE => {
             log::warn!("discover: {} not added: saved secrets not set aside", c.id);
@@ -1558,6 +1591,95 @@ pub(crate) mod tests {
         std::fs::remove_dir(&in_the_way).unwrap();
         let reg = hideout_registry::Registry::open_from_env(&s.home).unwrap();
         assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
+    }
+
+    /// A step that fails after the set-aside, before the list is saved, says the secrets may
+    /// have moved: in the add's words and in the update's (#1553).
+    #[test]
+    fn a_late_failure_after_setting_aside_is_told_apart() {
+        // A new app. A file where its folder goes, so that making the folder fails.
+        let s = sib("late-add");
+        let c = discover(&s.f, &s.home, &[]).remove(0);
+        assert_eq!(c.update_of, None);
+        let modules = s.home.join("modules").join(GADGET);
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::write(modules.join("0.1.0"), b"x").unwrap();
+        assert_eq!(
+            add(&s.f, &s.home, &temp("late-add-stg"), &c, NOW, &no_move),
+            Err(words::aside_not_saved_add(&c.name))
+        );
+        // An update, the same way.
+        let mut s = sib("late-upd");
+        sib_added_and_allowed(&s);
+        sib_write(&mut s, "0.2.0", "svc2.exe", b"program v2");
+        let c = discover(&s.f, &s.home, &[GADGET.to_string()]).remove(0);
+        std::fs::write(s.home.join("modules").join(GADGET).join("0.2.0"), b"x").unwrap();
+        assert_eq!(
+            add(&s.f, &s.home, &temp("late-upd-stg"), &c, NOW, &no_move),
+            Err(words::aside_not_saved_update(&c.name))
+        );
+        let reg = hideout_registry::Registry::open_from_env(&s.home).unwrap();
+        assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
+    }
+
+    /// A read-back refusal that follows a set-aside says the secrets may have moved.
+    #[test]
+    fn a_refused_read_back_after_setting_aside_says_they_may_have_moved() {
+        for update in [false, true] {
+            let name = if update { "back-upd" } else { "back-add" };
+            let mut s = sib(name);
+            let mut held = Vec::new();
+            if update {
+                sib_added_and_allowed(&s);
+                sib_write(&mut s, "0.2.0", "svc2.exe", b"program v2");
+                held.push(GADGET.to_string());
+            }
+            let c = discover(&s.f, &s.home, &held).remove(0);
+            assert_eq!(c.update_of.is_some(), update);
+            // A settings file that can't be read, written during the set-aside: the list is
+            // saved, and the read-back then fails.
+            let settings = s.home.join("hideout.toml");
+            let breaks = |_: &str, _: &str| -> Result<(), String> {
+                std::fs::write(&settings, "not = [settings").map_err(|e| e.to_string())
+            };
+            let said = if update {
+                words::changed_aside_update(&c.name)
+            } else {
+                words::changed_aside_add(&c.name)
+            };
+            let stg = temp(&format!("{name}-stg"));
+            assert_eq!(
+                add(&s.f, &s.home, &stg, &c, NOW, &breaks),
+                Err(said),
+                "update: {update}"
+            );
+        }
+    }
+
+    /// The exact lines for a change found after the set-aside. Neither claims that something
+    /// was saved, or that the app wasn't added.
+    #[test]
+    fn the_changed_lines_after_a_set_aside_claim_nothing_more() {
+        assert_eq!(
+            words::changed_aside_add("Gizmo"),
+            "Gizmo changed while Hideout was adding it. Secrets saved earlier for it may have \
+             been set aside. Try again, then enter its secrets again."
+        );
+        assert_eq!(
+            words::changed_aside_update("Gizmo"),
+            "Gizmo changed while Hideout was updating it. Secrets saved earlier for it may \
+             have been set aside. Choose Update in Hideout to try again, then enter its secrets \
+             again."
+        );
+        for line in [
+            words::changed_aside_add("Gizmo"),
+            words::changed_aside_update("Gizmo"),
+        ] {
+            let note = Note::error(line);
+            for claim in ["Saved", "didn't add", "didn't update"] {
+                assert!(!note.text.contains(claim), "{}", note.text);
+            }
+        }
     }
 
     /// The exact lines for a failed set-aside, as shown.
@@ -2846,6 +2968,8 @@ pub(crate) mod tests {
             words::not_set_aside_update("Gizmo"),
             words::aside_not_saved_add("Gizmo"),
             words::aside_not_saved_update("Gizmo"),
+            words::changed_aside_add("Gizmo"),
+            words::changed_aside_update("Gizmo"),
         ];
         for w in sentences.iter().map(String::as_str).chain(all) {
             let l = w.to_lowercase();
