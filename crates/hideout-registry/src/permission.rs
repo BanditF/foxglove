@@ -813,6 +813,7 @@ impl Registry {
         };
         // The record the checks above were made against.
         let shown = self.inventory.modules.get(id).cloned();
+        self.before_save();
         let mut moved = false;
         let saved = self.change_inventory(|inv| {
             // Another writer changed it since (a permission turned off, the app added again or
@@ -1609,18 +1610,28 @@ impl Registry {
             by: by.into(),
             held_back: false,
         };
-        let mut moved = false;
+        self.before_save();
+        // Whether the saved binding names the new file once this is done.
+        let mut attested = false;
         let inv = crate::inventory::Inventory::update(&self.home.join("inventory.json"), |inv| {
             let Some(m) = inv.modules.get_mut(id) else {
                 return;
             };
+            let names = |sha256: &str, path: &str| {
+                m.bound.as_ref().is_some_and(|b| {
+                    !b.void
+                        && b.exe_sha256.eq_ignore_ascii_case(sha256)
+                        && crate::keyboard::same_path(&b.exe_path, path)
+                })
+            };
+            // Another writer recorded this very build meanwhile: nothing is left to save.
+            if names(&rec.to_sha256, &rec.to_path) {
+                attested = true;
+                return;
+            }
             // Only the binding that was checked: another writer meanwhile (a void, a new
             // Allow) wins.
-            if !m.bound.as_ref().is_some_and(|b| {
-                !b.void
-                    && b.exe_sha256.eq_ignore_ascii_case(&rec.from_sha256)
-                    && crate::keyboard::same_path(&b.exe_path, &rec.from_path)
-            }) {
+            if !names(&rec.from_sha256, &rec.from_path) {
                 return;
             }
             // The keyboard record follows the same file, but only a record that is `on`
@@ -1644,13 +1655,13 @@ impl Registry {
                 if n > 20 {
                     b.attested.drain(..n - 20);
                 }
-                moved = true;
+                attested = true;
             }
         })?;
         if let Some(m) = inv.modules.get(id) {
             self.inventory.modules.insert(id.into(), m.clone());
         }
-        if !moved {
+        if !attested {
             return Err(io_invalid("nothing is bound to attest"));
         }
         Ok(())

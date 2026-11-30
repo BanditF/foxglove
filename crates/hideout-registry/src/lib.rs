@@ -296,6 +296,9 @@ pub struct Revoked {
 }
 
 pub struct Registry {
+    /// A test's step for the next save ([`Registry::at_next_save`]).
+    #[cfg(feature = "test-probes")]
+    next_save: Option<Box<dyn FnOnce() + Send>>,
     home: PathBuf,
     pub inventory: Inventory,
     pub hub: HubConfig,
@@ -490,6 +493,8 @@ impl Registry {
         inventory.modules.retain(|_, m| m.source != LAB);
         let hub = HubConfig::load(&home.join("hideout.toml"))??;
         let mut reg = Registry {
+            #[cfg(feature = "test-probes")]
+            next_save: None,
             home: home.to_path_buf(),
             inventory,
             hub,
@@ -542,6 +547,21 @@ impl Registry {
     #[cfg(feature = "test-probes")]
     pub fn set_dev_probes(&mut self, probes: dev_folder::DevProbes) {
         self.probes = probes;
+    }
+
+    /// Runs `step` once, after a writer has checked what it read and before it saves (tests
+    /// only: where another writer's change lands). Allow and the update attestation take it.
+    #[cfg(feature = "test-probes")]
+    pub fn at_next_save(&mut self, step: impl FnOnce() + Send + 'static) {
+        self.next_save = Some(Box::new(step));
+    }
+
+    /// Between a writer's checks and its save; nothing happens here outside a test.
+    pub(crate) fn before_save(&mut self) {
+        #[cfg(feature = "test-probes")]
+        if let Some(step) = self.next_save.take() {
+            step();
+        }
     }
 
     /// [`Registry::open`] with developer mode and lab mode from this process's environment: what

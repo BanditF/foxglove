@@ -82,6 +82,11 @@ pub trait Actions {
     fn added_again(&self, _id: &str) -> bool {
         false
     }
+    /// Whether the last Remove of `id` could not finish because the list of apps was being
+    /// saved. Answers `true` once.
+    fn list_busy(&self, _id: &str) -> bool {
+        false
+    }
     /// "Finish removing" for an app that was removed while the rest of its Remove failed.
     /// `adopted`: what the app was when the user confirmed the Remove.
     fn finish_removal(
@@ -121,6 +126,20 @@ fn remove_failure_at(
     }
 }
 
+/// `seen`, what the saved files show, after a try that found the list busy: that is the reason
+/// to give once the app's record is gone. An app still listed, or a list that can't be read,
+/// keeps its own.
+#[cfg(windows)]
+fn busy_if_gone(
+    seen: hideout_shell::modules_list::RemoveFailure,
+) -> hideout_shell::modules_list::RemoveFailure {
+    use hideout_shell::modules_list::RemoveFailure;
+    match seen {
+        RemoveFailure::Gone { folder, .. } => RemoveFailure::Busy { folder },
+        other => other,
+    }
+}
+
 /// What the card says after a Finish removing of `id` that did not finish: the supervisor's
 /// reason where the card has words for it, else what the files of the hub folder `home` show.
 #[cfg(windows)]
@@ -136,6 +155,7 @@ fn finish_failure(
         NotFinished::ListNotRead => RemoveFailure::ListNotRead {
             folder: home.display().to_string(),
         },
+        NotFinished::ListBusy => busy_if_gone(remove_failure_at(home, id)),
         NotFinished::Other(_) => remove_failure_at(home, id),
     }
 }
@@ -259,6 +279,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     }
     fn added_again(&self, id: &str) -> bool {
         hideout_supervisor::driver::Supervisor::take_added_again(self, id)
+    }
+    fn list_busy(&self, id: &str) -> bool {
+        hideout_supervisor::driver::Supervisor::take_list_busy(self, id)
     }
     fn finish_removal(
         &self,
@@ -634,12 +657,18 @@ impl ModulesPage {
             self.say_added_again(id);
             return;
         }
-        let why = self
-            .actions
-            .as_deref()
-            .map_or(hideout_shell::modules_list::RemoveFailure::Kept, |a| {
-                a.remove_failure(id)
-            });
+        let why =
+            self.actions
+                .as_deref()
+                .map_or(hideout_shell::modules_list::RemoveFailure::Kept, |a| {
+                    let busy = a.list_busy(id);
+                    let seen = a.remove_failure(id);
+                    if busy {
+                        busy_if_gone(seen)
+                    } else {
+                        seen
+                    }
+                });
         let row = self
             .installed
             .iter()
@@ -3148,12 +3177,119 @@ mod tests {
             why(NotFinished::Other("a file is held".into())),
             remove_failure_at(&home, "m.a")
         );
+        save_list(&home, &[]);
+        assert_eq!(
+            why(NotFinished::ListBusy),
+            RemoveFailure::Busy {
+                folder: home.display().to_string()
+            }
+        );
         save_list(&home, &["m.a"]);
         assert_eq!(
             why(NotFinished::Other("m.a is listed".into())),
             RemoveFailure::Kept
         );
+        // An app that is still listed was not removed: busy is not what the card says.
+        assert_eq!(why(NotFinished::ListBusy), RemoveFailure::Kept);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A supervisor whose Remove and Finish removing find the list busy. Unless `listed`, the
+    /// Remove has taken the app's record out by then.
+    struct BusyRemover {
+        home: std::path::PathBuf,
+        listed: bool,
+        busy: std::cell::Cell<bool>,
+    }
+
+    impl Actions for BusyRemover {
+        fn start_normally(&self) {}
+        fn start_again(&self, _: &str) {}
+        fn start_with_defaults(&self, _: &str) {}
+        fn go_back(&self, _: &str) {}
+        fn turn_off(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn turn_on(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn check_for_updates(&self, _: &str) {}
+        fn force_update(&self, _: &str) {}
+        fn remove(&self, _: &str) -> Result<(), String> {
+            if !self.listed {
+                save_list(&self.home, &[]);
+            }
+            self.busy.set(true);
+            Err("the list is held".into())
+        }
+        fn remove_failure(&self, id: &str) -> hideout_shell::modules_list::RemoveFailure {
+            remove_failure_at(&self.home, id)
+        }
+        fn list_busy(&self, _: &str) -> bool {
+            self.busy.take()
+        }
+        fn finish_removal(
+            &self,
+            id: &str,
+            _: bool,
+        ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
+            let why = hideout_supervisor::driver::NotFinished::ListBusy;
+            Err(finish_failure(&self.home, id, &why))
+        }
+    }
+
+    /// What must hold: after a Remove or a Finish removing that found the list busy, a removed
+    /// app's card gives that reason, adopted or installed; an app still listed gets no card.
+    #[test]
+    fn a_remove_that_finds_the_list_busy_says_so_on_the_card() {
+        use hideout_shell::modules_list::{leftover_line, Click, Removal};
+        let first = "Art was removed, but Hideout was busy and couldn't finish cleaning up. \
+                     Choose Finish removing in a moment.";
+        let again = "Hideout still couldn't finish cleaning up after Art, because Hideout was \
+                     busy. Choose Finish removing in a moment. You can also choose Close: some \
+                     leftovers may stay on this PC.";
+        for (adopted, listed) in [(true, false), (false, false), (true, true), (false, true)] {
+            let home = empty_folder(&format!("remove-busy-{adopted}-{listed}"));
+            save_list(&home, &["m.a"]);
+            let mut page = ModulesPage {
+                installed: vec![Installed {
+                    adopted,
+                    id: "m.a".into(),
+                    name: "Art".into(),
+                    version: "1.0.0".into(),
+                    enabled: false,
+                    dev: false,
+                    dev_folder: None,
+                }],
+                facts: None,
+                actions: Some(Box::new(BusyRemover {
+                    home: home.clone(),
+                    listed,
+                    busy: Default::default(),
+                })),
+                safe_by_closes: false,
+                finder: None,
+                fresh: None,
+                grant: None,
+                perm: None,
+                discover: None,
+                restarts: Default::default(),
+                done: Default::default(),
+                ask: Default::default(),
+                told: Default::default(),
+            };
+            page.on_click(Click::AskRemove("m.a".into()));
+            page.on_click(Click::Remove("m.a".into()));
+            if listed {
+                assert!(page.ask.leftovers().is_empty());
+                assert_eq!(page.ask.state("m.a"), Some(Removal::Failed));
+            } else {
+                assert_eq!(leftover_line(&page.ask.leftovers()["m.a"]), first);
+                page.on_click(Click::FinishRemove("m.a".into()));
+                assert_eq!(leftover_line(&page.ask.leftovers()["m.a"]), again);
+            }
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 
     type Answer = Box<dyn FnOnce(Option<bool>) + Send>;

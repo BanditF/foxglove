@@ -559,35 +559,52 @@ fn an_app_added_again_before_its_record_went_is_not_removed() {
 }
 
 /// What must hold: while another writer holds the list, nothing says the app is gone for good:
-/// its secrets are not deleted, the Remove and Finish removing answer an error, and Finish
-/// removing deletes them once the list is free.
+/// its secrets are not deleted, the Remove and Finish removing answer an error that says the
+/// list was busy, and Finish removing deletes them once the list is free. Also for an app
+/// stopped first.
 #[test]
 fn a_held_list_keeps_the_secrets_until_removal_is_finished() {
-    let id = format!("example.lab.rm-held-{}", std::process::id());
-    let home = home_with(&id, false);
-    let mut saved = Saved::default();
-    let old = listed_target(&home, &id);
-    saved.set(&old, Some("earlier")).unwrap();
-    let sup = Supervisor::start(&home, hub_with(&saved));
-    let held = Arc::new(Mutex::new(None));
-    let hook = {
-        let (list, held) = (home.join("inventory.json"), held.clone());
-        AtStage::run(format!("removed {id}"), move || {
-            *held.lock().unwrap() = Some(Inventory::hold(&list).unwrap());
-        })
-    };
-    assert!(sup.remove(&id).is_err());
-    drop(hook);
-    assert!(!sup.take_added_again(&id));
-    assert_eq!(saved.names(), std::slice::from_ref(&old));
-    assert!(matches!(
-        sup.finish_removal(&id, false),
-        Err(NotFinished::Other(_))
-    ));
-    assert_eq!(saved.names(), [old]);
-    *held.lock().unwrap() = None;
-    assert_eq!(sup.finish_removal(&id, false), Ok(()));
-    assert!(saved.names().is_empty());
-    drop(sup);
-    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    for (name, on) in [("on", true), ("off", false)] {
+        let id = format!("example.lab.rm-held-{name}-{}", std::process::id());
+        let home = home_with(&id, on);
+        let mut saved = Saved::default();
+        let old = listed_target(&home, &id);
+        saved.set(&old, Some("earlier")).unwrap();
+        let sup = Supervisor::start(&home, hub_with(&saved));
+        let (tx, done) = mpsc::channel();
+        sup.set_remove_done(Arc::new(move |_: &str, r| {
+            let _ = tx.send(r);
+        }));
+        let held = Arc::new(Mutex::new(None));
+        let hook = {
+            let (list, held) = (home.join("inventory.json"), held.clone());
+            AtStage::run(format!("removed {id}"), move || {
+                *held.lock().unwrap() = Some(Inventory::hold(&list).unwrap());
+            })
+        };
+        let answered = sup.remove(&id);
+        let result = if on {
+            assert_eq!(answered, Ok(()));
+            done.recv_timeout(Duration::from_secs(30)).expect("no end")
+        } else {
+            answered
+        };
+        drop(hook);
+        assert!(result.is_err(), "{name}");
+        assert!(!sup.take_added_again(&id), "{name}");
+        assert!(sup.take_list_busy(&id), "{name}");
+        assert!(!sup.take_list_busy(&id), "said once");
+        assert_eq!(saved.names(), std::slice::from_ref(&old), "{name}");
+        assert_eq!(
+            sup.finish_removal(&id, false),
+            Err(NotFinished::ListBusy),
+            "{name}"
+        );
+        assert_eq!(saved.names(), [old], "{name}");
+        *held.lock().unwrap() = None;
+        assert_eq!(sup.finish_removal(&id, false), Ok(()), "{name}");
+        assert!(saved.names().is_empty(), "{name}");
+        drop(sup);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
 }

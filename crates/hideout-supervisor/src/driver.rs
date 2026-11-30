@@ -52,12 +52,19 @@ pub enum NotFinished {
     /// The saved list of apps can't be read, or is in a format this hub doesn't know: nothing
     /// was deleted.
     ListNotRead,
+    /// The saved list of apps was being saved elsewhere, so it could not be held: nothing was
+    /// deleted.
+    ListBusy,
     /// Not every secret saved for the app could be deleted. The rest of the cleanup was still
     /// tried.
     SecretsKept(String),
-    /// Anything else: the app runs or is listed, the list is being saved, or a file or the
-    /// settings file failed.
+    /// Anything else: the app runs or is listed, or a file or the settings file failed.
     Other(String),
+}
+
+/// The log's reason when the list could not be held.
+fn not_held(e: &std::io::Error) -> String {
+    format!("the list of apps could not be held: {e}")
 }
 
 /// Which addition of an app a Remove was asked about ([`hideout_registry::secrets_addition`],
@@ -514,6 +521,9 @@ struct Inner {
     removing: Mutex<BTreeMap<String, Asked>>,
     /// Apps whose last Remove found them added again ([`Supervisor::take_added_again`]).
     added_again: Mutex<BTreeSet<String>>,
+    /// Apps whose last Remove could not hold the list because it was being saved
+    /// ([`Supervisor::take_list_busy`]).
+    list_busy: Mutex<BTreeSet<String>>,
     /// Apps whose standalone copy is being handed over: saved as on already, but not started by
     /// what the inventory watch reads from `hideout.toml` until the hand-over ends.
     handing: Mutex<BTreeSet<String>>,
@@ -833,6 +843,7 @@ impl Supervisor {
             withdrawals: Mutex::new(BTreeMap::new()),
             removing: Mutex::new(BTreeMap::new()),
             added_again: Mutex::new(BTreeSet::new()),
+            list_busy: Mutex::new(BTreeSet::new()),
             handing: Mutex::new(BTreeSet::new()),
             remove_done: Mutex::new(None),
             early: Mutex::new(Vec::new()),
@@ -1633,6 +1644,7 @@ impl Supervisor {
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let asked = hideout_registry::secrets_addition(&self.0.home, id);
         self.0.added_again.lock().unwrap().remove(id);
+        self.0.list_busy.lock().unwrap().remove(id);
         if self.0.live.lock().unwrap().contains_key(id) {
             self.0.removing.lock().unwrap().insert(id.into(), asked);
             self.feed(Ev::Disable { id: id.into() });
@@ -1654,22 +1666,27 @@ impl Supervisor {
         self.0.added_again.lock().unwrap().remove(id)
     }
 
+    /// Whether the last Remove of `id` could not finish because the list of apps was being
+    /// saved. Says so once.
+    pub fn take_list_busy(&self, id: &str) -> bool {
+        self.0.list_busy.lock().unwrap().remove(id)
+    }
+
     /// Runs `f` with what the saved list says of `id` now, holding the router's lock, which
     /// saving a secret and setting one aside need, and `inventory.lock`, which every save of the
     /// list needs: no add moves between what `f` is told and what it deletes. The router's lock
-    /// comes first, and `inventory.lock` is not waited for: `Err` when it is held elsewhere.
-    /// `f` saves nothing to the list.
+    /// comes first, and `inventory.lock` is not waited for: held elsewhere, the answer is
+    /// [`std::io::ErrorKind::WouldBlock`]. `f` saves nothing to the list.
     fn with_list_held<T>(
         &self,
         id: &str,
         f: impl FnOnce(OnList, &mut Router) -> T,
-    ) -> Result<T, String> {
+    ) -> std::io::Result<T> {
         let home = &self.0.home;
-        let mut answer = Err("the router was not asked".to_string());
+        let mut answer = Err(std::io::Error::other("the router was not asked"));
         self.0.hub.act(|r| {
-            answer = Inventory::hold(&home.join("inventory.json"))
-                .map(|_held| f(on_list(home, id), r))
-                .map_err(|e| format!("the list of apps could not be held: {e}"));
+            answer =
+                Inventory::hold(&home.join("inventory.json")).map(|_held| f(on_list(home, id), r));
             Vec::new()
         });
         answer
@@ -1710,12 +1727,19 @@ impl Supervisor {
         // none. The saved list decides, not `done`: the registry takes the record out first and
         // can still fail after that (a file of its copy in use), and a second Remove then finds
         // no record.
-        let listed = self.with_list_held(id, |listed, r| {
-            if listed == OnList::Gone {
-                r.forget_secrets(id);
-            }
-            listed
-        })?;
+        let listed = self
+            .with_list_held(id, |listed, r| {
+                if listed == OnList::Gone {
+                    r.forget_secrets(id);
+                }
+                listed
+            })
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    self.0.list_busy.lock().unwrap().insert(id.into());
+                }
+                not_held(&e)
+            })?;
         match listed {
             OnList::Gone | OnList::Lab => {}
             OnList::Listed(now) => {
@@ -1770,7 +1794,12 @@ impl Supervisor {
                     Err(NotFinished::Other(format!("{id} is listed")))
                 }
             })
-            .unwrap_or_else(|why| Err(NotFinished::Other(why)));
+            .unwrap_or_else(|e| {
+                Err(match e.kind() {
+                    std::io::ErrorKind::WouldBlock => NotFinished::ListBusy,
+                    _ => NotFinished::Other(not_held(&e)),
+                })
+            });
         // Only a delete that was tried and failed lets the rest of the cleanup go on.
         if !matches!(secrets, Ok(()) | Err(NotFinished::SecretsKept(_))) {
             return secrets;
