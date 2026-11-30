@@ -25,6 +25,12 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.28, clarification** (#1584, an app's events need an app that may send them), hub-side only:
+  a provider's event is passed on only while the sending connection is ready, its version isn't
+  withdrawn, and it may provide the event's name (§6.3) by a grant still switched on; a `to`
+  that is present and isn't a live lease of the sender's drops the event; and a connection of a
+  withdrawn version (§12.4) is sent no provider event, `facts.changed` or `app.window.*` (§8.5).
+  No new message, field, manifest key or version.
 - **1.28, clarification** (#1516, a stop ends what a module started before a hub restart),
   hub-side only: a restarted hub opens a module's own Job Object again, so a later stop, turn-off
   or Remove ends what the module started before the restart too, and the jobs ended instances
@@ -2872,7 +2878,11 @@ Rules:
   for callers.
 - **Revoked holders (v1.6).** When an accepted catalog revokes the running version of a module
   that holds leases, the hub ends each of them with `reason: "revoked"` before it stops the
-  module; the disconnect that follows sends nothing more for them.
+  module; the disconnect that follows sends nothing more for them. (v1.28, #1584) From then on
+  no connection of that version, one it makes while withdrawn included, is sent a provider
+  event (broadcast or `to` a lease), `facts.changed` or `app.window.*`. What tells it that
+  something it holds or serves ended (`lease.closed`, `channel.closed`, `net.closed`) still
+  reaches it.
 - **Narrowed holders (#1534).** A lease lives only while its holder has the permission it was
   got with. With each lease the hub keeps what the call that handed it out needed, read from
   that call's own params (a `gpu.request {class: "chat"}` lease needs `gpu.request:chat` or
@@ -2895,6 +2905,16 @@ Rules:
   for the broadcast form, whatever the lease was got with: otherwise the hub drops it. The lease
   itself stays (its end is the rule above), and such events arrive again once the permission is
   held. Events without `to` are broadcast to the holders of the event's permission, as before.
+  (v1.28, #1584) A `to` that is present decides the audience whatever its value: one that is
+  not a lease id string (`null` included) names no lease, and the event is dropped, never
+  broadcast.
+- **Who may send (v1.28, #1584).** The hub passes on a module's event, addressed or broadcast,
+  only while all of this holds for the connection that sends it: it has sent `module.ready`
+  (§8.2; the bridge says it for a bridged plugin), its version isn't withdrawn (§12.4), the
+  module may provide the event's name (§6.3, as for registering it) with what the connection
+  holds now, so a grant switched off covers nothing until it is allowed again, and no other
+  module's route covers the name. Anything else is dropped without an answer. `module.ready`,
+  `module.idle`, `ui.patch` and `ui.badge` are messages to the hub, with their own rules.
 
 ### 8.6 Discovery
 
@@ -3029,7 +3049,8 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 
 **Addressed provider events (v1.3).** Any provider event may carry `to: <lease>` in its params
 (§8.5); the hub delivers it only to that lease's holder, (v1.28) and an event that takes a
-permission only while the holder has it.
+permission only while the holder has it. (v1.28, #1584) Which of a module's events the hub
+passes on at all is §8.5's *Who may send*.
 
 **Facts the hub publishes:** `module.<id>.state`, `module.<id>.reason`, `module.<id>.version`,
 (v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), (v1.24 clarification) `module.<id>.held` (§7.8), `hub.safe_mode`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
