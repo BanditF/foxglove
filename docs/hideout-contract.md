@@ -2452,11 +2452,12 @@ Rules:
     while its manifest can't be read or needs a newer hub (#1588). A later stop, turn-off or
     Remove ends what stays listed.
   - A written job name is opened for a module only if it has the form the hub gives that
-    module's jobs: its user (with the hub folder's suffix), the module's id and an instance
-    number.
+    module's jobs: its user (with the hub folder's suffix), the module's id and a number.
   - A job is the module's only while the positively identified process of its record, or for a
     listed job one of the processes written down for it, runs in it. A job the hub itself runs in
-    is never used. A new instance never takes a job name still in use.
+    is never used. A new instance never takes a job name still in use. When the name made from
+    its instance number is taken, by a job or anything else, it tries a few more of the same
+    form with numbers nobody can know beforehand, so it still starts (#1588).
   - A survivor whose job can't be opened (it was started by an earlier Hideout, or no process in
     the job held the handle any longer) goes into a fresh job, nested in the old one (Windows 8
     and later), and is ended through that; what it started before stays only in the old job. If

@@ -2579,8 +2579,10 @@ impl Supervisor {
         let instance = self.0.next_instance.fetch_add(1, Ordering::Relaxed);
         let caps = self.caps_of(Some(&reg), id);
         let job = Arc::new(
-            Job::create(&Job::name_for(&self.job_user(), id, instance), caps)
-                .map_err(|e| format!("job: {e}"))?,
+            Job::create_free(&self.job_user(), id, instance, |name| {
+                Job::create(name, caps)
+            })
+            .map_err(|e| format!("job: {e}"))?,
         );
         // An AppContainer when the hub's setting asks for one (§7.7), planned from what the
         // user GRANTED: a granted `net` or `files` runs outside (its permission line said so);
@@ -2813,8 +2815,10 @@ impl Supervisor {
                 );
                 // A name of its own: the old one may still be held.
                 let n = self.0.next_instance.fetch_add(1, Ordering::Relaxed);
-                let nested = Job::create_nested(&Job::name_for(&self.job_user(), id, n), caps)
-                    .and_then(|j| j.assign(&p).map(|()| j));
+                let nested = Job::create_free(&self.job_user(), id, n, |name| {
+                    Job::create_nested(name, caps)
+                })
+                .and_then(|j| j.assign(&p).map(|()| j));
                 match nested {
                     Ok(j) => {
                         // Handed to it, so that the next hub opens this one.

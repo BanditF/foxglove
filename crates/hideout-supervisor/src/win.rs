@@ -4,7 +4,9 @@
 //! process again by pid after a hub restart, its image path and start time, and the
 //! one-supervisor-per-folder lock.
 
+use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
+use std::hash::BuildHasher;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::AsRawHandle;
@@ -234,6 +236,29 @@ impl Job {
     pub fn is_name_for(user: &str, module: &str, name: &str) -> bool {
         name.strip_prefix(&format!(r"Local\hideout-job-{user}-{module}-"))
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// A job `create` makes for `user`'s `module`, under the name of `instance`. When that
+    /// can't be had (something else holds the name), under one of the same form with a number
+    /// nobody can know beforehand, so a taken name doesn't keep an app from starting (#1588).
+    pub(crate) fn create_free(
+        user: &str,
+        module: &str,
+        instance: u64,
+        create: impl Fn(&str) -> io::Result<Job>,
+    ) -> io::Result<Job> {
+        const OTHERS: u32 = 3;
+        let mut made = create(&Job::name_for(user, module, instance));
+        for _ in 0..OTHERS {
+            let Err(e) = &made else {
+                break;
+            };
+            log::warn!("supervisor: {module}: job not made ({e}); trying another name");
+            // Hashed with keys the system seeded at random.
+            let other = RandomState::new().hash_one(instance);
+            made = create(&Job::name_for(user, module, other));
+        }
+        made
     }
 
     pub fn create(name: &str, caps: Caps) -> io::Result<Job> {
@@ -843,7 +868,9 @@ pub fn image_of_pid(pid: u32) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
+    use windows_sys::Win32::System::Threading::CreateEventW;
 
     fn job(tag: &str) -> Job {
         let name = Job::name_for("test", tag, std::process::id() as u64);
@@ -922,6 +949,39 @@ mod tests {
         assert_eq!(child.wait().unwrap().code(), Some(6));
         drop(again);
         assert!(Job::open(&name).is_err(), "an empty job kept its name");
+    }
+
+    /// #1588: a name something else holds, a job or another kind of object, doesn't keep a
+    /// job from being made.
+    #[test]
+    fn a_taken_name_does_not_keep_a_job_from_being_made() {
+        let held = job("taken");
+        let pid = std::process::id() as u64;
+        let made = |module: &str| {
+            Job::create_free("test", module, pid, |n| Job::create(n, Caps::default()))
+        };
+        let other = made("taken").unwrap();
+        assert_ne!(other.name, held.name);
+        assert!(Job::is_name_for("test", "taken", &other.name));
+
+        let name = wide(&Job::name_for("test", "taken-event", pid));
+        // SAFETY: a valid wide string; the handle is checked and owned.
+        let event = check(unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }).unwrap();
+        let other = made("taken-event").unwrap();
+        assert!(Job::is_name_for("test", "taken-event", &other.name));
+        drop(event);
+
+        // With none to be had, the last refusal is what's said, after a few names.
+        let tried = std::cell::RefCell::new(BTreeSet::new());
+        let refused = Job::create_free("test", "taken", pid, |n| {
+            tried.borrow_mut().insert(n.to_string());
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(
+            refused.err().map(|e| e.kind()),
+            Some(io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(tried.into_inner().len(), 4);
     }
 
     /// #1516: a name is a module's only with that user and id, and an instance number: an id
