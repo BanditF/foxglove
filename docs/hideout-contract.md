@@ -1449,6 +1449,16 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 - Unknown body: `permission.unknown`. Bad argument: `permission.argument`.
 - **Sensitive** (red in the dialog): `key.events`, `hid.raw`, `net`, `ai.ask:*`, `secrets.ref:*`,
   and any channel of risk class `keys` (§6.2).
+- **Giving a listed item a switch** (`ui.window`, `secrets.ref:*`): the build that does it MUST
+  ignore once, for that item, a saved "allowed", a saved "off", a remembered choice
+  (`last_choice`) and any outside program's answer, and MUST mark that it did, so it asks only
+  once. The item then waits for the user's OK (the row reads "Waits for your OK", the command says
+  "waiting"), is never pre-checked or marked "Allowed before", and the app holds nothing until
+  Allow. Hideout changed, not the app, so no text says an update asks for more or "Since its
+  update": the header has its own title ("{name} has 1 thing waiting for your OK", or
+  "{n} things") and body ("Hideout can now turn this on or off, so it asks you again.", "these"
+  for several), and the dialog its own reason. `crates/hideout-registry/tests/no_switch_guard.rs`
+  fails for an item that gets a switch without this.
 
 ### 6.2 Channels say what they give (UX7)
 
