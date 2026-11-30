@@ -774,6 +774,9 @@ pub struct Note {
     pub text: String,
     /// A refusal (shown as a problem); otherwise information.
     pub error: bool,
+    /// The id of the app the note is about, when it is true only while that app is on the Apps
+    /// list: it goes when the app leaves the list (#1547).
+    pub about: Option<String>,
 }
 
 impl Note {
@@ -781,12 +784,21 @@ impl Note {
         Note {
             text: text.into(),
             error: true,
+            about: None,
         }
     }
     pub fn info(text: impl Into<String>) -> Note {
         Note {
             text: text.into(),
             error: false,
+            about: None,
+        }
+    }
+    /// Information about the listed app `id`.
+    pub fn about(id: impl Into<String>, text: impl Into<String>) -> Note {
+        Note {
+            about: Some(id.into()),
+            ..Note::info(text)
         }
     }
 }
@@ -805,10 +817,16 @@ pub struct AddApp {
 }
 
 impl AddApp {
-    /// Looks again when what Hideout already holds changed since the last look (or `force`).
+    /// Looks again when what Hideout already holds changed since the last look, after an add
+    /// (or `force`).
+    /// A note about an app that is no longer held goes then.
     pub fn scan(&mut self, m: &dyn Machine, home: &Path, installed: &[String], force: bool) {
         if !force && self.scanned_for.as_deref() == Some(installed) {
             return;
+        }
+        let about = self.note.as_ref().and_then(|n| n.about.as_ref());
+        if about.is_some_and(|id| !installed.contains(id)) {
+            self.note = None;
         }
         self.found = discover(m, home, installed);
         self.scanned_for = Some(installed.to_vec());
@@ -856,7 +874,7 @@ impl AddApp {
         let folder = picker.pick_folder()?;
         match from_folder(m, home, &folder) {
             Ok(c) if installed.contains(&c.id) => {
-                self.note = Some(Note::info(words::already(&c.name)));
+                self.note = Some(Note::about(&c.id, words::already(&c.name)));
                 None
             }
             Ok(c) => self.register(m, home, staging, &c, now, set_aside),
@@ -894,11 +912,15 @@ impl AddApp {
             Ok(id) => {
                 self.adding = false;
                 self.found.retain(|f| f.id != id);
-                self.note = Some(Note::info(if c.update_of.is_some() {
+                let said = if c.update_of.is_some() {
                     words::updated(&c.name)
                 } else {
                     words::added(&c.name)
-                }));
+                };
+                self.note = Some(Note::about(&id, said));
+                // The app may leave the list again before the next look, which would then see
+                // the same list as before this click: it reads again whatever it is given.
+                self.scanned_for = None;
                 Some(id)
             }
             Err(why) => {
@@ -1590,7 +1612,7 @@ pub(crate) mod tests {
         assert!(!s.adding);
         assert_eq!(
             s.note,
-            Some(Note::info("Added Gizmo. Choose what it may do."))
+            Some(Note::about("gizmo", "Added Gizmo. Choose what it may do."))
         );
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         assert!(reg.inventory.modules.contains_key("gizmo"));
@@ -1641,7 +1663,10 @@ pub(crate) mod tests {
             NOW,
             &no_move,
         );
-        assert_eq!(s.note, Some(Note::info("Gizmo is already in Hideout.")));
+        assert_eq!(
+            s.note,
+            Some(Note::about("gizmo", "Gizmo is already in Hideout."))
+        );
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         assert!(reg.inventory.modules.is_empty());
     }
@@ -1879,6 +1904,110 @@ pub(crate) mod tests {
         assert_eq!(s.found.len(), 1);
     }
 
+    // ---- a note about an app goes when the app leaves the list (#1547) ----
+
+    /// Gizmo registered under the Modules key, so discovery finds it, and added with the Found
+    /// card's Add before the page's list shows it.
+    fn gizmo_added(name: &str) -> (AddApp, Fake, PathBuf) {
+        let (install, mut f) = app_on_disk(name, "gizmo");
+        f.subkeys.push("gizmo".into());
+        f.reg.insert(
+            (format!(r"{MODULES_KEY}\gizmo"), String::new()),
+            install.display().to_string(),
+        );
+        let home = temp(&format!("{name}-home"));
+        let mut s = AddApp::default();
+        s.scan(&f, &home, &[], false);
+        let stg = temp(&format!("{name}-stg"));
+        assert_eq!(
+            s.add_found(&f, "gizmo", &home, &stg, NOW, &no_move)
+                .as_deref(),
+            Some("gizmo")
+        );
+        (s, f, home)
+    }
+
+    /// Takes `id` off the hub folder's list, as Remove does.
+    fn remove(home: &Path, id: &str) {
+        let mut reg = hideout_registry::Registry::open_from_env(home).unwrap();
+        reg.remove(id).unwrap();
+    }
+
+    #[test]
+    fn the_added_line_goes_when_the_app_is_removed_and_a_new_add_says_it_again() {
+        let (mut s, f, home) = gizmo_added("note-readd");
+        let added = Some(Note::about("gizmo", "Added Gizmo. Choose what it may do."));
+        assert_eq!(s.note, added);
+        // The page's list has the app by its next look.
+        let listed = ["gizmo".to_string()];
+        s.scan(&f, &home, &listed, false);
+        s.scan(&f, &home, &listed, false);
+        assert_eq!(s.note, added);
+        remove(&home, "gizmo");
+        s.scan(&f, &home, &[], false);
+        assert_eq!(s.note, None);
+        let shown: Vec<_> = s.shown().iter().map(|c| (&*c.id, c.button())).collect();
+        assert_eq!(shown, [("gizmo", "Add".to_string())]);
+        let stg = temp("note-readd-again");
+        assert_eq!(
+            s.add_found(&f, "gizmo", &home, &stg, NOW, &no_move)
+                .as_deref(),
+            Some("gizmo")
+        );
+        assert_eq!(s.note, added);
+    }
+
+    #[test]
+    fn a_removal_before_the_first_look_after_an_add_leaves_no_line_and_offers_add() {
+        let (mut s, f, home) = gizmo_added("note-fast-remove");
+        remove(&home, "gizmo");
+        // The same list as before the click.
+        s.scan(&f, &home, &[], false);
+        assert_eq!(s.note, None);
+        assert_eq!(s.shown().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_app_that_is_no_longer_found_leaves_no_row_and_no_note() {
+        let (mut s, mut f, home) = gizmo_added("note-folder-gone");
+        s.scan(&f, &home, &["gizmo".into()], false);
+        remove(&home, "gizmo");
+        f.subkeys.clear();
+        f.reg.clear();
+        s.scan(&f, &home, &[], false);
+        assert_eq!(s.note, None);
+        assert!(s.shown().is_empty());
+    }
+
+    #[test]
+    fn a_note_stays_while_its_app_is_listed_and_a_refusal_survives_a_list_change() {
+        let (install, f) = app_on_disk("note-other", "gizmo");
+        let home = temp("note-other-home");
+        let stg = temp("note-other-stg");
+        let mut s = AddApp::default();
+        let both = ["gizmo".to_string(), "vulpes.gadget".to_string()];
+        let one = ["gizmo".to_string()];
+        s.scan(&f, &home, &both, false);
+        assert!(s
+            .browse(&f, &Pick(Some(install)), &home, &stg, &both, NOW, &no_move)
+            .is_none());
+        let already = Some(Note::about("gizmo", words::already("Gizmo")));
+        assert_eq!(s.note, already);
+        // Another app leaves the list.
+        s.scan(&f, &home, &one, false);
+        assert_eq!(s.note, already);
+        s.scan(&f, &home, &[], false);
+        assert_eq!(s.note, None);
+        // A refusal is about no listed app.
+        let empty = Pick(Some(PathBuf::from(r"C:\Empty")));
+        assert!(s
+            .browse(&f, &empty, &home, &stg, &[], NOW, &no_move)
+            .is_none());
+        s.scan(&f, &home, &both, false);
+        s.scan(&f, &home, &[], false);
+        assert_eq!(s.note, Some(Note::error(words::NO_FILE)));
+    }
+
     // ---- service app files (Add an app accepts them and registers them as adopted) ----
 
     /// A service app file as an app ships it: relative `run[0]`, two permissions, a comment.
@@ -1926,7 +2055,10 @@ pub(crate) mod tests {
         assert_eq!(id.as_deref(), Some("vulpes.gadget"));
         assert_eq!(
             s.note,
-            Some(Note::info("Added Gadget. Choose what it may do."))
+            Some(Note::about(
+                "vulpes.gadget",
+                "Added Gadget. Choose what it may do."
+            ))
         );
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         let rec = &reg.inventory.modules["vulpes.gadget"];
@@ -2531,7 +2663,10 @@ pub(crate) mod tests {
         );
         assert_eq!(
             a.note,
-            Some(Note::info("Updated Gadget. Choose what it may do."))
+            Some(Note::about(
+                GADGET,
+                "Updated Gadget. Choose what it may do."
+            ))
         );
         let reg = hideout_registry::Registry::open_from_env(&s.home).unwrap();
         let rec = &reg.inventory.modules[GADGET];

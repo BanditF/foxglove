@@ -913,7 +913,7 @@ impl ModulesPage {
             let mut said =
                 crate::discover::words::updated_after(&name, was_running && !restarted, waits);
             said.push_str(secrets.as_deref().unwrap_or_default());
-            d.state.note = Some(crate::discover::Note::info(said));
+            d.state.note = Some(crate::discover::Note::about(&updated, said));
         }
     }
 
@@ -2428,7 +2428,10 @@ mod tests {
         drop(reg);
         assert_eq!(
             page.discover.as_ref().unwrap().state.note,
-            Some(Note::info("Updated Gadget. Choose what it may do."))
+            Some(Note::about(
+                GADGET,
+                "Updated Gadget. Choose what it may do."
+            ))
         );
         assert_eq!(
             page.perm
@@ -2554,6 +2557,116 @@ mod tests {
             .as_ref()
             .and_then(|d| d.state.note.as_ref())
             .map(|n| n.text.clone())
+    }
+
+    /// One frame of the Apps page, drawn without a window: every label and text on it.
+    fn frame_texts(page: &mut ModulesPage) -> Vec<String> {
+        use hideout_shell::egui;
+        use hideout_shell::Page;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let t = hideout_shell::theme::tokens(false);
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, &t));
+            },
+        );
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        nodes
+            .iter()
+            .flat_map(|(_, n)| n.label().into_iter().chain(n.value()))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Takes Gadget off the hub folder's list outside the page, and hands the page the list
+    /// read after that, as the inventory watch does.
+    fn remove_outside(page: &mut ModulesPage, fresh: &Fresh) {
+        let home = page.discover.as_ref().unwrap().home.clone();
+        let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        reg.remove(crate::discover::tests::GADGET).unwrap();
+        drop(reg);
+        assert!(fresh.put(read_installed(&home).unwrap()));
+    }
+
+    /// The removal can come before the first frame after the add, when the list reads as it
+    /// did before the click: no "Added" line stays, and the card offers Add again (#1547).
+    #[test]
+    fn a_removal_before_the_next_frame_leaves_no_added_line() {
+        use crate::discover::tests::GADGET;
+        let (mut page, _log) = changed_page("note-gone-fast", false, false);
+        // Not on the list, and drawn so.
+        let home = page.discover.as_ref().unwrap().home.clone();
+        let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        reg.remove(GADGET).unwrap();
+        drop(reg);
+        page.installed = read_installed(&home).unwrap();
+        frame_texts(&mut page);
+        // The card's Add, then the removal with no frame in between.
+        let d = page.discover.as_mut().unwrap();
+        let id = d.set_up(GADGET, &[]).expect("added");
+        page.after_add(&id);
+        let said = "Added Gadget. Choose what it may do.";
+        assert_eq!(note_of(&page).as_deref(), Some(said));
+        let fresh = Fresh::default();
+        page.fresh = Some(fresh.clone());
+        remove_outside(&mut page, &fresh);
+        let texts = frame_texts(&mut page);
+        assert!(page.installed.is_empty());
+        assert_eq!(note_of(&page), None);
+        assert!(!texts.iter().any(|x| x == said), "{texts:?}");
+        let add = crate::discover::words::add_label("Gadget");
+        assert!(texts.contains(&add), "{texts:?}");
+    }
+
+    /// An app removed after it was added or updated: once the page takes the list without it,
+    /// nothing says it was added or updated or offers to set what it may do (#1547). The
+    /// removal is made outside the page, which learns of it from the list alone.
+    #[test]
+    fn the_line_about_an_app_goes_when_a_list_without_it_arrives() {
+        use crate::discover::tests::GADGET;
+        use crate::discover::words;
+        use hideout_shell::modules_list::{Click, Does};
+        for (name, said) in [
+            ("note-gone-upd", "Updated Gadget. Choose what it may do."),
+            ("note-gone-add", "Added Gadget. Choose what it may do."),
+        ] {
+            let (mut page, _log) = changed_page(name, false, false);
+            let fresh = Fresh::default();
+            page.fresh = Some(fresh.clone());
+            if said.starts_with("Updated") {
+                page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
+            } else {
+                // Off the list first, then added from the Found card.
+                remove_outside(&mut page, &fresh);
+                frame_texts(&mut page);
+                let d = page.discover.as_mut().unwrap();
+                let id = d.set_up(GADGET, &[]).expect("added");
+                page.after_add(&id);
+            }
+            let texts = frame_texts(&mut page);
+            assert!(texts.iter().any(|x| x == said), "{name}: {texts:?}");
+            assert_eq!(note_of(&page).as_deref(), Some(said), "{name}");
+            // A list that still has the app keeps the line.
+            let home = page.discover.as_ref().unwrap().home.clone();
+            assert!(fresh.put(read_installed(&home).unwrap()), "{name}");
+            frame_texts(&mut page);
+            assert_eq!(note_of(&page).as_deref(), Some(said), "{name}");
+            remove_outside(&mut page, &fresh);
+            let texts = frame_texts(&mut page);
+            assert!(page.installed.is_empty(), "{name}");
+            assert_eq!(note_of(&page), None, "{name}");
+            assert!(!texts.iter().any(|x| x == said), "{name}: {texts:?}");
+            let add = words::add_label("Gadget");
+            assert!(texts.contains(&add), "{name}: {texts:?}");
+        }
     }
 
     /// Issue #1439: Update in Hideout on an app that runs. The old process is stopped (turn off)
