@@ -94,18 +94,30 @@ impl Prefs {
         toml::to_string(self).unwrap_or_default()
     }
 
-    /// Writes atomically: a temp file next to `path`, then a rename over it. The keys the
-    /// shell doesn't own come from the file as it is now, not as it was at load: the
-    /// supervisor writes `[modules]` and `safe_mode` while the window is open (#1029), and a
-    /// placement save must not put back what it changed.
+    /// Writes under the file's lock (`hideout_acl::hold_hub_file`, #1553), replacing the file
+    /// whole. The keys the shell doesn't own come from the file as it is under the lock, not
+    /// as it was at load: the supervisor writes `[modules]` and `safe_mode` while the window is
+    /// open (#1029), and a placement save must not put back what it changed.
+    ///
+    /// Another writer holding the file for the whole wait gives `WouldBlock`; a file that is
+    /// there and can't be read or parsed is refused. Either way the file is as it was, and
+    /// `self` keeps the shell's tables for the next save.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            hideout_acl::create_private_dir_all(dir)?;
-        }
-        let mut out = self.clone();
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(now) = Self::parse(&text) {
-                out.rest = now.rest;
+        self.save_after_read(path, || ())
+    }
+
+    /// [`Prefs::save`], running `after_read` between reading the file and replacing it, while
+    /// the lock is held (tests).
+    #[doc(hidden)]
+    pub fn save_after_read(&self, path: &Path, after_read: impl FnOnce()) -> io::Result<()> {
+        let wait = hideout_acl::HUB_FILE_WAIT;
+        hideout_acl::hold_hub_file(path, wait, |text| -> io::Result<(Option<String>, ())> {
+            after_read();
+            let mut out = self.clone();
+            if let Some(text) = text {
+                let disk =
+                    Self::parse(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                out.rest = disk.rest;
                 // Tables the shell keeps in `rest` itself stay as the shell has them.
                 for key in SHELL_TABLES {
                     match self.rest.get(*key) {
@@ -114,10 +126,10 @@ impl Prefs {
                     };
                 }
             }
-        }
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, out.to_toml())?;
-        std::fs::rename(&tmp, path)
+            // Not `to_toml`: text that can't be made must not replace the file with nothing.
+            let next = toml::to_string(&out).map_err(io::Error::other)?;
+            Ok((Some(next), ()))
+        })
     }
 }
 
