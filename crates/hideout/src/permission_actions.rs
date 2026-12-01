@@ -795,6 +795,7 @@ fn is_later_line(note: &str) -> bool {
 }
 
 /// What the page keeps for one module with something to show.
+#[derive(Clone)]
 struct Entry {
     id: String,
     view: View,
@@ -1143,7 +1144,22 @@ impl PermUi {
             .modules
             .keys()
             .filter_map(|id| {
-                let view = reg.permission_view(id).ok()?;
+                let Ok(view) = reg.permission_view(id) else {
+                    // A busy app file says nothing about what is saved: the last entry stays,
+                    // as long as it allows what is saved now (#1644).
+                    if !reg.app_file_unreadable(id) {
+                        return None;
+                    }
+                    let saved = &reg.inventory.modules[id].granted;
+                    let e = self.entries.iter().find(|e| &e.id == id)?;
+                    let same = e.view.granted.len() == saved.len()
+                        && e.view.granted.iter().all(|i| saved.contains(&i.raw));
+                    return same.then(|| Entry {
+                        enabled: reg.hub.enabled(id),
+                        note: e.note.clone().filter(|n| !is_later_line(n)),
+                        ..e.clone()
+                    });
+                };
                 let any = !view.granted.is_empty()
                     || !view.listing.items.is_empty()
                     || view.void.is_some();

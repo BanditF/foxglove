@@ -809,7 +809,11 @@ impl ModulesPage {
                         self.set_enabled(id, m.enabled);
                     }
                 }
-                Err(why) => log::warn!("Modules page: {id}: the list couldn't be read ({why})"),
+                // Nothing saved can be read: the permission lines stay as they are.
+                Err(why) => {
+                    log::warn!("Modules page: {id}: the list couldn't be read ({why})");
+                    return;
+                }
             }
         }
         self.refresh_dialogs();
@@ -4267,10 +4271,11 @@ mod tests {
 
     impl NeedsOk {
         fn refuse(home: &std::path::Path, id: &str) -> Turned {
-            let mut reg = hideout_registry::Registry::open_from_env(home).unwrap();
-            reg.void_if_changed(id, crate::discover::tests::NOW)
-                .unwrap()
-                .expect("the changed file takes the OK back");
+            // As the real one: a changed file takes the OK back; a busy file or a list that
+            // can't be read changes nothing.
+            if let Ok(mut reg) = hideout_registry::Registry::open_from_env(home) {
+                let _ = reg.void_if_changed(id, crate::discover::tests::NOW);
+            }
             Turned::Refused {
                 why: "needs your OK".into(),
                 busy: false,
@@ -4306,13 +4311,120 @@ mod tests {
         }
     }
 
+    type Waiting = std::rc::Rc<std::cell::RefCell<Option<TurnDone>>>;
+
+    /// The page over what is saved in `home`, its Turn on refused by [`NeedsOk`]; with it, the
+    /// answer a `later` one waits for.
+    fn refused_page(
+        home: &std::path::Path,
+        installed: Vec<hideout_shell::modules_list::Installed>,
+        machine: Box<dyn crate::find_installed::Machine>,
+        later: bool,
+    ) -> (ModulesPage, Waiting) {
+        use crate::discover::tests::Pick;
+        use crate::discover::DiscoverUi;
+        use crate::permission_actions::PermUi;
+        let router =
+            hideout_router::Router::new(Default::default(), Box::new(|_, asked| asked.to_vec()));
+        let (events, _rx) = std::sync::mpsc::channel();
+        let mut perm = PermUi::new(home, hideout_router::server::Hub::new(router, events));
+        perm.refresh();
+        let waiting = Waiting::default();
+        let page = ModulesPage {
+            installed,
+            facts: None,
+            actions: Some(Box::new(NeedsOk {
+                home: home.to_path_buf(),
+                later,
+                waiting: waiting.clone(),
+            })),
+            safe_by_closes: false,
+            finder: None,
+            fresh: Some(Fresh::default()),
+            grant: None,
+            perm: Some(perm),
+            discover: Some(DiscoverUi {
+                machine,
+                picker: Box::new(Pick(None)),
+                home: home.to_path_buf(),
+                state: Default::default(),
+                quiet: false,
+                update_wanted: None,
+                set_aside: Box::new(|_: &str, _: &str| Ok(())),
+            }),
+            restarts: Default::default(),
+            done: Default::default(),
+            ask: Default::default(),
+            told: Default::default(),
+        };
+        (page, waiting)
+    }
+
+    /// Turn on pressed on an allowed app after `spoil` (given the hub folder and the app's)
+    /// made something unreadable: the permission count is shown before and still after the
+    /// refusal, on time and late.
+    fn a_refused_turn_on_keeps_the_count<T>(
+        name: &str,
+        spoil: impl Fn(&std::path::Path, &std::path::Path) -> T,
+    ) {
+        use crate::discover::tests::{sib, sib_added_and_allowed, GADGET};
+        use hideout_shell::modules_list::{Click, Does};
+        let counted = |texts: &[String]| texts.iter().any(|t| t.contains("1 allowed"));
+        for later in [false, true] {
+            let s = sib(&format!("{name}-{later}"));
+            sib_added_and_allowed(&s);
+            let (home, folder) = (s.home.clone(), s.folder.clone());
+            let installed = read_installed(&home).unwrap();
+            let (mut page, waiting) = refused_page(&home, installed, Box::new(s.f), later);
+            assert!(counted(&frame_texts(&mut page)), "later: {later}");
+            let held = spoil(&home, &folder);
+
+            page.on_click(Click::Primary(GADGET.into(), Does::TurnOn));
+            if later {
+                let done = waiting.borrow_mut().take().unwrap();
+                done(1, NeedsOk::refuse(&home, GADGET));
+                let _ = page.rows();
+            }
+            let texts = frame_texts(&mut page);
+            assert!(counted(&texts), "later: {later}: {texts:?}");
+            drop(held);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// #1644: a Turn on refused because the app file can't be read keeps the app's saved
+    /// permissions on the page.
+    #[test]
+    fn a_turn_on_with_a_busy_app_file_keeps_the_permissions() {
+        use crate::discover::tests::GADGET;
+        use std::os::windows::fs::OpenOptionsExt;
+        a_refused_turn_on_keeps_the_count("busy-file", |home, folder| {
+            // No sharing: nothing else can read the program while this is open.
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(folder.join("svc.exe"))
+                .unwrap();
+            let reg = hideout_registry::Registry::open_from_env(home).unwrap();
+            assert!(reg.app_file_unreadable(GADGET));
+            held
+        });
+    }
+
+    /// #1644: a Turn on refused while the list of apps can't be read leaves the permissions
+    /// as the page had them.
+    #[test]
+    fn a_turn_on_with_an_unreadable_list_keeps_the_permissions() {
+        a_refused_turn_on_keeps_the_count("bad-list", |home, _| {
+            std::fs::write(home.join("inventory.json"), "not json").unwrap();
+        });
+    }
+
     /// #1644: after a Turn on that is answered "needs your OK", on time or late, the page shows
     /// the saved on/off and permission count at once, and still after Not now.
     #[test]
     fn a_turn_on_that_needs_the_ok_shows_what_is_saved() {
-        use crate::discover::tests::{sib, sib_added_and_allowed, sib_write, Pick, GADGET};
-        use crate::discover::DiscoverUi;
-        use crate::permission_actions::PermUi;
+        use crate::discover::tests::{sib, sib_added_and_allowed, sib_write, GADGET};
         use hideout_shell::modules_list::{Click, Does};
         use hideout_shell::permission_dialog::PermAnswer;
         let counted = |texts: &[String]| texts.iter().any(|t| t.contains("1 allowed"));
@@ -4325,42 +4437,7 @@ mod tests {
             // What the page last read differs from what is saved.
             installed[0].enabled = !saved_on;
             sib_write(&mut s, "0.1.0", "svc.exe", b"another program");
-            let router = hideout_router::Router::new(
-                Default::default(),
-                Box::new(|_, asked| asked.to_vec()),
-            );
-            let (events, _rx) = std::sync::mpsc::channel();
-            let mut perm = PermUi::new(&home, hideout_router::server::Hub::new(router, events));
-            perm.refresh();
-            let waiting = std::rc::Rc::<std::cell::RefCell<Option<TurnDone>>>::default();
-            let fresh = Fresh::default();
-            let mut page = ModulesPage {
-                installed,
-                facts: None,
-                actions: Some(Box::new(NeedsOk {
-                    home: home.clone(),
-                    later,
-                    waiting: waiting.clone(),
-                })),
-                safe_by_closes: false,
-                finder: None,
-                fresh: Some(fresh),
-                grant: None,
-                perm: Some(perm),
-                discover: Some(DiscoverUi {
-                    machine: Box::new(s.f),
-                    picker: Box::new(Pick(None)),
-                    home: home.clone(),
-                    state: Default::default(),
-                    quiet: false,
-                    update_wanted: None,
-                    set_aside: Box::new(|_: &str, _: &str| Ok(())),
-                }),
-                restarts: Default::default(),
-                done: Default::default(),
-                ask: Default::default(),
-                told: Default::default(),
-            };
+            let (mut page, waiting) = refused_page(&home, installed, Box::new(s.f), later);
             assert!(counted(&frame_texts(&mut page)), "later: {later}");
 
             page.on_click(Click::Primary(GADGET.into(), Does::TurnOn));
