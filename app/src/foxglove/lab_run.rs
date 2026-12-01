@@ -659,7 +659,9 @@ mod tests {
         for pid in [4, u32::MAX] {
             let line = stop_line(pid);
             let (_, command) = line.split_once("run: ").expect("a command");
-            let id = command.strip_prefix("Stop-Process -Id ").expect("the shape");
+            let id = command
+                .strip_prefix("Stop-Process -Id ")
+                .expect("the shape");
             assert!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
             assert_eq!(id.parse(), Ok(pid));
         }
