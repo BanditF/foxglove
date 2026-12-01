@@ -71,9 +71,97 @@ fn paint_chip(ui: &Ui, r: Rect, text: &str) {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(12.0), fg);
+    paint_backing(ui, r);
+    ui.painter().galley(r.min + Vec2::new(6.0, 3.0), galley, fg);
+}
+
+/// The chip's fill, which keeps words readable on any frame.
+fn paint_backing(ui: &Ui, r: Rect) {
     ui.painter()
         .rect_filled(r, CornerRadius::same(6), ui.visuals().extreme_bg_color);
-    ui.painter().galley(r.min + Vec2::new(6.0, 3.0), galley, fg);
+}
+
+/// A refused preview: the warning mark and the words on one chip backing, Open log below.
+/// Nothing leaves `rect`: words too tall for it drop to 12 px and take its full width, and
+/// what still does not fit is cut off above Open log (after a whole line, where one fits).
+fn refusal(ui: &mut Ui, rect: Rect, words: &str) -> egui::Response {
+    const MARK: f32 = 16.0;
+    const GAP: f32 = 6.0;
+    const PAD: f32 = 8.0;
+    // Between the backing and Open log, and from them to the box's edges.
+    const EDGE: f32 = 4.0;
+    const BUTTON: Vec2 = Vec2::new(88.0, 24.0);
+    ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let warn = ui.visuals().warn_fg_color;
+    let lay = |size: f32, side: f32| {
+        let room = (rect.width() - 2.0 * (side + PAD) - MARK - GAP).max(1.0);
+        ui.painter()
+            .layout(words.to_string(), FontId::proportional(size), warn, room)
+    };
+    let tall = |text: f32| text.max(MARK) + 2.0 * PAD;
+    let mut galley = lay(14.0, EDGE);
+    if tall(galley.size().y) + EDGE + BUTTON.y > rect.height() {
+        galley = lay(12.0, 0.0);
+    }
+    let size = Vec2::new(
+        2.0 * PAD + MARK + GAP + galley.size().x,
+        tall(galley.size().y),
+    );
+    let total = size.y + EDGE + BUTTON.y;
+    let c = rect.center();
+    // Centred when it fits; otherwise from the top, with Open log kept at the bottom.
+    let (top, button_top) = if total <= rect.height() {
+        let top = c.y - total / 2.0;
+        (top, top + size.y + EDGE)
+    } else {
+        (rect.top() + EDGE, rect.bottom() - EDGE - BUTTON.y)
+    };
+    let mut back = Rect::from_min_size(Pos2::new(c.x - size.x / 2.0, top), size);
+    let limit = button_top - EDGE;
+    // Below this the words are cut: the backing's edge, or above its padding after whole lines.
+    let mut cut = limit;
+    if back.max.y > limit {
+        let lines = galley
+            .rows
+            .iter()
+            .map(|row| back.top() + tall(row.rect().bottom()))
+            .take_while(|bottom| *bottom <= limit)
+            .last();
+        back.max.y = lines.unwrap_or(limit);
+        cut = lines.map_or(limit, |bottom| bottom - PAD);
+    }
+    if back.is_positive() {
+        paint_backing(ui, back);
+        let p = ui.painter().with_clip_rect(back);
+        let left = back.left() + PAD;
+        let mid_y = back.center().y;
+        // The warning mark is painted (a triangle with "!"), not a font glyph.
+        let tri = vec![
+            Pos2::new(left + MARK / 2.0, mid_y - MARK / 2.0),
+            Pos2::new(left + MARK, mid_y + MARK / 2.0),
+            Pos2::new(left, mid_y + MARK / 2.0),
+        ];
+        p.add(egui::Shape::convex_polygon(tri, warn, egui::Stroke::NONE));
+        p.text(
+            Pos2::new(left + MARK / 2.0, mid_y + 2.0),
+            egui::Align2::CENTER_CENTER,
+            "!",
+            FontId::proportional(11.0),
+            ui.visuals().extreme_bg_color,
+        );
+        // A single line sits in the middle of the mark's height.
+        let y = back.top() + PAD + (MARK - galley.size().y).max(0.0) / 2.0;
+        let mut words_clip = back;
+        words_clip.max.y = words_clip.max.y.min(cut);
+        ui.painter().with_clip_rect(words_clip).galley(
+            Pos2::new(left + MARK + GAP, y),
+            galley,
+            warn,
+        );
+    }
+    let w = BUTTON.x.min(rect.width() - 2.0 * EDGE).max(0.0);
+    let b = Rect::from_min_size(Pos2::new(c.x - w / 2.0, button_top), Vec2::new(w, BUTTON.y));
+    ui.put(b, egui::Button::new("Open log"))
 }
 
 /// A button with a visible word and its own accessible name ("Pause Room map").
@@ -113,43 +201,7 @@ fn overlay(
     let pad = Vec2::splat(8.0);
     if let Some(words) = look_words(look) {
         if matches!(look, Look::NotAllowed | Look::TooMuch | Look::Refused) {
-            let c = rect.center();
-            let warn = ui.visuals().warn_fg_color;
-            // The warning mark is painted (a triangle with "!"), not a font glyph.
-            let mark = 16.0;
-            let room = (rect.width() - 2.0 * pad.x - mark - 6.0).max(80.0);
-            let galley = ui
-                .painter()
-                .layout(words, FontId::proportional(14.0), warn, room);
-            // A line that wraps grows evenly up and down from where one line sits.
-            let extra = (galley.size().y - 17.0).max(0.0);
-            let total = mark + 6.0 + galley.size().x;
-            let left = c.x - total / 2.0;
-            let mid_y = c.y - 12.0;
-            let tri = vec![
-                Pos2::new(left + mark / 2.0, mid_y - mark / 2.0),
-                Pos2::new(left + mark, mid_y + mark / 2.0),
-                Pos2::new(left, mid_y + mark / 2.0),
-            ];
-            ui.painter()
-                .add(egui::Shape::convex_polygon(tri, warn, egui::Stroke::NONE));
-            ui.painter().text(
-                Pos2::new(left + mark / 2.0, mid_y + 2.0),
-                egui::Align2::CENTER_CENTER,
-                "!",
-                FontId::proportional(11.0),
-                ui.visuals().extreme_bg_color,
-            );
-            ui.painter().galley(
-                Pos2::new(left + mark + 6.0, mid_y - galley.size().y / 2.0),
-                galley,
-                warn,
-            );
-            let b = Rect::from_center_size(
-                c + Vec2::new(0.0, 16.0 + extra / 2.0),
-                Vec2::new(88.0, 24.0),
-            );
-            if ui.put(b, egui::Button::new("Open log")).clicked() {
+            if refusal(ui, rect, &words).clicked() {
                 d.acts.push(StreamAct::OpenLog(k.clone()));
             }
         } else if look == Look::Connecting {
