@@ -874,6 +874,15 @@ permissions = [\"facts.write:weather.*\", \"key.events\"]
         super::super::store::save(RECORDS, &1).unwrap();
         assert_eq!(set_enabled(OTHER, true), Err(RECORDS_UNREADABLE.into()));
         assert_eq!(remove(OTHER), Err(RECORDS_UNREADABLE.into()));
+        let staged = Staged {
+            manifest: left[0].manifest.clone(),
+            dir: plugins_dir().unwrap().join(".staging-1574"),
+            new_permissions: vec![],
+            unsigned: None,
+            allowed_before: false,
+            clash: None,
+        };
+        assert_eq!(commit(staged, true), Err(RECORDS_UNREADABLE.into()));
         assert!(plugins_dir().unwrap().join(OTHER).is_dir());
         assert_eq!(
             super::super::store::load::<i64>(RECORDS),
@@ -1203,7 +1212,7 @@ permissions = [\"facts.write:mine.*\"]
         set_enabled("org.example.nothing", false).unwrap();
         assert!(super::super::plugin_trust::dev_mode().on);
         super::super::plugin_trust::set_dev_mode(false).unwrap();
-        let mut all = records();
+        let mut all = records().unwrap();
         all.remove("org.example.nothing");
         save_records(&all).unwrap();
     }

@@ -99,6 +99,14 @@ pub fn unsandboxed<'a>(permissions: impl IntoIterator<Item = &'a Permission>) ->
         .any(|p| matches!(p, Permission::Net | Permission::Files))
 }
 
+/// A card's line for a plugin refused for a host name that is too long (#1574).
+fn host_too_long_line(name: &str) -> String {
+    format!(
+        "{name} asks to connect to a host name that is too long, so it can't run. Install a \
+         newer version of {name}, or remove it."
+    )
+}
+
 /// The cards: installed plugins first (by name), then the catalog's others in its order. Each
 /// plugin once; one that isn't in the catalog, or isn't signed, is sideloaded. `trust` says
 /// what each installed plugin is (#381), and `dev` whether unsigned ones may run.
