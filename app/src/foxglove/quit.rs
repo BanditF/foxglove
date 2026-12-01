@@ -8,9 +8,11 @@
 //! was asked to (On-call: still alive at 30 s), so the Test lab's 20 s and 2 s waits let the
 //! next app start beside it.
 //!
-//! Now every quit path ([`hand_back`]: the tray's Quit and the overlay window closing, e.g.
-//! `taskkill` without /F or Windows signing out) runs two chains at once on their own threads
-//! and waits for them at most [`BUDGET`]:
+//! Now every exit the app chooses ([`hand_back`]: the tray's Quit, Hideout's hand-over, an
+//! update's install, a restart, and the overlay window closing, e.g. `taskkill` without /F)
+//! runs two chains at once on their own threads and waits for them at most [`BUDGET`]. Windows
+//! signing out or shutting down is not known to be covered: nothing in the app handles its
+//! session-end messages. The chains:
 //!  - the keyboard and the lights, in the order they need: the panel, a cue, the scene (while the
 //!    art service still runs to put a scene's art back), the art service, a calibrator, "Find my
 //!    LEDs";
@@ -205,6 +207,97 @@ mod tests {
             || seen.borrow_mut().push("exit".to_string()),
         );
         assert_eq!(seen.into_inner(), ["hand back: Hideout took over", "exit"]);
+    }
+
+    /// Where the app's own code ends its process: the file, the function, and what that
+    /// function must have said before the exit. An empty proof: none is needed, as the comment
+    /// says.
+    const EXITS: &[(&str, &str, &str)] = &[
+        // A bad `--module` launch, before any feature starts.
+        ("main.rs", "main", ""),
+        // `main` has handed back before it calls this.
+        ("foxglove/startup.rs", "finish", ""),
+        // Only `planned_exit` calls it, after its hand-back (checked below).
+        ("foxglove/hub_link.rs", "end_process", ""),
+        (
+            "foxglove/hub_link.rs",
+            "restart_standalone",
+            "quit::hand_back(",
+        ),
+        ("foxglove/hub_link.rs", "finish", "quit::hand_back("),
+        ("foxglove/identity.rs", "relaunch", "quit::hand_back("),
+        ("foxglove/gpu_reset.rs", "restart", "quit::hand_back("),
+        ("foxglove/quit.rs", "quit_app", "quit_with(why, hand_back,"),
+    ];
+
+    /// The name a line declares, when it starts a function.
+    fn declared(line: &str) -> Option<&str> {
+        let mut rest = line.trim_start();
+        for word in ["pub(crate) ", "pub(super) ", "pub ", "unsafe "] {
+            rest = rest.strip_prefix(word).unwrap_or(rest);
+        }
+        rest.strip_prefix("fn ")?.split(['(', '<']).next()
+    }
+
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    /// #1646: a new way out of the process has to hand back first, or say here why it needn't.
+    #[test]
+    fn every_exit_the_app_chooses_hands_back_first() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        // Spelled in two parts, so this test doesn't find itself.
+        let ways = [
+            concat!("process::", "exit("),
+            concat!("process::", "abort("),
+            concat!("Terminate", "Process("),
+        ];
+        let mut met = std::collections::BTreeSet::new();
+        for path in files {
+            let file = path.strip_prefix(&root).unwrap();
+            let file = file.to_string_lossy().replace('\\', "/");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (mut name, mut body) = ("", String::new());
+            for line in text.lines() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                if let Some(next) = declared(line) {
+                    name = next;
+                    body.clear();
+                }
+                body.push_str(line);
+                body.push('\n');
+                if ways.iter().any(|w| line.contains(w)) {
+                    let Some((_, _, proof)) = EXITS.iter().find(|e| e.0 == file && e.1 == name)
+                    else {
+                        panic!("{file}: `{name}` ends the process; hand back first (#1646)");
+                    };
+                    assert!(
+                        body.contains(proof),
+                        "{file}: `{name}` exits without `{proof}` before it"
+                    );
+                    met.insert((file.clone(), name.to_string()));
+                }
+            }
+        }
+        assert_eq!(met.len(), EXITS.len(), "an entry matches nothing: {met:?}");
+        let hub = include_str!("hub_link.rs").replace("\r\n", "\n");
+        let planned = &hub[hub.find("pub fn planned_exit(").unwrap()..];
+        let planned = &planned[..planned.find("\n}\n").unwrap()];
+        let back = planned.find("quit::hand_back(why)").unwrap();
+        assert!(back < planned.find("end_process(").unwrap());
+        assert_eq!(hub.matches("end_process(").count(), 2); // declared, and that call
     }
 
     #[test]

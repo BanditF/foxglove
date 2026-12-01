@@ -176,6 +176,9 @@ fn restart(reason: &str) {
         return;
     }
     if RESTARTING.swap(true, Ordering::SeqCst) {
+        // The other restart hands back, then ends the process: a window loop that ended
+        // meanwhile waits for that instead of reporting a failed start first.
+        std::thread::sleep(super::quit::BUDGET + Duration::from_secs(1));
         return;
     }
     super::app_log::early(&format!("Foxglove: GPU reset ({reason})"));
@@ -289,12 +292,6 @@ mod imp {
     }
 
     pub fn restart(history: &str) {
-        // Hand the keyboard's screens back first, as Quit does (each bounded), so the copy finds
-        // them free.
-        crate::foxglove::screens::stop();
-        crate::foxglove::art_service::stop();
-        crate::foxglove::knob::stop();
-        crate::foxglove::single_instance::release();
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(e) => {
@@ -302,6 +299,10 @@ mod imp {
                 return;
             }
         };
+        // The keyboard and lights go back first, as on Quit and within its budget (#1646), so
+        // the copy finds them free.
+        crate::foxglove::quit::hand_back("the graphics driver was reset");
+        crate::foxglove::single_instance::release();
         // No stdio handed down: the copy sets up its own.
         let null = std::process::Stdio::null;
         // In the tray: a copy started for a GPU reset doesn't throw Settings up.

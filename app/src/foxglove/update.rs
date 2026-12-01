@@ -342,15 +342,36 @@ pub fn group(ui: &mut egui::Ui) {
                     if module {
                         cmd.arg(NO_RESTART);
                     }
-                    cmd.spawn()?;
-                    if module {
-                        super::hub_link::planned_exit("an update is being installed");
-                    }
-                    std::process::exit(0);
+                    leave_for_install(
+                        module,
+                        || Ok(cmd.spawn().map(drop)?),
+                        |why| super::hub_link::planned_exit(why),
+                        |why| super::quit::quit_app(why),
+                    )
                 });
             }
         }
     });
+}
+/// Starts the helper and, once it runs, leaves. Both ways out hand the keyboard and lights back
+/// first, as Quit does (#1646): `planned` in the hub's module mode, `quit` standalone. The
+/// hand-back is bounded (`quit::BUDGET`), well inside the helper's wait for this process, so a
+/// stuck one doesn't stop the install. A helper that didn't start leaves the app as it was.
+#[cfg(windows)]
+fn leave_for_install(
+    module: bool,
+    start: impl FnOnce() -> Result<()>,
+    planned: impl FnOnce(&str),
+    quit: impl FnOnce(&str),
+) -> Result<()> {
+    start()?;
+    let why = "an update is being installed";
+    if module {
+        planned(why);
+    } else {
+        quit(why);
+    }
+    Ok(())
 }
 /// Whether the helper starts a plain copy after the install: not in the hub's module mode (its
 /// eight arguments: the supervisor starts the module), and never from a lab build (#1449).
@@ -490,6 +511,78 @@ mod tests {
         assert!(super::takes_the_error(false, false, false));
         assert!(!super::takes_the_error(false, true, false));
         assert!(super::takes_the_error(true, true, false));
+    }
+
+    /// #1646: the helper starts, then the app leaves through the one way out its mode has.
+    #[cfg(windows)]
+    #[test]
+    fn an_install_leaves_the_way_its_mode_does_once_the_helper_runs() {
+        for (module, way) in [(false, "quit"), (true, "planned")] {
+            let seen = std::cell::RefCell::new(Vec::new());
+            let say = |s: &str| seen.borrow_mut().push(s.to_string());
+            super::leave_for_install(
+                module,
+                || {
+                    say("helper");
+                    Ok(())
+                },
+                |_| say("planned"),
+                |_| say("quit"),
+            )
+            .unwrap();
+            assert_eq!(seen.into_inner(), ["helper", way]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_helper_that_does_not_start_leaves_the_app_as_it_was() {
+        for module in [false, true] {
+            let failed = super::leave_for_install(
+                module,
+                || Err("no helper".into()),
+                |_| panic!("nothing is handed back"),
+                |_| panic!("nothing is handed back"),
+            );
+            assert_eq!(failed.unwrap_err().to_string(), "no helper");
+        }
+    }
+
+    /// #1646: a stuck hand-back is left at the deadline and the app still exits, so the helper
+    /// that waits for it installs.
+    #[cfg(windows)]
+    #[test]
+    fn an_install_goes_on_when_a_hand_back_is_stuck() {
+        use crate::foxglove::quit::{quit_with, within};
+        use std::time::{Duration, Instant};
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let (mut open, mut exited) = (Vec::new(), false);
+        super::leave_for_install(
+            false,
+            || Ok(()),
+            |_| panic!("standalone"),
+            |why| {
+                quit_with(
+                    why,
+                    |_| {
+                        open = within(
+                            Instant::now() + Duration::from_millis(200),
+                            vec![(
+                                "lights",
+                                Box::new(move || {
+                                    let _ = hold.recv();
+                                }),
+                            )],
+                        );
+                    },
+                    || exited = true,
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(open, ["lights"]);
+        assert!(exited);
+        drop(release);
     }
 
     #[cfg(windows)]
