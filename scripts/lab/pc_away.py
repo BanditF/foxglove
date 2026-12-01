@@ -17,17 +17,21 @@ both halves' lit, wanted, idle) and pc-state (D7 11 read: held, reason).
 - old P3 (PA2): "display on": "awake, wake (display on)" and both halves lit within --edge-s; the
   right's screen readback changes within 5 s (its art moves again).
 - the lock (PA2): "locked" alone tells the keyboard nothing and both halves stay lit (#609
-  decision 1); "unlocked" is #604's back: "awake, wake (session unlocked)". Halves that never
-  went dark in old P1-P2 are lit anyway: old P3 and "locked" are then BLOCKED, not PASS.
+  decision 1); "unlocked" is #604's back: "awake, wake (session unlocked)". When old P1-P2 never
+  proved a dark, old P3 and "locked" are not a PASS; with no LampArray, a half dark after
+  "display on" or before the lock is a FAIL.
 - PA3: pc-state reads Awake, reason 0: the app's last word was awake before the quit.
 - old P4 (PA4): the test app is stopped (by its own handle, as Quit ends it: nothing more is sent),
   no key is pressed, and the keyboard is read for up to --dark-within-s (700): rgb-watch in
   segments with a pc-state read between them (about every 2 minutes). The lease holds it lit
   first (reason 0), then the USB idle time (reason 1), then it idles (reason 4).
-- old P5 (PA4): two verdicts: the hold has ended (pc-state: not held, or reason 4), and both
-  halves report dark. The lights owner is read again after the quit: dark or lit means something
-  only with owner 0 (the keyboard's own effect), since a computer's frames have no timeout; with
-  any other owner, or none read, the dark verdict is BLOCKED.
+- old P4-P5 (PA4): while the hold is on, no half may go dark and the halves must be seen lit.
+  Then two verdicts: the hold has ended (pc-state: not held, or reason 4), and both halves read
+  dark (foxglove-lab status) after it ended, and still 30 s later. A half already dark before
+  the quit proves nothing; a dark while held, or lit after the end (a blink is not enough), is a
+  FAIL. A keyboard that
+  stops answering is a FAIL. The host link's frames time out after 30 s, so owner 3 later than
+  that is a FAIL.
 - old P6 (PA4): the user's Foxglove starts again by its path, and runs.
 
 However the run ends, the test app is stopped, the user's Foxglove is started again and an
@@ -36,9 +40,10 @@ FAIL that says the way back. When the user's Foxglove is not running again at th
 is read once more: a half left lit and held by the PC is a FAIL saying the way back, a missing
 reading BLOCKED. A killed run puts no lights back: it says the way back before the first change,
 and its guard says it again (labkit.lights_changing). Who has the lights at the start is printed
-(foxglove-lab status, LIGHTS_OWNER). While a LampArray (the PC, over USB or Bluetooth) has them,
-this run's test app cannot hold it (the run opens no lights), so a dark step that sees no dark is
-BLOCKED with what to do next, not FAIL.
+(foxglove-lab status, LIGHTS_OWNER) and read again at each dark or lit step: they mean something
+only with owner 0 (the keyboard's own effect). While a LampArray (the PC, over USB or Bluetooth)
+has them, this run's test app cannot hold it (the run opens no lights), so those steps are
+BLOCKED with what to do next (a dark first seen too late at display off stays a FAIL).
 
 --history also reads the user's own foxglove.log for the real display edges of normal nights
 ("PC state to the keyboard: away (display off)" then "awake, wake (display on)"): the Windows
@@ -77,11 +82,17 @@ OWNERS = {0: "the keyboard's own effect", 1: 'LampArray over USB (the PC)', 2: '
 # The owners that are a computer's LampArray. This run never asks to open lights, so its test app
 # cannot hold one, and the keyboard draws a computer's frames whatever the PC state says (#542).
 LAMP_ARRAY = (1, 2)
+HOST_LINK = 3
+HOST_TIMEOUT_S = 30  # the host link's frames time out (CONFIG_FOXGLOVE_HOST_FRAMES_TIMEOUT_S)
+SETTLE_S = 30  # after the quit, dark has to last this long: a blink is not dark
 HAND_BACK = ("Next: quit what draws the keyboard's lights (Windows Dynamic Lighting, other lighting programs, your "
              'own Foxglove), unplug its USB cable and plug it in again (over Bluetooth: disconnect it), and run again '
              'once `foxglove-lab status` says LIGHTS_OWNER 0.')
-NEVER_DARK = ('not tested: P2 did not see both halves go dark. '
+NEVER_DARK = ('not tested: P2 did not prove that both halves go dark. '
               'Next: put right what the P2 line says and run again.')
+NO_ANSWER = ('the keyboard stopped answering. Next: check its left half is on USB, unplug it and plug it in again, '
+             'and run again; keep the log if it happens again.')
+NO_OWNER = 'not tested: the lights owner was not read. Next: run again once `foxglove-lab status` says LIGHTS_OWNER 0.'
 
 
 # ----------------------------------------------------------------------------- pure parts
@@ -122,6 +133,25 @@ def both(event, field, value):
     return all(isinstance(s.get(h), dict) and s[h].get(field) == value for h in ('left', 'right'))
 
 
+def dark_halves(state):
+    """The halves not lit in an RGB_SHOWN reading or an rgb-watch state; None when a half was not
+    read."""
+    halves = {h: state.get(h) for h in ('left', 'right')}
+    if not all(isinstance(s, dict) and isinstance(s.get('lit'), bool) for s in halves.values()):
+        return None
+    return [h for h, s in halves.items() if not s['lit']]
+
+
+def state_of(event):
+    """An rgb-watch line's halves."""
+    return event.get('rgb_state') or event.get('baseline') or {}
+
+
+def any_dark(events, after=0.0):
+    """The wall time of the first event at or after `after` with a half dark."""
+    return next((t for t, e in events if t >= after and dark_halves(state_of(e))), None)
+
+
 def first_both(events, field, value, after=0.0):
     """The wall time of the first event at or after `after` with `field` == `value` on both halves."""
     return next((t for t, e in events if t >= after and both(e, field, value)), None)
@@ -142,36 +172,63 @@ def history(lines):
 
 
 # ----------------------------------------------------------------------------- verdicts
-# Each is (ok, detail, blocked), as Checks takes them after the name.
+# Each is (ok, detail, blocked), as Checks takes them after the name. `owner` is the lights owner
+# byte (None: not read).
 
-def dark_verdict(ok, detail, was_dark, owners):
-    """P2's dark check. `ok`: both halves dark in time; `was_dark`: they were before the edge;
-    `owners`: the lights owner bytes read around it (None: not read)."""
+def latest(*owners):
+    """The last of the lights owner bytes that was read; None when none was."""
+    return next((o for o in reversed(owners) if o is not None), None)
+
+
+def lamp_blocked(detail, owner):
+    return False, (f"not tested ({detail}): the lights are {owner_words(owner)} and this run's test app cannot "
+                   f'hold them. {HAND_BACK}'), True
+
+
+def dark_verdict(ok, detail, was_dark, seen, owners):
+    """P2's dark check. `ok`: both halves dark in time; `was_dark`: a half was before the edge;
+    `seen`: both were seen to be dark, in time or late; `owners`: read before and after it."""
     if was_dark:
-        return False, ('not tested: both halves were dark before display off. Next: light the keyboard (its '
-                       'underglow on, nothing drawing it black) and run again.'), True
-    lamp = next((o for o in owners if o in LAMP_ARRAY), None)
-    if not ok and lamp is not None:
-        return False, (f"not tested ({detail}): the lights are {owner_words(lamp)} and this run's test app cannot "
-                       f'hold them. {HAND_BACK}'), True
+        return False, ('not tested: a half was dark before display off. Next: light the keyboard (its underglow on, '
+                       'nothing drawing it black) and run again.'), True
+    owner = latest(*owners)
+    if owner in LAMP_ARRAY and (ok or not seen):
+        return lamp_blocked(detail, owner)
+    if ok and owner is None:
+        return False, NO_OWNER, True
     return ok, detail, False
 
 
-def lit_verdict(ok, detail, went_dark):
-    """P3's lit check: halves that never went dark are lit whatever the wake does."""
-    return (ok, detail, False) if went_dark else (False, NEVER_DARK, True)
+def lit_verdict(ok, detail, went_dark, dark_end, owner):
+    """P3's lit check. `dark_end`: a half is dark after the wake, a FAIL (with no LampArray) even
+    when P2 proved nothing. Halves that never went dark are lit whatever the wake does."""
+    if owner in LAMP_ARRAY:
+        return lamp_blocked(detail, owner)
+    if dark_end:
+        return False, f'a half is dark after display on: {detail}', False
+    if not went_dark:
+        return False, NEVER_DARK, True
+    if ok and owner is None:
+        return False, NO_OWNER, True
+    return ok, detail, False
 
 
-def lock_verdict(told, dark_at, went_dark, watched):
-    """The lock alone: a told line or a dark half is a FAIL; "stays lit" passes only on a keyboard
-    that was seen to go dark, with rgb-watch running."""
-    detail = {'told': told, 'dark_at': dark_at}
-    if told or dark_at is not None:
+def lock_verdict(told, dark_at, went_dark, watched, lit_before, owner):
+    """The lock alone: a told line is a FAIL, and so is a half dark before or during it unless a
+    LampArray draws; "stays lit" passes only on a keyboard that was seen to go dark."""
+    detail = {'told': told, 'dark_at': dark_at, 'lit_before': lit_before}
+    if told:
+        return False, detail, False
+    if not watched:
+        return False, f'not tested: rgb-watch did not start. Next: run again. {detail}', True
+    if owner in LAMP_ARRAY:
+        return lamp_blocked(detail, owner)
+    if dark_at is not None or not lit_before:
         return False, detail, False
     if not went_dark:
         return False, f'{NEVER_DARK} {detail}', True
-    if not watched:
-        return False, f'not tested: rgb-watch did not start. Next: run again. {detail}', True
+    if owner is None:
+        return False, NO_OWNER, True
     return True, detail, False
 
 
@@ -185,24 +242,67 @@ def hold_verdict(reads, touched):
     last = reads[-1] if reads else None
     if last and hold_ended(last):
         return True, last, False
+    if not last or last[1] is None:
+        return False, f'pc-state not read: {last}; {NO_ANSWER}', False
     if touched:
         return False, f'a key or the mouse was used meanwhile: {last}. Next: run again and leave both alone.', True
-    if not last or last[1] is None:
-        return False, f'pc-state not read: {last}. Next: check the left half is on USB and run again.', True
     return False, last, False
 
 
-def quit_dark_verdict(owner, dark_s, touched, reads):
-    """After the quit: both halves dark, `dark_s` seconds after it (None: not seen). It says
-    something only while the keyboard draws its own effect (owner 0)."""
-    if owner != 0:
-        seen = 'seen dark' if dark_s is not None else 'not seen dark'
-        then = HAND_BACK if owner in LAMP_ARRAY else 'Next: run again once `foxglove-lab status` says LIGHTS_OWNER 0.'
-        return False, (f'not tested ({seen}): the lights owner after the quit is {owner_words(owner)}; only the '
-                       f"keyboard's own effect goes dark on its own (a computer's frames have no timeout). {then}"), True
-    if dark_s is not None:
-        return True, f'{dark_s:.0f} s after the quit; {reads[-1:]}', False
-    return False, 'a key or the mouse was used meanwhile' if touched else reads, touched
+def held_lit_verdict(reads, held):
+    """After the quit, while the hold is on. `held`: one (owner, a half seen dark, both read lit)
+    for each read that found it on; the last is None when rgb-watch did not run before it."""
+    first = reads[0] if reads else None
+    if not first or first[1] is None:
+        return False, f'pc-state not read: {first}; {NO_ANSWER}', False
+    if first[1] is not True or first[2] != 0:
+        return False, f'the first read is not held with reason 0: {first}', False
+    early = [owner for owner, dark, _ in held if dark]
+    if early:
+        said = 'a half went dark while the hold was still on'
+        if all(owner in LAMP_ARRAY for owner in early):
+            return lamp_blocked(said, early[0])
+        return False, said, False
+    lamp = next((owner for owner, _, _ in held if owner in LAMP_ARRAY), None)
+    if lamp is not None:
+        return lamp_blocked('while held', lamp)
+    if any(lit is None for _, _, lit in held):
+        return False, 'not tested: rgb-watch did not start while the hold was on. Next: run again.', True
+    if any(owner == 0 and lit for owner, _, lit in held):
+        return True, first, False
+    if all(owner is None for owner, _, _ in held):
+        return False, NO_OWNER, True
+    return False, f"not seen lit on the keyboard's own effect while held: {held}", False
+
+
+def quit_dark_verdict(owner, dark, ended, held_lit, was_dark, touched, after_s):
+    """After the quit and the hold: both halves dark. `dark`: the halves the last status read found
+    dark (None: not read), `after_s` after the quit; `ended`: the hold was seen to end;
+    `held_lit`: held_lit_verdict's answer; `was_dark`: a half was dark before the quit."""
+    said = f'dark halves {dark}, read {after_s:.0f} s after the quit'
+    if owner in LAMP_ARRAY:
+        return lamp_blocked(said, owner)
+    if dark is None:
+        return False, f'status not read {after_s:.0f} s after the quit; {NO_ANSWER}', False
+    if owner == HOST_LINK:
+        return False, (f'{said}: the lights owner is {owner_words(owner)}. Its frames time out after '
+                       f'{HOST_TIMEOUT_S} s; later than that, the hand-back failed, a host effect stayed set or '
+                       'another sender draws. Next: quit other senders, unplug the keyboard, plug it in again and '
+                       'run again.'), after_s <= HOST_TIMEOUT_S
+    if len(dark) < 2:
+        if touched:
+            return False, f'{said}: a key or the mouse was used meanwhile. Next: run again and leave both alone.', True
+        return False, f'{said}: lit', False
+    if was_dark:
+        return False, ('not tested: a half was dark before the quit. Next: put right what the lines above say, light '
+                       'the keyboard and run again.'), True
+    if not held_lit[0]:
+        return False, f'{said}, but while held: {held_lit[1]}', held_lit[2]
+    if owner is None:
+        return False, NO_OWNER, True
+    if not ended:
+        return False, f'{said}, but the hold was not seen to end', False
+    return True, said, False
 
 
 # ----------------------------------------------------------------------------- the run
@@ -262,14 +362,16 @@ def read_owner(lab, env):
 
 def edge(check, lab, env, hook, text, field, value, line, cfg, name, edge_s, judge):
     """Writes the hook, then waits for the log line and both halves' `field` == `value`;
-    `judge(ok, detail, was_so)` gives the verdict on the halves. True when they were seen to come
-    to it from another state."""
+    `judge(ok, detail, was_so, seen, dark_end)` gives the verdict on the halves: `was_so`, a half
+    had `value` before the edge; `seen`, both came to it; `dark_end`, a half is dark at the end.
+    True when both were seen to come to it from the other state and the verdict is not BLOCKED."""
     w = Watch(lab, env, edge_s + 8)
     if not w.started():
         check(f'{name}: rgb-watch starts', False, w.stop(), blocked=True)
         return False
     before = len(log_lines(cfg, line))
-    was_so = bool(w.events) and both(w.events[-1][1], field, value)
+    state = state_of(w.events[-1][1]) if w.events else {}
+    was_so = any(isinstance(s, dict) and s.get(field) == value for s in state.values())
     t0 = time.time()
     Path(hook).write_text(text + '\n', encoding='utf-8')
     ok_line, _ = wait(lambda: len(log_lines(cfg, line)), lambda n: n > before, 5, poll=0.1)
@@ -278,25 +380,26 @@ def edge(check, lab, env, hook, text, field, value, line, cfg, name, edge_s, jud
     check(f'{name}: the app tells the keyboard ("{line}")', ok_line, log_lines(cfg, line)[-1:])
     lat = (at - t0) if at else None
     said = f'{lat:.2f} s' if lat is not None else f'no event: {[e for _, e in w.events][-2:]}'
-    check(f'{name}: both halves {"lit" if value else "dark"} within {edge_s} s',
-          *judge(bool(seen and lat <= edge_s), said, was_so))
-    return bool(seen) and not was_so
+    verdict = judge(bool(seen and lat <= edge_s), said, was_so, bool(seen), any_dark(w.events[-1:]) is not None)
+    check(f'{name}: both halves {"lit" if value else "dark"} within {edge_s} s', *verdict)
+    return bool(seen) and not was_so and not verdict[2]
 
 
-def lock_edges(check, lab, env, hook, cfg, went_dark):
+def lock_edges(check, lab, env, hook, cfg, went_dark, owner):
     """A lock alone changes nothing (#609 decision 1): no PC-state line, both halves stay lit; the
     unlock is #604's "back": "awake, wake (session unlocked)"."""
     w = Watch(lab, env, 8)
     watched = w.started()
+    lit_before = bool(w.events) and both(w.events[-1][1], 'lit', True)
     before = len(log_lines(cfg, 'PC state to the keyboard:'))
     t0 = time.time()
     Path(hook).write_text('display on\nlocked\n', encoding='utf-8')
     time.sleep(4)  # bounded: an edge would have been told and reported within it
     w.stop()
     told = log_lines(cfg, 'PC state to the keyboard:')[before:]
-    dark = first_both(w.events, 'lit', False, t0)
     check('lock alone: nothing told, both halves stay lit (#609 decision 1)',
-          *lock_verdict(told, dark, went_dark, watched))
+          *lock_verdict(told, any_dark(w.events, t0), went_dark, watched, lit_before,
+                        latest(owner, read_owner(lab, env))))
     line = 'PC state to the keyboard: awake, wake (session unlocked)'
     before = len(log_lines(cfg, line))
     Path(hook).write_text('display on\nunlocked\n', encoding='utf-8')
@@ -451,46 +554,80 @@ def run(args, check, app, cfg, hook, lights):
         time.sleep(2)
     # PA2: display off, then on.
     went_dark = edge(check, args.lab, env, hook, 'display off', 'lit', False, AWAY_LINE, cfg, 'P2 (display off)',
-                     args.edge_s, lambda ok, said, was_dark: dark_verdict(
-                         ok, said, was_dark, (owner, None if ok else read_owner(args.lab, env))))
+                     args.edge_s, lambda ok, said, was_dark, seen, _: dark_verdict(
+                         ok, said, was_dark, seen, (owner, read_owner(args.lab, env))))
     edge(check, args.lab, env, hook, 'display on', 'lit', True, WAKE_LINE, cfg, 'P3 (display on)', args.edge_s,
-         lambda ok, said, _: lit_verdict(ok, said, went_dark))
+         lambda ok, said, _, __, dark_end: lit_verdict(
+             ok, said, went_dark, dark_end, latest(owner, read_owner(args.lab, env))))
     if went_dark:
         right_moves(check, args.lab, env)
     else:
         check("P3: the right's picture moves after the wake", False, NEVER_DARK, blocked=True)
-    lock_edges(check, args.lab, env, hook, cfg, went_dark)
+    lock_edges(check, args.lab, env, hook, cfg, went_dark, owner)
     # PA3: the last word is awake.
     code, s = pc_state(args.lab, env)
     check('PA3: pc-state Awake, reason 0 before the quit', s.get('state') == 'Awake' and s.get('reason') == 0, s)
     last = log_lines(cfg, 'PC state to the keyboard:')[-1:]
     check("PA3: the app's last PC state line is awake", bool(last) and ': awake' in last[0], last)
     # PA4 (old P4): quit, no keys, the keyboard goes dark on its own.
+    before = status_json(lab_out(args.lab, env, 'status')[1]).get('RGB_SHOWN', {})
     app.stop()
+    after_quit(args, check, env, bool(dark_halves(before)))
+
+
+def lights_read(lab, env):
+    """(the halves dark now, or None when not read; the lights owner byte, or None)."""
+    st = status_json(lab_out(lab, env, 'status')[1])
+    return dark_halves(st.get('RGB_SHOWN', {})), st.get('LIGHTS_OWNER', {}).get('owner')
+
+
+def after_quit(args, check, env, was_dark):
+    """PA4: reads the keyboard until the hold is over and both halves are dark, or the time is up;
+    halves found dark then are watched SETTLE_S more and read again."""
     quit_at = time.time()
-    reads, dark_at = [], None
-    # Until both are known: the halves dark, and the hold over (a computer can draw black early).
-    while time.time() - quit_at < args.dark_within_s and (dark_at is None or not hold_ended(reads[-1])):
+    reads, held, seen_dark = [], [], False
+    dark, owner = None, None
+    while time.time() - quit_at < args.dark_within_s:
         seg = min(args.segment_s, args.dark_within_s - (time.time() - quit_at))
         w = Watch(args.lab, env, max(seg, 5))
-        w.started()
-        while w.proc.poll() is None and not (dark_at is None and first_both(w.events, 'lit', False, quit_at)):
+        watched = w.started()
+        # The first dark ends its segment, so the reads below say whether the hold was still on.
+        while w.proc.poll() is None and (seen_dark or any_dark(w.events, quit_at) is None):
             time.sleep(0.5)
         w.stop()
-        dark_at = dark_at or first_both(w.events, 'lit', False, quit_at)
+        # The halves are read before the hold: dark here and then "held" was dark while held.
+        dark, owner = lights_read(args.lab, env)
         code, s = pc_state(args.lab, env)
         reads.append((round(time.time() - quit_at), s.get('held'), s.get('reason'), s.get('reason_text')))
         print(f'  +{reads[-1][0]} s after the quit: held {s.get("held")}, reason {s.get("reason")} '
-              f'({s.get("reason_text")})', flush=True)
-    check('P4: the lease holds the keyboard lit after the quit (first read reason 0)',
-          bool(reads) and reads[0][1] is True and reads[0][2] == 0, reads[:1])
+              f'({s.get("reason_text")}), dark halves {dark}', flush=True)
+        went = any_dark(w.events, quit_at) is not None or bool(dark)
+        seen_dark = seen_dark or went
+        if reads[-1][1] is True and not hold_ended(reads[-1]):
+            held.append((owner, went, dark == [] if watched else None))
+        elif hold_ended(reads[-1]) and dark is not None and len(dark) == 2:
+            break
+    if reads and hold_ended(reads[-1]) and dark is not None and len(dark) == 2:
+        w = Watch(args.lab, env, SETTLE_S)
+        w.started()
+        end = time.time() + SETTLE_S
+        while time.time() < end:
+            time.sleep(0.5)
+        w.stop()
+        dark, owner = lights_read(args.lab, env)
+        relit = {h for _, e in w.events for h, half in state_of(e).items()
+                 if isinstance(half, dict) and half.get('lit') is True}
+        dark = None if dark is None else [h for h in dark if h not in relit]
+        print(f'  {SETTLE_S} s later: dark halves {dark} (lit meanwhile: {sorted(relit)})', flush=True)
+    held_lit = held_lit_verdict(reads, held)
+    check('P4: the lease holds the keyboard lit after the quit (first read reason 0, no dark while held)', *held_lit)
     idle, _ = user_idle()
     touched = idle is not None and idle < time.time() - quit_at
     check('P5: the hold has ended (not held, or reason 4: idle)', *hold_verdict(reads, touched))
-    owner = read_owner(args.lab, env)
     print(f'  who has the lights after the quit: {owner_words(owner)}', flush=True)
     check(f'P5: both halves dark within {args.dark_within_s:.0f} s of the quit, no key pressed',
-          *quit_dark_verdict(owner, None if dark_at is None else dark_at - quit_at, touched, reads))
+          *quit_dark_verdict(owner, dark, bool(reads) and hold_ended(reads[-1]), held_lit, was_dark, touched,
+                             reads[-1][0] if reads else 0))
 
 
 if __name__ == '__main__':

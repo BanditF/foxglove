@@ -6,11 +6,15 @@ However the run ends, the test app is stopped, the user's Foxglove is started ag
 
 ## When a step is BLOCKED
 
-The dark and lit checks pass or fail only when the run can test them:
+The dark and lit checks pass or fail only when the run can test them. They mean something with the keyboard on its own effect (`LIGHTS_OWNER` 0), so the owner is read again at each of them. While a LampArray has the lights (1 or 2, the PC over USB or Bluetooth) they are BLOCKED: the run opens no lights, so its test app cannot hold the LampArray, and the keyboard keeps drawing a computer's frames while away. The line says what to do next.
 
-- **P2** (dark at display off) is BLOCKED when a LampArray has the lights (`LIGHTS_OWNER` 1 or 2, the PC over USB or Bluetooth) and no dark is seen in time: the run opens no lights, so its test app cannot hold the LampArray, and the keyboard keeps drawing a computer's frames while away. The line says what to do next. It is also BLOCKED when both halves were dark before the edge.
-- **P3** (lit again, the right's art moves) and **the lock alone** are BLOCKED when P2 never saw both halves go dark. A told line or a dark half at the lock is still a FAIL.
-- **After the quit** there are two P5 verdicts. "The hold has ended" is `pc-state` saying not held, or reason 4. "Both halves dark" counts only when the lights owner, read again after the wait, is 0 (the keyboard's own effect): a computer's frames have no timeout, so any other owner, or none read, is BLOCKED.
+- **P2** (dark at display off) is also BLOCKED when a half was dark before the edge. A dark first seen too late stays a FAIL.
+- **P3** (lit again): a half dark after "display on" is a FAIL, also when P2 proved nothing. Lit halves that P2 never proved dark are BLOCKED, and the right's art is then not checked.
+- **The lock alone**: a told line, or a half dark before or during it, is a FAIL. It is BLOCKED when P2 proved no dark.
+- **P4** (after the quit, while the hold is on): the first read is held with reason 0, no half goes dark, and both are seen lit.
+- **P5, the hold has ended**: `pc-state` says not held, or reason 4. BLOCKED when a key or the mouse was used.
+- **P5, both halves dark**: read after the hold ended and again 30 s later. Lit then is a FAIL, whatever blinked before, and so is a dark while held. A half already dark before the quit is BLOCKED. Owner 3 (the host link) more than 30 s after the quit is a FAIL, since its frames time out.
+- A keyboard that stops answering after the quit is a FAIL, and the line says so.
 
 ## How to run
 
