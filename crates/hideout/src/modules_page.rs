@@ -37,6 +37,10 @@ pub trait Actions {
         Ok(())
     }
     /// The hand-over ended; `went` false saves the row back as off.
+    /// Whether `id` is stopped with its Off unsaved.
+    fn off_held(&self, _id: &str) -> bool {
+        false
+    }
     fn end_hand_over(&self, _id: &str, _went: bool) -> bool {
         true
     }
@@ -225,6 +229,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     }
     fn begin_hand_over(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::begin_hand_over(self, id)
+    }
+    fn off_held(&self, id: &str) -> bool {
+        self.off_unsaved(id).is_some()
     }
     fn end_hand_over(&self, id: &str, went: bool) -> bool {
         hideout_supervisor::driver::Supervisor::end_hand_over(self, id, went)
@@ -961,10 +968,13 @@ impl ModulesPage {
     /// card shows beside the refusal, and the Found card shows the app again, even after Not
     /// now, so Update in Hideout stays in reach when the row offers something else.
     fn update_in_hideout(&mut self, id: &str) {
-        let was_running = self.installed.iter().any(|m| m.id == id && m.enabled);
+        // An app already stopped with its Off unsaved stays so: an update is not a Turn on
+        // (#1561).
+        let held = self.actions.as_deref().is_some_and(|a| a.off_held(id));
+        let was_running = !held && self.installed.iter().any(|m| m.id == id && m.enabled);
         // An unsaved off doesn't stop the update; the supervisor logs it, and the app stays on
         // in the list, drawn as stopped (#1553).
-        let mut stop_unsaved = false;
+        let mut stop_unsaved = held;
         if was_running {
             if let Some(a) = self.actions.as_deref() {
                 stop_unsaved = a.turn_off(id).is_err();
