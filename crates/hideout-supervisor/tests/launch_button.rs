@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use hideout_registry::keyboard::canonical_path;
+use hideout_registry::launch_button::LaunchRefused;
 use hideout_registry::Registry;
 use hideout_supervisor::launch_button::{spawn_apart, start_declared};
 use windows_sys::Win32::Foundation::{
@@ -26,6 +28,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 const NOW: &str = "2026-11-18T10:00:00Z";
 const ID: &str = "example.an-app";
+const OFF: &str = "The app is off. Turn it on, then try again.";
 
 fn base(tag: &str) -> PathBuf {
     let b = crate::scratch::temp_dir().join(format!("hideout-button-{}-{tag}", std::process::id()));
@@ -100,11 +103,21 @@ fn only_the_allowed_program_starts_with_the_declared_arguments() {
         .set_enabled(ID, false)
         .unwrap();
     let (answer, asked) = press(&home, "web-ui", false);
-    assert!(answer.is_err() && asked.is_empty());
+    assert_eq!(answer, Err(OFF.to_string()));
+    assert!(asked.is_empty());
     Registry::open(&home, false)
         .unwrap()
         .set_enabled(ID, true)
         .unwrap();
+    // The check of the held file stands on its own: the allowed path with other bytes than the
+    // allowed ones is refused.
+    let reg = Registry::open(&home, false).unwrap();
+    let d = reg.declared_launch(ID, "web-ui").unwrap();
+    let path = canonical_path(&exe).unwrap();
+    assert_eq!(
+        reg.check_launch_file(&d, &path, &"0".repeat(64)),
+        Err(LaunchRefused::NeedsReview)
+    );
     // Other bytes in the allowed file.
     let mut bytes = std::fs::read(&exe).unwrap();
     bytes.extend_from_slice(b"changed since the Allow");
