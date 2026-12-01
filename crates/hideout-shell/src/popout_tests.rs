@@ -781,6 +781,7 @@ fn form_hub(dir: &std::path::Path) -> Hub {
     let shared = Arc::new(Shared {
         paths,
         prefs: Mutex::new(Prefs::default()),
+        writer: Default::default(),
         paused: AtomicBool::new(false),
         hidden: AtomicBool::new(false),
         flyout_click: Mutex::new(None),

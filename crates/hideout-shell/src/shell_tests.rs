@@ -77,6 +77,7 @@ fn hub_raw(
     let shared = Arc::new(Shared {
         paths,
         prefs: Mutex::new(Prefs::default()),
+        writer: Default::default(),
         paused: AtomicBool::new(false),
         hidden: AtomicBool::new(false),
         flyout_click: Mutex::new(None),
@@ -1294,6 +1295,7 @@ fn the_tile_layout_is_saved_in_hideout_toml() {
     let shared = Arc::new(Shared {
         paths: hub.shared.paths.clone(),
         prefs: Mutex::new(prefs),
+        writer: Default::default(),
         paused: AtomicBool::new(false),
         hidden: AtomicBool::new(false),
         flyout_click: Mutex::new(None),
@@ -2722,6 +2724,7 @@ fn renders_the_modules_page_for_review() {
     let shared = Arc::new(Shared {
         paths,
         prefs: Mutex::new(Prefs::default()),
+        writer: Default::default(),
         paused: AtomicBool::new(false),
         hidden: AtomicBool::new(false),
         flyout_click: Mutex::new(None),
@@ -5705,6 +5708,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: Problem::Profile.line().into(),
                 error: true,
             }),
+            saving: None,
         },
         // DF3/DF4: each way a listed folder stops qualifying, and a folder held by another one.
         "df34" => DevView {
@@ -5758,6 +5762,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: Problem::Cloud.line().into(),
                 error: true,
             }),
+            saving: None,
         },
         "inside" => DevView {
             on: true,
@@ -5767,6 +5772,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::inside_line(r"D:\dev\foxglove"),
                 error: false,
             }),
+            saving: None,
         },
         "added" => DevView {
             on: true,
@@ -5776,6 +5782,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::added_line(&["Vulpes".into(), "Gizmo Keys".into()]),
                 error: false,
             }),
+            saving: None,
         },
         _ => DevView {
             on: true,
@@ -5785,6 +5792,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::ADDED.into(),
                 error: false,
             }),
+            saving: None,
         },
     }
 }
@@ -5899,6 +5907,59 @@ fn accesskit_nodes(view: &crate::dev_settings::DevView) -> Seen {
             )
         })
         .collect()
+}
+
+/// #1553: while a save waits, "Saving..." is said once, politely, at its control, and every
+/// saving control keeps its name and its saved position and is off.
+#[test]
+fn a_waiting_save_says_saving_and_turns_the_saving_controls_off() {
+    use crate::dev_settings::{Saving, ADD, RESTART_SWITCH, SAVING};
+    use egui::accesskit::{Live, Role, Toggled};
+    let remove = r"Remove dev folder D:\dev\foxglove";
+    for saving in [
+        None,
+        Some(Saving::Add),
+        Some(Saving::Remove(r"D:\dev\foxglove".into())),
+        Some(Saving::Restart),
+    ] {
+        let mut view = dev_view("problem");
+        view.note = None;
+        view.saving = saving.clone();
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let mut last = None;
+        for _ in 0..3 {
+            last = Some(ctx.run(input(720.0, 900.0, vec![]), |c| {
+                draw_settings_with_dev(c, true, &view);
+            }));
+        }
+        let nodes = last
+            .unwrap()
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        let named = |name: &str| {
+            let found = nodes
+                .iter()
+                .map(|(_, n)| n)
+                .filter(|n| n.role() != Role::TextRun && n.label().or(n.value()) == Some(name));
+            found.collect::<Vec<_>>()
+        };
+        let said = named(SAVING);
+        assert_eq!(said.len(), usize::from(saving.is_some()), "{saving:?}");
+        assert!(said.iter().all(|n| n.live() == Some(Live::Polite)));
+        for name in [remove, ADD, RESTART_SWITCH] {
+            let control = named(name);
+            assert_eq!(control.len(), 1, "{name}: {saving:?}");
+            assert_eq!(
+                control[0].is_disabled(),
+                saving.is_some(),
+                "{name}: {saving:?}"
+            );
+        }
+        assert_eq!(named(RESTART_SWITCH)[0].toggled(), Some(Toggled::False));
+    }
 }
 
 /// What a screen reader gets: the Remove buttons are named with their folder, the switch is a
@@ -7001,4 +7062,103 @@ fn the_dialog_lists_items_with_no_switch_as_plain_text() {
             assert!(!n.supports_action(Action::Focus), "{drawn}");
         }
     }
+}
+
+/// #1553: the focus move after a Remove that had to wait never takes the focus from where the
+/// user went meanwhile; left alone, it is made once the save ends.
+#[test]
+fn a_remove_that_waited_moves_the_focus_only_if_nothing_else_has_it() {
+    use crate::dev_settings::{self as w, DevRow, Saving};
+    let view = |list: &[&str], saving: Option<Saving>| crate::dev_settings::DevView {
+        on: true,
+        restart: true,
+        folders: list
+            .iter()
+            .map(|p| DevRow {
+                path: (*p).into(),
+                apps: vec![],
+                problem: None,
+                also_inside: None,
+            })
+            .collect(),
+        saving,
+        ..Default::default()
+    };
+    for moved in [false, true] {
+        let mut d = DevDriver::new("empty");
+        d.view = view(&[r"D:\a", r"D:\b"], None);
+        d.frames(3, vec![]);
+        d.press(&w::remove_name(r"D:\a"));
+        d.press_only(w::CONFIRM_OK);
+        d.view = view(&[r"D:\a", r"D:\b"], Some(Saving::Remove(r"D:\a".into())));
+        d.frames(3, vec![]);
+        if moved {
+            d.frames(1, vec![key(Key::Tab, Modifiers::NONE)]);
+            d.frames(2, vec![]);
+        }
+        let went = d.focused();
+        let next = w::remove_name(r"D:\b");
+        assert_eq!(went.is_some(), moved, "{went:?}");
+        assert_ne!(went.as_ref(), Some(&next));
+        d.view = view(&[r"D:\b"], None);
+        d.frames(3, vec![]);
+        let want = if moved { went } else { Some(next) };
+        assert_eq!(d.focused(), want, "moved: {moved}");
+    }
+}
+
+/// #1553: close to tray with the settings file held. Nothing waits on the window's thread, and
+/// the writer thread still makes the save once the file is free.
+#[cfg(windows)]
+#[test]
+fn close_to_tray_leaves_a_held_save_to_the_writer_thread() {
+    use std::sync::mpsc;
+    // Only ends a test that would otherwise hang.
+    let stuck = std::time::Duration::from_secs(60);
+    let dir = temp_dir("tray-held");
+    std::fs::create_dir_all(&dir).unwrap();
+    let shared = hub_raw(&dir, None, vec![]).shared.clone();
+    let file = shared.paths.prefs_file();
+    shared
+        .prefs
+        .lock()
+        .unwrap()
+        .keys
+        .insert("a.b/toggle".into(), "tray".into());
+
+    let (held, is_held) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let holding = file.clone();
+    let holder = std::thread::spawn(move || {
+        hideout_acl::hold_hub_file(&holding, hideout_acl::HUB_FILE_WAIT, |_| {
+            held.send(()).unwrap();
+            let _ = released.recv();
+            Ok::<_, std::io::Error>((None, ()))
+        })
+        .unwrap();
+    });
+    is_held.recv().unwrap();
+    let (queued, who) = mpsc::channel();
+    let (go, gone) = mpsc::channel::<()>();
+    let (queued, gone) = (Mutex::new(queued), Mutex::new(gone));
+    hideout_acl::hub_file_probes::on_queued(&file, move || {
+        let name = std::thread::current().name().map(String::from);
+        let _ = queued.lock().map(|q| q.send(name));
+        let _ = gone.lock().map(|g| g.recv_timeout(stuck));
+    });
+    let (woke, wakes) = mpsc::channel();
+    shared.writer.set_waker(Arc::new(move || {
+        let _ = woke.send(());
+    }));
+
+    shared.close_to_tray();
+    let name = who.recv_timeout(stuck).expect("no save waited");
+    assert_eq!(name.as_deref(), Some("hideout-prefs-writer"));
+    assert!(shared.hidden.load(Ordering::Acquire));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    go.send(()).unwrap();
+    wakes.recv_timeout(stuck).expect("no answer");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("a.b/toggle"), "{saved}");
 }

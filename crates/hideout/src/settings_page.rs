@@ -92,6 +92,10 @@ impl hideout_shell::Page for SettingsPage {
             s.click(c);
         }
         if let (Some(c), Some(d)) = (acts.dev, self.dev.as_mut()) {
+            let ctx = ui.ctx().clone();
+            d.on_answer(std::sync::Arc::new(move || ctx.request_repaint()));
+            // The next frame shows what the click did ("Saving…" while the file is held).
+            ui.ctx().request_repaint();
             d.click(c);
         }
     }

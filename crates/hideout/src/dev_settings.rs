@@ -10,16 +10,20 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hideout_acl::HUB_FILE_WAIT;
 use hideout_registry::dev_folder::{path_within, DevFolderRefusal, FolderProblem, RowProblem};
 use hideout_registry::drive::NotLocalKind;
 use hideout_registry::inventory::{IdentityClass, ADOPTED};
 use hideout_registry::keyboard::same_path;
 use hideout_registry::{DevFlags, Failure, Registry};
 use hideout_shell::dev_settings::{
-    self as words, AppAction, AppState, DevApp, DevClick, DevControl, DevRow, DevView, Note,
+    self as words, AppAction, AppState, DevApp, DevClick, DevControl, DevRow, DevView, Note, Saving,
 };
+use hideout_shell::settings_writer::{Unfinished, Waker};
 use words::Problem;
 
 /// Picks a folder; `None` when the user cancelled.
@@ -33,13 +37,12 @@ const REOPENED: Duration = Duration::from_secs(1);
 const NOTE_LIFE: Duration = Duration::from_secs(30);
 
 pub struct RegistryDev {
-    home: PathBuf,
+    lists: Lists,
     pick: Pick,
-    /// Tests: the drive and sync answers the registry is opened with (none: the real ones).
-    #[cfg(test)]
-    probes: Option<hideout_registry::dev_folder::DevProbes>,
-    /// Tests: open the registry with dev mode forced to this instead of reading the environment.
-    mode: Option<DevFlags>,
+    /// The save waiting for a held settings file, on a writer thread.
+    waiting: Option<Waiting>,
+    /// Asks for the frame that reads the writer thread's answer.
+    wake: Waker,
     /// The line after the last click, and when it was said.
     note: Option<(Note, Instant)>,
     shown: Option<(DevView, Instant)>,
@@ -54,11 +57,15 @@ pub struct RegistryDev {
 impl RegistryDev {
     pub fn new(home: PathBuf, pick: Pick) -> Self {
         Self {
-            home,
+            lists: Lists {
+                home,
+                mode: None,
+                #[cfg(test)]
+                probes: None,
+            },
             pick,
-            mode: None,
-            #[cfg(test)]
-            probes: None,
+            waiting: None,
+            wake: Arc::new(|| {}),
             note: None,
             shown: None,
             kept: BTreeMap::new(),
@@ -81,35 +88,14 @@ impl RegistryDev {
 
     #[cfg(test)]
     fn with_mode(mut self, on: bool) -> Self {
-        self.mode = Some(DevFlags::both(on));
+        self.lists.mode = Some(DevFlags::both(on));
         self
     }
 
     #[cfg(test)]
     fn with_probes(mut self, p: hideout_registry::dev_folder::DevProbes) -> Self {
-        self.probes = Some(p);
+        self.lists.probes = Some(p);
         self
-    }
-
-    fn open(&self) -> Option<Registry> {
-        let r = match self.mode {
-            Some(flags) => Registry::open_with(&self.home, flags),
-            None => Registry::open_from_env(&self.home),
-        };
-        match r {
-            Ok(r) => {
-                #[cfg(test)]
-                let r = match &self.probes {
-                    Some(p) => r.with_dev_probes(p.clone()),
-                    None => r,
-                };
-                Some(r)
-            }
-            Err(e) => {
-                log::warn!("dev folders: registry not read ({e:?})");
-                None
-            }
-        }
     }
 
     /// The listed folders with their apps; `kept` is filled with the apps kept over rebuilds.
@@ -131,7 +117,7 @@ impl RegistryDev {
     fn read(&self) -> (DevView, BTreeMap<String, bool>) {
         let mut kept = BTreeMap::new();
         // An unreadable registry shows dev mode off: nothing here can be changed.
-        let Some(reg) = self.open() else {
+        let Some(reg) = self.lists.open() else {
             return (DevView::default(), kept);
         };
         if !reg.dev_folders_on() {
@@ -157,6 +143,7 @@ impl RegistryDev {
             folders: Self::rows(&reg, &mut kept),
             restart: reg.restart_after_rebuild(),
             note: None,
+            saving: None,
         };
         (v, kept)
     }
@@ -166,117 +153,63 @@ impl RegistryDev {
         let Some(picked) = (self.pick)() else {
             return;
         };
-        let Some(mut reg) = self.open() else {
-            self.say(words::FAILED, true);
-            return;
-        };
         // A name that isn't valid text can't be stored or checked: say so, plainly.
-        let Some(path) = picked.to_str() else {
-            self.say(Problem::NameUnreadable.line(), true);
-            return;
-        };
-        match reg.try_add_dev_folder(path) {
-            Ok(a) if a.was_listed => self.say(words::ALREADY, false),
-            Ok(a) => {
-                log::info!("dev folder added by the user: {}", a.path);
-                // Apps already in it that still need the user's Review: named, never allowed here.
-                let mut kept = BTreeMap::new();
-                let names: Vec<String> = Self::rows(&reg, &mut kept)
-                    .into_iter()
-                    .filter(|r| same_path(&r.path, &a.path))
-                    .flat_map(|r| r.apps)
-                    .filter(|x| matches!(x.state, AppState::NotKept | AppState::NeedsOk))
-                    .map(|x| x.name)
-                    .collect();
-                self.say(&words::added_line(&names), false);
-            }
-            Err(e) => self.refused(e),
+        match picked.to_str() {
+            Some(path) => self.save(Save::Add(path.to_string())),
+            None => self.say(Problem::NameUnreadable.line(), true),
         }
     }
 
-    fn refused(&mut self, e: DevFolderRefusal) {
-        match e {
-            DevFolderRefusal::ModeOff => self.say(words::MODE_OFF, true),
-            DevFolderRefusal::NotAFolder => self.say(Problem::Missing.line(), true),
-            DevFolderRefusal::NotLocal(k) => self.say(not_local(k).line(), true),
-            DevFolderRefusal::Cloud => self.say(Problem::Cloud.line(), true),
-            DevFolderRefusal::CloudUnknown => self.say(Problem::CloudUnknown.line(), true),
-            DevFolderRefusal::NameUnreadable => self.say(Problem::NameUnreadable.line(), true),
-            // Plain news, not an error: nothing is wrong, the folder is already covered.
-            DevFolderRefusal::InsideListed(parent) => self.say(&words::inside_line(&parent), false),
-            DevFolderRefusal::Problem(p) => self.say(folder_problem(p).line(), true),
-            DevFolderRefusal::Failed(f) => {
-                log::warn!("dev folders: not added: {f:?}");
-                let line = if busy(&f) {
-                    words::ADD_BUSY
-                } else {
-                    words::FAILED
-                };
-                self.say(line, true);
-            }
+    /// Makes `save` here without waiting for the settings file; held, it is made again on a
+    /// writer thread, and the page says "Saving..." until that answers (#1553).
+    fn save(&mut self, save: Save) {
+        let ran = self.lists.run(&save, Duration::ZERO);
+        if !ran.held {
+            return self.show(ran.note);
         }
-    }
-
-    fn remove(&mut self, path: &str) {
-        let Some(mut reg) = self.open() else {
-            self.say(words::FAILED, true);
-            return;
-        };
-        // Only a listed folder can be taken off, by the spelling the list shows.
-        let mut kept = BTreeMap::new();
-        let apps = Self::rows(&reg, &mut kept)
-            .into_iter()
-            .find(|r| r.path == path)
-            .map(|r| words::kept_names(&r.apps));
-        let Some(apps) = apps else {
-            // Not on the list: nothing was removed, so nothing is claimed.
-            self.note = None;
-            return;
-        };
-        match reg.remove_dev_folder(path) {
+        let (answer, answered) = mpsc::channel();
+        let saving = save.saving();
+        let (lists, wake) = (self.lists.clone(), self.wake.clone());
+        // Quitting waits for this.
+        let unfinished = Unfinished::process().begin();
+        let spawned = std::thread::Builder::new()
+            .name(WRITER.into())
+            .spawn(move || {
+                let _unfinished = unfinished;
+                // Locals drop in reverse order, also in a panic: the channel is answered or
+                // closed by the time the frame that reads it is asked for.
+                let _wake = WakeOnDrop(wake);
+                let answer = answer;
+                let _ = answer.send(lists.run(&save, HUB_FILE_WAIT));
+            });
+        match spawned {
             Ok(_) => {
-                log::info!("dev folder removed by the user: {path}");
-                self.say(&words::removed_line(&apps), false);
+                self.note = None;
+                self.waiting = Some(Waiting { saving, answered });
             }
             Err(e) => {
-                log::warn!("dev folders: not removed: {e:?}");
-                // The folder list may have been written before the inventory write failed:
-                // then the folder is gone, and "Nothing changed" would be untrue.
-                let still_listed = self
-                    .open()
-                    .is_none_or(|r| r.dev_folder_rows().iter().any(|x| x.path == path));
-                if still_listed {
-                    let line = if busy(&e) {
-                        words::REMOVE_BUSY
-                    } else {
-                        words::FAILED
-                    };
-                    self.say(line, true);
-                } else {
-                    self.say(words::REMOVED_NOT_TIDY, true);
-                }
+                log::warn!("dev folders: no writer thread: {e}");
+                self.show(ran.note);
             }
         }
     }
 
-    fn restart(&mut self, on: bool) {
-        let done = self.open().map(|mut r| r.set_restart_after_rebuild(on));
-        match done {
-            Some(Ok(())) => {
-                log::info!("restart after a rebuild turned {} by the user", onoff(on));
-                self.note = None;
-            }
-            Some(Err(e)) => {
-                log::warn!("dev folders: restart switch not saved: {e:?}");
-                let line = if busy(&e) {
-                    words::RESTART_BUSY
-                } else {
-                    words::FAILED
-                };
-                self.say(line, true);
-            }
-            None => self.say(words::FAILED, true),
-        }
+    /// Takes the writer thread's answer, if it has come.
+    fn take_answer(&mut self) {
+        let Some(w) = &self.waiting else { return };
+        let ran = match w.answered.try_recv() {
+            Ok(ran) => ran,
+            Err(TryRecvError::Empty) => return,
+            // The thread died with no answer: nothing is claimed saved.
+            Err(TryRecvError::Disconnected) => Ran::said(words::UNFINISHED, true),
+        };
+        self.waiting = None;
+        self.show(ran.note);
+        self.shown = None;
+    }
+
+    fn show(&mut self, note: Option<Note>) {
+        self.note = note.map(|n| (n, Instant::now()));
     }
 
     /// Review... / Set up... on an app line: only for an app the page shows with that link.
@@ -304,6 +237,207 @@ impl RegistryDev {
             },
             Instant::now(),
         ));
+    }
+}
+
+/// The name of the thread that makes a save which found the settings file held.
+const WRITER: &str = "hideout-dev-writer";
+
+/// Asks for a frame when dropped.
+struct WakeOnDrop(Waker);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+/// What opening the registry takes, here or on the writer thread.
+#[derive(Clone)]
+struct Lists {
+    home: PathBuf,
+    /// Tests: the drive and sync answers the registry is opened with (none: the real ones).
+    #[cfg(test)]
+    probes: Option<hideout_registry::dev_folder::DevProbes>,
+    /// Tests: open the registry with dev mode forced to this instead of reading the environment.
+    mode: Option<DevFlags>,
+}
+
+/// A save the page asked for.
+enum Save {
+    Add(String),
+    Remove(String),
+    Restart(bool),
+}
+
+impl Save {
+    fn saving(&self) -> Saving {
+        match self {
+            Save::Add(_) => Saving::Add,
+            Save::Remove(path) => Saving::Remove(path.clone()),
+            Save::Restart(_) => Saving::Restart,
+        }
+    }
+}
+
+/// How a save ended: the line to say (none: nothing), and whether a held settings file stopped
+/// it before anything was written.
+struct Ran {
+    note: Option<Note>,
+    held: bool,
+}
+
+impl Ran {
+    fn quiet() -> Ran {
+        Ran {
+            note: None,
+            held: false,
+        }
+    }
+
+    fn said(text: &str, error: bool) -> Ran {
+        let text = text.to_string();
+        Ran {
+            note: Some(Note { text, error }),
+            held: false,
+        }
+    }
+
+    /// A save that failed: `busy_line` if a list was held, else that it couldn't be saved.
+    fn failed(f: &Failure, busy_line: &str) -> Ran {
+        let held = busy(f);
+        Ran {
+            held,
+            ..Ran::said(if held { busy_line } else { words::FAILED }, true)
+        }
+    }
+}
+
+/// A save on the writer thread, and where its answer comes.
+struct Waiting {
+    saving: Saving,
+    answered: Receiver<Ran>,
+}
+
+impl Lists {
+    fn open(&self) -> Option<Registry> {
+        let r = match self.mode {
+            Some(flags) => Registry::open_with(&self.home, flags),
+            None => Registry::open_from_env(&self.home),
+        };
+        match r {
+            Ok(r) => {
+                #[cfg(test)]
+                let r = match &self.probes {
+                    Some(p) => r.with_dev_probes(p.clone()),
+                    None => r,
+                };
+                Some(r)
+            }
+            Err(e) => {
+                log::warn!("dev folders: registry not read ({e:?})");
+                None
+            }
+        }
+    }
+
+    /// Makes `save`, waiting `wait` at most for a held settings file.
+    fn run(&self, save: &Save, wait: Duration) -> Ran {
+        let Some(reg) = self.open() else {
+            return Ran::said(words::FAILED, true);
+        };
+        let reg = reg.with_hub_wait(wait);
+        match save {
+            Save::Add(path) => Self::add(reg, path),
+            Save::Remove(path) => self.remove(reg, path),
+            Save::Restart(on) => Self::restart(reg, *on),
+        }
+    }
+
+    fn add(mut reg: Registry, path: &str) -> Ran {
+        match reg.try_add_dev_folder(path) {
+            Ok(a) if a.was_listed => Ran::said(words::ALREADY, false),
+            Ok(a) => {
+                log::info!("dev folder added by the user: {}", a.path);
+                // Apps already in it that still need the user's Review: named, never allowed here.
+                let mut kept = BTreeMap::new();
+                let names: Vec<String> = RegistryDev::rows(&reg, &mut kept)
+                    .into_iter()
+                    .filter(|r| same_path(&r.path, &a.path))
+                    .flat_map(|r| r.apps)
+                    .filter(|x| matches!(x.state, AppState::NotKept | AppState::NeedsOk))
+                    .map(|x| x.name)
+                    .collect();
+                Ran::said(&words::added_line(&names), false)
+            }
+            Err(e) => Self::refused(e),
+        }
+    }
+
+    fn refused(e: DevFolderRefusal) -> Ran {
+        let no = |line: &str| Ran::said(line, true);
+        match e {
+            DevFolderRefusal::ModeOff => no(words::MODE_OFF),
+            DevFolderRefusal::NotAFolder => no(Problem::Missing.line()),
+            DevFolderRefusal::NotLocal(k) => no(not_local(k).line()),
+            DevFolderRefusal::Cloud => no(Problem::Cloud.line()),
+            DevFolderRefusal::CloudUnknown => no(Problem::CloudUnknown.line()),
+            DevFolderRefusal::NameUnreadable => no(Problem::NameUnreadable.line()),
+            // Plain news, not an error: nothing is wrong, the folder is already covered.
+            DevFolderRefusal::InsideListed(parent) => {
+                Ran::said(&words::inside_line(&parent), false)
+            }
+            DevFolderRefusal::Problem(p) => no(folder_problem(p).line()),
+            DevFolderRefusal::Failed(f) => {
+                log::warn!("dev folders: not added: {f:?}");
+                Ran::failed(&f, words::ADD_BUSY)
+            }
+        }
+    }
+
+    fn remove(&self, mut reg: Registry, path: &str) -> Ran {
+        // Only a listed folder can be taken off, by the spelling the list shows.
+        let mut kept = BTreeMap::new();
+        let apps = RegistryDev::rows(&reg, &mut kept)
+            .into_iter()
+            .find(|r| r.path == path)
+            .map(|r| words::kept_names(&r.apps));
+        let Some(apps) = apps else {
+            // Not on the list: nothing was removed, so nothing is claimed.
+            return Ran::quiet();
+        };
+        match reg.remove_dev_folder(path) {
+            Ok(_) => {
+                log::info!("dev folder removed by the user: {path}");
+                Ran::said(&words::removed_line(&apps), false)
+            }
+            Err(e) => {
+                log::warn!("dev folders: not removed: {e:?}");
+                // The folder list may have been written before the inventory write failed:
+                // then the folder is gone, and "Nothing changed" would be untrue.
+                let still_listed = self
+                    .open()
+                    .is_none_or(|r| r.dev_folder_rows().iter().any(|x| x.path == path));
+                if still_listed {
+                    Ran::failed(&e, words::REMOVE_BUSY)
+                } else {
+                    Ran::said(words::REMOVED_NOT_TIDY, true)
+                }
+            }
+        }
+    }
+
+    fn restart(mut reg: Registry, on: bool) -> Ran {
+        match reg.set_restart_after_rebuild(on) {
+            Ok(()) => {
+                log::info!("restart after a rebuild turned {} by the user", onoff(on));
+                Ran::quiet()
+            }
+            Err(e) => {
+                log::warn!("dev folders: restart switch not saved: {e:?}");
+                Ran::failed(&e, words::RESTART_BUSY)
+            }
+        }
     }
 }
 
@@ -457,6 +591,7 @@ fn row_problem(p: RowProblem) -> Problem {
 
 impl DevControl for RegistryDev {
     fn view(&mut self) -> DevView {
+        self.take_answer();
         // Read afresh when there is nothing cached (start, after a click) or the page was
         // closed and opened again; the frames of one visit reuse the read.
         let mut v = match &self.shown {
@@ -480,14 +615,23 @@ impl DevControl for RegistryDev {
         // fresh registry read and without a timer.
         restate(&mut v, &self.kept, self.facts.as_ref());
         v.note = self.note.as_ref().map(|(n, _)| n.clone());
+        v.saving = self.waiting.as_ref().map(|w| w.saving.clone());
         v
     }
 
+    fn on_answer(&mut self, wake: Waker) {
+        self.wake = wake;
+    }
+
     fn click(&mut self, c: DevClick) {
+        self.take_answer();
         match c {
+            // One save at a time: the page has these controls off while one is on its way.
+            DevClick::Add | DevClick::Remove(_) | DevClick::Restart(_)
+                if self.waiting.is_some() => {}
             DevClick::Add => self.add(),
-            DevClick::Remove(p) => self.remove(&p),
-            DevClick::Restart(on) => self.restart(on),
+            DevClick::Remove(p) => self.save(Save::Remove(p)),
+            DevClick::Restart(on) => self.save(Save::Restart(on)),
             DevClick::Review(id) => self.ask(&id, AppAction::Review),
             DevClick::SetUp(id) => self.ask(&id, AppAction::SetUp),
         }
@@ -527,6 +671,16 @@ mod tests {
         let next = Rc::new(RefCell::new(None));
         let c = RegistryDev::new(home.clone(), picking(next.clone())).with_mode(mode);
         (c, next, home)
+    }
+
+    /// One message for each repaint the control asks for.
+    fn wakes(c: &mut RegistryDev) -> Receiver<()> {
+        let (woke, wakes) = mpsc::channel();
+        let woke = std::sync::Mutex::new(woke);
+        c.on_answer(Arc::new(move || {
+            let _ = woke.lock().unwrap().send(());
+        }));
+        wakes
     }
 
     fn listed(home: &Path) -> Vec<String> {
@@ -631,29 +785,120 @@ mod tests {
         assert!(c.view().restart);
     }
 
+    /// The settings file held by another writer, on its own thread, until [`Holder::release`].
+    #[cfg(windows)]
+    struct Holder(mpsc::Sender<()>, std::thread::JoinHandle<()>);
+
+    #[cfg(windows)]
+    impl Holder {
+        fn new(home: &Path) -> Holder {
+            let (held, is_held) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
+            let file = home.join("hideout.toml");
+            let t = std::thread::spawn(move || {
+                hideout_acl::hold_hub_file(&file, HUB_FILE_WAIT, |_| {
+                    held.send(()).unwrap();
+                    let _ = released.recv();
+                    Ok::<_, std::io::Error>((None, ()))
+                })
+                .unwrap();
+            });
+            is_held.recv().unwrap();
+            Holder(release, t)
+        }
+
+        fn release(self) {
+            self.0.send(()).unwrap();
+            self.1.join().unwrap();
+        }
+    }
+
+    /// Only ends a test that would otherwise hang; no passing test comes near it.
+    #[cfg(windows)]
+    const STUCK: Duration = Duration::from_secs(60);
+
+    /// The waits for `home`'s settings file: who the system queued behind the holder. The
+    /// writer thread is held at that point, its wait not yet timed, until [`Queued::go`].
+    #[cfg(windows)]
+    struct Queued {
+        who: Receiver<Option<String>>,
+        go: mpsc::Sender<()>,
+    }
+
+    #[cfg(windows)]
+    impl Queued {
+        fn watch(home: &Path) -> Queued {
+            let (queued, who) = mpsc::channel();
+            let (go, gone) = mpsc::channel::<()>();
+            let (queued, gone) = (std::sync::Mutex::new(queued), std::sync::Mutex::new(gone));
+            let file = home.join("hideout.toml");
+            hideout_acl::hub_file_probes::on_queued(&file, move || {
+                let name = std::thread::current().name().map(String::from);
+                let writer = name.as_deref() == Some(WRITER);
+                let _ = queued.lock().map(|q| q.send(name));
+                // A wait on any other thread is recorded and let through, to fail the test.
+                if writer {
+                    let _ = gone.lock().map(|g| g.recv_timeout(STUCK));
+                }
+            });
+            Queued { who, go }
+        }
+
+        /// Blocks until a save waits for the held file: on the writer thread, never the page's.
+        fn writer_waits(&self) {
+            let who = self.who.recv_timeout(STUCK).expect("no save waited");
+            assert_eq!(who.as_deref(), Some(WRITER), "the click waited");
+        }
+
+        fn go(&self) {
+            self.go.send(()).unwrap();
+        }
+    }
+
+    /// Lets the waiting save run out its wait with the file still held, and returns once it has
+    /// answered: it took the whole wait.
+    #[cfg(windows)]
+    fn refused_after_the_wait(queued: &Queued, wakes: &Receiver<()>) {
+        let from = Instant::now();
+        queued.go();
+        wakes.recv_timeout(STUCK).expect("no answer");
+        // Less one tick of the system clock, which a timed wait may end early by.
+        let least = HUB_FILE_WAIT - Duration::from_millis(100);
+        assert!(from.elapsed() >= least, "{:?}", from.elapsed());
+    }
+
     /// #1553: Add and the restart switch, refused for a held settings file, say so and change
     /// nothing; the same click again saves.
     #[cfg(windows)]
     #[test]
     fn a_busy_add_or_switch_says_so_and_changes_nothing() {
-        use std::os::windows::fs::OpenOptionsExt;
         let (mut c, next, home) = ctl("addbusy", true);
-        let dir = temp("addbusy-dir");
-        *next.borrow_mut() = Some(dir);
-        std::fs::create_dir_all(&home).unwrap();
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(home.join("hideout.toml.lock"))
-            .unwrap();
+        *next.borrow_mut() = Some(temp("addbusy-dir"));
+        let held = Holder::new(&home);
+        let queued = Queued::watch(&home);
+        let wakes = wakes(&mut c);
         c.click(DevClick::Add);
-        let note = c.view().note.unwrap();
+        queued.writer_waits();
+        let v = c.view();
+        assert_eq!((v.saving, v.note), (Some(Saving::Add), None));
+        assert!(v.folders.is_empty());
+        // A second save is not taken while one is on its way.
+        c.click(DevClick::Restart(false));
+        assert_eq!(c.view().saving, Some(Saving::Add));
+        refused_after_the_wait(&queued, &wakes);
+        let v = c.view();
+        assert_eq!(v.saving, None);
+        let note = v.note.unwrap();
         assert_eq!((note.text.as_str(), note.error), (words::ADD_BUSY, true));
         c.click(DevClick::Restart(false));
+        queued.writer_waits();
         let v = c.view();
+        assert_eq!((v.saving, v.note), (Some(Saving::Restart), None));
+        assert!(v.restart, "the switch is where it was saved");
+        refused_after_the_wait(&queued, &wakes);
+        let v = c.view();
+        assert_eq!(v.saving, None);
+        assert!(wakes.try_recv().is_err(), "one repaint for each answer");
         let note = v.note.unwrap();
         assert_eq!(
             (note.text.as_str(), note.error),
@@ -662,7 +907,7 @@ mod tests {
         assert!(v.restart, "the switch is where it was saved");
         assert!(v.folders.is_empty());
         assert!(listed(&home).is_empty());
-        drop(held);
+        held.release();
         c.click(DevClick::Add);
         c.click(DevClick::Restart(false));
         assert!(!c.view().restart);
@@ -674,23 +919,20 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_busy_remove_says_so_and_keeps_the_folder() {
-        use std::os::windows::fs::OpenOptionsExt;
         let (mut c, next, home) = ctl("rmbusy", true);
         *next.borrow_mut() = Some(temp("rmbusy-dir"));
         c.click(DevClick::Add);
         let path = c.view().folders[0].path.clone();
-        // The settings file's lock, held with no sharing, so the Remove is answered busy.
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(home.join("hideout.toml.lock"))
-            .unwrap();
+        let held = Holder::new(&home);
+        let queued = Queued::watch(&home);
+        let wakes = wakes(&mut c);
         c.click(DevClick::Remove(path.clone()));
-        drop(held);
+        queued.writer_waits();
+        assert_eq!(c.view().saving, Some(Saving::Remove(path.clone())));
+        refused_after_the_wait(&queued, &wakes);
+        held.release();
         let v = c.view();
+        assert_eq!(v.saving, None);
         let note = v.note.unwrap();
         assert_eq!(note.text, words::REMOVE_BUSY);
         assert!(note.error);
@@ -698,6 +940,66 @@ mod tests {
         assert_eq!(listed(&home), vec![path.clone()]);
         c.click(DevClick::Remove(path));
         assert_eq!(c.view().note.unwrap().text, words::REMOVED);
+        assert!(listed(&home).is_empty());
+    }
+
+    /// #1553: a file let go while the writer thread waits is saved, and says so only then.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_that_waited_is_said_saved_only_once_it_is() {
+        let (mut c, next, home) = ctl("waited", true);
+        *next.borrow_mut() = Some(temp("waited-dir"));
+        let held = Holder::new(&home);
+        let queued = Queued::watch(&home);
+        let wakes = wakes(&mut c);
+        c.click(DevClick::Add);
+        queued.writer_waits();
+        let v = c.view();
+        assert_eq!((v.saving, v.note), (Some(Saving::Add), None));
+        assert!(listed(&home).is_empty());
+        assert!(wakes.try_recv().is_err());
+        held.release();
+        queued.go();
+        wakes.recv_timeout(STUCK).expect("no answer");
+        let v = c.view();
+        assert_eq!(v.saving, None);
+        assert!(!v.note.unwrap().error);
+        assert_eq!(v.folders.len(), 1);
+        assert_eq!(listed(&home).len(), 1);
+    }
+
+    /// Panics when the writer thread asks about a folder; elsewhere every folder is local.
+    #[cfg(windows)]
+    struct PanicsOnWriter;
+
+    #[cfg(windows)]
+    impl hideout_registry::sync_root::SyncProbe for PanicsOnWriter {
+        fn check(&self, _: &str) -> hideout_registry::sync_root::SyncAnswer {
+            assert_ne!(std::thread::current().name(), Some(WRITER), "made to fail");
+            hideout_registry::sync_root::SyncAnswer::Local
+        }
+    }
+
+    /// #1553: a writer thread that dies still asks for the frame that ends "Saving...", which
+    /// says the save did not finish.
+    #[cfg(windows)]
+    #[test]
+    fn a_writer_that_dies_ends_saving_as_not_finished() {
+        let (c, next, home) = ctl("died", true);
+        let mut c = c.with_probes(DevProbes {
+            sync: Arc::new(PanicsOnWriter),
+            ..DevProbes::default()
+        });
+        *next.borrow_mut() = Some(temp("died-dir"));
+        let held = Holder::new(&home);
+        let wakes = wakes(&mut c);
+        c.click(DevClick::Add);
+        wakes.recv_timeout(STUCK).expect("no repaint");
+        let v = c.view();
+        assert_eq!(v.saving, None);
+        let note = v.note.unwrap();
+        assert_eq!((note.text.as_str(), note.error), (words::UNFINISHED, true));
+        held.release();
         assert!(listed(&home).is_empty());
     }
 
@@ -862,7 +1164,7 @@ mod tests {
         *next.borrow_mut() = Some(dir);
         c.click(DevClick::Add);
         assert_eq!(listed(&home).len(), 1);
-        c.mode = Some(DevFlags {
+        c.lists.mode = Some(DevFlags {
             unsigned: true,
             folders: false,
         });
@@ -873,7 +1175,7 @@ mod tests {
         assert!(v.folders[0].apps.is_empty() && v.folders[0].problem.is_none());
         // With nothing listed it is the empty default: the page draws no Developer section.
         let (mut c2, _n, _h) = ctl("unsigned-only-empty", true);
-        c2.mode = Some(DevFlags {
+        c2.lists.mode = Some(DevFlags {
             unsigned: true,
             folders: false,
         });
@@ -959,7 +1261,7 @@ mod tests {
             assert_eq!(c.view().folders[0].problem, Some(want));
         }
         cl.store(0, Ordering::SeqCst);
-        c.probes = Some(probes(Some(BusType::Usb), false, &cl));
+        c.lists.probes = Some(probes(Some(BusType::Usb), false, &cl));
         c.shown = None;
         assert_eq!(c.view().folders[0].problem, Some(Problem::PlugIn));
     }
@@ -1024,7 +1326,7 @@ mod tests {
         let dir = temp("offlisted-dir");
         let mut reg = Registry::open(&home, true).unwrap();
         reg.add_dev_folder(&dir.display().to_string()).unwrap();
-        c.mode = Some(DevFlags::both(false));
+        c.lists.mode = Some(DevFlags::both(false));
         let v = c.view();
         assert!(!v.on);
         assert_eq!(v.folders.len(), 1);

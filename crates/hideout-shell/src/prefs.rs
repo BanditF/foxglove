@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -114,8 +115,26 @@ impl Prefs {
     #[doc(hidden)]
     pub fn save_after_read(&self, path: &Path, after_read: impl FnOnce()) -> io::Result<()> {
         let wait = hideout_acl::HUB_FILE_WAIT;
-        hideout_acl::hold_hub_file(path, wait, |text| -> io::Result<(Option<String>, ())> {
+        let wanted = || {
             after_read();
+            true
+        };
+        self.save_if(path, wait, wanted).map(|_| ())
+    }
+
+    /// [`Prefs::save`] with its own wait, writing only if `wanted` still says so once the file
+    /// is held (`settings_writer`: an older snapshot never replaces a newer one). True:
+    /// written.
+    pub(crate) fn save_if(
+        &self,
+        path: &Path,
+        wait: Duration,
+        wanted: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
+        hideout_acl::hold_hub_file(path, wait, |text| -> io::Result<(Option<String>, bool)> {
+            if !wanted() {
+                return Ok((None, false));
+            }
             let mut next = match text {
                 Some(text) => toml::from_str::<toml::Table>(text)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
@@ -130,7 +149,7 @@ impl Prefs {
             }
             // Not `to_toml`: text that can't be made must not replace the file with nothing.
             let next = toml::to_string(&next).map_err(io::Error::other)?;
-            Ok((Some(next), ()))
+            Ok((Some(next), true))
         })
     }
 }

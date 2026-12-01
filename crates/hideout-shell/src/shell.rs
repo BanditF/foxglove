@@ -7,6 +7,7 @@ use crate::logfile::FileLog;
 use crate::palette::{Entry, Palette};
 use crate::paths::HubPaths;
 use crate::prefs::{Prefs, ThemeChoice};
+use crate::settings_writer::{PrefsWriter, Unfinished};
 use crate::status::{self, Item};
 use crate::strip::{self, Action, Shortcut};
 use crate::tabs::{Look, Mark, TabId, TabState, Tabs};
@@ -19,7 +20,7 @@ use hideout_panels::{PanelFeed, PanelHost, PanelKey, PanelState, TrayAction, Tra
 use hideout_supervisor::words::{self, Recovery};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A page in the sidebar. The hub binary supplies them; the shell names none (contract §2.2).
 /// The command palette's empty line.
@@ -263,6 +264,8 @@ fn countdown_repaint(in_s: u64) -> Option<std::time::Duration> {
 struct Shared {
     paths: HubPaths,
     prefs: Mutex<Prefs>,
+    /// The saves of `prefs`: none waits on a held file while the window is shown (#1553).
+    writer: PrefsWriter,
     paused: AtomicBool,
     /// The window is closed to the tray: every tab reads `hidden` (§5.9).
     hidden: AtomicBool,
@@ -285,15 +288,44 @@ struct QuitAsk {
 }
 
 impl Shared {
-    /// Remembers the window's place on its monitor and writes `hideout.toml`.
-    fn save_placement(&self) {
-        let Some(rect) = platform::main_window_rect() else {
-            return;
-        };
-        let Ok(mut p) = self.prefs.lock() else { return };
-        placement::remember(&mut p.window, rect, &platform::monitors());
-        if let Err(e) = p.save(&self.paths.prefs_file()) {
-            log::warn!("saving {}: {e}", self.paths.prefs_file().display());
+    /// Saves the preferences without waiting for `hideout.toml`: written now when it is free,
+    /// else by the writer thread. A failure keeps them for the next save or quit.
+    fn save_prefs(&self, p: &Prefs) {
+        let file = self.paths.prefs_file();
+        if let Err(e) = self.writer.save(p, &file) {
+            log::warn!("saving {}: {e}", file.display());
+        }
+    }
+
+    /// The preferences, with the window's place on its monitor remembered in them when it has
+    /// one to remember.
+    fn placed_prefs(&self) -> Option<MutexGuard<'_, Prefs>> {
+        let rect = platform::main_window_rect();
+        let mut p = self.prefs.lock().ok()?;
+        if let Some(rect) = rect {
+            placement::remember(&mut p.window, rect, &platform::monitors());
+        }
+        Some(p)
+    }
+
+    /// Close to tray: the window goes first, then the save, which never waits here. Hideout runs
+    /// on, so a held file leaves it to the writer thread (#1553).
+    fn close_to_tray(&self) {
+        self.hidden.store(true, Ordering::Release);
+        platform::hide_main_window();
+        if let Some(p) = self.placed_prefs() {
+            self.save_prefs(&p);
+        }
+    }
+
+    /// Quit's save: made here, waiting for a held file, so only once no window is on screen. It
+    /// takes with it what the writer thread still holds, so it writes with or without a place to
+    /// remember.
+    fn save_before_quit(&self) {
+        let Some(p) = self.placed_prefs() else { return };
+        let file = self.paths.prefs_file();
+        if let Err(e) = self.writer.save_now(&p, &file) {
+            log::warn!("saving {}: {e}", file.display());
         }
     }
 
@@ -319,13 +351,25 @@ impl Shared {
     }
 
     fn quit(&self) -> ! {
-        self.save_placement();
+        flyout::hide_now();
+        // Pop-outs too: no window may sit on screen not answering during the waits below.
+        self.hidden.store(true, Ordering::Release);
+        platform::hide_own_windows();
+        self.save_before_quit();
+        finish_saves();
         log::info!("quit from the tray");
         // A clean end (#1033): it doesn't count toward safe mode.
         crate::exit_watch::clean_exit();
         tray::remove();
         log::logger().flush();
         std::process::exit(0)
+    }
+}
+
+/// Waits for the saves a writer thread still has, before Hideout ends (#1553).
+fn finish_saves() {
+    if !Unfinished::process().wait(hideout_acl::HUB_FILE_WAIT * 2) {
+        log::warn!("quitting with a settings save unfinished: that change may not be saved");
     }
 }
 
@@ -378,6 +422,7 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
     let shared = Arc::new(Shared {
         paths,
         prefs: Mutex::new(prefs),
+        writer: PrefsWriter::default(),
         paused: AtomicBool::new(false),
         hidden: AtomicBool::new(false),
         flyout_click: Mutex::new(None),
@@ -430,6 +475,10 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
                 log::info!("started in the tray; saved pop-outs wait for Hideout to open");
             }
             let ctx = cc.egui_ctx.clone();
+            let saved_ctx = ctx.clone();
+            shared
+                .writer
+                .set_waker(Arc::new(move || saved_ctx.request_repaint()));
             if let Ok(p) = shared.prefs.lock() {
                 if let Some((rect, _)) = placement::restore(&p.window, &platform::monitors()) {
                     platform::place_main_window(rect);
@@ -495,6 +544,7 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
     );
     let result = event_loop.run_app(&mut gate);
     log::info!("window closed: {result:?}");
+    finish_saves();
     log::logger().flush();
     result.map_err(|e| e.to_string())
 }
@@ -1299,9 +1349,7 @@ impl Hub {
                     .iter()
                     .map(|(m, a, k)| (format!("{m}/{a}"), k.clone()))
                     .collect();
-                if let Err(e) = p.save(&self.shared.paths.prefs_file()) {
-                    log::warn!("saving {}: {e}", self.shared.paths.prefs_file().display());
-                }
+                self.shared.save_prefs(&p);
             }
             crate::quick_actions::note_keys(&list);
             if let Some(h) = &self.hotkeys {
@@ -1378,9 +1426,7 @@ impl Hub {
             return;
         };
         p.tray = prefs_from(&self.tray_layout);
-        if let Err(e) = p.save(&self.shared.paths.prefs_file()) {
-            log::warn!("saving {}: {e}", self.shared.paths.prefs_file().display());
-        }
+        self.shared.save_prefs(&p);
     }
 
     /// The tray flyout (#991): opened and closed by tray clicks, drawn as its own window from
@@ -3630,9 +3676,7 @@ impl Hub {
             return;
         };
         popout::store(&mut p.rest, &self.windows);
-        if let Err(e) = p.save(&self.shared.paths.prefs_file()) {
-            log::warn!("saving {}: {e}", self.shared.paths.prefs_file().display());
-        }
+        self.shared.save_prefs(&p);
     }
 
     /// Records whether `id` is popped out, for the next start.
@@ -4476,11 +4520,11 @@ impl eframe::App for Hub {
         // Closing the window keeps the hub in the tray; Quit is in the tray menu.
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.shared.save_placement();
-            self.shared.hidden.store(true, Ordering::Release);
-            platform::hide_main_window();
+            self.shared.close_to_tray();
             log::info!("window closed to the tray");
         }
+        // The writer thread logged any refusal; the tables go with the next save or quit.
+        self.shared.writer.answers();
         self.frame(ctx);
         if self.quit_now {
             self.shared.quit();
