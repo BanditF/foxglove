@@ -20,7 +20,8 @@ keyboard switch FOXGLOVE_LAB_REAL_KEYBOARD=1 isn't set (the case types on the re
 import argparse, ctypes, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
-from labkit import (PIPE, REPO, TARGET, give_back, lights_changing, put_lights_back, require_app_ok, require_lab_build,
+import appdata_redirect
+from labkit import (PIPE, REPO, TARGET, give_back, ps, said_before_timeout, lights_changing, put_lights_back, require_app_ok, require_lab_build,
                     require_real_keyboard, rgb, start_guard, temp_folder, tool_arg, underglow_way_back)  # tool_arg: absolute paths, relative ones from the repo root (#618)
 import lab_env
 PLUGIN = 'org.foxglove.focus-timer'
@@ -46,11 +47,21 @@ if not ctypes.windll.user32.OpenInputDesktop(0, False, 0x0100):
     print('BLOCKED: the PC is locked (no input desktop), so Windows delivers no hotkeys; run it unlocked')
     sys.exit(2)
 
+# The keymap cache the runner resolves &kp with, asked for before anything is stopped. A packaged
+# app's shell (a Claude Code session) sees its own private copy of AppData: not the user's file.
+keymaps = sorted((Path(os.environ['APPDATA']) / 'Foxglove' / 'config').glob('keymap-*.studio'))
+private = [k for k in keymaps if appdata_redirect.check(k)]
+if not keymaps or private:
+    why = f"{private[0]} is a packaged app's private copy" if private else 'no keymap-*.studio in the settings folder'
+    print(f'BLOCKED: {why}, so &kp may not resolve; run it from a normal PowerShell window, after Foxglove has '
+          'read the keymap once; nothing was changed')
+    sys.exit(2)
+
 root = temp_folder('foxglove-actions-')
 cfg = root / 'config'
 cfg.mkdir()
-for k in (Path(os.environ['APPDATA']) / 'Foxglove' / 'config').glob('keymap-*.studio'):
-    shutil.copy(k, cfg)  # so the runner can resolve &kp
+for k in keymaps:
+    shutil.copy(k, cfg)
 (cfg / 'foxglove.toml').write_text(
     f'schema = 1\n\n[plugins.bindings.F13]\nplugin = "{PLUGIN}"\naction = "pause"\n', encoding='utf-8')
 # The test app's environment is built, not copied (lab_env, #1528): no switch from the shell, the
@@ -110,8 +121,12 @@ if len(original) != 2:
     print(f'BLOCKED: no reading of the underglow to put back (RGB_STATE {original}); nothing was changed')
     sys.exit(2)
 
-stopped = subprocess.run(['powershell', '-NoProfile', '-Command', STOP_FOXGLOVE],
-                         capture_output=True, text=True).stdout
+try:
+    stopped = ps(STOP_FOXGLOVE)  # UTF-8 both ways, so a path outside ASCII starts again
+except subprocess.TimeoutExpired as e:  # each path comes before its stop: start those again
+    give_back(said_before_timeout(e))
+    print("stopping the user's Foxglove timed out: check that it runs, then run again", flush=True)
+    raise
 previous = [p for p in stopped.splitlines() if p.strip()]  # one path a line, spaces and all
 time.sleep(2)
 kill_plugin()
@@ -124,10 +139,12 @@ try:
     check('focus timer installed and publishing', ok and f.get('focus.paused') == 'false', f)
     ok, ab = counting()
     check('timer counts down before the key', ok, f'focus.remaining {ab}')
-    ok, out = tap_f13()
-    check('keyboard taps F13 (D7 02 &kp F13)', ok, out)
+    sent, out = tap_f13()
+    # The keyboard answering "ok" does not say the key reached the PC (#1564): only the timer does.
     paused, f = wait_facts(lambda f: f.get('focus.paused') == 'true', 3)
-    check('F13 pauses the timer', paused, f)
+    check('keyboard taps F13 (D7 02 &kp F13) and the timer pauses', sent and paused,
+          f'{out}; {f}' + ('; the keyboard accepted the tap but nothing acted on it: the key may be dropped '
+                           '(F13-F24 need the firmware of #1564)' if sent and not paused else ''))
     ok, ab = counting()
     check('paused timer holds still', not ok and ab[0] is not None and ab[0] == ab[1], f'focus.remaining {ab}')
     ok, out = tap_f13()

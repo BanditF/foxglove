@@ -83,16 +83,23 @@ def typing():
     check('typing on both halves', status == 'PASS', detail)
 
 
+def unquoted(text):
+    """The inside of a Rust `{:?}` string as the string it stands for."""
+    return re.sub(r'\\u\{([0-9a-f]+)\}|\\(.)', lambda m: chr(int(m[1], 16)) if m[1] else
+                  {'n': '\n', 'r': '\r', 't': '\t', '0': '\0'}.get(m[2], m[2]), text)
+
+
 def traced(trace, detail):
     """For a wrong text: keytrace's verdict, and the trace kept beside the lab's reports."""
-    read = re.search(r'actual "([^"]*)"', ' '.join(detail))
+    read = re.search(r'actual "((?:[^"\\]|\\.)*)"', ' '.join(detail))
     if not read:
         return []  # the step failed some other way: nothing typed to explain
     out = REPO / 'lab-reports' / f'resilience-keys-{time.time_ns()}.json'
-    out.write_text(json.dumps({'expect': 'qpfj', 'read': read[1], 'events': trace.events,
+    typed = unquoted(read[1])
+    out.write_text(json.dumps({'expect': 'qpfj', 'read': typed, 'events': trace.events,
                                'other_presses': trace.others, 'other_injected': trace.others_injected,
                                'error': trace.error}, indent=1), encoding='utf-8')
-    return keytrace.verdict(read[1], 'qpfj', trace) + [f'key trace: {out}']
+    return keytrace.verdict(typed, 'qpfj', trace) + [f'key trace: {out}']
 
 
 if args.row == '2a':

@@ -107,5 +107,37 @@ class Frames(unittest.TestCase):
         self.assertEqual(reads, [])
 
 
+class KeyCheck(unittest.TestCase):
+    """A timer key passes only when the timer did what the key does (#1564)."""
+
+    def run_key(self, readings, sent=True):
+        said, tapped = [], []
+        readings = iter(readings)
+
+        def check(name, ok, detail='', blocked=False):
+            said.append('BLOCKED' if blocked else 'PASS' if ok else 'FAIL')
+            return ok and not blocked
+
+        def wait(read, want, seconds):
+            f = read()
+            return want(f), f
+        key = _load('key_check', check=check, wait=wait)
+        ok = key('F13', lambda u: tapped.append(u) or sent, 0x70068, lambda: next(readings),
+                 lambda f: f == 'paused')
+        return ok, said, tapped
+
+    def test_the_timer_changed(self):
+        self.assertEqual(self.run_key(['running', 'paused']), (True, ['PASS'], [0x70068]))
+
+    def test_an_accepted_tap_that_changed_nothing_fails(self):
+        self.assertEqual(self.run_key(['running', 'running'])[:2], (False, ['FAIL']))
+
+    def test_a_tap_the_keyboard_refused_fails(self):
+        self.assertEqual(self.run_key(['running', 'paused'], sent=False)[:2], (False, ['FAIL']))
+
+    def test_an_end_state_that_was_already_there_is_blocked_without_a_tap(self):
+        self.assertEqual(self.run_key(['paused']), (False, ['BLOCKED'], []))
+
+
 if __name__ == '__main__':
     unittest.main()

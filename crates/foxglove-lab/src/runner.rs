@@ -1301,19 +1301,25 @@ impl<'a, D: Device> Runner<'a, D> {
             Step::ExpectLayer(l) => {
                 let mut retried = 0;
                 loop {
-                    let mut heard = false;
+                    // The last report heard: silence after a wrong one doesn't hide it.
+                    let mut last: Option<String> = None;
                     let got = self.wait(l.within_ms, || {
                         let Some(mask) = self.device.layer(Duration::from_millis(10))? else {
-                            return Ok((false, "no layer report".into()));
+                            return Ok((
+                                false,
+                                last.clone().unwrap_or_else(|| "no layer report".into()),
+                            ));
                         };
-                        heard = true;
                         let top = (mask != 0).then(|| 31 - mask.leading_zeros());
+                        let said = format!("active/default mask={mask:#x}, top={top:?}");
+                        last = Some(said.clone());
                         Ok((
                             l.active_contains.iter().all(|n| mask & (1u32 << n) != 0)
                                 && l.top.is_none_or(|n| top == Some(u32::from(n))),
-                            format!("active/default mask={mask:#x}, top={top:?}"),
+                            said,
                         ))
                     });
+                    let heard = last.is_some();
                     // Only a report that never came is pressed for again (bounded, twice): a
                     // wrong layer is a wrong layer.
                     match (got, l.retrigger) {

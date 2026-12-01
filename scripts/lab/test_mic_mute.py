@@ -55,5 +55,51 @@ class InkTests(unittest.TestCase):
         self.assertEqual(INK(), 0.5)
 
 
+def _function(name, **g):
+    """mic_mute.py's real `name`, with `g` standing in for the module's state."""
+    tree = ast.parse(Path(__file__).with_name('mic_mute.py').read_text(encoding='utf-8'))
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    ns = dict(g)
+    exec(compile(ast.Module([node], []), '<mic_mute>', 'exec'), ns)  # noqa: S102
+    return ns[name]
+
+
+class Keys(unittest.TestCase):
+    def run_key(self, readings, want=True):
+        said, tapped, readings = [], [], iter(readings)
+
+        def check(name, ok, detail='', blocked=False):
+            said.append('BLOCKED' if blocked else 'PASS' if ok else 'FAIL')
+
+        def wait(read, pred, seconds):
+            e = read()
+            return pred(e), e
+        key = _function('key_check', check=check, wait=wait, comms=lambda: {'muted': next(readings)})
+        key('toggle', lambda u: tapped.append(u) or True, 7, want)
+        return said, tapped
+
+    def test_the_key_changed_the_microphone(self):
+        self.assertEqual(self.run_key([False, True]), (['PASS'], [7]))
+
+    def test_a_dropped_key_fails(self):
+        self.assertEqual(self.run_key([False, False]), (['FAIL'], [7]))
+
+    def test_a_microphone_already_there_is_blocked_without_a_tap(self):
+        self.assertEqual(self.run_key([True]), (['BLOCKED'], []))
+
+
+class Start(unittest.TestCase):
+    def started(self, muted):
+        set_to = []
+        _function('start_unmuted', comms=lambda: {'muted': muted}, set_mute=set_to.append, print=lambda *a, **k: None)()
+        return set_to
+
+    def test_a_muted_microphone_is_unmuted_for_the_run(self):
+        self.assertEqual(self.started(True), [False])
+
+    def test_an_unmuted_one_is_left_alone(self):
+        self.assertEqual(self.started(False), [])
+
+
 if __name__ == '__main__':
     unittest.main()

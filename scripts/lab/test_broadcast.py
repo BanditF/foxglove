@@ -75,5 +75,24 @@ class HueIs(unittest.TestCase):
         self.assertFalse(pred(state))
 
 
+class MockRun(unittest.TestCase):
+    """BLOCKED only when the plugin runs and never tried the mock."""
+
+    def setUp(self):
+        tree = ast.parse((Path(__file__).resolve().parent / 'broadcast.py').read_text(encoding='utf-8'))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'waits_for_obs')
+        ns = {}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<broadcast>', 'exec'), ns)  # noqa: S102
+        self.waits = ns['waits_for_obs']
+
+    def test_a_plugin_that_never_tried_waits_for_obs(self):
+        self.assertTrue(self.waits(False, {'connected': 'false'}, []))
+
+    def test_anything_else_is_judged(self):
+        self.assertFalse(self.waits(True, {'connected': 'true'}, ['identified']))
+        self.assertFalse(self.waits(False, {'connected': 'false'}, ['auth refused']))
+        self.assertFalse(self.waits(False, {}, []), 'no facts: the plugin did not run')
+
+
 if __name__ == '__main__':
     unittest.main()

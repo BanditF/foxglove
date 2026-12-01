@@ -4,8 +4,9 @@ RGB_STATE (foxglove-lab status). No click and no glance at a window.
 
 1. The effect is changed on the keyboard's side: `&rgb_ug RGB_EFF` (ZMK command 11) through
    foxglove-lab's INVOKE, as the key does, until RGB_STATE says Swirl (at most 4 steps). Then
-   lights.page says Swirl, the rainbow under "Looks like", no swatches, Custom, hue or saturation,
-   no accent switch, brightness and speed. The app must not put the old look back (#672 B): the
+   lights.page says Swirl as the keyboard says it draws it (RGB_STATE byte 29, #626): in the chosen
+   colour, the colour row with swatches, Custom, hue, saturation, the accent switch, brightness and
+   speed; otherwise the rainbow under "Looks like" with brightness and speed only. The app must not put the old look back (#672 B): the
    keyboard still reports Swirl 5 s later.
 2. RGB_EFF again to Solid: the swatches, Custom, hue, saturation and the accent switch come back,
    and speed is hidden (Solid stands still).
@@ -22,7 +23,7 @@ needs the keyboard (BLOCKED without it).
     (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, json, subprocess, time
-from labkit import (App, AppGone, Checks, REPO, TARGET, UNDERGLOW_EFFECTS as EFFECTS, connect, lights_changing,
+from labkit import (App, AppGone, Checks, REPO, TARGET, UNDERGLOW_EFFECTS as EFFECTS, colour_effects, connect, lights_changing,
                     put_lights_back, require_app_ok, require_real_keyboard, rgb, temp_config, tool_arg, underglow_boards,
                     underglow_way_back, wait)
 
@@ -90,13 +91,22 @@ def page(api, device):
         return None
 
 
-def matches(p, state):
+def expected(effect, in_colour):
+    """What lights.page shows for underglow effect `effect`, with `in_colour` the keyboard's bits
+    of the effects it draws in the chosen colour (effect_controls.rs underglow_as)."""
+    rainbow = effect in (2, 3) and not in_colour & (1 << effect)
+    return dict(effect=EFFECTS[effect], rainbow=rainbow, colour_label='Looks like' if rainbow else 'Colour',
+                controls=RAINBOW_CONTROLS if rainbow else dict(SOLID_CONTROLS, speed=effect != 0))
+
+
+def shows(p, want):
+    return bool(p) and all(p.get(k) == v for k, v in want.items())
+
+
+def matches(p, state, in_colour):
     """lights.page agrees with RGB_STATE: the reported effect by name, and its controls."""
     e = left_effect(state)
-    if p is None or e is None or e >= len(EFFECTS):
-        return False
-    want = RAINBOW_CONTROLS if e in (2, 3) else dict(SOLID_CONTROLS, speed=e == 1)
-    return p['effect'] == EFFECTS[e] and p['rainbow'] == (e in (2, 3)) and p['controls'] == want
+    return e is not None and e < len(EFFECTS) and shows(p, expected(e, in_colour))
 
 
 cfg = temp_config('foxglove-lights-page-')
@@ -112,14 +122,18 @@ try:
         else:
             lights_changing(underglow_way_back(original))
             changing = True
-            # 1. Swirl from the keyboard's side: the rainbow, no swatches, no accent switch.
+            # Which effects the keyboard draws in the chosen colour decides what Swirl's page shows.
+            in_colour = colour_effects(args.lab, app.env)
+            if in_colour is None:
+                check('colour effects', False, "foxglove-lab status doesn't say colour_effects, so Swirl's page "
+                      "can't be judged: build foxglove-lab from this tree and run again", blocked=True)
+            # 1. Swirl from the keyboard's side.
             ok, s = step_to(SWIRL, app.env)
             if check('keyboard side: RGB_EFF reaches Swirl', ok, s):
-                p = page(api, device)
-                check('Swirl: lights.page shows the rainbow under "Looks like"',
-                      bool(p) and p['effect'] == 'Swirl' and p['rainbow'] and p['colour_label'] == 'Looks like', p)
-                check('Swirl: no swatches, Custom, hue, sat or accent switch; brightness and speed',
-                      bool(p) and p['controls'] == RAINBOW_CONTROLS, p and p['controls'])
+                if in_colour is not None:
+                    p = page(api, device)
+                    check(f'Swirl: lights.page shows it as the keyboard draws it (colour effects {in_colour:#x})',
+                          shows(p, expected(SWIRL, in_colour)), p)
                 time.sleep(5)
                 s = rgb(args.lab, app.env)
                 check('Swirl stays: the app puts no old look back (#672 B)', left_effect(s) == SWIRL, s)
@@ -141,7 +155,9 @@ try:
                 elif check('lab: the right re-linked (guard hook)', status == 'PASS', detail):
                     ok, s = wait(lambda: rgb(args.lab, app.env), lambda r: len(r) == 2 and r[0]['effect'] == r[1]['effect'], 15)
                     p = page(api, device)
-                    check('after the re-link: lights.page matches RGB_STATE', ok and matches(p, s), {'page': p, 'rgb': s})
+                    if in_colour is not None:
+                        check('after the re-link: lights.page matches RGB_STATE', ok and matches(p, s, in_colour),
+                              {'page': p, 'rgb': s})
         api.close()
 finally:
     if changing:  # whatever stopped the run, and after the case's own app is gone

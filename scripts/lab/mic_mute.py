@@ -59,6 +59,26 @@ def set_mute(muted):
 
 
 check = Checks()
+
+
+def start_unmuted():
+    """The case starts from unmuted; the run's `finally` mutes a microphone that was muted again."""
+    if comms()['muted']:
+        print('the microphone starts muted: unmuted for the run, put back at the end', flush=True)
+        set_mute(False)
+
+
+def key_check(name, tap, usage, want):
+    """One key from the keyboard, judged in Core Audio. A microphone that already reads `want`
+    would pass with the key dropped, so nothing is tapped then."""
+    if comms()['muted'] == want:
+        return check(f'{name} (Core Audio)', False, f'the microphone already reads muted={want}, so the key would '
+                     'prove nothing: fix the earlier failure and run again', blocked=True)
+    tapped = tap(usage)
+    ok, e = wait(comms, lambda e: e['muted'] == want, 5)
+    return check(f'{name} (Core Audio)', tapped and ok, e)
+
+
 original_audio = audio('get')
 mic_back = microphone_way_back(original_audio, COREAUDIO)
 print('microphone before:', original_audio, flush=True)
@@ -96,6 +116,7 @@ try:
         lights_changing(underglow_way_back(original_lights))
         changed = True
         lights_changing(mic_back, MICROPHONE_SAID)  # on record before the first change (#1449)
+        start_unmuted()
 
         def facts():
             out = subprocess.run([str(cli), 'facts', 'mic.*'], capture_output=True, text=True, env=app.env).stdout
@@ -111,7 +132,6 @@ try:
         on_screen = lambda: lab_run('readback', f'{{ panel_dump = {{ path = "{dump.as_posix()}", within_ms = 4000 }} }}')
         tap = lambda usage: lab_run('tap', f'{{ invoke = {{ behavior = "kp", param1 = {usage}, hold_ms = 30 }} }}')
         read = lambda: rgb(lab, app.env)
-        muted_in_windows = lambda want: wait(comms, lambda e: e['muted'] == want, 5)
 
         ok, f = wait(facts, lambda f: f.get('mic.state') == 'unmuted', 30)
         check('mic.state unmuted at start', ok, f)
@@ -138,9 +158,7 @@ try:
         else:
             for name, usage, want in (('toggle mutes', F15, True), ('toggle unmutes', F15, False),
                                       ('mute key mutes', F16, True), ('unmute key unmutes', F17, False)):
-                tapped = tap(usage)
-                ok, e = muted_in_windows(want)
-                check(f'{name} (Core Audio)', tapped and ok, e)
+                key_check(name, tap, usage, want)
                 time.sleep(1)
 finally:
     try:
