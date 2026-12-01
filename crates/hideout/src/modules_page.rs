@@ -735,6 +735,10 @@ impl ModulesPage {
         late: bool,
     ) -> bool {
         use hideout_shell::modules_list::Does;
+        // A try that didn't end in "saved" may still have saved something (#1644).
+        if does != Does::TurnOff && matches!(turned, Turned::Lost | Turned::Refused { .. }) {
+            self.show_saved(id);
+        }
         let (why, busy) = match turned {
             // A later choice has its own answer.
             Turned::Superseded => return false,
@@ -793,6 +797,26 @@ impl ModulesPage {
             self.ask.set_turn_on_failed(id, line);
         }
         !late
+    }
+
+    /// The row's on/off and the permission lines as they are saved now: a changed program
+    /// file takes the OK back before the Turn on is refused (#1644).
+    fn show_saved(&mut self, id: &str) {
+        if let Some(home) = self.discover.as_ref().map(|d| d.home.clone()) {
+            match read_installed(&home) {
+                Ok(list) => {
+                    if let Some(m) = list.iter().find(|m| m.id == id) {
+                        self.set_enabled(id, m.enabled);
+                    }
+                }
+                // Nothing saved can be read: the permission lines stay as they are.
+                Err(why) => {
+                    log::warn!("Modules page: {id}: the list couldn't be read ({why})");
+                    return;
+                }
+            }
+        }
+        self.refresh_dialogs();
     }
 
     /// A waiting choice's answer. One that a later choice overtook says nothing; one older
@@ -4234,6 +4258,210 @@ mod tests {
                 Some(end) => assert!(said.ends_with(&end), "{case}: {said}"),
                 None => assert!(!said.contains("secrets saved before"), "{case}: {said}"),
             }
+        }
+    }
+
+    /// A supervisor whose Turn on finds the program file changed: it saves that the OK is taken
+    /// back, as the real one does, then refuses; at once, or later.
+    struct NeedsOk {
+        home: std::path::PathBuf,
+        later: bool,
+        waiting: std::rc::Rc<std::cell::RefCell<Option<TurnDone>>>,
+    }
+
+    impl NeedsOk {
+        fn refuse(home: &std::path::Path, id: &str) -> Turned {
+            // As the real one: a changed file takes the OK back; a busy file or a list that
+            // can't be read changes nothing.
+            if let Ok(mut reg) = hideout_registry::Registry::open_from_env(home) {
+                let _ = reg.void_if_changed(id, crate::discover::tests::NOW);
+            }
+            Turned::Refused {
+                why: "needs your OK".into(),
+                busy: false,
+            }
+        }
+    }
+
+    impl Actions for NeedsOk {
+        fn start_normally(&self) {}
+        fn start_again(&self, _: &str) {}
+        fn start_with_defaults(&self, _: &str) {}
+        fn go_back(&self, _: &str) {}
+        fn turn_off(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn turn_on(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn ask_turn_on(&self, id: &str, done: TurnDone) -> TurnAsk {
+            if self.later {
+                *self.waiting.borrow_mut() = Some(done);
+                return TurnAsk::Saving;
+            }
+            TurnAsk::Now(Self::refuse(&self.home, id))
+        }
+        fn latest_choice(&self, _: &str) -> u64 {
+            1
+        }
+        fn check_for_updates(&self, _: &str) {}
+        fn force_update(&self, _: &str) {}
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    type Waiting = std::rc::Rc<std::cell::RefCell<Option<TurnDone>>>;
+
+    /// The page over what is saved in `home`, its Turn on refused by [`NeedsOk`]; with it, the
+    /// answer a `later` one waits for.
+    fn refused_page(
+        home: &std::path::Path,
+        installed: Vec<hideout_shell::modules_list::Installed>,
+        machine: Box<dyn crate::find_installed::Machine>,
+        later: bool,
+    ) -> (ModulesPage, Waiting) {
+        use crate::discover::tests::Pick;
+        use crate::discover::DiscoverUi;
+        use crate::permission_actions::PermUi;
+        let router =
+            hideout_router::Router::new(Default::default(), Box::new(|_, asked| asked.to_vec()));
+        let (events, _rx) = std::sync::mpsc::channel();
+        let mut perm = PermUi::new(home, hideout_router::server::Hub::new(router, events));
+        perm.refresh();
+        let waiting = Waiting::default();
+        let page = ModulesPage {
+            installed,
+            facts: None,
+            actions: Some(Box::new(NeedsOk {
+                home: home.to_path_buf(),
+                later,
+                waiting: waiting.clone(),
+            })),
+            safe_by_closes: false,
+            finder: None,
+            fresh: Some(Fresh::default()),
+            grant: None,
+            perm: Some(perm),
+            discover: Some(DiscoverUi {
+                machine,
+                picker: Box::new(Pick(None)),
+                home: home.to_path_buf(),
+                state: Default::default(),
+                quiet: false,
+                update_wanted: None,
+                set_aside: Box::new(|_: &str, _: &str| Ok(())),
+            }),
+            restarts: Default::default(),
+            done: Default::default(),
+            ask: Default::default(),
+            told: Default::default(),
+        };
+        (page, waiting)
+    }
+
+    /// Turn on pressed on an allowed app after `spoil` (given the hub folder and the app's)
+    /// made something unreadable: the permission count is shown before and still after the
+    /// refusal, on time and late.
+    fn a_refused_turn_on_keeps_the_count<T>(
+        name: &str,
+        spoil: impl Fn(&std::path::Path, &std::path::Path) -> T,
+    ) {
+        use crate::discover::tests::{sib, sib_added_and_allowed, GADGET};
+        use hideout_shell::modules_list::{Click, Does};
+        let counted = |texts: &[String]| texts.iter().any(|t| t.contains("1 allowed"));
+        for later in [false, true] {
+            let s = sib(&format!("{name}-{later}"));
+            sib_added_and_allowed(&s);
+            let (home, folder) = (s.home.clone(), s.folder.clone());
+            let installed = read_installed(&home).unwrap();
+            let (mut page, waiting) = refused_page(&home, installed, Box::new(s.f), later);
+            assert!(counted(&frame_texts(&mut page)), "later: {later}");
+            let held = spoil(&home, &folder);
+
+            page.on_click(Click::Primary(GADGET.into(), Does::TurnOn));
+            if later {
+                let done = waiting.borrow_mut().take().unwrap();
+                done(1, NeedsOk::refuse(&home, GADGET));
+                let _ = page.rows();
+            }
+            let texts = frame_texts(&mut page);
+            assert!(counted(&texts), "later: {later}: {texts:?}");
+            drop(held);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// #1644: a Turn on refused because the app file can't be read keeps the app's saved
+    /// permissions on the page.
+    #[test]
+    fn a_turn_on_with_a_busy_app_file_keeps_the_permissions() {
+        use crate::discover::tests::GADGET;
+        use std::os::windows::fs::OpenOptionsExt;
+        a_refused_turn_on_keeps_the_count("busy-file", |home, folder| {
+            // No sharing: nothing else can read the program while this is open.
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(folder.join("svc.exe"))
+                .unwrap();
+            let reg = hideout_registry::Registry::open_from_env(home).unwrap();
+            assert!(reg.app_file_unreadable(GADGET));
+            held
+        });
+    }
+
+    /// #1644: a Turn on refused while the list of apps can't be read leaves the permissions
+    /// as the page had them.
+    #[test]
+    fn a_turn_on_with_an_unreadable_list_keeps_the_permissions() {
+        a_refused_turn_on_keeps_the_count("bad-list", |home, _| {
+            std::fs::write(home.join("inventory.json"), "not json").unwrap();
+        });
+    }
+
+    /// #1644: after a Turn on that is answered "needs your OK", on time or late, the page shows
+    /// the saved on/off and permission count at once, and still after Not now.
+    #[test]
+    fn a_turn_on_that_needs_the_ok_shows_what_is_saved() {
+        use crate::discover::tests::{sib, sib_added_and_allowed, sib_write, GADGET};
+        use hideout_shell::modules_list::{Click, Does};
+        use hideout_shell::permission_dialog::PermAnswer;
+        let counted = |texts: &[String]| texts.iter().any(|t| t.contains("1 allowed"));
+        for later in [false, true] {
+            let mut s = sib(if later { "needs-ok-late" } else { "needs-ok" });
+            sib_added_and_allowed(&s);
+            let home = s.home.clone();
+            let saved_on = read_installed(&home).unwrap()[0].enabled;
+            let mut installed = read_installed(&home).unwrap();
+            // What the page last read differs from what is saved.
+            installed[0].enabled = !saved_on;
+            sib_write(&mut s, "0.1.0", "svc.exe", b"another program");
+            let (mut page, waiting) = refused_page(&home, installed, Box::new(s.f), later);
+            assert!(counted(&frame_texts(&mut page)), "later: {later}");
+
+            page.on_click(Click::Primary(GADGET.into(), Does::TurnOn));
+            if later {
+                let done = waiting.borrow_mut().take().unwrap();
+                done(1, NeedsOk::refuse(&home, GADGET));
+                let _ = page.rows();
+            }
+            // The page's own state, before a frame could read anything again.
+            assert_eq!(page.installed[0].enabled, saved_on, "later: {later}");
+            let texts = frame_texts(&mut page);
+            assert!(!counted(&texts), "later: {later}: {texts:?}");
+
+            // Closed without Allow (a late answer opens no dialog).
+            assert!(page
+                .perm
+                .as_mut()
+                .unwrap()
+                .answer(PermAnswer::NotNow)
+                .is_none());
+            assert_eq!(page.installed[0].enabled, saved_on, "later: {later}");
+            let texts = frame_texts(&mut page);
+            assert!(!counted(&texts), "later: {later}: {texts:?}");
+            let _ = std::fs::remove_dir_all(&home);
         }
     }
 }
