@@ -5,6 +5,8 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
 use hideout_contract::ErrorId;
 use hideout_registry::inventory::Inventory;
@@ -425,6 +427,18 @@ fn holder(home: &Path) -> std::process::Child {
     child
 }
 
+/// Waits, for a bounded time, until nothing is under `path`: something else that has a deleted
+/// file open (a virus scan) can keep its name until it closes it.
+#[cfg(windows)]
+fn gone_soon(path: &Path) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        assert!(Instant::now() < until, "{} is still there", path.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_hold_of_a_stopped_process_blocks_no_later_save() {
@@ -444,9 +458,201 @@ fn a_hold_of_a_stopped_process_blocks_no_later_save() {
     other.kill().unwrap();
     other.wait().unwrap();
 
-    assert!(!lock.exists());
+    // The system deletes the file, with no writer asking for the list.
+    gone_soon(&lock);
     reg.revoke_items(ID, Some(&off)).unwrap();
     assert_eq!(on_disk(&home).modules[ID].granted, ["ui.window"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_stopped_holders_file_that_is_open_elsewhere_answers_busy_at_worst() {
+    let _removes = Removes("stopped-open".into());
+    let (home, folder) = app("stopped-open");
+    let mut reg = Registry::open(&home, false).unwrap();
+    register(&mut reg, &folder).unwrap();
+    allow_both(&mut reg);
+    let lock = home.join("inventory.lock");
+    let mut other = holder(&home);
+    // As a virus scan would.
+    let reader = std::fs::File::open(&lock).unwrap();
+    other.kill().unwrap();
+    other.wait().unwrap();
+    let off = ["hub.notify".to_string()];
+
+    if let Err(e) = reg.revoke_items(ID, Some(&off)) {
+        assert!(busy::<()>(Err(e)));
+    }
+    drop(reader);
+    gone_soon(&lock);
+    reg.revoke_items(ID, Some(&off)).unwrap();
+    assert_eq!(on_disk(&home).modules[ID].granted, ["ui.window"]);
+}
+
+/// Windows answers "access denied" for the name of a file that is deleted and still open; a
+/// writer must be told the list is busy.
+#[cfg(windows)]
+#[test]
+fn a_hold_file_that_is_still_being_deleted_answers_busy() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::GENERIC_WRITE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+    };
+
+    let _removes = Removes("being-deleted".into());
+    let (home, folder) = app("being-deleted");
+    let mut reg = Registry::open(&home, false).unwrap();
+    register(&mut reg, &folder).unwrap();
+    allow_both(&mut reg);
+    let going = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(GENERIC_WRITE | DELETE)
+        .open(home.join("inventory.lock"))
+        .unwrap();
+    // The kind of delete that keeps the name until the file's last handle is closed.
+    let delete = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: an open handle, and the struct this information class takes with its size.
+    let marked = unsafe {
+        SetFileInformationByHandle(
+            going.as_raw_handle(),
+            FileDispositionInfo,
+            std::ptr::from_ref(&delete).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    assert!(marked != 0, "{}", std::io::Error::last_os_error());
+    let off = ["hub.notify".to_string()];
+
+    assert!(busy(reg.revoke_items(ID, Some(&off))));
+
+    drop(going);
+    reg.revoke_items(ID, Some(&off)).unwrap();
+    assert_eq!(on_disk(&home).modules[ID].granted, ["ui.window"]);
+}
+
+/// A folder this user may not add files to is no held list: the system's own error comes back.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_refuses_new_files_is_not_called_busy() {
+    use std::os::windows::process::CommandExt;
+
+    let _removes = Removes("refuses".into());
+    let home = temp("refuses");
+    // Everyone (S-1-1-0), on this test's own folder.
+    let icacls = |args: &[&str]| {
+        let done = std::process::Command::new("icacls")
+            .creation_flags(0x0800_0000)
+            .arg(&home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "icacls failed");
+    };
+    icacls(&["/deny", "*S-1-1-0:(WD)"]);
+    let answer = Inventory::hold(&home.join("inventory.json")).map(drop);
+    icacls(&["/remove:d", "*S-1-1-0"]);
+
+    assert_eq!(
+        answer.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_left_hold_file_that_something_else_is_reading_is_cleared_at_once() {
+    let _removes = Removes("left-read".into());
+    let home = temp("left-read");
+    let lock = home.join("inventory.lock");
+    std::fs::write(&lock, HELD_OPEN).unwrap();
+    let reader = std::fs::File::open(&lock).unwrap();
+
+    let _held = Inventory::hold(&home.join("inventory.json")).unwrap();
+
+    drop(reader);
+}
+
+/// Gives `file` a reparse point of a made-up kind, which takes no admin rights.
+#[cfg(windows)]
+fn make_reparse_point(file: &Path) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // REPARSE_GUID_DATA_BUFFER: a tag that is not Microsoft's, the data's length, a reserved
+    // word, a GUID and the data.
+    let mut buffer = Vec::new();
+    buffer.extend_from_slice(&0x1553_u32.to_le_bytes());
+    buffer.extend_from_slice(&1_u16.to_le_bytes());
+    buffer.extend_from_slice(&0_u16.to_le_bytes());
+    buffer.extend_from_slice(&[0x53; 16]);
+    buffer.push(0);
+    let open = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+    let mut returned = 0;
+    // SAFETY: an open handle, an input buffer with its length, and no output buffer.
+    let done = unsafe {
+        DeviceIoControl(
+            open.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            buffer.as_ptr().cast(),
+            buffer.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(done != 0, "{}", std::io::Error::last_os_error());
+}
+
+#[cfg(windows)]
+#[test]
+fn only_an_ordinary_file_is_taken_for_a_left_hold_file() {
+    let _removes = Removes("not-ordinary".into());
+    let home = temp("not-ordinary");
+    let lock = home.join("inventory.lock");
+    std::fs::write(&lock, HELD_OPEN).unwrap();
+    make_reparse_point(&lock);
+    assert!(held(&home));
+    assert!(std::fs::symlink_metadata(&lock).is_ok());
+
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert!(held(&home));
+    assert!(lock.is_dir());
+}
+
+/// Making a link takes admin rights or developer mode: without either this checks nothing.
+#[cfg(windows)]
+#[test]
+fn a_link_under_the_hold_files_name_is_not_followed() {
+    use std::os::windows::fs::symlink_file;
+    /// ERROR_PRIVILEGE_NOT_HELD.
+    const NOT_ALLOWED: i32 = 1314;
+
+    let _removes = Removes("link".into());
+    let home = temp("link");
+    let lock = home.join("inventory.lock");
+    let target = home.join("elsewhere");
+    std::fs::write(&target, HELD_OPEN).unwrap();
+    match symlink_file(&target, &lock) {
+        Err(e) if e.raw_os_error() == Some(NOT_ALLOWED) => {
+            println!("not checked: this user may not make links");
+            return;
+        }
+        made => made.unwrap(),
+    }
+    assert!(held(&home));
+    assert_eq!(std::fs::read(&target).unwrap(), HELD_OPEN);
+    assert!(std::fs::symlink_metadata(&lock).is_ok());
+
+    // One that leads nowhere: nothing is made there.
+    std::fs::remove_file(&target).unwrap();
+    assert!(held(&home));
+    assert!(!target.exists());
 }
 
 #[cfg(windows)]
@@ -522,21 +728,22 @@ fn writers_that_find_a_left_hold_file_together_never_both_hold_the_list() {
         let list = home.join("inventory.json");
         let start = std::sync::Barrier::new(4);
         // Every hold taken is kept until all have tried.
-        let holds: Vec<_> = std::thread::scope(|s| {
+        let answers: Vec<_> = std::thread::scope(|s| {
             let writers: Vec<_> = (0..4)
                 .map(|_| {
                     s.spawn(|| {
                         start.wait();
-                        Inventory::hold(&list).ok()
+                        Inventory::hold(&list)
                     })
                 })
                 .collect();
-            writers
-                .into_iter()
-                .filter_map(|w| w.join().unwrap())
-                .collect()
+            writers.into_iter().map(|w| w.join().unwrap()).collect()
         });
-        assert!(holds.len() <= 1, "round {round}: {} holds", holds.len());
+        let holds = answers.iter().filter(|a| a.is_ok()).count();
+        assert!(holds <= 1, "round {round}: {holds} holds");
+        for e in answers.iter().filter_map(|a| a.as_ref().err()) {
+            assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "{e}");
+        }
     }
 }
 

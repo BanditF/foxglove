@@ -558,14 +558,10 @@ impl Lock {
                 if !delete_left_behind(path) {
                     return Err(busy());
                 }
-                // Once more: another writer may have been first, or something still has the
-                // deleted file open.
-                Lock::create(path).map_err(|e| match e.kind() {
-                    io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied => busy(),
-                    _ => e,
-                })
+                // Once more: another writer may have been first.
+                Lock::create(path).map_err(|e| refused(path, e))
             }
-            other => other,
+            other => other.map_err(|e| refused(path, e)),
         }
     }
 
@@ -602,28 +598,65 @@ impl Drop for Lock {
     }
 }
 
+/// What a writer is told when `inventory.lock` could not be created.
+fn refused(path: &Path, e: io::Error) -> io::Error {
+    match e.kind() {
+        io::ErrorKind::AlreadyExists => busy(),
+        // Windows says "access denied" also for the name of a file that is deleted but still
+        // open somewhere. Where this user may add files to the folder, it is taken for that.
+        io::ErrorKind::PermissionDenied if path.parent().is_some_and(may_add_files) => busy(),
+        _ => e,
+    }
+}
+
+/// Whether this user may add a file to `folder`. Asks only: nothing is made.
+#[cfg(windows)]
+fn may_add_files(folder: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS};
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_ADD_FILE)
+        // How a folder is opened.
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)
+        .is_ok()
+}
+
+#[cfg(not(windows))]
+fn may_add_files(_folder: &Path) -> bool {
+    false
+}
+
 /// Deletes an `inventory.lock` that is still there though nobody holds it: the PC stopped while
-/// it was held, so the system never deleted it. Only a file that says [`HELD_OPEN`] and that
-/// nobody has open for writing is one. Any other, an earlier Hideout's empty file included,
-/// may be held and stays. Answers whether it deleted the file.
+/// it was held, so the system never deleted it. Only an ordinary file (never a link) that says
+/// [`HELD_OPEN`] and that nobody has open for writing is one. Anything else, an earlier
+/// Hideout's empty file included, may be held and stays. Answers whether it deleted the file.
 #[cfg(windows)]
 fn delete_left_behind(path: &Path) -> bool {
     use std::io::Read;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Foundation::GENERIC_READ;
     use windows_sys::Win32::Storage::FileSystem::{
-        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
-        FILE_SHARE_DELETE, FILE_SHARE_READ,
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ,
     };
     // Not sharing writes: this open fails while a holder has the file.
     let Ok(file) = std::fs::OpenOptions::new()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        // A link is opened itself, never what it leads to.
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
     else {
         return false;
     };
+    // Nothing but an ordinary file is read from.
+    let ordinary = file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
+    if !ordinary {
+        return false;
+    }
     let mut text = Vec::new();
     let read = (&file)
         .take(HELD_OPEN.len() as u64 + 1)
@@ -631,17 +664,40 @@ fn delete_left_behind(path: &Path) -> bool {
     if read.is_err() || text != HELD_OPEN {
         return false;
     }
-    let delete = FILE_DISPOSITION_INFO { DeleteFile: true };
     // Through the handle that read it, never by name: the name may be a new holder's by now.
-    // SAFETY: `file` is open with DELETE access, and `delete` is the struct this information
-    // class takes, with its own size.
+    delete_opened(&file)
+}
+
+/// Deletes the file that `file`, open with DELETE access, has open. Its name is free once
+/// `file` is closed, whoever else has it open; on a disk that can't do that, once its last
+/// handle is closed.
+#[cfg(windows)]
+fn delete_opened(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle,
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
+        FILE_DISPOSITION_INFO_EX,
+    };
+    let at_once = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    let at_last_close = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: `file` is an open handle, and each call passes the struct its information class
+    // takes, with that struct's size.
     unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
-            FileDispositionInfo,
-            std::ptr::from_ref(&delete).cast(),
-            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            FileDispositionInfoEx,
+            std::ptr::from_ref(&at_once).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
         ) != 0
+            || SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                std::ptr::from_ref(&at_last_close).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            ) != 0
     }
 }
 

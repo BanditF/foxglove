@@ -1921,13 +1921,17 @@ error 5.
   the only writer of `inventory.json` (under `inventory.lock`). Each save reads the file again
   under the lock and applies only its own change to it; a save that can't take the lock is
   refused.
-  - (#1553) Whoever creates `inventory.lock` holds the list. The holder keeps the file open for
-    writing, writes the line `hideout-lock-v1: held while open` into it, and has Windows delete
-    it when it is closed, so a hold ends with its process, however that ends.
-  - A file that is still there with that line, and that nothing has open for writing (the PC
-    stopped while the list was held), is held by nobody: the next writer deletes it and takes
-    the list. The file's age is never asked, and nothing checks for it between saves. A PC that
-    stops before the line reached the disk can leave a file without it, which stays.
+  - (#1553) Whoever creates `inventory.lock` holds the list. On Windows the holder keeps the
+    file open for writing, writes the line `hideout-lock-v1: held while open` into it, and has
+    Windows delete it when it is closed, so a hold ends with its process, however that ends.
+    The name of a deleted file can stay while something still has it open; a save is then
+    refused as for a held list. A folder the user may not add files to is reported as the
+    access error it is.
+  - On Windows, an ordinary file (never a link) that is still there with that line, and that
+    nothing has open for writing (the PC stopped while the list was held), is held by nobody:
+    the next writer deletes it and takes the list. The file's age is never asked, and nothing
+    checks for it between saves. A PC that stops before the line reached the disk can leave a
+    file without it, which stays.
   - Any other `inventory.lock` may be held and is left. Earlier builds write nothing into
     theirs and don't keep it open: a newer build never deletes one, and while either build holds
     the list the other is refused. So a file an earlier build left behind stays until it is
