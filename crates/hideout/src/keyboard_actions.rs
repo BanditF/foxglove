@@ -31,11 +31,12 @@ pub fn situation(s: KeyboardState, started_without_act: bool) -> Situation {
     }
 }
 
-fn push(reg: &Registry, hub: &Hub) {
+/// Tells the router of the user's Allow for `id`, with the grants as `reg` holds them.
+fn push(reg: &Registry, hub: &Hub, id: &str) {
     let grants = hideout_supervisor::driver::keyboard_grants(reg)
         .into_iter()
         .collect();
-    hub.act(|r| r.set_keyboard_grants(grants));
+    hub.act(|r| r.allow_keyboard_grant(id, grants));
 }
 
 /// The path the dialog shows: the canonical full path of the program Allow would bind to.
@@ -61,7 +62,7 @@ pub fn allow(home: &Path, hub: &Hub, id: &str, shown_path: &str) -> Result<(), S
     }
     reg.allow_keyboard(id, &pin.path, &pin.sha256, &hideout_supervisor::now_utc())
         .map_err(|e| format!("{e:?}"))?;
-    push(&reg, hub);
+    push(&reg, hub, id);
     Ok(())
 }
 

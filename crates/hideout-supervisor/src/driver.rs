@@ -682,6 +682,9 @@ struct Inner {
     /// Lab hub only (#1096, [`lab`]): what the next `module.drain` answer of a lab module reads
     /// as, set by a lab verb; and the condvar every policy step signals, for a verb's wait.
     lab: lab::LabState,
+    /// Held for the whole of [`Supervisor::catalog_accepted`], from its registry read on: an
+    /// older read never undoes what a newer one judged (#1575). Taken before every other lock.
+    judging: Mutex<()>,
 }
 
 // The lab hub's update and quarantine verbs (#1096).
@@ -719,10 +722,7 @@ fn launch_hook(stage: &str) {
 /// one that can't be judged yet gets none until [`rejudge_versions`] can. The router is told
 /// in the same step.
 fn let_back_in(hub: &Hub, reg: Option<&Registry>, home: &Path, id: &str, rec: &Record) {
-    let version = rec
-        .version
-        .clone()
-        .or_else(|| version_folder(home, id, &rec.exe));
+    let version = running_version(home, id, rec);
     let verdict = reg.and_then(|reg| reg.version_withdrawal(id, version.as_deref()));
     let judged = verdict.is_some();
     // A revoked installed version counts too: the app is stopped for it.
@@ -741,13 +741,53 @@ fn let_back_in(hub: &Hub, reg: Option<&Registry>, home: &Path, id: &str, rec: &R
     });
 }
 
+/// The version the recorded process runs, when anything says which.
+fn running_version(home: &Path, id: &str, rec: &Record) -> Option<String> {
+    rec.version
+        .clone()
+        .or_else(|| version_folder(home, id, &rec.exe))
+}
+
 /// The version of a record that names none (written by an older hub), when its program runs
-/// from the app's version folder.
+/// from the app's version folder, however the two paths are spelled. The names are compared as
+/// the file system has them where both can be asked, else as written, whatever their case.
 fn version_folder(home: &Path, id: &str, exe: &Path) -> Option<String> {
-    let inside = exe.strip_prefix(home.join("modules").join(id)).ok()?;
-    let mut parts = inside.components();
-    let version = parts.next()?.as_os_str().to_str()?;
-    parts.next().map(|_| version.to_string())
+    use hideout_registry::keyboard::canonical_path;
+    let base = home.join("modules").join(id);
+    let inside = canonical_path(exe)
+        .ok()
+        .zip(canonical_path(&base).ok())
+        .and_then(|(exe, base)| under(&exe, &base))
+        .or_else(|| under(&exe.to_string_lossy(), &base.to_string_lossy()))?;
+    let (version, program) = inside.split_once('\\')?;
+    (!matches!(version, "" | "." | "..") && !program.is_empty()).then(|| version.to_string())
+}
+
+/// Refuses each recorded running copy whose own version `reg` reads as withdrawn, whichever
+/// version is installed (§8.4). An app whose installed version is withdrawn is left to the
+/// caller, which stops it. A record of a copy neither taken back nor ended is not counted.
+fn revoke_running(hub: &Hub, reg: &Registry, home: &Path, records: &Mutex<Instances>) {
+    // Read and let go: `records` is not held while the router is told.
+    let running: Vec<(String, Option<String>)> = records
+        .lock()
+        .unwrap()
+        .modules
+        .iter()
+        .filter(|(_, rec)| rec.earlier.is_none())
+        .map(|(id, rec)| (id.clone(), running_version(home, id, rec)))
+        .collect();
+    hub.act(|r| {
+        let mut out = Vec::new();
+        for (id, version) in &running {
+            if reg.revocation_of(id).is_some() {
+                continue;
+            }
+            if let Some(Some(v)) = reg.version_withdrawal(id, version.as_deref()) {
+                out.extend(r.revoke(id, &v.version, &v.reason));
+            }
+        }
+        out
+    });
 }
 
 /// Judges again, with what `reg` read, what the router refuses by version (§8.4): a
@@ -1043,6 +1083,7 @@ impl Supervisor {
             next_tag: AtomicU64::new(1),
             applying: Mutex::new(BTreeMap::new()),
             lab: lab::LabState::default(),
+            judging: Mutex::new(()),
         }));
         {
             // A turn-off finds the supervisor of its hub folder here ([`revoke_items_in`]).
@@ -1205,8 +1246,11 @@ impl Supervisor {
     /// An accepted catalog may have revoked or restored installed versions (§12.4): call after
     /// every catalog the hub accepts, and once at start. A newly withdrawn version is stopped
     /// (its leases end with `"revoked"` first) and reads Withdrawn; a version no longer
-    /// withdrawn (an update installed, the revocation gone) starts as usual.
+    /// withdrawn (an update installed, the revocation gone) starts as usual. A running copy of
+    /// another version than the installed one is refused by its own version. One call runs at a
+    /// time.
     pub fn catalog_accepted(&self) {
+        let _one = self.0.judging.lock().unwrap_or_else(|e| e.into_inner());
         let reg = match Registry::open_from_env(&self.0.home) {
             Ok(r) => r,
             Err(e) => {
@@ -1242,6 +1286,8 @@ impl Supervisor {
                 None => {}
             }
         }
+        // After the loop: a withdrawal of the installed version counts the leases it ended.
+        revoke_running(&self.0.hub, &reg, &self.0.home, &self.0.records);
     }
 
     /// Ends `id`'s leases with `"revoked"` and publishes `module.<id>.revoked` (the router),
@@ -3217,6 +3263,9 @@ impl Supervisor {
     /// voided: never reset, never revived by putting the old file back. The router then closes
     /// the areas at once.
     fn check_keyboard(&self, id: &str, canon: &str, sha256: &str) {
+        // Noted before the read: a keyboard Allow after this count is newer than what is read
+        // below, so the router keeps it (#1575).
+        let allow_seq = self.0.hub.read(|r| r.allow_seq());
         let Ok(mut reg) = Registry::open_from_env(&self.0.home) else {
             return;
         };
@@ -3238,7 +3287,7 @@ impl Supervisor {
                 let grants = keyboard_grants(&reg).into_iter().collect();
                 self.0.hub.act(|r| {
                     let mut out = r.adopt_keyboard_moves(&moves);
-                    out.extend(r.narrow_keyboard_grants(&grants));
+                    out.extend(r.narrow_keyboard_grants_read_at(&grants, allow_seq));
                     out
                 });
             }
@@ -3253,13 +3302,17 @@ impl Supervisor {
             Ok(()) => {
                 log::warn!("supervisor: {id}: the program changed; its keyboard grant is void");
                 let grants = keyboard_grants(&reg).into_iter().collect();
-                self.0.hub.act(|r| r.narrow_keyboard_grants(&grants));
+                self.0
+                    .hub
+                    .act(|r| r.narrow_keyboard_grants_read_at(&grants, allow_seq));
             }
             Err(e) => {
                 // The file could not be written (inventory.lock busy): the router drops the
                 // grant in memory all the same, so the launch never runs on a stale `on`.
                 log::warn!("supervisor: {id}: grant not voided on disk: {e:?}; dropped in memory");
-                self.0.hub.act(|r| r.drop_keyboard_grant(id));
+                self.0
+                    .hub
+                    .act(|r| r.drop_keyboard_grant_read_at(id, allow_seq));
             }
         }
     }

@@ -551,6 +551,30 @@ fn a_file_change_can_only_narrow_a_grant_never_widen_it() {
 }
 
 #[test]
+fn a_read_made_before_an_allow_leaves_that_grant_on() {
+    let now = Instant::now();
+    let id = identity(PATH, HASH);
+    let mut r = rig(&id);
+    // The file is read while it holds no grant; the user allows before the router is told.
+    let before = r.allow_seq();
+    r.allow_keyboard_grant(FOX, grants(Some(grant(GrantState::On))));
+    let (f, c) = connect_both(&mut r, now);
+    assert!(register(&mut r, f, &strs(&areas()), now).is_empty());
+    r.narrow_keyboard_grants_read_at(&grants(None), before);
+    r.narrow_keyboard_grants_read_at(&grants(Some(grant(GrantState::Off))), before);
+    r.drop_keyboard_grant_read_at(FOX, before);
+    assert_eq!(try_call(&mut r, c, f, "devices.list", now).0.len(), 1);
+    // A read made after the Allow narrows as ever.
+    r.narrow_keyboard_grants_read_at(&grants(None), r.allow_seq());
+    assert_eq!(try_call(&mut r, c, f, "devices.list", now).1, Some(-32601));
+    // So does a drop on the strength of one.
+    r.allow_keyboard_grant(FOX, grants(Some(grant(GrantState::On))));
+    assert_eq!(try_call(&mut r, c, f, "devices.list", now).0.len(), 1);
+    r.drop_keyboard_grant_read_at(FOX, r.allow_seq());
+    assert_eq!(try_call(&mut r, c, f, "devices.list", now).1, Some(-32601));
+}
+
+#[test]
 fn dropping_the_grant_in_memory_closes_the_routes_at_once() {
     let now = Instant::now();
     let id = identity(PATH, HASH);

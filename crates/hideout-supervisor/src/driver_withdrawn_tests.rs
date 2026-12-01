@@ -151,6 +151,32 @@ fn a_taken_back_withdrawn_version_is_refused_until_nothing_withdraws_it() {
 }
 
 #[test]
+fn an_older_records_version_folder_is_found_however_its_path_is_spelled() {
+    let lab = Lab::new("spelling");
+    let program = lab.program("0.4.0-Beta");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, b"not a program").unwrap();
+    let written = program.display().to_string();
+    for spelled in [
+        written.to_uppercase(),
+        written.replace('\\', "/"),
+        format!(r"\\?\{written}"),
+    ] {
+        // The version is named as the file system names its folder.
+        let found = version_folder(&lab.home, ID, Path::new(&spelled));
+        assert_eq!(found.as_deref(), Some("0.4.0-Beta"), "{spelled}");
+    }
+    // With no file to ask about, the case of the folders above the version still doesn't count.
+    let head = lab.home.display().to_string().to_uppercase();
+    let gone = format!(r"{head}\MODULES\{}\0.4.0\app.exe", ID.to_uppercase());
+    let found = version_folder(&lab.home, ID, Path::new(&gone));
+    assert_eq!(found.as_deref(), Some("0.4.0"), "{gone}");
+    // A program straight in the app's folder is in no version folder.
+    let loose = lab.home.join("modules").join(ID).join("app.exe");
+    assert_eq!(version_folder(&lab.home, ID, &loose), None);
+}
+
+#[test]
 fn a_taken_back_instance_gets_no_channel_until_its_version_is_judged() {
     let lab = Lab::new("unjudged");
     let reg = lab.withdraws(None);

@@ -615,6 +615,8 @@ pub struct Router {
     /// module's Allow never narrows that module (the Allow is newer than what the read saw).
     allow_seq: u64,
     grant_seq: HashMap<String, u64>,
+    /// The same for the keyboard grant: the count of the last Allow of each module's.
+    keyboard_seq: HashMap<String, u64>,
     /// The `facts:<pattern>` each module's manifest provides (§4.5): what it may register.
     facts_decl: HashMap<String, Vec<String>>,
     /// What each app's installed manifest asks for ([`Router::apply_manifest`],
@@ -785,6 +787,7 @@ impl Router {
             early_grants: HashMap::new(),
             allow_seq: 0,
             grant_seq: HashMap::new(),
+            keyboard_seq: HashMap::new(),
             facts_decl: HashMap::new(),
             asked_manifest: HashMap::new(),
             asked_record: HashMap::new(),
@@ -1622,18 +1625,51 @@ impl Router {
         self.revalidate_grant()
     }
 
+    /// The user's Allow of the keyboard grant of `id`: [`Router::set_keyboard_grants`], counted
+    /// so that a narrowing from an older read of `inventory.json` leaves that grant alone.
+    pub fn allow_keyboard_grant(
+        &mut self,
+        id: &str,
+        grants: HashMap<String, hideout_registry::keyboard::KeyboardGrant>,
+    ) -> Vec<Out> {
+        self.allow_seq += 1;
+        self.keyboard_seq.insert(id.to_string(), self.allow_seq);
+        self.set_keyboard_grants(grants)
+    }
+
+    /// Whether the keyboard grant of `id` was allowed after [`Router::allow_seq`] read `seq`.
+    fn keyboard_allowed_since(&self, id: &str, seq: u64) -> bool {
+        self.keyboard_seq.get(id).is_some_and(|s| *s > seq)
+    }
+
     /// What a change of `inventory.json` made by anyone may do to a grant (#1155-B review M3): it
     /// may only narrow it. A grant that is `on` here stays `on` only while the file still says
     /// the same path and hash; anything else turns it off or void. A grant that is not `on`
-    /// here never becomes `on` from the file: only [`Router::set_keyboard_grants`] (the user's
-    /// Allow, the hub's start) widens.
+    /// here never becomes `on` from the file: only [`Router::allow_keyboard_grant`] (the user's
+    /// Allow) and [`Router::set_keyboard_grants`] (the hub's start) widen.
     pub fn narrow_keyboard_grants(
         &mut self,
         grants: &HashMap<String, hideout_registry::keyboard::KeyboardGrant>,
     ) -> Vec<Out> {
+        self.narrow_keyboard_grants_read_at(grants, u64::MAX)
+    }
+
+    /// [`Router::narrow_keyboard_grants`] with a read of the file made when
+    /// [`Router::allow_seq`] was `seq`: a grant allowed since is newer than the read and stays.
+    pub fn narrow_keyboard_grants_read_at(
+        &mut self,
+        grants: &HashMap<String, hideout_registry::keyboard::KeyboardGrant>,
+        seq: u64,
+    ) -> Vec<Out> {
         use hideout_registry::keyboard::GrantState;
+        let newer: Vec<String> = self
+            .keyboards
+            .keys()
+            .filter(|id| self.keyboard_allowed_since(id, seq))
+            .cloned()
+            .collect();
         for (id, cur) in self.keyboards.iter_mut() {
-            if cur.state != GrantState::On {
+            if cur.state != GrantState::On || newer.contains(id) {
                 continue;
             }
             match grants.get(id) {
@@ -2183,6 +2219,15 @@ impl Router {
             g.sha256.clear();
         }
         self.revalidate_grant()
+    }
+
+    /// [`Router::drop_keyboard_grant`] on the strength of a read of the file made when
+    /// [`Router::allow_seq`] was `seq`: a grant allowed since stays.
+    pub fn drop_keyboard_grant_read_at(&mut self, id: &str, seq: u64) -> Vec<Out> {
+        if self.keyboard_allowed_since(id, seq) {
+            return Vec::new();
+        }
+        self.drop_keyboard_grant(id)
     }
 
     /// Drops the routes the grant no longer carries and ends the leases of a legacy module that
@@ -2789,6 +2834,7 @@ impl Router {
         self.modules.remove(id);
         self.early_grants.remove(id);
         self.grant_seq.remove(id);
+        self.keyboard_seq.remove(id);
         self.tokens.remove(id);
         self.faults.remove(id);
         self.actions.remove(id);
