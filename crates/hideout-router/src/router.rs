@@ -5304,10 +5304,11 @@ impl Router {
                         None
                     };
                     if foreign && !hub_fact && !outside {
-                        // Allowing the app helps only where it isn't allowed this key yet and
-                        // every owner of the key gives way to a write the user allows.
-                        let allow_helps = !no_grant
-                            && !grant.can_write_fact(&key)
+                        // Allowing the app helps only where it asks for a write covering this
+                        // key and isn't allowed it, and every owner of the key gives way to
+                        // that write. A bare name's owner holds its area (`notes.*`), which a
+                        // write of the name alone never takes over.
+                        let allow_helps = module.is_some_and(|m| self.write_off(m, caps, &key))
                             && self
                                 .fact_owners
                                 .iter()
@@ -5316,7 +5317,10 @@ impl Router {
                                         && key_matches(&r.pattern, &key)
                                         && declares(&r.module, &self.held(&r.module))
                                 })
-                                .all(|r| self.gives_way_to_a_write(&r.module));
+                                .all(|r| {
+                                    (r.pattern.contains('.') || r.pattern.ends_with('*'))
+                                        && self.gives_way_to_a_write(&r.module)
+                                });
                         if allow_helps {
                             return self.fact_denied(conn, id, false, &key, None);
                         }
