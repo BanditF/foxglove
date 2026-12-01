@@ -2381,6 +2381,74 @@ fn renders_the_supervisor_states_for_review() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Review renders (#1640): the cards of a copy its source no longer lists, or can't be asked
+/// about now.
+#[test]
+fn renders_the_unlisted_copy_states_for_review() {
+    let dir = temp_dir("png-unlisted");
+    let with = |kind: &str, (mut hub, _): (Hub, Asked)| {
+        hub.panels
+            .set_fact(&format!("module.{SUP}.{kind}"), serde_json::json!("0.4.2"));
+        hub
+    };
+    let searched = words::cant_go_back_try("0.4.2");
+    let unasked = words::cant_check_back_try("0.4.2");
+    let shots = [
+        (
+            "ux-1640-proposed-crash-stopped.png",
+            with("unlisted", stopped(&dir, "last", None)),
+        ),
+        (
+            "ux-1640-proposed-withdrawn.png",
+            with("unlisted", withdrawn(&dir, &long_note(), None, None)),
+        ),
+        (
+            "ux-1640-proposed-launch-refusal.png",
+            launch_failed(&dir, words::NOT_LISTED).0,
+        ),
+        (
+            "ux-1640-proposed-crash-stopped-unchecked.png",
+            with("unchecked", stopped(&dir, "last", None)),
+        ),
+        (
+            "ux-1640-proposed-withdrawn-unchecked.png",
+            with("unchecked", withdrawn(&dir, &long_note(), None, None)),
+        ),
+        (
+            "ux-1640-proposed-needs-hub-unchecked.png",
+            with("unchecked", states_surfaces::needs_hub(&dir, None)),
+        ),
+        (
+            "ux-1640-proposed-quarantined-unlisted.png",
+            with("unlisted", states_surfaces::quarantined(&dir, None)),
+        ),
+        (
+            "ux-1640-proposed-quarantined-unchecked.png",
+            with("unchecked", states_surfaces::quarantined(&dir, None)),
+        ),
+        (
+            "ux-1640-proposed-launch-refusal-unchecked.png",
+            launch_failed(&dir, words::NOT_CHECKED).0,
+        ),
+        (
+            "ux-1640-proposed-search-refusal.png",
+            launch_failed(&dir, &searched).0,
+        ),
+        (
+            "ux-1640-proposed-search-refusal-unchecked.png",
+            launch_failed(&dir, &unasked).0,
+        ),
+    ];
+    for (name, mut hub) in shots {
+        let Some(rgba) = render(&mut hub, 1100, 520, |_| {}) else {
+            eprintln!("no system font; unlisted copy review skipped");
+            return;
+        };
+        save_png(name, 1100, 520, rgba);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Esc belongs to the palette (and the close dialog) when one is open over a stopped card: it
 /// closes the palette, the card's button doesn't take the focus, and Enter presses nothing.
 #[test]

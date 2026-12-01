@@ -311,6 +311,12 @@ fn an_installed_revoked_version_is_withdrawn_running_or_not() {
         (r.version.as_str(), r.reason.as_str()),
         ("0.2.0", "placeholder reason")
     );
+    // The app's source lists the yanked 0.1.0 (the kept folder here is empty).
+    let modules = &mut reg.trust.catalogs[0].catalog.modules;
+    let mut kept = modules.iter().find(|e| e.id == id_).unwrap().clone();
+    kept.version = "0.1.0".into();
+    kept.files.clear();
+    modules.push(kept);
     // A yanked previous version still runs, so Go back offers it.
     assert_eq!(reg.go_back_version(id_).as_deref(), Some("0.1.0"));
     // A revoked previous version is never offered, and a rollback to it is refused (§7.4).

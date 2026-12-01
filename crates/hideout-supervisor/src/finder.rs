@@ -109,7 +109,7 @@ impl Finder {
     pub fn start(home: &Path, sup: Supervisor, exit: Exit, hub_version: &str) -> Finder {
         let (mut links, mut previous) = (BTreeMap::new(), BTreeMap::new());
         if let Ok(reg) = Registry::open_from_env(home) {
-            for (id, m) in &reg.inventory.modules {
+            for id in reg.inventory.modules.keys() {
                 if let Some(man) = reg.manifest(id) {
                     let needs: Vec<String> = man
                         .requires
@@ -119,8 +119,9 @@ impl Finder {
                         .collect();
                     links.insert(id.clone(), needs);
                 }
-                if let Some(p) = &m.previous {
-                    previous.insert(id.clone(), p.clone());
+                // Only a version that can be gone back to is offered (§7.8).
+                if let Some(p) = reg.go_back_version(id) {
+                    previous.insert(id.clone(), p);
                 }
             }
         }

@@ -32,16 +32,26 @@ impl Sim {
     }
 
     fn take(&mut self, cmds: Vec<Cmd>) {
-        let mut launched = false;
+        let (mut launched, mut rolled) = (false, false);
         for c in cmds {
             match &c {
                 Cmd::Publish { key, value } if key == &format!("module.{ID}.previous") => {
                     self.previous_fact = Some(value.clone());
                 }
                 Cmd::Launch { .. } => launched = true,
+                Cmd::RollBack { .. } => rolled = true,
                 _ => {}
             }
             self.cmds.push(c);
+        }
+        // The driver answers a rollback with its result.
+        if rolled {
+            let ev = Ev::RolledBack {
+                id: ID.into(),
+                ok: true,
+            };
+            let more = self.p.handle(ev, self.now);
+            self.take(more);
         }
         if launched {
             self.instance += 1;

@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use hideout_registry::Kept;
 use serde_json::{json, Value};
 
 use crate::instances::Left;
@@ -236,6 +237,16 @@ pub enum Ev {
     GoBack {
         id: String,
     },
+    /// What the registry says of the version kept of `id` ([`Kept`], §7.8), read at an event.
+    Kept {
+        id: String,
+        kept: Option<Kept>,
+    },
+    /// The answer to [`Cmd::RollBack`]: the version was gone back to, or it was refused.
+    RolledBack {
+        id: String,
+        ok: bool,
+    },
     /// An update from `previous` to `version` finished.
     Updated {
         id: String,
@@ -426,7 +437,8 @@ pub enum Cmd {
     /// Rename the settings folder to `settings.bad-<time>` (§7.8); comes right before its
     /// [`Cmd::Launch`], once no instance runs.
     ResetSettings { id: String },
-    /// Go back to the previous version (§7.8), before the next launch.
+    /// Go back to the previous version (§7.8); answer with [`Ev::RolledBack`]. Nothing starts
+    /// before the answer.
     RollBack { id: String },
     /// Fetch the module's source's catalog now (one fetch, no retry loop) and answer with
     /// [`Ev::Cleared`] or [`Ev::Checked`] (#1026).
@@ -455,6 +467,10 @@ struct Slot {
     enabled: bool,
     at_enable: bool,
     previous: Option<String>,
+    /// Whether the kept version can be gone back to, as last read (§7.8).
+    kept: Option<Kept>,
+    /// A rollback asked for and not answered yet.
+    rolling: Option<Rolling>,
     instance: u64,
     /// The current instance's end was already handled (crash counted or clean stop).
     ended: bool,
@@ -503,6 +519,8 @@ struct Slot {
     updated_to: String,
     /// Crash stops this sign-in, for the recovery ladder.
     stops: u32,
+    /// The last automatic rollback was refused; ends with the next start.
+    back_refused: bool,
     /// The launch to run once the current instance is gone.
     then_launch: bool,
     /// Rename the settings folder before the next launch (Start with default settings).
@@ -521,6 +539,54 @@ struct Slot {
     needs_hub: bool,
     /// An update waiting to be swapped in (§7.6).
     update: Option<Update>,
+}
+
+/// Why a rollback was asked for.
+#[derive(Clone, Debug)]
+enum Rolling {
+    /// By itself, after crashes that followed an update: the version it goes back to.
+    Auto(String),
+    /// Go back on a stopped, needs-hub or quarantined card.
+    Card,
+    /// Go back on the withdrawn card.
+    Withdrawn,
+}
+
+impl Slot {
+    /// The kept version Go back may name: not one the last read found unusable.
+    fn offered(&self) -> Option<String> {
+        self.previous.clone().filter(|p| {
+            !matches!(&self.kept,
+                Some(Kept::Unlisted(v) | Kept::Unchecked(v) | Kept::Unusable(v)) if v == p)
+        })
+    }
+
+    /// The kept version that can't be checked now: its source's list isn't loaded.
+    fn unchecked(&self) -> Option<String> {
+        match &self.kept {
+            Some(Kept::Unchecked(v)) if self.previous.as_ref() == Some(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    /// The recovery ladder's step. After a refused automatic rollback it is at least the Go
+    /// back step: the last step without a version to offer, Go back once there is one.
+    fn step(&self, has_previous: bool) -> words::Recovery {
+        let stops = if self.back_refused {
+            self.stops.max(3)
+        } else {
+            self.stops
+        };
+        words::Recovery::for_stops(stops, has_previous)
+    }
+
+    /// The kept version the app's own source no longer lists.
+    fn unlisted(&self) -> Option<String> {
+        match &self.kept {
+            Some(Kept::Unlisted(v)) if self.previous.as_ref() == Some(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// The supervisor's state for every module.
@@ -1065,9 +1131,19 @@ impl Policy {
             // A planned swap keeps "Updating…" until the new instance is ready (§7.6).
             self.set_state(id, State::Starting, None, out);
         }
+        if let Some(s) = self.slots.get_mut(id) {
+            s.back_refused = false;
+        }
         // The stopped card's and the launch failure's facts end with the stop.
         // And a crash restart's countdown, so a later planned restart doesn't read as one.
-        for k in ["restart", "recovery", "previous", "failed"] {
+        for k in [
+            "restart",
+            "recovery",
+            "previous",
+            "unlisted",
+            "unchecked",
+            "failed",
+        ] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
         if reset {
@@ -1095,7 +1171,7 @@ impl Policy {
         }
         let line = words::CHECKING_EARLIER.to_string();
         self.set_state(id, State::InstallFailed, Some(line), out);
-        for k in ["restart", "recovery", "previous"] {
+        for k in ["restart", "recovery", "previous", "unlisted", "unchecked"] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
         publish(out, format!("module.{id}.earlier"), json!("checking"));
@@ -1114,7 +1190,7 @@ impl Policy {
         s.checking = None;
         let line = words::earlier_row(why);
         self.set_state(id, State::InstallFailed, Some(line), out);
-        for k in ["restart", "recovery", "previous"] {
+        for k in ["restart", "recovery", "previous", "unlisted", "unchecked"] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
         publish(out, format!("module.{id}.earlier"), json!(why.id()));
@@ -1246,8 +1322,11 @@ impl Policy {
                     adopt_by: None,
                     exit_by: None,
                     updated_at: None,
+                    kept: None,
+                    rolling: None,
                     updated_to: String::new(),
                     stops: 0,
+                    back_refused: false,
                     then_launch: false,
                     reset_first: false,
                     withdrawn: None,
@@ -1531,35 +1610,27 @@ impl Policy {
                 // The withdrawn card's Go back: the user's click, never automatic. The
                 // registry refuses a revoked version, and the launch checks it again.
                 let s = self.slots.get_mut(&id).unwrap();
-                if s.ended && s.go_back.take().is_some() {
-                    s.withdrawn = None;
-                    s.previous = None;
-                    s.crashes.clear();
-                    s.run_restarts = 0;
-                    publish(&mut out, format!("module.{id}.check"), Value::Null);
-                    out.push(Cmd::RollBack { id: id.clone() });
-                    self.launch(&id, &mut out);
+                if s.ended && s.rolling.is_none() && s.go_back.is_some() {
+                    s.rolling = Some(Rolling::Withdrawn);
+                    out.push(Cmd::RollBack { id });
                 }
             }
             Ev::GoBack { id } => {
-                let stopped = self.slots.get(&id).is_some_and(|s| {
-                    matches!(
-                        s.state,
-                        State::CrashStopped | State::NeedsHub | State::Quarantined
-                    ) && s.ended
-                        && s.previous.is_some()
-                });
-                if stopped {
-                    // The rolled-back-from version isn't offered again: the ladder ends at
-                    // its last step if this one stops too.
-                    let s = self.slots.get_mut(&id).unwrap();
-                    s.previous = None;
-                    s.needs_hub = false;
-                    s.quarantined = false;
-                    out.push(Cmd::RollBack { id: id.clone() });
-                    self.fresh_start(&id, false, &mut out);
+                let Some(s) = self.slots.get_mut(&id) else {
+                    return out;
+                };
+                let stopped = matches!(
+                    s.state,
+                    State::CrashStopped | State::NeedsHub | State::Quarantined
+                ) && s.ended;
+                if stopped && s.rolling.is_none() && s.offered().is_some() {
+                    s.rolling = Some(Rolling::Card);
+                    out.push(Cmd::RollBack { id });
                 }
             }
+            Ev::Kept { id, kept } => self.kept(&id, kept, &mut out),
+            Ev::RolledBack { id, ok: true } => self.rolled_back(&id, now, &mut out),
+            Ev::RolledBack { id, ok: false } => self.rollback_refused(&id, &mut out),
             Ev::Depends { id, on } => {
                 if let Some(s) = self.slots.get_mut(&id) {
                     s.deps = on;
@@ -1727,6 +1798,8 @@ impl Policy {
                 publish(&mut out, format!("module.{id}.revoked"), Value::Null);
                 if was == State::Revoked {
                     publish(&mut out, format!("module.{id}.previous"), Value::Null);
+                    publish(&mut out, format!("module.{id}.unlisted"), Value::Null);
+                    publish(&mut out, format!("module.{id}.unchecked"), Value::Null);
                     if start {
                         self.launch(&id, &mut out);
                     } else {
@@ -1801,12 +1874,7 @@ impl Policy {
         let name = s.name.clone();
         if again && s.state == State::Revoked {
             // Seen again (another catalog, a second look): Go back's version may have changed.
-            let go_back = s.go_back.clone();
-            publish(
-                out,
-                format!("module.{id}.previous"),
-                go_back.map_or(Value::Null, Value::String),
-            );
+            self.publish_back(id, out);
         }
         self.show_withdrawn(id, out);
         if self.notified_withdrawn.insert((id.into(), version.clone())) {
@@ -1833,16 +1901,181 @@ impl Policy {
         if s.state == State::Revoked {
             return;
         }
-        let go_back = s.go_back.clone();
         self.set_state(id, State::Revoked, Some(words::WITHDRAWN_LINE.into()), out);
         for k in ["restart", "recovery", "failed"] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
-        publish(
-            out,
-            format!("module.{id}.previous"),
-            go_back.map_or(Value::Null, Value::String),
-        );
+        self.publish_back(id, out);
+    }
+
+    /// What a card says of going back: `module.<id>.previous` (the version Go back names),
+    /// `module.<id>.unlisted` (the kept one its source no longer lists),
+    /// `module.<id>.unchecked` (the kept one that can't be checked now; on a stopped card
+    /// only from the Go back step) and, on a stopped card, the recovery step.
+    fn publish_back(&self, id: &str, out: &mut Vec<Cmd>) {
+        let Some(s) = self.slots.get(id) else {
+            return;
+        };
+        let previous = if s.state == State::Revoked {
+            s.go_back.clone()
+        } else {
+            s.offered()
+        };
+        let unlisted = s.unlisted().filter(|u| previous.as_ref() != Some(u));
+        let mut unchecked = s.unchecked().filter(|u| previous.as_ref() != Some(u));
+        if s.state == State::CrashStopped {
+            let step = s.step(previous.is_some());
+            publish(out, format!("module.{id}.recovery"), json!(step.id()));
+            // An earlier step has no Go back to wait for.
+            if s.step(true) != words::Recovery::GoBack {
+                unchecked = None;
+            }
+        }
+        for (k, v) in [
+            ("previous", previous),
+            ("unlisted", unlisted),
+            ("unchecked", unchecked),
+        ] {
+            let v = v.map_or(Value::Null, Value::String);
+            publish(out, format!("module.{id}.{k}"), v);
+        }
+    }
+
+    /// [`Ev::Kept`]: a card that is showing says it again.
+    fn kept(&mut self, id: &str, kept: Option<Kept>, out: &mut Vec<Cmd>) {
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        if s.kept == kept {
+            return;
+        }
+        s.kept = kept;
+        if s.state == State::Revoked {
+            match &s.kept {
+                Some(Kept::Usable(v)) => s.go_back = Some(v.clone()),
+                Some(_) => s.go_back = None,
+                None => {}
+            }
+        }
+        // A rollback's own answer draws the card.
+        if s.rolling.is_none()
+            && matches!(
+                s.state,
+                State::CrashStopped | State::NeedsHub | State::Quarantined | State::Revoked
+            )
+        {
+            self.publish_back(id, out);
+        }
+    }
+
+    /// The rollback asked for was done: what waited for it goes on.
+    fn rolled_back(&mut self, id: &str, now: Instant, out: &mut Vec<Cmd>) {
+        let held = self.held(id);
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        // Nothing waits: the safe-mode search asked.
+        let Some(rolling) = s.rolling.take() else {
+            return;
+        };
+        let start = s.enabled && !held;
+        match rolling {
+            Rolling::Auto(to) => {
+                // §7.8: back to the previous version by itself, and say so.
+                s.previous = None;
+                s.crashes.clear();
+                s.run_restarts = 0;
+                let (title, body) = words::rollback(&s.name, &to, &s.updated_to);
+                let line = format!("rolled back to {to} by itself (crashed after the update)");
+                self.note(id, now, line);
+                if start {
+                    out.push(Cmd::Notify {
+                        id: id.into(),
+                        title,
+                        body,
+                        actions: vec![words::OK.into(), words::OPEN_LOG.into()],
+                    });
+                    self.launch(id, out);
+                }
+            }
+            Rolling::Card => {
+                // The rolled-back-from version isn't offered again: the ladder ends at its
+                // last step if this one stops too.
+                s.previous = None;
+                s.needs_hub = false;
+                s.quarantined = false;
+                if start {
+                    self.fresh_start(id, false, out);
+                }
+            }
+            Rolling::Withdrawn => {
+                // Cleared meanwhile: it started as an enabled app does.
+                if s.withdrawn.take().is_none() {
+                    return;
+                }
+                s.go_back = None;
+                s.previous = None;
+                s.crashes.clear();
+                s.run_restarts = 0;
+                publish(out, format!("module.{id}.check"), Value::Null);
+                if start {
+                    self.launch(id, out);
+                }
+            }
+        }
+    }
+
+    /// The rollback was refused: nothing starts. The card stays, without Go back.
+    fn rollback_refused(&mut self, id: &str, out: &mut Vec<Cmd>) {
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        let rolling = s.rolling.take();
+        // A version its source no longer lists, or that can't be checked now, stays known:
+        // the card says so, and a later check can offer it. One refused for another reason is
+        // not offered again.
+        if s.unlisted().is_none() && s.unchecked().is_none() {
+            s.previous = None;
+        }
+        s.go_back = None;
+        if !s.enabled {
+            return;
+        }
+        match (rolling, s.state) {
+            // The normal stopped card, with no notification.
+            (Some(Rolling::Auto(_)), _) => {
+                s.back_refused = true;
+                self.show_stopped(id, out)
+            }
+            (_, State::CrashStopped | State::NeedsHub | State::Quarantined | State::Revoked) => {
+                self.publish_back(id, out)
+            }
+            // A card's own click that finds another state by now changes nothing.
+            (Some(_), _) => {}
+            // The search's Go back: the app says why, so Start normally leaves it.
+            (None, _) => {
+                let reason = match (s.unlisted(), s.unchecked()) {
+                    (Some(v), _) => words::cant_go_back_try(&v),
+                    (None, Some(v)) => words::cant_check_back_try(&v),
+                    (None, None) => words::DIDNT_START.into(),
+                };
+                self.set_state(id, State::InstallFailed, Some(reason), out);
+                for k in ["restart", "recovery", "previous", "unlisted", "unchecked"] {
+                    publish(out, format!("module.{id}.{k}"), Value::Null);
+                }
+                publish(out, format!("module.{id}.failed"), json!("launch"));
+            }
+        }
+    }
+
+    /// The state `crash-stopped` with its facts.
+    fn show_stopped(&mut self, id: &str, out: &mut Vec<Cmd>) {
+        let Some(s) = self.slots.get(id) else {
+            return;
+        };
+        let body = words::stopped_body(&s.name);
+        self.set_state(id, State::CrashStopped, Some(body), out);
+        self.publish_back(id, out);
     }
 
     /// A search's round (#1033): the modules out of it stop (not a crash, not saved), the
@@ -1980,16 +2213,11 @@ impl Policy {
         if s.state == state {
             return;
         }
-        let previous = s.previous.clone();
         self.set_state(id, state, reason, out);
         for k in ["restart", "recovery", "failed"] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
-        publish(
-            out,
-            format!("module.{id}.previous"),
-            previous.map_or(Value::Null, Value::String),
-        );
+        self.publish_back(id, out);
     }
 
     /// "Start again" / "Start with default settings": the count starts fresh (§7.8, UX ladder).
@@ -2150,57 +2378,24 @@ impl Policy {
             s.restart_at = None;
             s.update = None;
             s.stops += 1;
-            let rollback = s.previous.is_some()
-                && s.updated_at
-                    .is_some_and(|u| now.saturating_duration_since(u) < WINDOW);
-            if rollback {
-                // §7.8: back to the previous version by itself, and say so.
-                let new_prev = s.previous.take().unwrap();
-                let line =
-                    format!("rolled back to {new_prev} by itself (crashed after the update)");
+            let recent = s
+                .updated_at
+                .is_some_and(|u| now.saturating_duration_since(u) < WINDOW);
+            if let Some(to) = s.offered().filter(|_| recent) {
+                // §7.8: back to the previous version by itself. It is said once it is done.
                 s.updated_at = None;
-                s.crashes.clear();
-                s.run_restarts = 0;
+                s.rolling = Some(Rolling::Auto(to));
                 out.push(Cmd::RollBack { id: id.into() });
-                self.note(id, now, line);
-                let Some(s) = self.slots.get_mut(id) else {
-                    return;
-                };
-                let (title, body) = words::rollback(&name, &new_prev, &s.updated_to);
-                out.push(Cmd::Notify {
-                    id: id.into(),
-                    title,
-                    body,
-                    actions: vec![words::OK.into(), words::OPEN_LOG.into()],
-                });
-                self.launch(id, out);
                 return;
             }
             let stops = s.stops;
-            let previous = s.previous.clone();
-            let step = words::Recovery::for_stops(stops, previous.is_some()).id();
+            let step = words::Recovery::for_stops(stops, s.offered().is_some()).id();
             self.note(
                 id,
                 now,
                 format!("crash-stopped (stop {stops}); next step {step}"),
             );
-            self.set_state(
-                id,
-                State::CrashStopped,
-                Some(words::stopped_body(&name)),
-                out,
-            );
-            publish(
-                out,
-                format!("module.{id}.recovery"),
-                json!(words::Recovery::for_stops(stops, previous.is_some()).id()),
-            );
-            // The version "Go back to <previous>" names.
-            publish(
-                out,
-                format!("module.{id}.previous"),
-                previous.map_or(Value::Null, Value::String),
-            );
+            self.show_stopped(id, out);
             if self.notified.insert(id.into()) {
                 let (title, body, actions) = words::stopped_notification(&name);
                 out.push(Cmd::Notify {
@@ -2380,6 +2575,8 @@ fn history_line(ev: &Ev, p: &Policy) -> Option<(String, String)> {
         Ev::StartAgain { id } => (id.clone(), "step tried: start-again".into()),
         Ev::StartDefaults { id } => (id.clone(), "step tried: defaults".into()),
         Ev::GoBack { id } => (id.clone(), "step tried: go-back".into()),
+        Ev::Kept { .. } | Ev::RolledBack { ok: true, .. } => return None,
+        Ev::RolledBack { id, ok: false } => (id.clone(), "go back refused".into()),
         Ev::Updated {
             id,
             version,
@@ -3497,7 +3694,13 @@ mod withdrawn_tests {
         let cmds = p.handle(Ev::GoBack { id: ID.into() }, t);
         assert!(cmds.is_empty(), "no Go back without a version: {cmds:?}");
         p.handle(revoked(Some("0.4.2")), t);
-        let cmds = p.handle(Ev::GoBack { id: ID.into() }, t);
+        let mut cmds = p.handle(Ev::GoBack { id: ID.into() }, t);
+        assert_eq!(count(&cmds, |c| matches!(c, Cmd::Launch { .. })), 0);
+        let ok = Ev::RolledBack {
+            id: ID.into(),
+            ok: true,
+        };
+        cmds.extend(p.handle(ok, t));
         let order: Vec<&Cmd> = cmds
             .iter()
             .filter(|c| matches!(c, Cmd::RollBack { .. } | Cmd::Launch { .. }))
@@ -3514,6 +3717,195 @@ mod withdrawn_tests {
             .history(ID)
             .iter()
             .any(|(_, l)| l == "stopped: its publisher withdrew 0.5.0 (catalog revocation)"));
+    }
+
+    /// A refused Go back: no start, the card stays, Go back goes and the version is named.
+    #[test]
+    fn a_refused_go_back_starts_nothing() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, Some("0.4.2"));
+        p.handle(revoked(Some("0.4.2")), t);
+        p.handle(Ev::GoBack { id: ID.into() }, t);
+        let kept = Ev::Kept {
+            id: ID.into(),
+            kept: Some(Kept::Unlisted("0.4.2".into())),
+        };
+        p.handle(kept, t);
+        let no = Ev::RolledBack {
+            id: ID.into(),
+            ok: false,
+        };
+        let cmds = p.handle(no, t);
+        assert_eq!(count(&cmds, |c| matches!(c, Cmd::Launch { .. })), 0);
+        assert_eq!(fact(&cmds, "previous"), Some(&Value::Null));
+        assert_eq!(fact(&cmds, "unlisted"), Some(&json!("0.4.2")));
+        assert_eq!(p.state(ID), Some(State::Revoked));
+        let cmds = p.handle(Ev::GoBack { id: ID.into() }, t);
+        assert!(cmds.is_empty(), "no Go back once unlisted: {cmds:?}");
+    }
+
+    /// A refused automatic rollback: no "Went back", no start, and the stopped card without
+    /// Go back, naming the version.
+    #[test]
+    fn a_refused_automatic_rollback_says_nothing() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, None);
+        let updated = Ev::Updated {
+            id: ID.into(),
+            version: "0.5.0".into(),
+            previous: "0.4.2".into(),
+        };
+        p.handle(updated, t);
+        let mut cmds = Vec::new();
+        for _ in 0..CRASH_LIMIT {
+            p.crash(ID, t, &mut cmds);
+        }
+        let said =
+            |c: &Cmd| matches!(c, Cmd::Notify { title, .. } if title.starts_with("Went back"));
+        assert_eq!(count(&cmds, |c| matches!(c, Cmd::RollBack { .. })), 1);
+        assert_eq!(count(&cmds, said), 0);
+        let kept = Ev::Kept {
+            id: ID.into(),
+            kept: Some(Kept::Unlisted("0.4.2".into())),
+        };
+        p.handle(kept, t);
+        let no = Ev::RolledBack {
+            id: ID.into(),
+            ok: false,
+        };
+        let cmds = p.handle(no, t);
+        assert_eq!(count(&cmds, said), 0);
+        assert_eq!(count(&cmds, |c| matches!(c, Cmd::Launch { .. })), 0);
+        assert_eq!(p.state(ID), Some(State::CrashStopped));
+        assert_eq!(fact(&cmds, "previous"), Some(&Value::Null));
+        assert_eq!(fact(&cmds, "unlisted"), Some(&json!("0.4.2")));
+        assert_ne!(fact(&cmds, "recovery"), Some(&json!("go-back")));
+    }
+
+    /// A refusal because the source's list isn't loaded: nothing starts, its own fact, and Go
+    /// back returns once the version checks out.
+    #[test]
+    fn an_unchecked_kept_version_comes_back_when_it_checks_out() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, Some("0.4.2"));
+        p.handle(revoked(Some("0.4.2")), t);
+        p.handle(Ev::GoBack { id: ID.into() }, t);
+        let kept = |kept| Ev::Kept {
+            id: ID.into(),
+            kept: Some(kept),
+        };
+        p.handle(kept(Kept::Unchecked("0.4.2".into())), t);
+        let no = Ev::RolledBack {
+            id: ID.into(),
+            ok: false,
+        };
+        let cmds = p.handle(no, t);
+        assert_eq!(count(&cmds, |c| matches!(c, Cmd::Launch { .. })), 0);
+        assert_eq!(fact(&cmds, "previous"), Some(&Value::Null));
+        assert_eq!(fact(&cmds, "unlisted"), Some(&Value::Null));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&json!("0.4.2")));
+        let cmds = p.handle(kept(Kept::Usable("0.4.2".into())), t);
+        assert_eq!(fact(&cmds, "previous"), Some(&json!("0.4.2")));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&Value::Null));
+    }
+
+    /// A refused automatic rollback shows the last step with the line, then Go back once the
+    /// version checks out.
+    #[test]
+    fn an_unchecked_automatic_rollback_ends_at_the_last_step() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, None);
+        let updated = Ev::Updated {
+            id: ID.into(),
+            version: "0.5.0".into(),
+            previous: "0.4.2".into(),
+        };
+        p.handle(updated, t);
+        let mut cmds = Vec::new();
+        for _ in 0..CRASH_LIMIT {
+            p.crash(ID, t, &mut cmds);
+        }
+        let kept = |kept| Ev::Kept {
+            id: ID.into(),
+            kept: Some(kept),
+        };
+        p.handle(kept(Kept::Unchecked("0.4.2".into())), t);
+        let no = Ev::RolledBack {
+            id: ID.into(),
+            ok: false,
+        };
+        let cmds = p.handle(no, t);
+        assert_eq!(p.state(ID), Some(State::CrashStopped));
+        assert_eq!(fact(&cmds, "recovery"), Some(&json!("last")));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&json!("0.4.2")));
+        let cmds = p.handle(kept(Kept::Usable("0.4.2".into())), t);
+        assert_eq!(fact(&cmds, "recovery"), Some(&json!("go-back")));
+        assert_eq!(fact(&cmds, "previous"), Some(&json!("0.4.2")));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&Value::Null));
+    }
+
+    /// A first crash stop has no Go back to wait for: no line about one.
+    #[test]
+    fn an_early_stop_says_nothing_of_an_unchecked_version() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, Some("0.4.2"));
+        let mut cmds = Vec::new();
+        for _ in 0..CRASH_LIMIT {
+            p.crash(ID, t, &mut cmds);
+        }
+        let kept = Ev::Kept {
+            id: ID.into(),
+            kept: Some(Kept::Unchecked("0.4.2".into())),
+        };
+        let cmds = p.handle(kept, t);
+        assert_eq!(fact(&cmds, "recovery"), Some(&json!("start-again")));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&Value::Null));
+    }
+
+    /// The search's Go back refused with no card up: the app says why, with its next step.
+    #[test]
+    fn a_refused_search_go_back_says_why_and_what_to_press() {
+        let cases = [
+            (
+                Kept::Unlisted("0.4.2".into()),
+                words::cant_go_back_try("0.4.2"),
+            ),
+            (
+                Kept::Unchecked("0.4.2".into()),
+                words::cant_check_back_try("0.4.2"),
+            ),
+        ];
+        for (kept, said) in cases {
+            let mut p = Policy::new();
+            let t = Instant::now();
+            let known = Ev::Known {
+                id: ID.into(),
+                name: "Art".into(),
+                enabled: true,
+                at_enable: true,
+                previous: Some("0.4.2".into()),
+            };
+            p.handle(known, t);
+            let kept = Ev::Kept {
+                id: ID.into(),
+                kept: Some(kept),
+            };
+            p.handle(kept, t);
+            let no = Ev::RolledBack {
+                id: ID.into(),
+                ok: false,
+            };
+            let cmds = p.handle(no, t);
+            assert_eq!(count(&cmds, |c| matches!(c, Cmd::Launch { .. })), 0);
+            assert_eq!(p.state(ID), Some(State::InstallFailed));
+            assert_eq!(fact(&cmds, "reason"), Some(&json!(said)));
+            assert_eq!(fact(&cmds, "failed"), Some(&json!("launch")));
+        }
     }
 
     /// A restart that was waiting is called off, and the crash bar's fact goes.

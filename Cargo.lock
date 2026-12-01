@@ -2185,6 +2185,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "foxglove-plugin",
+ "foxglove-plugin-trust",
  "foxglove-update",
  "hideout-acl",
  "hideout-contract",

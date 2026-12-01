@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use hideout_contract::capability::has_switch;
 use hideout_registry::hub_config::HubConfig;
 use hideout_registry::inventory::Inventory;
-use hideout_registry::{NoAddition, Registry};
+use hideout_registry::{Kept, NoAddition, Registry};
 use hideout_router::server::{user, Hub};
 use hideout_router::{ModuleEntry, Out, Router};
 use serde_json::Value;
@@ -103,8 +103,6 @@ struct Withdrawal {
     version: String,
     reason: String,
     source: String,
-    previous: Option<String>,
-    go_back: Option<String>,
     at: Option<SystemTime>,
     leases_ended: usize,
     /// The last Check for updates: when, and what came of it.
@@ -685,6 +683,10 @@ struct Inner {
     /// Held for the whole of [`Supervisor::catalog_accepted`], from its registry read on: an
     /// older read never undoes what a newer one judged (#1575). Taken before every other lock.
     judging: Mutex<()>,
+    /// Held from a registry read to the router taking what that read says of the apps' catalog
+    /// entries ([`Supervisor::follow_catalog`]): an older read never replaces a newer one.
+    /// Taken after `judging`, before the router's lock.
+    catalog_view: Mutex<()>,
 }
 
 // The lab hub's update and quarantine verbs (#1096).
@@ -815,6 +817,10 @@ fn rejudge_versions(hub: &Hub, reg: &Registry) {
 }
 
 const NEEDS_OK: &str = "needs-ok";
+/// The app's own source no longer lists the installed version (§12.5).
+const NOT_LISTED: &str = "trust.unknown-archive";
+/// Internal: refused as [`NOT_LISTED`], but because the source's list isn't loaded.
+const NOT_CHECKED: &str = "list-not-loaded";
 /// The app file is there but could not be read at the launch: refused, nothing voided.
 const UNREADABLE: &str = "app-file-unreadable";
 /// Internal: new bytes met a follow-folder grant after the keep step; run the step once more.
@@ -1084,6 +1090,7 @@ impl Supervisor {
             applying: Mutex::new(BTreeMap::new()),
             lab: lab::LabState::default(),
             judging: Mutex::new(()),
+            catalog_view: Mutex::new(()),
         }));
         {
             // A turn-off finds the supervisor of its hub folder here ([`revoke_items_in`]).
@@ -1259,8 +1266,10 @@ impl Supervisor {
             }
         };
         rejudge_versions(&self.0.hub, &reg);
+        self.follow_catalog(None);
         let known = self.0.policy.lock().unwrap().known();
         for id in known {
+            self.feed_kept(&reg, &id);
             let now = self
                 .0
                 .policy
@@ -1290,6 +1299,17 @@ impl Supervisor {
         revoke_running(&self.0.hub, &reg, &self.0.home, &self.0.records);
     }
 
+    /// Tells the policy whether the version kept of `id` can be gone back to (§7.8). Reads
+    /// the kept folder, so only at an event; nothing for an app that keeps no version.
+    fn feed_kept(&self, reg: &Registry, id: &str) {
+        if let Some(kept) = reg.kept_previous(id) {
+            self.feed(Ev::Kept {
+                id: id.into(),
+                kept: Some(kept),
+            });
+        }
+    }
+
     /// Ends `id`'s leases with `"revoked"` and publishes `module.<id>.revoked` (the router),
     /// then stops it (the policy, #1026).
     fn withdraw(&self, reg: &Registry, id: &str, r: hideout_registry::Revoked) {
@@ -1315,13 +1335,12 @@ impl Supervisor {
                 version: r.version.clone(),
                 reason: r.reason.clone(),
                 source: m.map(|m| m.source.clone()).unwrap_or_default(),
-                previous: m.and_then(|m| m.previous.clone()),
-                go_back: go_back.clone(),
                 at: Some(SystemTime::now()),
                 leases_ended: ended,
                 last_check: None,
             },
         );
+        self.feed_kept(reg, id);
         self.feed(Ev::Revoked {
             id: id.into(),
             version: r.version,
@@ -1530,6 +1549,7 @@ impl Supervisor {
                 for ev in evs {
                     self.feed(ev);
                 }
+                self.feed_kept(reg, id);
                 self.feed(Ev::NeedsHub { id: id.into() });
                 return Some(None);
             }
@@ -1569,6 +1589,7 @@ impl Supervisor {
                     if on { "on" } else { "off" }
                 );
                 self.feed(ev);
+                self.feed_kept(reg, id);
                 // Its place in the Waiting graph (§4.4): it may need, or be needed by, a
                 // module already running.
                 if let Some(d) = depends {
@@ -3041,7 +3062,12 @@ impl Supervisor {
         };
         i.recovery = fact("recovery");
         i.previous = fact("previous");
+        // The kept version as it reads now: the lists may have changed since a withdrawal.
+        let mut kept = None;
         if let Ok(reg) = Registry::open_from_env(&self.0.home) {
+            if self.0.withdrawals.lock().unwrap().contains_key(id) {
+                kept = Some(reg.kept_previous(id));
+            }
             i.version = reg.inventory.modules.get(id).map(|m| m.version.clone());
             i.catalog = catalog_line(&reg, id);
             if let Some(m) = reg.manifest(id) {
@@ -3074,7 +3100,7 @@ impl Supervisor {
         }
         i.windows = win::windows_version();
         if let Some(w) = self.0.withdrawals.lock().unwrap().get(id) {
-            i.withdrawn = withdrawn_lines(w);
+            i.withdrawn = withdrawn_lines(w, kept);
         }
         report(&i)
     }
@@ -3116,11 +3142,34 @@ impl Supervisor {
                     if self.off_holds_launch(&id) {
                         continue;
                     }
+                    // Read now, so a later stop offers only what can be gone back to (§7.8).
+                    if let Ok(reg) = Registry::open_from_env(&self.0.home) {
+                        self.feed_kept(&reg, &id);
+                    }
                     match self.launch(&id, prepared) {
                         Ok(()) => {}
                         Err(r) if r == NEEDS_HUB => {
                             log::warn!("supervisor: {id} not started: needs a newer hub");
                             self.feed(Ev::NeedsHub { id });
+                        }
+                        Err(r) if r == NOT_LISTED => {
+                            log::warn!(
+                                "supervisor: {id} not started: its source no longer lists its \
+                                 version"
+                            );
+                            self.feed(Ev::LaunchFailed {
+                                id,
+                                reason: words::NOT_LISTED.into(),
+                            });
+                        }
+                        Err(r) if r == NOT_CHECKED => {
+                            log::warn!(
+                                "supervisor: {id} not started: its source's list isn't loaded"
+                            );
+                            self.feed(Ev::LaunchFailed {
+                                id,
+                                reason: words::NOT_CHECKED.into(),
+                            });
                         }
                         Err(r) if r == NEEDS_OK => {
                             log::warn!("supervisor: {id} not started: waits for the user's OK");
@@ -3230,10 +3279,29 @@ impl Supervisor {
                     let done = Registry::open_from_env(&self.0.home)
                         .map_err(|e| format!("{e:?}"))
                         .and_then(|mut r| r.roll_back(&id).map_err(|e| format!("{e:?}")));
+                    let ok = done.is_ok();
                     match done {
                         Ok(v) => log::info!("supervisor: {id} went back to {v}"),
-                        Err(e) => log::warn!("supervisor: {id} rollback failed: {e}"),
+                        Err(e) => {
+                            // Read again: the card says when a version is no longer listed.
+                            let reg = Registry::open_from_env(&self.0.home).ok();
+                            match reg.as_ref().and_then(|r| r.kept_previous(&id)) {
+                                Some(Kept::Unlisted(prev)) => log::warn!(
+                                    "supervisor: {id} rollback refused: its source no longer \
+                                     lists {prev}"
+                                ),
+                                Some(Kept::Unchecked(_)) => log::warn!(
+                                    "supervisor: {id} rollback refused: its source's list isn't \
+                                     loaded"
+                                ),
+                                _ => log::warn!("supervisor: {id} rollback failed: {e}"),
+                            }
+                            if let Some(reg) = &reg {
+                                self.feed_kept(reg, &id);
+                            }
+                        }
                     }
+                    self.feed(Ev::RolledBack { id, ok });
                 }
             }
         }
@@ -3315,6 +3383,34 @@ impl Supervisor {
                     .act(|r| r.drop_keyboard_grant_read_at(id, allow_seq));
             }
         }
+    }
+
+    /// Gives the router what the installed copy's own catalog entry says now, for `only` one
+    /// app or for every installed one: before each start, once its check passed, and after
+    /// each accepted source list (#1640).
+    fn follow_catalog(&self, only: Option<&str>) {
+        let _one = self
+            .0
+            .catalog_view
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let reg = match Registry::open_from_env(&self.0.home) {
+            Ok(r) => r,
+            Err(e) => {
+                log::warn!("supervisor: registry not read for the apps' catalog entries ({e:?})");
+                return;
+            }
+        };
+        let entries: Vec<ModuleEntry> = reg
+            .inventory
+            .modules
+            .keys()
+            .filter(|id| only.is_none_or(|o| o == id.as_str()))
+            .filter_map(|id| ModuleEntry::from_registry(&reg, id))
+            .collect();
+        self.0
+            .hub
+            .act(|r| entries.iter().flat_map(|e| r.set_catalog(e)).collect());
     }
 
     /// Narrows the router's in-memory grants to what the file holds, for every module, and in
@@ -3417,8 +3513,13 @@ impl Supervisor {
             {
                 NEEDS_OK.to_string()
             }
+            Some(NOT_LISTED) if reg.list_not_loaded(id) => NOT_CHECKED.to_string(),
+            Some(NOT_LISTED) => NOT_LISTED.to_string(),
             _ => format!("{e:?}"),
         })?;
+        // The copy passed its check: the router holds what its own entry lists, whatever it
+        // held before (a list not usable at the hub's start, or the copy gone back from).
+        self.follow_catalog(Some(id));
         let run = l.run.clone().ok_or("no run in the manifest")?;
         let exe = program_of(&l.dir, &run[0]);
         // An adopted module (absolute run[0]) runs from its own install folder, not the hub's
@@ -3944,8 +4045,9 @@ fn catalog_line(reg: &Registry, id: &str) -> Option<String> {
     })
 }
 
-/// Copy diagnostics' withdrawn lines (#1026): ids and the note as written, escaped.
-fn withdrawn_lines(w: &Withdrawal) -> Vec<(String, String)> {
+/// Copy diagnostics' withdrawn lines (#1026): ids and the note as written, escaped. `kept`:
+/// [`Registry::kept_previous`] read now, `None` when the registry couldn't be read.
+fn withdrawn_lines(w: &Withdrawal, kept: Option<Option<Kept>>) -> Vec<(String, String)> {
     let at = |t: SystemTime| {
         t.duration_since(UNIX_EPOCH)
             .map(|d| format!("{} (unix s)", d.as_secs()))
@@ -3956,10 +4058,19 @@ fn withdrawn_lines(w: &Withdrawal) -> Vec<(String, String)> {
         ("withdrawn version".into(), w.version.clone()),
         (
             "previous version".into(),
-            match (&w.previous, &w.go_back) {
-                (None, _) => "none kept".into(),
-                (Some(p), Some(_)) => format!("{p} (not withdrawn; Go back offered)"),
-                (Some(p), None) => format!("{p} (withdrawn or its folder is gone; not offered)"),
+            match kept {
+                None => "not read".into(),
+                Some(None) => "none kept".into(),
+                Some(Some(Kept::Usable(p))) => format!("{p} (not withdrawn; Go back offered)"),
+                Some(Some(Kept::Unlisted(p))) => {
+                    format!("{p} (not listed by its source; not offered)")
+                }
+                Some(Some(Kept::Unchecked(p))) => {
+                    format!("{p} (its source's list isn't loaded; not offered)")
+                }
+                Some(Some(Kept::Unusable(p))) => {
+                    format!("{p} (withdrawn or its folder is gone; not offered)")
+                }
             },
         ),
         ("source".into(), w.source.clone()),
@@ -5096,6 +5207,10 @@ mod narrow_tests;
 #[cfg(test)]
 #[path = "driver_withdrawn_tests.rs"]
 mod withdrawn_tests;
+
+#[cfg(test)]
+#[path = "driver_own_entry_tests.rs"]
+mod own_entry_tests;
 
 #[cfg(test)]
 mod prepared_tests {

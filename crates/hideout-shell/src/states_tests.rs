@@ -42,7 +42,7 @@ fn waiting(dir: &std::path::Path) -> (Hub, Asked) {
     )
 }
 
-fn needs_hub(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
+pub(super) fn needs_hub(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
     art_in(
         dir,
         &[
@@ -55,7 +55,7 @@ fn needs_hub(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
     )
 }
 
-fn quarantined(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
+pub(super) fn quarantined(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
     let (mut hub, asked) = art_in(dir, &[]);
     hub.panels.quarantine(SUP);
     for (k, v) in [
@@ -1791,6 +1791,55 @@ fn held_withdrawn_and_needs_hub_cards_hide_only_go_back() {
             let _ = frames(&ctx, &mut hub, vec![key(Key::Enter, Modifiers::NONE)]);
             assert_eq!(asked(&rec), [format!("{asks} {SUP}")]);
         }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1640: a kept version its source no longer lists: no Go back, one line saying why, and a
+/// Go back that goes away hands the focus to the card's main button.
+#[test]
+fn a_go_back_that_goes_away_says_why() {
+    let dir = temp_dir("st-unlisted");
+    let cards = ["withdrawn", "stopped", "needs-hub", "quarantined"];
+    let kinds = ["unlisted", "unchecked"];
+    for (card, kind) in cards.iter().flat_map(|c| kinds.map(|k| (*c, k))) {
+        let line = match (kind, card) {
+            ("unlisted", _) => words::cant_go_back("0.4.2"),
+            (_, "withdrawn") => words::cant_check_back_withdrawn("0.4.2"),
+            _ => words::cant_check_back("0.4.2"),
+        };
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let (mut hub, _rec) = match card {
+            "withdrawn" => withdrawn(&dir, "", None, Some("0.4.2")),
+            "stopped" => stopped(&dir, "go-back", Some("0.4.2")),
+            "quarantined" => quarantined(&dir, Some("0.4.2")),
+            _ => needs_hub(&dir, Some("0.4.2")),
+        };
+        let _ = frames(&ctx, &mut hub, vec![]);
+        let _ = frames(&ctx, &mut hub, vec![key(Key::Tab, Modifiers::NONE)]);
+        let mut facts = vec![
+            ("previous", serde_json::Value::Null),
+            (kind, serde_json::json!("0.4.2")),
+        ];
+        if card == "stopped" {
+            facts.push(("recovery", serde_json::json!("last")));
+        }
+        for (k, v) in facts {
+            hub.panels.set_fact(&format!("module.{SUP}.{k}"), v);
+        }
+        let _ = frames(&ctx, &mut hub, vec![]);
+        let out = frames(&ctx, &mut hub, vec![]);
+        let t = drawn(&out);
+        assert!(t.contains(&line), "{card} {kind}: {t:?}");
+        assert!(!t.iter().any(|s| s == "Go back to 0.4.2"), "{card}: {t:?}");
+        let main = match card {
+            "withdrawn" => words::CHECK_FOR_UPDATES.to_string(),
+            "stopped" => Recovery::Last.button("Art", None),
+            "quarantined" => words::START_AGAIN.to_string(),
+            _ => words::UPDATE_HIDEOUT.to_string(),
+        };
+        assert_eq!(focused_label(&out), Some(main.as_str().into()), "{card}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

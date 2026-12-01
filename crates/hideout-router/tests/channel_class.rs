@@ -44,7 +44,9 @@ fn catalog(source: &str, channels: Value) -> Accepted {
 /// The router's class of `feed`, which must be the one the dialog is given.
 fn agreed(reg: &Registry) -> String {
     let entry = ModuleEntry::from_registry(reg, FROM).unwrap();
-    let routed = entry.channel_risk["feed"].clone();
+    // A stream the router doesn't list has no class there, which counts as unknown.
+    let routed = entry.channel_risk.get("feed").cloned();
+    let routed = routed.unwrap_or_else(|| "unknown".into());
     assert_eq!(routed, reg.channel_shown(FROM, "feed").0.word());
     routed
 }
@@ -132,8 +134,8 @@ fn the_router_lists_the_streams_of_the_installed_copys_own_entry() {
     let only = |channel: &str, class: &str| -> BTreeMap<String, String> {
         BTreeMap::from([(channel.into(), class.into())])
     };
-    // No entry vouches for an adopted app: the first listing's streams, none of them vouched.
-    assert_eq!(listed(&reg), only("other", "unknown"));
+    // An adopted app has no catalog entry: no stream is listed from one.
+    assert_eq!(listed(&reg), BTreeMap::new());
     installed_from_own(&mut reg);
     assert_eq!(listed(&reg), only("feed", "normal"));
     let _ = std::fs::remove_dir_all(&dir);

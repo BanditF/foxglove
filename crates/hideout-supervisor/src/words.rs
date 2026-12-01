@@ -19,6 +19,16 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const OK: &str = "OK";
 /// `module.<id>.reason` after a launch failure (the card's title already says "Couldn't start").
 pub const DIDNT_START: &str = "It didn't start. Open log to see why.";
+/// `module.<id>.reason` when the app's own source no longer lists the installed version
+/// (§12.5).
+pub const NOT_LISTED: &str = "Its source no longer lists this version, so Hideout won't start \
+it. If you changed Hideout's sources, undo that and press Try again. Otherwise remove it from \
+Hideout on the Apps page.";
+/// `module.<id>.reason` when the installed version can't be checked because its source's list
+/// isn't loaded (§12.5). Nothing is wrong with the app: it never says to remove it.
+pub const NOT_CHECKED: &str = "Hideout couldn't check this version with its source just now, \
+so it won't start it. Your app and its data are kept. Make sure this PC is online, choose Quit \
+Hideout in the tray menu, open Hideout again, then press Try again.";
 /// `module.<id>.reason` when the launch was refused only because the user's OK is missing (the
 /// app file is new or moved since it was allowed). Never the crash wording (UX cut 2).
 pub const WAITS_FOR_OK: &str = "Waits for your OK";
@@ -291,6 +301,46 @@ pub fn stopped_body(module: &str) -> String {
 /// The ladder's third step line.
 pub fn worked_before(module: &str, version: &str) -> String {
     format!("{module} {version} worked before.")
+}
+
+/// The line where Go back isn't offered: the app's own source no longer lists the kept
+/// version (`module.<id>.unlisted`).
+pub fn cant_go_back(version: &str) -> String {
+    format!("{version} can't be used again: its source no longer lists it.")
+}
+
+/// [`cant_go_back`] where no Go back was pressed on a card (the search's, refused): the
+/// `module.<id>.reason` of the "Couldn't start" card, with its next step.
+pub fn cant_go_back_try(version: &str) -> String {
+    format!(
+        "{version} can't be used again: its source no longer lists it. Press Try again to \
+         start the version you have."
+    )
+}
+
+/// The line where Go back isn't offered yet because the source's list isn't loaded
+/// (`module.<id>.unchecked`), on the stopped, needs-hub and quarantined cards.
+pub fn cant_check_back(version: &str) -> String {
+    format!(
+        "Hideout couldn't check {version} with its source just now, so Go back isn't offered \
+         yet. It shows here once that check succeeds."
+    )
+}
+
+/// [`cant_check_back`] on the withdrawn card, which has Check for updates.
+pub fn cant_check_back_withdrawn(version: &str) -> String {
+    format!(
+        "Hideout couldn't check {version} with its source just now, so Go back isn't offered \
+         yet. Press Check for updates to check again."
+    )
+}
+
+/// [`cant_go_back_try`] when the source's list isn't loaded.
+pub fn cant_check_back_try(version: &str) -> String {
+    format!(
+        "Hideout couldn't check {version} with its source just now, so it didn't go back. \
+         Press Try again to start the version you have."
+    )
 }
 
 /// "Go back to <previous>".
@@ -605,6 +655,11 @@ pub fn every_string() -> Vec<String> {
         stopped_body("Art"),
         worked_before("Art", "0.4.2"),
         go_back("0.4.2"),
+        cant_go_back("0.4.2"),
+        cant_go_back_try("0.4.2"),
+        cant_check_back("0.4.2"),
+        cant_check_back_withdrawn("0.4.2"),
+        cant_check_back_try("0.4.2"),
         crash_bar("Art", 0, 4).0,
         restarting_row(0, 4),
         crash_announcement("Art"),
@@ -678,6 +733,8 @@ pub fn every_string() -> Vec<String> {
         DIDNT_HELP,
         OK,
         DIDNT_START,
+        NOT_LISTED,
+        NOT_CHECKED,
         WAITS_FOR_OK,
         CANT_READ_APP_FILE,
         REVIEW_OK,

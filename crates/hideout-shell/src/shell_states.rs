@@ -34,7 +34,7 @@ pub(super) fn header_line(state: &str) -> bool {
 
 impl Hub {
     /// A module fact as a string: `module.<module>.<k>`.
-    fn module_str(&self, module: &str, k: &str) -> Option<String> {
+    pub(super) fn module_str(&self, module: &str, k: &str) -> Option<String> {
         self.panels
             .fact(&format!("module.{module}.{k}"))
             .and_then(|v| v.as_str())
@@ -156,7 +156,15 @@ impl Hub {
         let previous = self.module_str(&key.module, "previous");
         let held = (previous.is_some() && self.held(&key.module))
             .then(|| words::held_back(self.search_stop));
-        let focus = self.card_takes_focus(ui, key, "needs-hub");
+        let unlisted = self.module_str(&key.module, "unlisted");
+        let unchecked = self.module_str(&key.module, "unchecked");
+        let card = match (&unlisted, &unchecked) {
+            (Some(_), _) => "needs-hub-unlisted",
+            (None, Some(_)) => "needs-hub-unchecked",
+            (None, None) => "needs-hub",
+        };
+        let note = kept_note(unlisted.as_deref(), unchecked.as_deref(), false);
+        let focus = self.card_takes_focus(ui, key, card);
         let (mut update, mut back) = (false, false);
         ui.push_id(("hideout.needs-hub-card", &key.module), |ui| {
             region_card(ui, t, words::NEEDS_HUB, |ui| {
@@ -166,6 +174,9 @@ impl Hub {
                         .strong()
                         .color(c(t.danger)),
                 );
+                if let Some(l) = &note {
+                    kept_note_ui(ui, t, l);
+                }
                 if let Some(l) = held {
                     held_line_ui(ui, t, l);
                 }
@@ -202,7 +213,15 @@ impl Hub {
         let held = self
             .held(module)
             .then(|| words::held_start(self.search_stop));
-        let focus = held.is_none() && self.card_takes_focus(ui, key, "quarantined");
+        let unlisted = self.module_str(module, "unlisted");
+        let unchecked = self.module_str(module, "unchecked");
+        let card = match (&unlisted, &unchecked) {
+            (Some(_), _) => "quarantined-unlisted",
+            (None, Some(_)) => "quarantined-unchecked",
+            (None, None) => "quarantined",
+        };
+        let note = kept_note(unlisted.as_deref(), unchecked.as_deref(), false);
+        let focus = held.is_none() && self.card_takes_focus(ui, key, card);
         let (mut again, mut back) = (false, false);
         ui.push_id(("hideout.quarantined-card", module), |ui| {
             region_card(ui, t, &title, |ui| {
@@ -214,6 +233,9 @@ impl Hub {
                 );
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(&reason).color(c(t.text)));
+                if let Some(l) = &note {
+                    kept_note_ui(ui, t, l);
+                }
                 if let Some(l) = held {
                     held_line_ui(ui, t, l);
                     return;
