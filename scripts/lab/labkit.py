@@ -245,6 +245,8 @@ def users_keyboard():
 
 
 _temp_folders = []
+# What follows one of these words is a secret: the feed's pairing token, a wallpaper's ticket, a password.
+_SECRET = re.compile(rb'(?i)(?:token|ticket|password|secret)\\?["\']?\s*[=:]\s*\\?["\']?([A-Za-z0-9+/_\-]{12,})')
 
 
 def temp_folder(prefix):
@@ -257,33 +259,74 @@ def temp_folder(prefix):
     return folder
 
 
+def _evidence(folder):
+    """The files in a case's temp folder that a failed check is read from: logs (the app's, a
+    plugin's), panel dumps, foxglove-lab report folders, the kept picture a slot read judges and the
+    UI tree. Never a settings file. A subfolder that can't be listed is an OSError."""
+    def unlisted(e):
+        raise e
+
+    logs, reports = folder / 'config' / 'logs', set()
+    for here, _, names in os.walk(folder, onerror=unlisted):
+        here = Path(here)
+        if 'report.json' in names or here.parent in reports:
+            reports.add(here)
+        for name in names:
+            f = here / name
+            if f.suffix in ('.toml', '.studio'):
+                continue
+            if (here in reports or logs in (here, *here.parents) or f.suffix in ('.log', '.pbm')
+                    or name == 'uia-tree.json' or (here.name == 'art' and f.match('kept-*.bin'))):
+                yield f
+
+
+def _keep_evidence(folder):
+    """Copies _evidence to lab-reports/<folder name>-kept, laid out as it was. A file holding a
+    token or ticket (after its name, or a value out of the folder's settings) is not copied; those
+    are returned. OSError: something was not read or not written."""
+    settings = [f for f in folder.rglob('*') if f.suffix in ('.toml', '.json') and f.is_file()]
+    secrets = {s for f in settings for s in _SECRET.findall(f.read_bytes())}
+    kept, held, copied = REPO / 'lab-reports' / f'{folder.name}-kept', [], 0
+    for f in _evidence(folder):
+        data, name = f.read_bytes(), f.relative_to(folder)
+        if _SECRET.search(data) or any(s in data for s in secrets):
+            held.append(name.as_posix())
+            continue
+        (kept / name).parent.mkdir(parents=True, exist_ok=True)
+        (kept / name).write_bytes(data)
+        copied += 1
+    if copied:
+        print(f"the test run's logs, dumps and reports: {kept}", flush=True)
+    return held
+
+
 def remove_temp_folders(within=5.0):
-    """Removes what temp_folder made (for a script that ends without atexit: os._exit). A process
-    that has just ended may hold a file for a moment, so a failure is tried again for up to `within`
-    seconds a folder; one that is still there then is said. A test app's logs are copied to
-    lab-reports first: a failed run is read from them."""
+    """Removes what temp_folder made (for a script that ends without atexit: os._exit), once its
+    evidence is in lab-reports (_keep_evidence); a folder with any of it not copied stays whole.
+    A process that has just ended may hold a file for a moment, so a failed removal is tried again
+    for up to `within` seconds a folder; one that is still there then is said."""
     while _temp_folders:
         folder = _temp_folders.pop()
-        logs = folder / 'config' / 'logs'
-        if logs.is_dir():
-            kept = REPO / 'lab-reports' / f'{folder.name}-logs'
-            try:
-                shutil.copytree(logs, kept, dirs_exist_ok=True)
-                print(f"the test app's logs: {kept}", flush=True)
-            except OSError as e:
-                print(f"the test app's logs were not kept ({e})", flush=True)
+        if not folder.exists():
+            continue
+        try:
+            held = _keep_evidence(folder)
+        except OSError as e:
+            print(f'temp folder kept, its evidence was not all copied: {folder} ({e})', flush=True)
+            continue
+        if held:
+            print(f'temp folder kept, not copied because of a token or ticket: {folder} ({", ".join(held)})', flush=True)
+            continue
         until = time.monotonic() + within
         while True:
             try:
                 shutil.rmtree(folder)
-            except FileNotFoundError:
-                if folder.exists() and time.monotonic() < until:
-                    continue  # something inside went while it was being removed
-            except OSError as e:
-                if time.monotonic() < until:
-                    time.sleep(0.2)
-                    continue
-                print(f'temp folder left behind: {folder} ({e})', flush=True)
+            except OSError as e:  # also FileNotFoundError: something inside went during the removal
+                if folder.exists():
+                    if time.monotonic() < until:
+                        time.sleep(0.2)
+                        continue
+                    print(f'temp folder left behind: {folder} ({e})', flush=True)
             break
 
 

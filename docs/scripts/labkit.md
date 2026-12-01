@@ -18,7 +18,7 @@ No case may leave the lights changed without saying so. `underglow_kept` wraps a
 
 ## Temp folders
 
-A lab script makes its folders under `%TEMP%` with `temp_folder(prefix)` (`temp_config` and `we_stand_in` use it); they are removed when the script ends, also after a failed check or an exception (#1540). A test app's logs are copied to `lab-reports\<folder name>-logs` first. A script that ends with `os._exit` calls `remove_temp_folders()` itself; a killed run leaves its folders.
+A lab script makes its folders under `%TEMP%` with `temp_folder(prefix)` (`temp_config` and `we_stand_in` use it); they are removed when the script ends, also after a failed check or an exception (#1540). What a failed check is read from is first copied to `lab-reports\<folder name>-kept`, laid out as it was: the app's and plugins' logs, panel dumps (`*.pbm`), `foxglove-lab` report folders, `art\kept-*.bin` and `uia-tree.json`. A case that writes other evidence there adds it to `_evidence`. Settings files are never copied, nor is any file holding a token or ticket. If a file is withheld for that, or anything cannot be read or copied, the whole folder stays and the run says where it is. A script that ends with `os._exit` calls `remove_temp_folders()` itself; a killed run leaves its folders.
 
 ## Running it from the CLI
 
