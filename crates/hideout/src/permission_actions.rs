@@ -1146,16 +1146,22 @@ impl PermUi {
             .filter_map(|id| {
                 let Ok(view) = reg.permission_view(id) else {
                     // A busy app file says nothing about what is saved: the last entry stays,
-                    // as long as it allows what is saved now (#1644).
+                    // as long as what it shows of the record is what is saved now (#1644).
                     if !reg.app_file_unreadable(id) {
                         return None;
                     }
-                    let saved = &reg.inventory.modules[id].granted;
+                    let m = &reg.inventory.modules[id];
                     let e = self.entries.iter().find(|e| &e.id == id)?;
-                    let same = e.view.granted.len() == saved.len()
-                        && e.view.granted.iter().all(|i| saved.contains(&i.raw));
+                    let run = || m.one_run.as_ref().map(|r| r.as_bound());
+                    let same = e.view.granted.len() == m.granted.len()
+                        && e.view.granted.iter().all(|i| m.granted.contains(&i.raw))
+                        && e.view.pending == m.pending_permissions
+                        && e.view.declined == m.declined_permissions
+                        && e.view.bound == m.bound.clone().or_else(run);
                     return same.then(|| Entry {
                         enabled: reg.hub.enabled(id),
+                        contains: reg.hub.appcontainer(),
+                        runs: running_as(&self.home, id),
                         note: e.note.clone().filter(|n| !is_later_line(n)),
                         ..e.clone()
                     });
@@ -4450,6 +4456,31 @@ appcontainer = true
                 .note
                 .clone();
         assert_eq!(note, Some(keep_off_note(Some(&view(&f).listing.name))));
+    }
+
+    /// #1644: an entry kept over a busy app file never outlives a change to what is saved.
+    #[cfg(windows)]
+    #[test]
+    fn keep_turned_off_while_the_app_file_is_busy_is_not_shown_on() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut f = fx("keep-busy-off", &["hub.notify", "screens.write"]);
+        allow_all(&mut f, Opener::TurnOn).unwrap();
+        f.ui.open_keep_confirm(ID);
+        f.ui.answer_keep(KeepAnswer::Keep);
+        let shown_on = |f: &Fx| {
+            f.ui.entries.iter().find(|e| e.id == ID).map(|e| {
+                section_for(ID, &e.view, false).unwrap().keep.unwrap().state == KeepState::On
+            })
+        };
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&f.exe)
+            .unwrap();
+        f.ui.refresh();
+        assert_eq!(shown_on(&f), Some(true), "nothing saved changed: kept");
+        f.ui.keep_off(ID);
+        assert_ne!(shown_on(&f), Some(true));
     }
 
     #[test]
