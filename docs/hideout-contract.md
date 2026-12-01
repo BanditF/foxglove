@@ -1163,6 +1163,8 @@ A program the app declares, which the user starts with a button on the app's pag
   The hub neither stops nor restarts it. A hub that can't start it that way refuses.
 - The hub tells the app the outcome (§5.3). The app shows the refusal's words and finds out
   for itself whether its program is running.
+- Another press of the same entry while it is being started, or within 1 s of a start, is the
+  same press: it starts nothing and sends nothing.
 
 ## 5. Panels across the process boundary
 
