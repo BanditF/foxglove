@@ -67,10 +67,9 @@ pub enum ZoneRole {
 }
 
 /// What a zone shows while the computer is away: the display off, or asleep (#1610).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ZoneAway {
-    #[default]
     Dark,
     /// Stays lit white: a part that should still be seen with the rest dark.
     White,
@@ -225,9 +224,10 @@ pub struct ZoneSpec {
     #[serde(default)]
     pub role: ZoneRole,
     /// `away = "white"` for a zone that stays lit white while the computer is away; dark
-    /// when unset.
+    /// when unset. A local entry's unset zone takes the bundled zone's value
+    /// ([`Catalog::with_local`]).
     #[serde(default)]
-    pub away: ZoneAway,
+    pub away: Option<ZoneAway>,
 }
 
 /// One known board.
@@ -244,7 +244,7 @@ pub struct CatalogDevice {
     /// How its thumbnail is drawn (`shape = "strip"`), when its kind doesn't say it well.
     #[serde(default)]
     pub shape: Option<Shape>,
-    /// The program that sets this device's own lights (`lighting_app = "Glow"`), named on the page
+    /// The app that sets this device's own lights (`lighting_app = "Glow"`), named on the page
     /// as where to change them while Foxglove can't (#1610). Unset unless established.
     #[serde(default)]
     pub lighting_app: Option<String>,
@@ -440,8 +440,9 @@ impl CatalogDevice {
                     ZoneRole::Ambient => ", role = \"ambient\"",
                 };
                 let away = match z.away {
-                    ZoneAway::Dark => "",
-                    ZoneAway::White => ", away = \"white\"",
+                    None => "",
+                    Some(ZoneAway::Dark) => ", away = \"dark\"",
+                    Some(ZoneAway::White) => ", away = \"white\"",
                 };
                 out.push_str(&format!(
                     "    {{ id = {}, name = {}{at}{role}{away} }},\n",
@@ -552,7 +553,9 @@ impl Catalog {
     }
 
     /// The user's own entries over this catalog: a local entry replaces a bundled one for the
-    /// same VID/PID, and a local hint a bundled one with the same id.
+    /// same VID/PID, and a local hint a bundled one with the same id. A local zone that
+    /// doesn't say what it shows while away takes that from the replaced entry's same zone,
+    /// so an entry saved before the key existed keeps its white zone (#1610).
     pub fn with_local(mut self, local: &Catalog) -> Self {
         for h in &local.hints {
             self.hints.retain(|b| b.id != h.id);
@@ -561,6 +564,14 @@ impl Catalog {
         for d in &local.devices {
             let mut d = d.clone();
             d.local = true;
+            if let Some(known) = self.find(d.vid, d.pid) {
+                for zone in &mut d.zones {
+                    zone.away = zone.away.or_else(|| {
+                        let same = known.zones.iter().find(|k| k.id == zone.id);
+                        same.and_then(|k| k.away)
+                    });
+                }
+            }
             self.devices.retain(|b| (b.vid, b.pid) != (d.vid, d.pid));
             self.devices.push(d);
         }
@@ -886,14 +897,14 @@ mod tests {
         let plain = Catalog::parse(&entry("", "")).unwrap();
         let d = &plain.devices[0];
         assert_eq!((d.away, d.at_sleep()), (DeviceAway::Dark, DeviceAway::Dark));
-        assert_eq!(d.zones[0].away, ZoneAway::Dark);
+        assert_eq!(d.zones[0].away, None);
         assert!(!d.to_toml().contains("away"), "{}", d.to_toml());
         assert!(!d.to_toml().contains("sleep"), "{}", d.to_toml());
         // `sleep` follows `away` unless it says otherwise.
         let own = Catalog::parse(&entry("away = \"own\"\n", ", away = \"white\"")).unwrap();
         let d = &own.devices[0];
         assert_eq!((d.away, d.at_sleep()), (DeviceAway::Own, DeviceAway::Own));
-        assert_eq!(d.zones[0].away, ZoneAway::White);
+        assert_eq!(d.zones[0].away, Some(ZoneAway::White));
         let back = Catalog::parse(&d.to_toml()).expect("written back");
         assert_eq!(&back.devices[0], &{
             let mut d = d.clone();
@@ -908,6 +919,41 @@ mod tests {
         assert_eq!(back.devices[0].sleep, Some(DeviceAway::Own));
         assert!(Catalog::parse(&entry("away = \"white\"\n", "")).is_err());
         assert!(Catalog::parse(&entry("", ", away = \"own\"")).is_err());
+    }
+
+    /// #1610: a 45L entry saved before the `away` key keeps its diamond white; a zone that
+    /// says `dark` itself stays dark.
+    #[test]
+    fn a_local_entry_takes_the_bundled_away_value_where_it_sets_none() {
+        use super::super::{dark_colours, BLACK, WHITE};
+        let local = |diamond: &str| {
+            Catalog::parse(&format!(
+                "[[device]]\nname = \"Mine\"\nvid = 0x103C\npid = 0x84FD\n\
+                 protocol = \"omen-tracer\"\nzones = [ {{ id = 2, name = \"in\" }}, \
+                 {{ id = 1, name = \"top\"{diamond} }} ]\n"
+            ))
+            .unwrap()
+        };
+        let dark = |local: &Catalog| {
+            let merged = Catalog::bundled().with_local(local);
+            let case = merged.find(0x103c, 0x84fd).unwrap();
+            assert!(case.local);
+            dark_colours(case.away, &case.zones, case.zones.len())
+        };
+        let old = local("");
+        assert_eq!(dark(&old), Some(vec![(0, BLACK), (1, WHITE)]), "by zone id");
+        assert!(
+            !old.to_toml().contains("away"),
+            "the user's file is as it was"
+        );
+        let own = local(", away = \"dark\"");
+        assert_eq!(dark(&own), Some(vec![(0, BLACK), (1, BLACK)]));
+        let back = Catalog::parse(&own.to_toml()).expect("written back");
+        assert_eq!(
+            dark(&back),
+            Some(vec![(0, BLACK), (1, BLACK)]),
+            "still its own"
+        );
     }
 
     #[test]

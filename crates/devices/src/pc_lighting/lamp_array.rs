@@ -4,7 +4,7 @@
 //! `Windows.Devices.Lights`) and this turns them into the zones every other light has, one per
 //! lamp.
 
-use super::{LampArrayInfo, LightingDevice, ZoneAway, ZoneRole, ZoneSpec};
+use super::{LampArrayInfo, LightingDevice, ZoneRole, ZoneSpec};
 use crate::{DeviceError, Result, Rgb};
 
 /// The most lamps that get a zone each (zone ids are one byte). A larger array still takes one
@@ -80,7 +80,7 @@ pub fn lamp_zones(lamps: &[Lamp]) -> Vec<ZoneSpec> {
             } else {
                 ZoneRole::Point
             },
-            away: ZoneAway::Dark,
+            away: None,
         })
         .collect()
 }

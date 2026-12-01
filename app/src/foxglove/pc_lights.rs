@@ -1125,6 +1125,11 @@ impl Worker {
         self.status = Some(st);
     }
 
+    /// The display's state as the worker starts, before its first scan.
+    fn read_display(&mut self, off: impl FnOnce() -> bool) {
+        self.dark = off();
+    }
+
     /// Writes the user's own catalog and rebuilds the merged one.
     fn save_local(&mut self) {
         self.catalog = self.bundled.clone().with_local(&self.local);
@@ -1781,8 +1786,8 @@ impl Worker {
                 };
                 // Your own entry for a bundled board keeps what the bundled one knows of it:
                 // its kind, the apps that fight Foxglove over it, its calibration hint, the
-                // app that sets its own lights and what it does while the PC is away (also
-                // zone by zone: one that stays white stays white).
+                // app that sets its own lights and what it does while the PC is away (its
+                // zones' own values come with the catalog merge).
                 if let Some(b) = self.bundled.find(device.vid, device.pid) {
                     if device.kind == pcl::DeviceKind::Other {
                         device.kind = b.kind;
@@ -1801,13 +1806,6 @@ impl Worker {
                     }
                     if device.sleep.is_none() {
                         device.sleep = b.sleep;
-                    }
-                    for zone in &mut device.zones {
-                        if let Some(known) = b.zones.iter().find(|z| z.id == zone.id) {
-                            if zone.away == pcl::ZoneAway::default() {
-                                zone.away = known.away;
-                            }
-                        }
                     }
                 }
                 self.local.put(device);
@@ -2526,7 +2524,7 @@ pub fn start() {
             })
         });
         // Started (or restarted) with the display already off: boards arrive dark.
-        worker.dark = lights_dark::dark();
+        worker.read_display(lights_dark::dark);
         let _ = ticketed(&tx, Msg::Scan);
         if worker.openrgb_settings().enabled {
             let _ = ticketed(&tx, Msg::OpenRgbConnect);
@@ -3130,13 +3128,75 @@ mod tests {
         assert_eq!(take(&sent), case_saved_reports(), "paused in the dark");
         w.handle(dark_msg(false), true, &mut |_| {});
         assert!(take(&sent).is_empty());
-        // Arriving in the dark (also a start with the display off).
+        // Arriving in the dark.
         let (mut w, sent) = worker(case_saved());
         w.dark = true;
         w.scan(&case_hid(), &mut nothing(), false, true);
         assert_eq!(take(&sent), case_dark_reports());
         w.handle(dark_msg(false), false, &mut |_| {});
         assert_eq!(take(&sent), case_saved_reports());
+    }
+
+    /// #1610: the display state read at startup decides how the first boards arrive.
+    #[test]
+    fn a_start_reads_the_display_state() {
+        for off in [true, false] {
+            let (mut w, sent) = worker(case_saved());
+            w.read_display(|| off);
+            w.scan(&case_hid(), &mut nothing(), false, true);
+            let want = if off {
+                case_dark_reports()
+            } else {
+                case_saved_reports()
+            };
+            assert_eq!(take(&sent), want, "display off: {off}");
+        }
+    }
+
+    /// #1610: a wake while the PC is still locked shows the saved colours (the lock released
+    /// the scene), and the scene draws again after the unlock.
+    #[test]
+    fn a_wake_while_locked_shows_the_saved_colours() {
+        let (mut w, sent) = worker(case_saved());
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        let frame = || Msg::SceneFrame {
+            key: CASE.into(),
+            colors: vec![(1, [9, 9, 9])],
+        };
+        w.handle(Msg::SceneStart, false, &mut |_| {});
+        w.handle(frame(), false, &mut |_| {});
+        take(&sent);
+        w.handle(Msg::Dark, false, &mut |_| {});
+        assert_eq!(take(&sent), case_dark_reports());
+        w.handle(Msg::SceneEnd, false, &mut |_| {});
+        assert!(take(&sent).is_empty(), "the lock's release writes nothing");
+        // Locking is no edge for the lights, so the display coming on is the wake.
+        w.handle(dark_msg(false), false, &mut |_| {});
+        assert_eq!(take(&sent), case_saved_reports());
+        w.handle(Msg::SceneStart, false, &mut |_| {});
+        w.handle(frame(), false, &mut |_| {});
+        assert!(take(&sent).contains(&report(2, [9, 9, 9])), "unlocked");
+    }
+
+    /// #1610: a Dynamic Lighting device nothing was set on in Foxglove is left alone, at the
+    /// dark and at the wake, though Windows would let Foxglove drive it.
+    #[test]
+    fn the_dark_leaves_a_lamp_array_not_set_up_alone() {
+        let calls = LampCalls::default();
+        let access = Arc::new(Mutex::new(pcl::LampAccess {
+            available: true,
+            enabled: true,
+        }));
+        let (w, _sent) = worker(Settings::default());
+        let mut w = w.with_lamp_opener(fake_lamps_with(&calls, &access));
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        assert!(w.drivers.contains_key("046d:c332"), "listed and open");
+        let line = w.go_dark(false);
+        assert!(line.contains("G502 Proteus Spectrum (no colours"), "{line}");
+        w.handle(dark_msg(false), false, &mut |_| {});
+        w.handle(Msg::Woke { settled: true }, false, &mut |_| {});
+        assert!(calls.lock().unwrap().is_empty());
+        assert!(w.snapshot().results.iter().all(|r| r.place != Place::Card));
     }
 
     /// The 45L's report for one zone, built from #423's layout.

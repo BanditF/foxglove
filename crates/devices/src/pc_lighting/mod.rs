@@ -104,7 +104,7 @@ pub struct Found {
     pub kind: DeviceKind,
     /// How its thumbnail is drawn, when the catalog says (#803).
     pub shape: Option<Shape>,
-    /// The program that sets its own lights, when the catalog says (#1610).
+    /// The app that sets its own lights, when the catalog says (#1610).
     pub lighting_app: Option<String>,
     /// What it does while the display is off, from the catalog (#1610).
     pub away: DeviceAway,
@@ -359,7 +359,7 @@ pub fn dark_colours(
     if away == DeviceAway::Own {
         return None;
     }
-    let colour = |i: usize| match zones.get(i).map(|z| z.away) {
+    let colour = |i: usize| match zones.get(i).and_then(|z| z.away) {
         Some(ZoneAway::White) => WHITE,
         Some(ZoneAway::Dark) | None => BLACK,
     };

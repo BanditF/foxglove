@@ -347,8 +347,8 @@ Foxglove controls them:
 
 Lights Foxglove sets turn off when the display turns off, and come back when it turns on again.
 The OMEN 45L's diamond display stays white. A lock alone changes nothing. Foxglove leaves a
-light alone while it is paused, while an app that fights over the device runs, or when it
-knows no colour or effect to bring back.
+light alone while it is paused, while an app that fights over the device runs, while Windows
+doesn't let Foxglove drive it, or when it knows no colour or effect to bring back.
 
 Each device shows what it can do as small chips, such as **Per-zone RGB · 5 zones**,
 **Per-LED RGB · 2 lamps**, or **Screen 160×68 · 1-bit · images & animations**. The controls

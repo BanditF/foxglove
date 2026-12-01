@@ -30,8 +30,7 @@ pub use wire::Controller;
 use super::caps::{Color, LightCaps};
 use super::zones::{Zone, ZoneSource, Zones};
 use super::{
-    calibrated, Control, DeviceAway, DeviceKind, Found, LightingDevice, ZoneAway, ZoneRole,
-    ZoneSpec,
+    calibrated, Control, DeviceAway, DeviceKind, Found, LightingDevice, ZoneRole, ZoneSpec,
 };
 use crate::{DeviceError, Result, Rgb};
 
@@ -242,7 +241,7 @@ pub fn zones(c: &Controller) -> Vec<ZoneSpec> {
         name,
         position: None,
         role: ZoneRole::Point,
-        away: ZoneAway::Dark,
+        away: None,
     };
     if c.leds.len() <= MAX_LEDS {
         return c
