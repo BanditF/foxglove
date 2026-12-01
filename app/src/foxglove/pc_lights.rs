@@ -46,6 +46,11 @@ use super::lights_dark::{self, Veiled};
 #[serde(default)]
 pub struct Settings {
     pub devices: BTreeMap<String, Saved>,
+    /// Each device on "Match keyboard", by key: the last keyboard colour it followed
+    /// (`#rrggbb`), for when there is none to follow (a start, a rainbow effect). Apart from
+    /// [`Saved::colors`], the user's own; dropped when the device stops matching.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub followed: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -388,6 +393,10 @@ fn not_back(name: &str) -> String {
 }
 
 static SNAPSHOT: Mutex<Option<Snapshot>> = Mutex::new(None);
+
+/// Writes the settings to the store.
+pub type Saver = Box<dyn FnMut(&Settings) -> Result<(), String> + Send>;
+
 /// A board's colours back after a scene: its key, its name and (zone index, colour) pairs.
 type Restore = (String, String, Vec<(usize, Rgb)>);
 
@@ -466,12 +475,17 @@ pub fn try_send(msg: Msg) -> bool {
 /// `timeout`.
 pub fn send_and_wait(msg: Msg, timeout: std::time::Duration) -> Option<Snapshot> {
     let ticket = queue(msg)?;
+    handled(ticket, timeout).then(snapshot)
+}
+
+/// Waits (at most `timeout`) until the worker is done with the request numbered `ticket`.
+fn handled(ticket: u64, timeout: std::time::Duration) -> bool {
     let (lock, done) = &TICKETS;
     let tickets = lock.lock().unwrap_or_else(|e| e.into_inner());
     let (tickets, _) = done
         .wait_timeout_while(tickets, timeout, |t| t.1 < ticket)
         .unwrap_or_else(|e| e.into_inner());
-    (tickets.1 >= ticket).then(snapshot)
+    tickets.1 >= ticket
 }
 
 /// The worker handled this many more requests and published the snapshot.
@@ -699,6 +713,9 @@ pub struct Worker {
     /// [`Msg::HandBack`] was handled: nothing goes dark any more.
     quitting: bool,
     pub settings: Settings,
+    saver: Saver,
+    /// [`Settings::followed`] as the store last took it: what a next start finds.
+    followed_saved: BTreeMap<String, String>,
     /// What the keyboard last reported it shows ("Match keyboard" follows it).
     follow: Option<KeyboardLights>,
     conflicts: Vec<Conflicting>,
@@ -800,7 +817,9 @@ impl Worker {
             drivers: BTreeMap::new(),
             dark: false,
             quitting: false,
+            followed_saved: settings.followed.clone(),
             settings,
+            saver: Box::new(|_| Ok(())),
             follow: None,
             conflicts: Vec::new(),
             status: None,
@@ -825,6 +844,44 @@ impl Worker {
     pub fn with_lease_sink(mut self, sink: Arc<dyn super::board_sources::Sink>) -> Self {
         self.lease_sink = Some(sink);
         self
+    }
+
+    /// Saves the settings through `saver` ([`Self::save`]); without one they stay in memory.
+    pub fn with_saver(mut self, saver: Saver) -> Self {
+        self.saver = saver;
+        self
+    }
+
+    /// Writes the settings if they changed. A failed write is logged; the next change, or the
+    /// next dark that needs a followed colour, tries again.
+    pub fn save(&mut self) {
+        if !std::mem::take(&mut self.dirty) {
+            return;
+        }
+        match (self.saver)(&self.settings) {
+            Ok(()) => self.followed_saved = self.settings.followed.clone(),
+            Err(e) => eprintln!("Foxglove: can't save the PC lighting settings: {e}"),
+        }
+    }
+
+    /// Keeps [`Settings::followed`] current: the keyboard's colour for each device that
+    /// matches it (an effect that can't be matched leaves the last one), none for the others.
+    fn remember_followed(&mut self) {
+        let now = self.follow.and_then(|k| k.colors(1));
+        let now = now.and_then(|c| c.first().copied()).map(hex);
+        let Settings { devices, followed } = &mut self.settings;
+        let before = followed.len();
+        followed.retain(|key, _| devices.get(key).is_some_and(|s| s.match_keyboard));
+        let mut changed = followed.len() != before;
+        if let Some(colour) = now {
+            for (key, _) in devices.iter().filter(|(_, s)| s.match_keyboard) {
+                if followed.get(key) != Some(&colour) {
+                    followed.insert(key.clone(), colour.clone());
+                    changed = true;
+                }
+            }
+        }
+        self.dirty |= changed;
     }
 
     /// OpenRGB's settings (the store's `[openrgb]`), and where its connection's news goes. It
@@ -1104,21 +1161,46 @@ impl Worker {
             })
     }
 
-    /// The colours the user chose for a device, per zone: the followed colour while it matches
-    /// the keyboard, else the saved ones (`None` where nothing was saved).
+    /// The colours the user chose for a device, per zone. While it matches the keyboard: the
+    /// keyboard's colour, or the last one followed when there is none to follow. Else the
+    /// saved ones (`None` where nothing was saved).
     fn saved_colors(&self, f: &Found) -> Vec<Option<Rgb>> {
-        let saved = self.settings.devices.get(&f.key);
-        if saved.is_some_and(|s| s.match_keyboard) {
+        if self.matching(&f.key) {
             if let Some(colors) = self.follow.and_then(|k| k.colors(f.zones.len())) {
                 return colors.into_iter().map(|c| Some(rgb(c))).collect();
             }
+            if let Some(c) = self.last_followed(&f.key) {
+                return vec![Some(c); f.zones.len()];
+            }
         }
-        self.stored_colors(f)
+        self.own_colors(f)
     }
 
-    /// The saved colours alone, per zone: what a next start can put back. A followed colour
-    /// is only in memory.
+    /// What a next start can put back, per zone: the last followed colour of a device that
+    /// matches the keyboard, once the store has it, else the user's saved colours.
     fn stored_colors(&self, f: &Found) -> Vec<Option<Rgb>> {
+        let key = &f.key;
+        if self.matching(key) && self.settings.followed.get(key) == self.followed_saved.get(key) {
+            if let Some(c) = self.last_followed(key) {
+                return vec![Some(c); f.zones.len()];
+            }
+        }
+        self.own_colors(f)
+    }
+
+    fn matching(&self, key: &str) -> bool {
+        self.settings
+            .devices
+            .get(key)
+            .is_some_and(|s| s.match_keyboard)
+    }
+
+    fn last_followed(&self, key: &str) -> Option<Rgb> {
+        parse_hex(self.settings.followed.get(key)?).map(rgb)
+    }
+
+    /// The user's saved colours alone, per zone.
+    fn own_colors(&self, f: &Found) -> Vec<Option<Rgb>> {
         let saved = self.settings.devices.get(&f.key);
         f.zones
             .iter()
@@ -1180,21 +1262,19 @@ impl Worker {
     }
 
     /// Takes one board dark, keeping what it showed. `Err`: why it is left alone, or why the
-    /// dark didn't take. Saves nothing.
+    /// dark didn't take. Changes no setting; a followed colour the store lacks is saved first.
     fn darken_board(&mut self, f: &Found) -> Result<(), String> {
         if let Some(c) = self.conflicts.iter().find(|c| c.key == f.key) {
             return Err(format!("{} is running", c.app));
         }
+        // A followed colour counts only once the store has it.
+        if self.settings.followed.get(&f.key) != self.followed_saved.get(&f.key) {
+            self.dirty = true;
+            self.save();
+        }
         let saved = self.stored_colors(f);
         let effect = self.saved_effect(&f.key).is_some();
         let leased = self.leased.contains_key(&f.key);
-        // "Match keyboard" is saved, and the keyboard has reported a colour it can show.
-        let following = self
-            .settings
-            .devices
-            .get(&f.key)
-            .is_some_and(|s| s.match_keyboard)
-            && self.follow.and_then(|k| k.colors(f.zones.len())).is_some();
         let Some(d) = self.drivers.get_mut(&f.key) else {
             return Err("not open".into());
         };
@@ -1208,16 +1288,16 @@ impl Worker {
             d.hold();
             return Err("Windows doesn't let Foxglove drive it now".into());
         }
-        // Only what a next start can bring back goes dark: a saved colour, or every zone with
-        // a saved effect. A colour only in memory (a scene, a preview) would be lost with the
-        // process, and the zone left black. The exceptions are a leased board and one that
-        // follows the keyboard: their known colours go dark, and a quit writes them back
+        // Only what a next start can bring back goes dark: a saved colour (a followed one
+        // included), or every zone with a saved effect. A colour only in memory (a scene, a
+        // preview) would be lost with the process, and the zone left black. The exception is a
+        // leased board: its known colours go dark, and a quit writes them back
         // ([`Msg::HandBack`]).
         let known = d.colors();
         colors.retain(|&(i, _)| {
             effect
                 || saved.get(i).is_some_and(Option::is_some)
-                || ((leased || following) && known.get(i).is_some_and(Option::is_some))
+                || (leased && known.get(i).is_some_and(Option::is_some))
         });
         if colors.is_empty() {
             d.hold();
@@ -1591,6 +1671,7 @@ impl Worker {
         let drawn_over = self.effect_keys(&msg);
         let gives_back = matches!(msg, Msg::SceneEnd | Msg::LeaseEnd(_));
         self.handle_inner(msg, paused, wait);
+        self.remember_followed();
         // A device set to play an effect of its own plays it again once the steady colours
         // this request wrote are on. Paused, only what gives the lights back does (#404).
         if paused && !gives_back {
@@ -2578,6 +2659,11 @@ pub fn start() {
             writers,
             Box::new(lamp_arrays),
         )
+        .with_saver(Box::new(|settings| {
+            super::store::section(STORE_OWNER, "pc_lighting")
+                .save(settings)
+                .map_err(|e| e.to_string())
+        }))
         .with_background(super::scene_lamps::identity())
         .with_lease_sink(Arc::new(super::board_sources::WorkerSink))
         .with_lamp_opener({
@@ -2692,13 +2778,7 @@ pub fn start() {
                     let _ = ticketed(&tx, Msg::OpenRgbConnect);
                 });
             }
-            if std::mem::take(&mut worker.dirty) {
-                if let Err(e) =
-                    super::store::section(STORE_OWNER, "pc_lighting").save(&worker.settings)
-                {
-                    eprintln!("Foxglove: can't save the PC lighting settings: {e}");
-                }
-            }
+            worker.save();
             let snapshot = worker.snapshot();
             // The keyboards among the devices found, for the focus (#799).
             let lamp_keyboards = scanned
@@ -2795,16 +2875,14 @@ pub fn hand_back(timeout: std::time::Duration) -> bool {
 /// Ends a scene on the boards and waits (at most `timeout`) until their colours are back, so
 /// quitting right after still restores them. False if it didn't finish in time.
 pub fn end_scene(timeout: std::time::Duration) -> bool {
+    QUEUE.get().is_none_or(|q| end_scene_on(q, timeout))
+}
+
+/// [`end_scene`] on the worker's queue.
+fn end_scene_on(q: &Mutex<mpsc::Sender<Msg>>, timeout: std::time::Duration) -> bool {
     let (count, changed) = &SCENE_ENDS;
     let before = *count.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(q) = QUEUE.get() else {
-        return true;
-    };
-    if q.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .send(Msg::SceneEnd)
-        .is_err()
-    {
+    if ticketed(&q.lock().unwrap_or_else(|e| e.into_inner()), Msg::SceneEnd).is_none() {
         return true;
     }
     let guard = count.lock().unwrap_or_else(|e| e.into_inner());
@@ -3388,6 +3466,178 @@ mod tests {
                 case_reports(&[0, 1, 2, 3, 4].map(|i| (i, [0, 0, 255])))
             );
         }
+    }
+
+    /// What the store last took, as TOML.
+    type Disk = Arc<Mutex<String>>;
+
+    /// A worker saving to a fake store, which refuses while `fail` is set.
+    fn stored_worker(fail: bool) -> (Worker, Sent, Disk, Arc<Mutex<usize>>) {
+        let (w, sent) = worker(Settings::default());
+        let disk = Disk::default();
+        let saves: Arc<Mutex<usize>> = Arc::default();
+        let (d, n) = (disk.clone(), saves.clone());
+        let w = w.with_saver(Box::new(move |s| {
+            if fail {
+                return Err("disk full".into());
+            }
+            *d.lock().unwrap() = toml::to_string(s).unwrap();
+            *n.lock().unwrap() += 1;
+            Ok(())
+        }));
+        (w, sent, disk, saves)
+    }
+
+    /// The case matching a blue keyboard, nothing of the user's own saved, then dark.
+    fn dark_on_match() -> (Worker, Sent, Disk) {
+        let (mut w, sent, disk, _) = stored_worker(false);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        w.handle(Msg::Match(CASE.into(), true), false, &mut no_wait());
+        w.handle(Msg::Keyboard(solid(240)), false, &mut no_wait());
+        take(&sent);
+        w.handle(Msg::Dark, false, &mut |_| {});
+        assert_eq!(take(&sent), case_dark_reports());
+        (w, sent, disk)
+    }
+
+    fn case_blue_reports() -> Vec<Vec<u8>> {
+        case_reports(&[0, 1, 2, 3, 4].map(|i| (i, [0, 0, 255])))
+    }
+
+    fn rainbow() -> Msg {
+        Msg::Keyboard(KeyboardLights {
+            effect: 2,
+            ..solid(0)
+        })
+    }
+
+    /// A next process on what the store holds.
+    fn from_disk(disk: &Disk, display_off: bool) -> (Worker, Sent) {
+        let (mut w, sent) = worker(toml::from_str(&disk.lock().unwrap()).unwrap());
+        w.read_display(|| display_off);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        (w, sent)
+    }
+
+    /// #1610: a restart while a board on "Match keyboard" is dark brings the last followed
+    /// colour back, with no keyboard report or with a rainbow one.
+    #[test]
+    fn restart_parity_a_dark_matching_board_comes_back() {
+        for report in [None, Some(rainbow())] {
+            for display_off in [false, true] {
+                let (_before, _, disk) = dark_on_match();
+                let (mut after, sent) = from_disk(&disk, display_off);
+                let case = format!("{report:?}, {display_off}");
+                if display_off {
+                    assert_eq!(take(&sent), case_dark_reports(), "{case}");
+                } else {
+                    assert_eq!(take(&sent), case_blue_reports(), "{case}");
+                }
+                if let Some(msg) = report.clone() {
+                    after.handle(msg, false, &mut no_wait());
+                    assert!(take(&sent).is_empty(), "{case}");
+                }
+                if display_off {
+                    after.handle(dark_msg(false), false, &mut |_| {});
+                    assert_eq!(take(&sent), case_blue_reports(), "{case}");
+                }
+                assert!(after.settings.devices[CASE].colors.is_empty(), "{case}");
+            }
+        }
+    }
+
+    /// #1610: a matching board that arrives again in the dark, the keyboard on a rainbow,
+    /// stays dark and comes back at the wake.
+    #[test]
+    fn restart_parity_a_matching_board_arriving_again_in_the_dark_comes_back() {
+        let (mut w, sent, _) = dark_on_match();
+        w.handle(rainbow(), false, &mut no_wait());
+        w.scan(&[], &mut nothing(), false, true);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        assert_eq!(take(&sent), case_dark_reports());
+        w.handle(dark_msg(false), false, &mut |_| {});
+        assert_eq!(take(&sent), case_blue_reports());
+    }
+
+    /// #1610: the followed colour is saved when it changes only, and one the store refused
+    /// darkens nothing.
+    #[test]
+    fn a_followed_colour_is_saved_once_and_must_be_saved_to_go_dark() {
+        let (mut w, _sent, _, saves) = stored_worker(false);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        w.handle(Msg::Match(CASE.into(), true), false, &mut no_wait());
+        for _ in 0..3 {
+            w.handle(Msg::Keyboard(solid(240)), false, &mut no_wait());
+            w.save();
+            w.handle(rainbow(), false, &mut no_wait());
+            w.save();
+        }
+        w.handle(Msg::Dark, false, &mut |_| {});
+        assert_eq!(*saves.lock().unwrap(), 1);
+
+        let (mut w, sent, _, _) = stored_worker(true);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        w.handle(Msg::Match(CASE.into(), true), false, &mut no_wait());
+        w.handle(Msg::Keyboard(solid(240)), false, &mut no_wait());
+        w.save();
+        take(&sent);
+        w.handle(Msg::Dark, false, &mut |_| {});
+        assert!(take(&sent).is_empty());
+    }
+
+    /// #1610: "Match keyboard" turned off, by its box or by picking colours, drops the
+    /// followed colour; the user's own stay.
+    #[test]
+    fn match_keyboard_off_drops_the_followed_colour() {
+        let pick = Msg::Set {
+            key: CASE.into(),
+            colors: (0..5).map(|i| (i, [7, 7, 7])).collect(),
+        };
+        for off in [Msg::Match(CASE.into(), false), pick] {
+            let (mut w, sent, disk) = dark_on_match();
+            w.handle(dark_msg(false), false, &mut |_| {});
+            w.handle(off.clone(), false, &mut no_wait());
+            w.save();
+            assert!(w.settings.followed.is_empty(), "{off:?}");
+            take(&sent);
+            let (after, sent) = from_disk(&disk, false);
+            assert!(after.settings.followed.is_empty(), "{off:?}");
+            let own = if after.settings.devices[CASE].colors.is_empty() {
+                Vec::new()
+            } else {
+                case_reports(&[0, 1, 2, 3, 4].map(|i| (i, [7, 7, 7])))
+            };
+            assert_eq!(take(&sent), own, "{off:?}");
+        }
+    }
+
+    /// A settings file from before the followed colours loads, and gains nothing unasked.
+    #[test]
+    fn settings_without_followed_colours_load() {
+        let old = "[devices.\"103c:84fd\"]\nmatch_keyboard = true\n\
+                   [devices.\"103c:84fd\".colors]\n1 = \"#112231\"\n";
+        let s: Settings = toml::from_str(old).unwrap();
+        assert!(s.followed.is_empty() && s.devices[CASE].match_keyboard);
+        assert_eq!(s.devices[CASE].colors["1"], "#112231");
+        assert!(!toml::to_string(&s).unwrap().contains("followed"));
+    }
+
+    /// A wait for a request sent after a scene end waits for that request: the scene end is
+    /// numbered like any other. The only test that sends on a queue.
+    #[test]
+    fn a_wait_after_a_scene_end_waits_for_its_own_request() {
+        let (tx, rx) = mpsc::channel();
+        let q = Mutex::new(tx);
+        let short = Duration::from_millis(10);
+        // No worker takes it, so this only sends.
+        end_scene_on(&q, Duration::ZERO);
+        let later = ticketed(&q.lock().unwrap(), Msg::Scan).unwrap();
+        assert_eq!(rx.recv().unwrap(), Msg::SceneEnd);
+        drop(Handled(1));
+        assert!(!handled(later, short), "only the scene end is done");
+        assert_eq!(rx.recv().unwrap(), Msg::Scan);
+        drop(Handled(1));
+        assert!(handled(later, short));
     }
 
     /// #1610: a quit while dark puts a saved board's colours back, and a quit with the display
