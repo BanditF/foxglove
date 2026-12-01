@@ -42,7 +42,7 @@ fn waiting(dir: &std::path::Path) -> (Hub, Asked) {
     )
 }
 
-fn needs_hub(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
+pub(super) fn needs_hub(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
     art_in(
         dir,
         &[
@@ -55,7 +55,7 @@ fn needs_hub(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
     )
 }
 
-fn quarantined(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
+pub(super) fn quarantined(dir: &std::path::Path, previous: Option<&str>) -> (Hub, Asked) {
     let (mut hub, asked) = art_in(dir, &[]);
     hub.panels.quarantine(SUP);
     for (k, v) in [
