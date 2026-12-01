@@ -8,8 +8,8 @@
 //! Sentence case. The window never says "permission string", "provide", "method", "router",
 //! "hash" or an id, except the selectable path and the list code.
 
-use hideout_contract::capability::has_switch;
-use hideout_contract::permission::OneRun;
+use hideout_contract::capability::{has_switch, Capability};
+use hideout_contract::permission::{OneRun, Permission};
 use hideout_supervisor::contain::{Held, Open};
 
 pub const ALLOW_NONE: &str = "Allow none";
@@ -589,6 +589,8 @@ pub struct ListItem {
     /// only: the command never checks anything). Set when the dialog opens and kept while the
     /// user checks or unchecks it; never set for an item that can't be allowed.
     pub asked: bool,
+    /// Off from an earlier version: the installed one no longer asks for it (#1570).
+    pub kept: bool,
 }
 
 impl ListItem {
@@ -817,20 +819,31 @@ impl PermDialog {
 
     /// "<name> asks for these <N> things. Each app that uses them still needs its own
     /// permission." One item reads "asks for 1 thing"; none, "<name> doesn't ask for
-    /// anything." "Nothing leaves this PC." follows only while [`Self::stays_local`].
+    /// anything." `N` is what the installed version lists; items off from an earlier one that
+    /// can still be allowed are counted apart (#1570). "Nothing leaves this PC." follows only
+    /// while [`Self::stays_local`].
     pub fn intro(&self) -> String {
-        let n = self.items.len();
+        let n = self.items.iter().filter(|i| !i.kept).count();
+        let earlier = self.allowable().filter(|i| i.kept).count();
         let mut s = match n {
             0 => format!("{} doesn't ask for anything.", self.name),
             1 => format!("{} asks for 1 thing.", self.name),
             _ => format!("{} asks for these {n} things.", self.name),
         };
-        if n > 0 {
-            let never = n - self.allowable().count();
+        if n + earlier > 0 {
+            let never = n - self.allowable().filter(|i| !i.kept).count();
             if never > 0 {
                 s.push_str(&format!(" {never} can't be allowed."));
             }
-            s.push_str(if n == 1 {
+            match earlier {
+                0 => {}
+                1 => s.push_str(" 1 more is off from an earlier version; you can still allow it."),
+                k => s.push_str(&format!(
+                    " {k} more are off from an earlier version; you can still allow them."
+                )),
+            }
+            let used = if n > 0 { n } else { earlier };
+            s.push_str(if used == 1 {
                 " Each app that uses it still needs its own permission."
             } else {
                 " Each app that uses them still needs its own permission."
@@ -1289,8 +1302,13 @@ impl PermDialog {
             (false, true) => phrases.push("use your PC lights".into()),
             _ => {}
         }
+        let any_net = self.switches().any(|i| i.sensitive && i.raw == "net");
         for i in self.switches().filter(|i| i.sensitive) {
             if i.raw == "device.hid:keyboard" || i.raw == "device.hid:lighting" {
+                continue;
+            }
+            // "use any network" already says it (#1570).
+            if any_net && net_reach(&i.raw) == Some(NetReach::Remote) {
                 continue;
             }
             let p = can_phrase(&i.raw);
@@ -1333,23 +1351,35 @@ impl PermDialog {
         })
     }
 
-    /// The line under the sensitive group.
+    /// The line under the sensitive group: what the switches let the app reach, and whether
+    /// anything holds it to that.
     pub fn sensitive_note(&self) -> String {
         let asks = |p: &dyn Fn(&str) -> bool| self.switches().any(|i| p(&i.raw));
         let hw = asks(&|r| r.starts_with("device.hid:") || r == "hid.raw");
-        let net = asks(&|r| r == "net" || r.starts_with("net."));
-        let what = match (hw, net) {
-            (true, true) => "your devices and the internet directly",
-            (true, false) => "your devices directly",
-            (false, true) => "the internet directly",
-            (false, false) => {
-                return format!("Hideout can't limit what {} does with these.", self.name)
-            }
+        let net = |n: NetReach| asks(&|r| net_reach(r) == Some(n));
+        let any = net(NetReach::Any);
+        let reached: Vec<&str> = [
+            (hw, "your devices directly"),
+            (any, "any network directly"),
+            (net(NetReach::Remote), "the servers listed here"),
+            (net(NetReach::Local), "other programs on this PC"),
+        ]
+        .into_iter()
+        .filter_map(|(asked, words)| asked.then_some(words))
+        .collect();
+        let what = match reached.split_last() {
+            None => return format!("Hideout can't limit what {} does with these.", self.name),
+            Some((last, [])) => last.to_string(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         };
-        format!(
-            "These let {} reach {what}. Hideout can't limit what it does with them.",
-            self.name
-        )
+        // Only a contained app is held to its list (#1529), and allowing `files` ends that.
+        let listed_only = !hw && !any && self.held().contained() && !asks(&|r| r == "files");
+        let limit = if listed_only {
+            "Hideout lets it reach only the addresses and ports listed."
+        } else {
+            "Hideout can't limit what it does with them."
+        };
+        format!("These let {} reach {what}. {limit}", self.name)
     }
 
     /// The items the All box covers: with a box and not sensitive. A sensitive item is only
@@ -1478,6 +1508,36 @@ impl PermDialog {
     }
 }
 
+/// What a network ask reaches (#1570).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NetReach {
+    /// `net`: anything.
+    Any,
+    /// A connection to another computer.
+    Remote,
+    /// A connection to this PC, or listening on it.
+    Local,
+}
+
+/// What `raw` reaches over the network; `None` for any other ask, and for one that doesn't parse.
+fn net_reach(raw: &str) -> Option<NetReach> {
+    let Ok(Capability::Kept(p)) = Capability::parse(raw) else {
+        return None;
+    };
+    match p {
+        Permission::Net => Some(NetReach::Any),
+        Permission::NetConnect { host, .. } => Some(
+            if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
+                NetReach::Local
+            } else {
+                NetReach::Remote
+            },
+        ),
+        Permission::NetListenUdp(_) | Permission::NetListenTcp(_) => Some(NetReach::Local),
+        _ => None,
+    }
+}
+
 /// What a permission lets the app do, in the words of "<name> can: ...". Every sensitive ask
 /// has its own phrase; one this table does not know says so rather than hiding it.
 pub fn can_phrase(raw: &str) -> &'static str {
@@ -1489,7 +1549,8 @@ pub fn can_phrase(raw: &str) -> &'static str {
         "key.events" => "see every key you press",
         "files" => "read and write your files",
         "net" => "use any network",
-        r if r.starts_with("net.") => "go online",
+        r if net_reach(r) == Some(NetReach::Remote) => "connect to other computers",
+        r if net_reach(r) == Some(NetReach::Local) => "talk to other programs on this PC",
         r if r.starts_with("provide:gpu.") => "answer every app's AI requests",
         r if r.starts_with("ai.ask:") => "send questions to an AI service",
         r if r.starts_with("secrets.ref:") => "use a secret you stored",
@@ -1866,6 +1927,7 @@ mod tests {
             new: false,
             before: false,
             asked: false,
+            kept: false,
         }
     }
 
@@ -2893,6 +2955,156 @@ mod tests {
         assert_eq!(more.capability_line(), None);
     }
 
+    /// #1570: items off from an earlier version are counted apart from what this one lists.
+    #[test]
+    fn the_intro_counts_items_from_an_earlier_version_apart() {
+        let kept = |raw: &str| ListItem {
+            kept: true,
+            ..item(raw, Group::ShareStatus, false, false)
+        };
+        let mut d = dialog();
+        d.reach.held = Held::Off;
+        let listed = "Foxglove asks for these 4 things. 1 can't be allowed.";
+        let each = " Each app that uses them still needs its own permission.";
+        assert_eq!(d.intro(), format!("{listed}{each}"));
+        d.items.push(kept("facts.read:a.*"));
+        assert_eq!(
+            d.intro(),
+            format!(
+                "{listed} 1 more is off from an earlier version; you can still allow it.{each}"
+            )
+        );
+        d.items.push(kept("facts.read:b.*"));
+        let two = " 2 more are off from an earlier version; you can still allow them.";
+        assert_eq!(d.intro(), format!("{listed}{two}{each}"));
+        // One that can't be allowed any more is in neither count.
+        d.items.push(ListItem {
+            allowable: false,
+            group: Group::CantBeAllowed,
+            ..kept("facts.write:c.*")
+        });
+        assert_eq!(d.intro(), format!("{listed}{two}{each}"));
+        // A version that lists nothing.
+        d.items.retain(|i| i.kept && i.allowable);
+        assert_eq!(
+            d.intro(),
+            format!("Foxglove doesn't ask for anything.{two}{each}")
+        );
+    }
+
+    /// #1570: the note names each class of ask, and says "only" the listed ones just while a
+    /// container holds the app to them.
+    #[test]
+    fn the_sensitive_note_names_what_each_class_of_ask_reaches() {
+        let note = |held: Held, raws: &[&str]| {
+            let asks: Vec<(&str, bool)> = raws.iter().map(|r| (*r, true)).collect();
+            let mut d = fr2_dialog(&asks);
+            d.reach.held = held;
+            d.sensitive_note()
+        };
+        let only = "Hideout lets it reach only the addresses and ports listed.";
+        let open = "Hideout can't limit what it does with them.";
+        let local: &[&str] = &[
+            "net.connect:localhost:80",
+            "net.connect:127.0.0.1:4455",
+            "net.listen:udp:127.0.0.1:5568",
+            "net.listen:tcp:127.0.0.1:47911",
+        ];
+        for &raw in local {
+            assert_eq!(
+                note(Held::Contained, &[raw]),
+                format!("These let Foxglove reach other programs on this PC. {only}"),
+                "{raw}"
+            );
+        }
+        let remote = "net.connect:api.example.com:443";
+        assert_eq!(
+            note(Held::Contained, &[remote]),
+            format!("These let Foxglove reach the servers listed here. {only}")
+        );
+        let both = [remote, local[0]];
+        let what =
+            "These let Foxglove reach the servers listed here and other programs on this PC.";
+        assert_eq!(note(Held::Contained, &both), format!("{what} {only}"));
+        assert_eq!(
+            note(Held::Contained, &["net"]),
+            format!("These let Foxglove reach any network directly. {open}")
+        );
+        for hw in ["device.hid:keyboard", "hid.raw"] {
+            assert_eq!(
+                note(Held::Contained, &[hw, local[0]]),
+                format!(
+                    "These let Foxglove reach your devices directly and other programs on this \
+                     PC. {open}"
+                )
+            );
+        }
+        assert_eq!(
+            note(Held::Contained, &["hid.raw", "net", remote, local[0]]),
+            format!(
+                "These let Foxglove reach your devices directly, any network directly, the \
+                 servers listed here and other programs on this PC. {open}"
+            )
+        );
+        // An app that runs as an ordinary program, or may after Allow, isn't held to the list.
+        for held in [Held::Unsaid, Held::Off, Held::Outside, Held::Unchecked] {
+            assert_eq!(note(held, &both), format!("{what} {open}"), "{held:?}");
+        }
+        assert_eq!(
+            note(Held::Contained, &[remote, local[0], "files"]),
+            format!("{what} {open}")
+        );
+    }
+
+    /// #1570: what each network ask lets the app do, and "any network" covers other computers.
+    #[test]
+    fn the_network_asks_say_what_they_reach() {
+        for (raw, words) in [
+            ("net", "use any network"),
+            (
+                "net.connect:api.example.com:443",
+                "connect to other computers",
+            ),
+            ("net.connect:*.example.com:*", "connect to other computers"),
+            (
+                "net.connect:localhost:80",
+                "talk to other programs on this PC",
+            ),
+            (
+                "net.connect:127.0.0.1:4455",
+                "talk to other programs on this PC",
+            ),
+            (
+                "net.listen:udp:127.0.0.1:5568",
+                "talk to other programs on this PC",
+            ),
+            (
+                "net.listen:tcp:127.0.0.1:47911",
+                "talk to other programs on this PC",
+            ),
+            (
+                "net.example",
+                "do something Hideout can't describe in a line",
+            ),
+        ] {
+            assert_eq!(can_phrase(raw), words, "{raw}");
+        }
+        let d = fr2_dialog(&[
+            ("net", true),
+            ("net.connect:api.example.com:443", true),
+            ("net.connect:127.0.0.1:4455", true),
+        ]);
+        assert_eq!(
+            d.capability_line().unwrap(),
+            "Foxglove can: use any network and talk to other programs on this PC."
+        );
+        let scoped = fr2_dialog(&[("net.connect:api.example.com:443", true)]);
+        assert_eq!(
+            scoped.capability_line().unwrap(),
+            "Foxglove can: connect to other computers."
+        );
+    }
+
     /// #1529: with no device or network among the asks, the note under the sensitive group says
     /// its one thing once.
     #[test]
@@ -3012,7 +3224,7 @@ mod tests {
         );
         assert_eq!(
             d.sensitive_note(),
-            "These let Gizmo Keys reach your devices and the internet directly. \
+            "These let Gizmo Keys reach your devices directly and any network directly. \
              Hideout can't limit what it does with them."
         );
         assert_eq!(needs_ok_heading(4), "These need your OK (4)");

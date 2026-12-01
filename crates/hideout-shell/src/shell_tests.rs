@@ -3437,6 +3437,7 @@ fn renders_the_not_limited_states_for_review() {
                     new: false,
                     before: false,
                     asked: false,
+                    kept: false,
                 }
             })
             .collect();
@@ -3925,6 +3926,7 @@ fn renders_the_permission_dialog_for_review() {
                 new: false,
                 before: false,
                 asked: false,
+                kept: false,
             })
             .collect();
         if extra {
@@ -3940,6 +3942,7 @@ fn renders_the_permission_dialog_for_review() {
                 new: false,
                 before: false,
                 asked: false,
+                kept: false,
             });
             items.push(ListItem {
                 raw: "modules.manage".into(),
@@ -3953,6 +3956,7 @@ fn renders_the_permission_dialog_for_review() {
                 new: false,
                 before: false,
                 asked: false,
+                kept: false,
             });
         }
         items.sort_by_key(|i| (i.group, i.raw.clone()));
@@ -4067,6 +4071,7 @@ fn renders_the_permission_dialog_for_review() {
                         new: false,
                         before: false,
                         asked: false,
+                        kept: false,
                     });
                     d.items.sort_by_key(|i| (i.group, i.raw.clone()));
                     d.code = "c41e07ab92d3f6a8".into();
@@ -4329,6 +4334,7 @@ fn renders_the_grants_more_header_for_review() {
                 new: true,
                 before: false,
                 asked: false,
+                kept: false,
             })
             .collect();
         items.sort_by_key(|i| (i.group, i.raw.clone()));
@@ -4395,6 +4401,7 @@ fn renders_the_reask_with_allowed_before_for_review() {
         new: false,
         before,
         asked: false,
+        kept: false,
     };
     for (dark, tag) in [(true, "dark"), (false, "light")] {
         let t = crate::theme::tokens(dark);
@@ -4501,6 +4508,7 @@ fn renders_the_gpu_manager_dialog_for_review() {
             new: false,
             before: false,
             asked: false,
+            kept: false,
         };
         let mut d = PermDialog {
             id: "example.gpu-helper".into(),
@@ -4568,6 +4576,7 @@ fn keep_test_dialog(
             new: false,
             before: false,
             asked: false,
+            kept: false,
         })
         .collect();
     PermDialog {
@@ -4904,6 +4913,7 @@ fn first_run_test_dialog() -> crate::permission_dialog::FirstRun {
         new: false,
         before: false,
         asked: false,
+        kept: false,
     };
     let sec = |id: &str, name: &str, code: &str, items| PermDialog {
         id: id.into(),
@@ -4982,6 +4992,7 @@ fn first_run_realistic_dialog() -> crate::permission_dialog::FirstRun {
         new: false,
         before: false,
         asked: false,
+        kept: false,
     };
     let fox = &mut d.sections[0];
     fox.items = vec![
@@ -5168,6 +5179,7 @@ fn fr2_test_dialog() -> crate::permission_dialog::PermDialog {
         new: false,
         before: false,
         asked: false,
+        kept: false,
     };
     let mut items = vec![
         mk(
@@ -5493,6 +5505,7 @@ fn the_group_form_keeps_the_risk_sentence_of_items_the_note_does_not_say() {
         new: false,
         before: false,
         asked: false,
+        kept: false,
     };
     for raw in SENSITIVE_RAWS {
         assert_eq!(mk(raw).group_risk_line("Gizmo Keys"), None, "{raw}");
@@ -5611,6 +5624,7 @@ fn renders_the_consent_copy_for_review() {
         new: false,
         before: false,
         asked: false,
+        kept: false,
     };
     let dialog = || {
         let mut items: Vec<ListItem> = [
@@ -6974,6 +6988,7 @@ fn the_dialog_lists_items_with_no_switch_as_plain_text() {
         new: false,
         before: false,
         asked: false,
+        kept: false,
     };
     let dialog = |with: bool| -> PermDialog {
         let mut d = keep_test_dialog(0, None);
