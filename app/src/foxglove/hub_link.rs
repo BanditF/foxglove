@@ -288,6 +288,7 @@ pub fn module_mode() -> bool {
 /// nothing is sent on the link for it, so no other module can claim or fake it. Module mode
 /// only; the callers check.
 pub fn planned_exit(why: &str) -> ! {
+    crate::foxglove::quit::leave_or_wait();
     crate::foxglove::quit::hand_back(why);
     end_process(foxglove_plugin_api::hideout::PLANNED_EXIT_CODE)
 }

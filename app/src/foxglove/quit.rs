@@ -8,16 +8,19 @@
 //! was asked to (On-call: still alive at 30 s), so the Test lab's 20 s and 2 s waits let the
 //! next app start beside it.
 //!
-//! Now every quit path ([`hand_back`]: the tray's Quit and the overlay window closing, e.g.
-//! `taskkill` without /F or Windows signing out) runs two chains at once on their own threads
-//! and waits for them at most [`BUDGET`]:
+//! Now every exit the app chooses ([`hand_back`]: the tray's Quit, Hideout's hand-over, an
+//! update's install, a restart, and the overlay window closing, e.g. `taskkill` without /F)
+//! runs two chains at once on their own threads and waits for them at most [`BUDGET`]. Windows
+//! signing out or shutting down is not known to be covered: nothing in the app handles its
+//! session-end messages. The chains:
 //!  - the keyboard and the lights, in the order they need: the panel, a cue, the scene (while the
 //!    art service still runs to put a scene's art back), the art service, a calibrator, "Find my
 //!    LEDs";
 //!  - the live feed and the wallpapers, which don't touch the keyboard.
 //!
 //! What hasn't finished by then is left as it is, with a log line, and the process exits.
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Once};
 use std::time::{Duration, Instant};
 
 /// The most a quit waits for its hand-backs: the process is gone in under 5 s.
@@ -62,15 +65,20 @@ pub fn within(deadline: Instant, chains: Vec<Chain>) -> Vec<&'static str> {
 /// from outside leaves exactly as a quit from the tray does. The hand-backs are the bounded part
 /// (4 s at most); a chain that is stuck is left as it is, and the process still exits.
 pub fn quit_app(why: &str) -> ! {
-    static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    // The first quit wins; a second one (the tray during a hand-over's quit, or the reverse)
-    // waits for the exit, so two hand-backs never run at once.
-    if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    leave_or_wait();
+    quit_with(why, hand_back, || std::process::exit(0))
+}
+
+/// The first way out wins. [`quit_app`], a planned exit and the GPU-reset restart ask here: the
+/// first goes on and must end the process; a later one (the tray during a hand-over's quit, a
+/// reset during an update's install) waits here for that exit (#1646).
+pub fn leave_or_wait() {
+    static LEAVING: AtomicBool = AtomicBool::new(false);
+    if LEAVING.swap(true, Ordering::SeqCst) {
         loop {
             std::thread::park();
         }
     }
-    quit_with(why, hand_back, || std::process::exit(0))
 }
 
 /// [`quit_app`] with its two steps given (tests pass their own and see the order).
@@ -79,8 +87,15 @@ pub fn quit_with<T>(why: &str, hand_back: impl FnOnce(&str), exit: impl FnOnce()
     exit()
 }
 
-/// The app's hand-backs before it exits, within [`BUDGET`]. Logs how it went.
+/// The app's hand-backs before it exits, within [`BUDGET`]. They run once: a later caller
+/// waits for the first run to end, so its exit can't cut that run short (#1646).
 pub fn hand_back(why: &str) {
+    static HANDED: Once = Once::new();
+    HANDED.call_once(|| hand_back_now(why));
+}
+
+/// [`hand_back`]'s one run. Logs how it went.
+fn hand_back_now(why: &str) {
     // A suspend from here on writes no PC light (#1610).
     super::lights_dark::quitting();
     let start = Instant::now();
@@ -205,6 +220,128 @@ mod tests {
             || seen.borrow_mut().push("exit".to_string()),
         );
         assert_eq!(seen.into_inner(), ["hand back: Hideout took over", "exit"]);
+    }
+
+    /// Where the app's own code ends its process: the file, the function, and what that
+    /// function must have said before the exit. An empty proof: none is needed, as the comment
+    /// says.
+    const EXITS: &[(&str, &str, &str)] = &[
+        // A bad `--module` launch, before any feature starts.
+        ("main.rs", "main", ""),
+        // `main` has handed back before it calls this.
+        ("foxglove/startup.rs", "finish", ""),
+        // Only `planned_exit` calls it, after its hand-back (checked below).
+        ("foxglove/hub_link.rs", "end_process", ""),
+        (
+            "foxglove/hub_link.rs",
+            "restart_standalone",
+            "quit::hand_back(",
+        ),
+        ("foxglove/hub_link.rs", "finish", "quit::hand_back("),
+        ("foxglove/identity.rs", "relaunch", "quit::hand_back("),
+        ("foxglove/gpu_reset.rs", "restart", "quit::hand_back("),
+        ("foxglove/quit.rs", "quit_app", "quit_with(why, hand_back,"),
+    ];
+
+    /// The name a line declares, when it starts a function.
+    fn declared(line: &str) -> Option<&str> {
+        let mut rest = line.trim_start();
+        for word in ["pub(crate) ", "pub(super) ", "pub ", "unsafe "] {
+            rest = rest.strip_prefix(word).unwrap_or(rest);
+        }
+        rest.strip_prefix("fn ")?.split(['(', '<']).next()
+    }
+
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    /// #1646: a new way out of the process has to hand back first, or say here why it needn't.
+    #[test]
+    fn every_exit_the_app_chooses_hands_back_first() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        // Spelled in two parts, so this test doesn't find itself.
+        let ways = [
+            concat!("process::", "exit("),
+            concat!("process::", "abort("),
+            concat!("Terminate", "Process("),
+        ];
+        let mut met = std::collections::BTreeSet::new();
+        for path in files {
+            let file = path.strip_prefix(&root).unwrap();
+            let file = file.to_string_lossy().replace('\\', "/");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (mut name, mut body) = ("", String::new());
+            for line in text.lines() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                if let Some(next) = declared(line) {
+                    name = next;
+                    body.clear();
+                }
+                body.push_str(line);
+                body.push('\n');
+                if ways.iter().any(|w| line.contains(w)) {
+                    let Some((_, _, proof)) = EXITS.iter().find(|e| e.0 == file && e.1 == name)
+                    else {
+                        panic!("{file}: `{name}` ends the process; hand back first (#1646)");
+                    };
+                    assert!(
+                        body.contains(proof),
+                        "{file}: `{name}` exits without `{proof}` before it"
+                    );
+                    met.insert((file.clone(), name.to_string()));
+                }
+            }
+        }
+        assert_eq!(met.len(), EXITS.len(), "an entry matches nothing: {met:?}");
+        let hub = include_str!("hub_link.rs").replace("\r\n", "\n");
+        let planned = &hub[hub.find("pub fn planned_exit(").unwrap()..];
+        let planned = &planned[..planned.find("\n}\n").unwrap()];
+        let back = planned.find("quit::hand_back(why)").unwrap();
+        assert!(back < planned.find("end_process(").unwrap());
+        assert_eq!(hub.matches("end_process(").count(), 2); // declared, and that call
+    }
+
+    /// #1646: one way out and one hand-back run. Source checks, as the real ones would hand
+    /// this PC's devices back or park the test.
+    #[test]
+    fn the_exits_share_one_claim_and_one_hand_back() {
+        let body = |src: &str, head: &str| {
+            let src = src.replace("\r\n", "\n");
+            let rest = &src[src.find(head).expect(head)..];
+            rest[..rest.find("\n}\n").unwrap()].to_string()
+        };
+        let quit = include_str!("quit.rs");
+        assert!(body(quit, "\npub fn hand_back(").contains("HANDED.call_once("));
+        for (src, head, then) in [
+            (quit, "\npub fn quit_app(", "quit_with("),
+            (
+                include_str!("hub_link.rs"),
+                "\npub fn planned_exit(",
+                "quit::hand_back(",
+            ),
+        ] {
+            let body = body(src, head);
+            let claim = body.find("leave_or_wait();").expect(head);
+            assert!(claim < body.find(then).unwrap(), "{head}");
+        }
+        let reset = include_str!("gpu_reset.rs").replace("\r\n", "\n");
+        let reset = &reset[reset.find("pub fn restart(history: &str) {").unwrap()..];
+        let claim = reset.find("quit::leave_or_wait();").unwrap();
+        // After the last early return, so a process that goes on never holds the claim.
+        assert!(reset.find("return;").unwrap() < claim);
+        assert!(claim < reset.find("quit::hand_back(").unwrap());
     }
 
     #[test]

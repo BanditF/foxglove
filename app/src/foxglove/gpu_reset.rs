@@ -167,8 +167,9 @@ fn now() -> u64 {
         .unwrap_or_default()
 }
 
-/// Starts a fresh copy and ends this one. Returns only when it can't (budget spent, a restart
-/// already under way, or the copy failed to start).
+/// Starts a fresh copy and ends this one. Returns only when it can't before anything is handed
+/// back (budget spent, a restart already under way); after that this process ends even if the
+/// copy fails to start (#1646).
 fn restart(reason: &str) {
     // A lab or test run never starts a copy of itself (#1526), whoever asks: the watcher
     // (`start` doesn't run it there) or a window loop that ended (`window_failed`).
@@ -176,6 +177,9 @@ fn restart(reason: &str) {
         return;
     }
     if RESTARTING.swap(true, Ordering::SeqCst) {
+        // The other restart hands back, then ends the process: a window loop that ended
+        // meanwhile waits for that instead of reporting a failed start first.
+        std::thread::sleep(super::quit::BUDGET + Duration::from_secs(1));
         return;
     }
     super::app_log::early(&format!("Foxglove: GPU reset ({reason})"));
@@ -289,12 +293,6 @@ mod imp {
     }
 
     pub fn restart(history: &str) {
-        // Hand the keyboard's screens back first, as Quit does (each bounded), so the copy finds
-        // them free.
-        crate::foxglove::screens::stop();
-        crate::foxglove::art_service::stop();
-        crate::foxglove::knob::stop();
-        crate::foxglove::single_instance::release();
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(e) => {
@@ -302,28 +300,55 @@ mod imp {
                 return;
             }
         };
+        // A quit or an update's install under way ends this process itself: no copy then.
+        crate::foxglove::quit::leave_or_wait();
+        // The keyboard and lights go back first, as on Quit and within its budget (#1646), so
+        // the copy finds them free.
+        crate::foxglove::quit::hand_back("the graphics driver was reset");
+        crate::foxglove::single_instance::release();
         // No stdio handed down: the copy sets up its own.
         let null = std::process::Stdio::null;
         // In the tray: a copy started for a GPU reset doesn't throw Settings up.
-        let spawned = std::process::Command::new(exe)
-            .arg(crate::foxglove::settings_open::TRAY_ARG)
+        let mut copy = std::process::Command::new(exe);
+        copy.arg(crate::foxglove::settings_open::TRAY_ARG)
             .env(super::ENV, history)
             .stdin(null())
             .stdout(null())
-            .stderr(null())
-            .spawn();
-        if let Err(e) = spawned {
-            eprintln!("Foxglove: can't restart after the GPU reset: {e}");
-            return;
-        }
-        // Written at once: TerminateProcess below ends the stderr pipe's reader too.
-        crate::foxglove::app_log::early("Foxglove: started a fresh copy after the GPU reset");
-        // Ends without unloading DLLs: after a reset the GL driver may hold a lock on the UI
-        // thread, and a normal exit would wait on it in its detach.
-        // SAFETY: the pseudo-handle for this process needs no closing.
-        unsafe {
-            let _ = TerminateProcess(GetCurrentProcess(), 0);
-        }
+            .stderr(null());
+        start_and_end(
+            || copy.spawn().map(drop),
+            // Written at once: TerminateProcess below ends the stderr pipe's reader too.
+            crate::foxglove::app_log::early,
+            // Ends without unloading DLLs: after a reset the GL driver may hold a lock on the
+            // UI thread, and a normal exit would wait on it in its detach.
+            // SAFETY: the pseudo-handle for this process needs no closing.
+            |code| unsafe {
+                let _ = TerminateProcess(GetCurrentProcess(), code);
+            },
+        );
+    }
+
+    /// The restart's last steps, after the hand-back (tests pass their own). The process ends
+    /// whether or not the copy started: everything is given up, so there is nothing to go on
+    /// with. A failed start ends it with a nonzero code (#1646).
+    pub(super) fn start_and_end(
+        start: impl FnOnce() -> std::io::Result<()>,
+        log: impl FnOnce(&str),
+        end: impl FnOnce(u32),
+    ) {
+        let code = match start() {
+            Ok(()) => {
+                log("Foxglove: started a fresh copy after the GPU reset");
+                0
+            }
+            Err(e) => {
+                log(&format!(
+                    "Foxglove: can't restart after the GPU reset: {e}; exiting"
+                ));
+                1
+            }
+        };
+        end(code);
     }
 }
 
@@ -363,6 +388,36 @@ mod tests {
                                                              // A test build is a lab run: this returns at once and leaves the flag alone.
         restart("a test");
         assert!(!RESTARTING.load(Ordering::SeqCst));
+    }
+
+    /// #1646: after the hand-back there is no going on, so a copy that doesn't start still
+    /// ends this process, with a log line first and a nonzero code.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_does_not_start_still_ends_the_process() {
+        let run = |started: std::io::Result<()>| {
+            let seen = std::cell::RefCell::new(Vec::new());
+            imp::start_and_end(
+                || started,
+                |line| seen.borrow_mut().push(line.to_string()),
+                |code| seen.borrow_mut().push(format!("end {code}")),
+            );
+            seen.into_inner()
+        };
+        assert_eq!(
+            run(Err(std::io::Error::other("blocked"))),
+            [
+                "Foxglove: can't restart after the GPU reset: blocked; exiting",
+                "end 1"
+            ]
+        );
+        assert_eq!(
+            run(Ok(())),
+            [
+                "Foxglove: started a fresh copy after the GPU reset",
+                "end 0"
+            ]
+        );
     }
 
     #[test]
