@@ -1,6 +1,8 @@
 """How pc_away.py ends (#1449): the test app stopped, the user's Foxglove running again and the
 underglow put back, each tried whatever became of the others, and a failed one never a PASS.
 
+Also its verdicts: BLOCKED, not PASS or FAIL, where the run cannot test.
+
 Nothing here starts a program or reaches an API or a keyboard: labkit's App runs for real over a
 made-up process table, on made-up files in a temp folder.
 
@@ -12,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -292,7 +295,7 @@ class PutBack(unittest.TestCase):
                         mock.patch.object(pc_away, 'rgb', lambda lab, env: []):
                     code, said = self.main(False)
                 self.assertIn(f'who has the lights now: {words}', said)
-                self.assertEqual('the dark steps may fail' in said, warned, said)
+                self.assertEqual('dark steps that see no dark are BLOCKED' in said, warned, said)
 
     def test_lights_that_cannot_be_read_are_not_changed(self):
         change = mock.Mock()
@@ -301,6 +304,127 @@ class PutBack(unittest.TestCase):
         change.assert_not_called()
         self.assertEqual(self.set, [])
         self.assertIn(BACK, said)
+
+
+class Steps(unittest.TestCase):
+    """pc_away's own run() over a made-up keyboard, rgb-watch and pc-state."""
+
+    setUp, temp_config, main = PutBack.setUp, PutBack.temp_config, PutBack.main
+
+    def steps(self, owner, lit):
+        """`lit(hook text, quit)`: whether both halves are lit then."""
+        hook = lambda: (self.dir / 'config-1').parent / 'away.txt'
+        quit_ = lambda: self.world.lab not in self.world.running
+
+        class Watch:
+            def __init__(_, lab, env, seconds):
+                _.proc = Proc(self.world, None)
+                _.proc.code = 0
+
+            @property
+            def events(_):
+                now = lit(hook().read_text(encoding='utf-8').strip(), quit_())
+                return [(time.time(), {'rgb_state': {h: {'lit': now} for h in ('left', 'right')}})]
+
+            started = lambda _, seconds=20: True
+            stop = lambda _: ''
+        half = {'lit': True, 'wanted': True, 'host': owner != 0}
+        self.status = '\n'.join((
+            'RGB_SHOWN: ' + json.dumps({'left': half, 'right': half}),
+            'PC_STATE: {"held": true, "reason": 0}', 'LIGHTS_OWNER: ' + json.dumps({'owner': owner})))
+        read = lambda lab, env: (0, {'state': 'Awake', 'held': not quit_(), 'reason': 4 if quit_() else 0})
+
+        def once(read, pred, seconds, poll=0.5):
+            value = read()
+            return pred(value), value
+        argv = sys.argv + ['--edge-s', '0.5', '--dark-within-s', '0.05']
+        with mock.patch.object(sys, 'argv', argv), mock.patch.multiple(
+                pc_away, Watch=Watch, wait=once, pc_state=read, user_idle=lambda: (9999.0, ''),
+                log_lines=lambda cfg, piece: ['made up'] if piece == pc_away.CONNECT_LINE else [],
+                right_moves=lambda check, lab, env: check("P3: the right's picture moves", True, '')):
+            return self.main(False)[1]
+
+    def assert_lines(self, said, wanted):
+        for status, start in wanted:
+            lines = [l for l in said.splitlines() if l.split(' ', 1)[-1].startswith(start)]
+            self.assertEqual([l.split(' ', 1)[0] for l in lines], [status], f'{start}\n{said}')
+
+    def test_a_lamp_array_keyboard_that_stays_lit_is_blocked_not_failed(self):
+        said = self.steps(1, lambda hook, quit_: True)
+        self.assert_lines(said, (('BLOCKED', 'P2 (display off): both halves dark'),
+                                 ('BLOCKED', 'P3 (display on): both halves lit'),
+                                 ('BLOCKED', "P3: the right's picture moves"),
+                                 ('BLOCKED', 'lock alone'),
+                                 ('PASS', 'P5: the hold has ended'),
+                                 ('BLOCKED', 'P5: both halves dark')))
+        self.assertIn(pc_away.HAND_BACK, said)
+
+    def test_the_keyboards_own_effect_is_judged(self):
+        said = self.steps(0, lambda hook, quit_: not quit_ and hook != 'display off')
+        self.assert_lines(said, (('PASS', 'P2 (display off): both halves dark'),
+                                 ('PASS', 'P3 (display on): both halves lit'),
+                                 ('PASS', "P3: the right's picture moves"),
+                                 ('PASS', 'lock alone'),
+                                 ('PASS', 'P5: the hold has ended'),
+                                 ('PASS', 'P5: both halves dark')))
+
+    def test_the_keyboards_own_effect_that_stays_lit_fails(self):
+        said = self.steps(0, lambda hook, quit_: True)
+        self.assert_lines(said, (('FAIL', 'P2 (display off): both halves dark'),
+                                 ('BLOCKED', 'P3 (display on): both halves lit'),
+                                 ('BLOCKED', 'lock alone'),
+                                 ('PASS', 'P5: the hold has ended'),
+                                 ('FAIL', 'P5: both halves dark')))
+
+
+class Verdicts(unittest.TestCase):
+    """(ok, detail, blocked) from what was read; no hardware."""
+
+    PASS, FAIL, BLOCKED = (True, False), (False, False), (False, True)
+
+    def said(self, verdict):
+        return verdict[0], verdict[2]
+
+    def test_dark_at_display_off(self):
+        for ok, was_dark, owners, want in (
+                (True, False, (0, None), self.PASS), (True, False, (1, None), self.PASS),
+                (False, False, (0, 0), self.FAIL), (False, False, (3, 3), self.FAIL),
+                (False, False, (None, None), self.FAIL), (False, False, (1, 1), self.BLOCKED),
+                (False, False, (0, 2), self.BLOCKED), (False, False, (1, None), self.BLOCKED),
+                (True, True, (0, None), self.BLOCKED), (False, True, (0, 0), self.BLOCKED)):
+            with self.subTest(ok=ok, was_dark=was_dark, owners=owners):
+                self.assertEqual(self.said(pc_away.dark_verdict(ok, 'd', was_dark, owners)), want)
+        self.assertIn(pc_away.HAND_BACK, pc_away.dark_verdict(False, 'd', False, (2,))[1])
+
+    def test_lit_again_needs_a_dark_before_it(self):
+        self.assertEqual(self.said(pc_away.lit_verdict(True, '0.00 s', False)), self.BLOCKED)
+        self.assertEqual(self.said(pc_away.lit_verdict(True, 'd', True)), self.PASS)
+        self.assertEqual(self.said(pc_away.lit_verdict(False, 'd', True)), self.FAIL)
+
+    def test_lock_alone(self):
+        for told, dark_at, went_dark, watched, want in (
+                ([], None, True, True, self.PASS), ([], None, False, True, self.BLOCKED),
+                ([], None, True, False, self.BLOCKED), (['told'], None, False, True, self.FAIL),
+                ([], 5.0, True, True, self.FAIL)):
+            with self.subTest(told=told, dark_at=dark_at, went_dark=went_dark, watched=watched):
+                self.assertEqual(self.said(pc_away.lock_verdict(told, dark_at, went_dark, watched)), want)
+
+    def test_the_hold_ends_whatever_the_halves_show(self):
+        held, idle = (30, True, 0, 'lease'), (602, False, 4, 'idle')
+        for reads, touched, want in (
+                ([held, idle], False, self.PASS), ([idle], True, self.PASS), ([held], False, self.FAIL),
+                ([held], True, self.BLOCKED), ([held, (700, None, None, None)], False, self.BLOCKED),
+                ([], False, self.BLOCKED)):
+            with self.subTest(reads=reads, touched=touched):
+                self.assertEqual(self.said(pc_away.hold_verdict(reads, touched)), want)
+
+    def test_dark_after_the_quit_counts_only_with_the_keyboards_own_effect(self):
+        for owner, dark_s, touched, want in (
+                (0, 600.0, False, self.PASS), (0, None, False, self.FAIL), (0, None, True, self.BLOCKED),
+                (1, None, False, self.BLOCKED), (1, 5.0, False, self.BLOCKED), (2, None, False, self.BLOCKED),
+                (3, None, False, self.BLOCKED), (None, 600.0, False, self.BLOCKED)):
+            with self.subTest(owner=owner, dark_s=dark_s, touched=touched):
+                self.assertEqual(self.said(pc_away.quit_dark_verdict(owner, dark_s, touched, [])), want)
 
 
 if __name__ == '__main__':

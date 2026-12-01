@@ -4,6 +4,14 @@
 
 However the run ends, the test app is stopped, the user's Foxglove is started again and an underglow the run turned on is put back. Each is tried even when another failed; a failed one is a FAIL whose line says the way back (Task Manager, the Start menu, or Foxglove's Lights page with the reading from before the run).
 
+## When a step is BLOCKED
+
+The dark and lit checks pass or fail only when the run can test them:
+
+- **P2** (dark at display off) is BLOCKED when a LampArray has the lights (`LIGHTS_OWNER` 1 or 2, the PC over USB or Bluetooth) and no dark is seen in time: the run opens no lights, so its test app cannot hold the LampArray, and the keyboard keeps drawing a computer's frames while away. The line says what to do next. It is also BLOCKED when both halves were dark before the edge.
+- **P3** (lit again, the right's art moves) and **the lock alone** are BLOCKED when P2 never saw both halves go dark. A told line or a dark half at the lock is still a FAIL.
+- **After the quit** there are two P5 verdicts. "The hold has ended" is `pc-state` saying not held, or reason 4. "Both halves dark" counts only when the lights owner, read again after the wait, is 0 (the keyboard's own effect): a computer's frames have no timeout, so any other owner, or none read, is BLOCKED.
+
 ## How to run
 
 ```
@@ -29,7 +37,7 @@ Needs both halves on firmware with PC_STATE (HELLO bit 26) and the left on USB. 
 |---|---|
 | 0 | PASS |
 | 1 | FAIL |
-| 2 | BLOCKED (for example, a key was pressed during the dark step) |
+| 2 | BLOCKED (for example, a key was pressed during the dark step, or a LampArray had the lights) |
 
 ## Files read and written
 
