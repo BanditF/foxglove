@@ -77,6 +77,7 @@ def run_leases(broken=None, reading=None):
     board, saved_argv, buf, clock = FakeBoard(broken), sys.argv, io.StringIO(), {'t': 1000.0}  # a fake clock: sleeping only advances it
     sys.argv = ['leases.py', '--app', sys.executable, '--lab', str(LAB / 'labkit.py')]
     code = None
+    # The real %TEMP%: only a name in it.
     nobody = Path(tempfile.gettempdir()) / 'leases-test-no-settings'  # never made: the user's keymap files stay unread
     folder = tempfile.TemporaryDirectory(prefix='leases-test-')
 

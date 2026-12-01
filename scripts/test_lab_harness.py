@@ -121,6 +121,7 @@ class ToolPaths(unittest.TestCase):
 
     def test_a_relative_path_is_taken_from_the_repo_root_whatever_the_cwd(self):
         old = os.getcwd()
+        # The real %TEMP%: only another working folder, nothing made.
         os.chdir(tempfile.gettempdir())
         try:
             p = self.k.tool('scripts/lab/labkit.py')
@@ -158,6 +159,7 @@ class ToolPaths(unittest.TestCase):
         env.setdefault('APPDATA', str(Path.home()))
         env.setdefault('USERNAME', 'test')
         # cwd is not the repo root on purpose: relative paths must still mean the repo's.
+        # The real %TEMP%: only another working folder, nothing made.
         return subprocess.run([sys.executable, str(LAB / 'overlay_tray.py'), *args], capture_output=True,
                               text=True, env=env, cwd=tempfile.gettempdir(), timeout=60)
 

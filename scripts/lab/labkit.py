@@ -4,7 +4,7 @@ Every check runs a Foxglove lab build (LAB_BUILD_COMMAND, #1449) on a temp FOXGL
 user's real settings are never touched. Whatever Foxglove the user had running is stopped first and
 started again after, by path.
 """
-import atexit, ctypes, json, os, re, shutil, subprocess, sys, tempfile, time
+import atexit, ctypes, json, os, re, shutil, stat, subprocess, sys, tempfile, time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -264,36 +264,73 @@ def temp_folder(prefix):
     return folder
 
 
-def _evidence(folder):
-    """The files in a case's temp folder that a failed check is read from: logs (the app's, a
-    plugin's), panel dumps, foxglove-lab report folders, the kept picture a slot read judges and the
-    UI tree. Never a settings file. A subfolder that can't be listed is an OSError."""
-    def unlisted(e):
-        raise e
+def _is_link(path):
+    """A symbolic link or a junction: what it leads to may be outside the folder."""
+    if os.path.islink(path):
+        return True
+    tag = getattr(os.lstat(path), 'st_reparse_tag', 0)
+    return bool(tag) and tag == getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', None)
 
-    logs, reports = folder / 'config' / 'logs', set()
-    for here, _, names in os.walk(folder, onerror=unlisted):
-        here = Path(here)
-        if 'report.json' in names or here.parent in reports:
-            reports.add(here)
-        for name in names:
-            f = here / name
-            if f.suffix in ('.toml', '.studio'):
-                continue
-            if (here in reports or logs in (here, *here.parents) or f.suffix in ('.log', '.pbm')
-                    or name == 'uia-tree.json' or (here.name == 'art' and f.match('kept-*.bin'))):
-                yield f
+
+def _listing(folder):
+    """(the files under `folder`, the links), without following a link. A folder that can't be
+    listed is an OSError."""
+    files, links, todo = [], [], [folder]
+    while todo:
+        with os.scandir(todo.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if _is_link(path):
+                    links.append(path)
+                elif entry.is_dir(follow_symlinks=False):
+                    todo.append(path)
+                else:
+                    files.append(path)
+    return sorted(files), sorted(links)
+
+
+def _evidence(folder, files):
+    """Those of `files` (all in a case's temp folder) that a failed check is read from: logs (the
+    app's, a plugin's), panel dumps, foxglove-lab report folders, captures (also of a run that
+    stopped before its report.json), the kept picture a slot read judges and the UI tree. Never a
+    settings file."""
+    logs = folder / 'config' / 'logs'
+    reports = {f.parent for f in files if f.name == 'report.json'}
+    for f in files:
+        here, suffix = f.parent, f.suffix.lower()
+        if suffix in ('.toml', '.studio'):
+            continue
+        within = f.relative_to(folder).parts[:-1]
+        # Not the pictures that came with a stand-in wallpaper or an installed plugin.
+        capture = suffix == '.png' and 'wallpaper_engine' not in within and within[:2] != ('config', 'plugins')
+        if (capture or reports.intersection((here, *here.parents)) or logs in (here, *here.parents)
+                or suffix in ('.log', '.pbm') or f.name == 'uia-tree.json'
+                or (here.name == 'art' and f.match('kept-*.bin'))):
+            yield f
 
 
 def _keep_evidence(folder):
-    """Copies _evidence to lab-reports/<folder name>-kept, laid out as it was. A file holding a
-    token or ticket (after its name, or a value out of the folder's settings) is not copied; those
-    are returned. OSError: something was not read or not written."""
-    settings = [f for f in folder.rglob('*') if f.suffix in ('.toml', '.json') and f.is_file()]
+    """Copies _evidence to lab-reports/<folder name>-kept, laid out as it was. Nothing is copied
+    from outside the folder: links are not followed, and are said. A file holding a token or ticket
+    (after its name, or a value out of the folder's settings) is not copied; those are returned.
+    OSError: something was not listed (then nothing is copied), read or written, or is a hard
+    link."""
+    if _is_link(folder):
+        raise OSError(f'it is a link: {folder}')
+    files, links = _listing(folder)  # all of it, so that every settings file is read before a copy
+    # A linked settings file is read for its secrets, as the app would read it; it is never copied.
+    settings = [f for f in files + [link for link in links if link.is_file()]
+                if f.suffix.lower() in ('.toml', '.json')]
     secrets = {s for f in settings for s in _SECRET.findall(f.read_bytes())}
     kept, held, copied = REPO / 'lab-reports' / f'{folder.name}-kept', [], 0
-    for f in _evidence(folder):
-        data, name = f.read_bytes(), f.relative_to(folder)
+    if links:
+        names = ", ".join(link.relative_to(folder).as_posix() for link in links)
+        print(f'links in the temp folder, not followed or copied: {names}', flush=True)
+    for f in _evidence(folder, files):
+        name = f.relative_to(folder)
+        if os.lstat(f).st_nlink > 1:
+            raise OSError(f'a hard link, not copied: {name.as_posix()}')
+        data = f.read_bytes()
         if _SECRET.search(data) or any(s in data for s in secrets):
             held.append(name.as_posix())
             continue
