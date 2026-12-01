@@ -77,6 +77,7 @@ fn hub_raw(
     let shared = Arc::new(Shared {
         paths,
         prefs: Mutex::new(Prefs::default()),
+        writer: Default::default(),
         paused: AtomicBool::new(false),
         hidden: AtomicBool::new(false),
         flyout_click: Mutex::new(None),
@@ -1294,6 +1295,7 @@ fn the_tile_layout_is_saved_in_hideout_toml() {
     let shared = Arc::new(Shared {
         paths: hub.shared.paths.clone(),
         prefs: Mutex::new(prefs),
+        writer: Default::default(),
         paused: AtomicBool::new(false),
         hidden: AtomicBool::new(false),
         flyout_click: Mutex::new(None),
@@ -2722,6 +2724,7 @@ fn renders_the_modules_page_for_review() {
     let shared = Arc::new(Shared {
         paths,
         prefs: Mutex::new(Prefs::default()),
+        writer: Default::default(),
         paused: AtomicBool::new(false),
         hidden: AtomicBool::new(false),
         flyout_click: Mutex::new(None),

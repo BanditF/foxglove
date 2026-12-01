@@ -63,6 +63,7 @@ mod platform;
 #[cfg(windows)]
 pub mod settings_view;
 #[cfg(windows)]
+pub mod settings_writer;
 mod shell;
 #[cfg(windows)]
 pub mod startup_win;
