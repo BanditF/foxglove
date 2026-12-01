@@ -901,7 +901,7 @@ impl PermDialog {
             ),
             Held::Contained | Held::ContainedDevices if asks_out() => format!(
                 "Windows keeps {name} off the network and away from your files. If you allow \
-                 “Go online” or “Read and write your files”, it runs as an ordinary program \
+                 “Use any network” or “Read and write your files”, it runs as an ordinary program \
                  instead: then nothing it does on its own (such as network, files, devices, \
                  keys and sound) is limited."
             ),
@@ -1274,8 +1274,8 @@ impl PermDialog {
         self.switches().filter(|i| i.sensitive).count()
     }
 
-    /// "Foxglove can: use your keyboard and PC lights, go online, and read and write your
-    /// files." Built from the asks, sensitive ones first, never written per app. `None` when
+    /// "Foxglove can: use your keyboard and PC lights, use any network, and read and write
+    /// your files." Built from the asks, sensitive ones first, never written per app. `None` when
     /// nothing in the list says what the app can do, and for a re-ask of new items only.
     pub fn capability_line(&self) -> Option<String> {
         if self.reason == Some(Reason::More) {
@@ -1488,7 +1488,8 @@ pub fn can_phrase(raw: &str) -> &'static str {
         "hid.raw" => "talk to your devices directly",
         "key.events" => "see every key you press",
         "files" => "read and write your files",
-        r if r == "net" || r.starts_with("net.") => "go online",
+        "net" => "use any network",
+        r if r.starts_with("net.") => "go online",
         r if r.starts_with("provide:gpu.") => "answer every app's AI requests",
         r if r.starts_with("ai.ask:") => "send questions to an AI service",
         r if r.starts_with("secrets.ref:") => "use a secret you stored",
@@ -1883,7 +1884,10 @@ mod tests {
                 ListItem {
                     allowable: false,
                     checked: false,
-                    reason: Some("Hideout never allows this for this app.".into()),
+                    reason: Some(
+                        "Hideout never allows this for this app, so there is nothing to choose."
+                            .into(),
+                    ),
                     ..item("modules.manage", Group::CantBeAllowed, false, false)
                 },
             ],
@@ -1974,7 +1978,7 @@ mod tests {
                     .as_deref(),
                 Some(
                     "Windows keeps Foxglove off the network and away from your files. If you \
-                     allow \u{201c}Go online\u{201d} or \u{201c}Read and write your files\u{201d}, \
+                     allow \u{201c}Use any network\u{201d} or \u{201c}Read and write your files\u{201d}, \
                      it runs as an ordinary program instead: then nothing it does on its own \
                      (such as network, files, devices, keys and sound) is limited."
                 ),
@@ -2152,7 +2156,7 @@ mod tests {
             assert_eq!(i.sub_line_with(held), i.sub_line());
             let entry = |raw: &str| SectionItem {
                 raw: raw.into(),
-                line: "Go online".into(),
+                line: "Use any network".into(),
                 group: Group::Sensitive,
                 word: ItemWord::Allowed,
             };
@@ -2870,14 +2874,17 @@ mod tests {
         ]);
         assert_eq!(
             d.capability_line().unwrap(),
-            "Foxglove can: use your keyboard and PC lights, go online, and read and write your files."
+            "Foxglove can: use your keyboard and PC lights, use any network, and read and write your files."
         );
         let one = fr2_dialog(&[("net", true)]);
-        assert_eq!(one.capability_line().unwrap(), "Foxglove can: go online.");
+        assert_eq!(
+            one.capability_line().unwrap(),
+            "Foxglove can: use any network."
+        );
         let two = fr2_dialog(&[("net", true), ("device.hid:keyboard", true)]);
         assert_eq!(
             two.capability_line().unwrap(),
-            "Foxglove can: use your keyboard and go online."
+            "Foxglove can: use your keyboard and use any network."
         );
         // Nothing to say, and a re-ask of new items only: no line.
         assert_eq!(fr2_dialog(&[("ui.window", false)]).capability_line(), None);
@@ -2967,7 +2974,7 @@ mod tests {
             d.title(),
             d.intro(),
             d.limits_line().unwrap(),
-            "Hideout never allows this for this app.".to_string(),
+            "Hideout never allows this for this app, so there is nothing to choose.".to_string(),
             needs_ok_heading(4),
             ALLOW_AND_START.to_string(),
             SHOW.to_string(),
@@ -3442,7 +3449,9 @@ mod tests {
             item("ui.window", Group::MakeChanges, false, true),
             ListItem {
                 allowable: false,
-                reason: Some("Hideout never allows this for this app.".into()),
+                reason: Some(
+                    "Hideout never allows this for this app, so there is nothing to choose.".into(),
+                ),
                 ..item("modules.manage", Group::CantBeAllowed, false, false)
             },
         ];
@@ -3462,7 +3471,7 @@ mod tests {
         assert_eq!(d.all_label(), "All 1 other item");
         assert_eq!(
             d.capability_line().as_deref(),
-            Some("Foxglove can: go online.")
+            Some("Foxglove can: use any network.")
         );
 
         let ticked = |d: &PermDialog, raw: &str| {

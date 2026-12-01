@@ -418,7 +418,7 @@ mod tests {
         };
         assert_eq!(
             net_lost_words("Art", &p(NetKind::Tcp, 4455), false),
-            "Art is no longer allowed to connect to 127.0.0.1 port 4455, so Hideout closed this connection. Allow it in Hideout's permissions for Art."
+            "Art is no longer allowed to connect to 127.0.0.1 on port 4455, so Hideout closed this connection. Allow it in Hideout's permissions for Art."
         );
         assert_eq!(
             net_lost_words("Art", &p(NetKind::Udp, 5568), false),

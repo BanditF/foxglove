@@ -873,7 +873,7 @@ fn only_what_a_lost_permission_covered_closes_each_stream_told_once() {
 
     // One connection's permission: that connection ends, the others stay.
     turn_off(&hub, ID, &[&to_a]);
-    let does = format!("connect to 127.0.0.1 port {a}");
+    let does = format!("connect to 127.0.0.1 on port {a}");
     assert_eq!(
         closed_so_far(&mut m),
         [(1, no_longer(ID, &does, "closed this connection"))]
