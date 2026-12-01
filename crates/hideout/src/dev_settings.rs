@@ -207,7 +207,12 @@ impl RegistryDev {
             DevFolderRefusal::Problem(p) => self.say(folder_problem(p).line(), true),
             DevFolderRefusal::Failed(f) => {
                 log::warn!("dev folders: not added: {f:?}");
-                self.say(words::FAILED, true);
+                let line = if busy(&f) {
+                    words::ADD_BUSY
+                } else {
+                    words::FAILED
+                };
+                self.say(line, true);
             }
         }
     }
@@ -240,9 +245,8 @@ impl RegistryDev {
                 let still_listed = self
                     .open()
                     .is_none_or(|r| r.dev_folder_rows().iter().any(|x| x.path == path));
-                let busy = matches!(&e, Failure::Io(e) if e.kind() == ErrorKind::WouldBlock);
                 if still_listed {
-                    let line = if busy {
+                    let line = if busy(&e) {
                         words::REMOVE_BUSY
                     } else {
                         words::FAILED
@@ -264,7 +268,12 @@ impl RegistryDev {
             }
             Some(Err(e)) => {
                 log::warn!("dev folders: restart switch not saved: {e:?}");
-                self.say(words::FAILED, true);
+                let line = if busy(&e) {
+                    words::RESTART_BUSY
+                } else {
+                    words::FAILED
+                };
+                self.say(line, true);
             }
             None => self.say(words::FAILED, true),
         }
@@ -296,6 +305,11 @@ impl RegistryDev {
             Instant::now(),
         ));
     }
+}
+
+/// A save refused because a list was held: nothing was written.
+fn busy(f: &Failure) -> bool {
+    matches!(f, Failure::Io(e) if e.kind() == ErrorKind::WouldBlock)
 }
 
 /// Reads a fact of the hub (`module.<id>.state`); none when there is no hub or no such fact.
@@ -615,6 +629,44 @@ mod tests {
         assert!(!Registry::open(&home, true).unwrap().restart_after_rebuild());
         c.click(DevClick::Restart(true));
         assert!(c.view().restart);
+    }
+
+    /// #1553: Add and the restart switch, refused for a held settings file, say so and change
+    /// nothing; the same click again saves.
+    #[cfg(windows)]
+    #[test]
+    fn a_busy_add_or_switch_says_so_and_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (mut c, next, home) = ctl("addbusy", true);
+        let dir = temp("addbusy-dir");
+        *next.borrow_mut() = Some(dir);
+        std::fs::create_dir_all(&home).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(home.join("hideout.toml.lock"))
+            .unwrap();
+        c.click(DevClick::Add);
+        let note = c.view().note.unwrap();
+        assert_eq!((note.text.as_str(), note.error), (words::ADD_BUSY, true));
+        c.click(DevClick::Restart(false));
+        let v = c.view();
+        let note = v.note.unwrap();
+        assert_eq!(
+            (note.text.as_str(), note.error),
+            (words::RESTART_BUSY, true)
+        );
+        assert!(v.restart, "the switch is where it was saved");
+        assert!(v.folders.is_empty());
+        assert!(listed(&home).is_empty());
+        drop(held);
+        c.click(DevClick::Add);
+        c.click(DevClick::Restart(false));
+        assert!(!c.view().restart);
+        assert_eq!(listed(&home).len(), 1);
     }
 
     /// #1553: a Remove while the settings file is held says Hideout was busy, and the folder

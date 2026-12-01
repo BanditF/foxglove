@@ -731,6 +731,7 @@ pub fn every_string() -> Vec<String> {
         off_unsaved_line(OffUnsaved::Busy, r"C:\Hideout"),
         off_unsaved_line(OffUnsaved::Unsaved, r"C:\Hideout"),
         START_AGAIN_BUSY.into(),
+        TURN_ON_BUSY.into(),
         not_saved_keeps_read(Some("Art")),
         not_saved_keeps_read(None),
         not_saved_live_stream(false, Some("Art")),
@@ -1016,6 +1017,10 @@ fn off_line(why: OffUnsaved, folder: &str, apps: &str) -> String {
         OffUnsaved::Unsaved => format!("Stopped until Hideout closes. Hideout couldn't save Off, so {apps} may start again the next time Hideout opens. Close any program that has hideout.toml in {folder} open. If that file is set to read-only, clear that setting. Then choose Turn off."),
     }
 }
+
+/// Turn on, refused because the settings file was held.
+pub const TURN_ON_BUSY: &str =
+    "Hideout was busy, so this app wasn't turned on. Turn it on again in a moment.";
 
 /// Start again on that row, refused because the settings file was held.
 pub const START_AGAIN_BUSY: &str =
@@ -1823,6 +1828,10 @@ mod tests {
             r"Stopped until Hideout closes. Hideout couldn't save Off, so these apps may start again the next time Hideout opens. Close any program that has hideout.toml in C:\Hideout open. If that file is set to read-only, clear that setting. Then choose Turn off."
         );
         assert_eq!(
+            TURN_ON_BUSY,
+            "Hideout was busy, so this app wasn't turned on. Turn it on again in a moment."
+        );
+        assert_eq!(
             START_AGAIN_BUSY,
             "Hideout was busy, so this app didn't start. Choose Start again in a moment."
         );
@@ -2254,6 +2263,7 @@ mod tests {
             off_unsaved_line_many(OffUnsaved::Busy, r"C:\Hideout"),
             off_unsaved_line_many(OffUnsaved::Unsaved, r"C:\Hideout"),
             START_AGAIN_BUSY.into(),
+            TURN_ON_BUSY.into(),
             PIPE_SECRETS_LATER.into(),
             allowed_secrets_later(Some("Foxglove")),
             not_saved_keeps_read(Some("Foxglove")),

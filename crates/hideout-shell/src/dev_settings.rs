@@ -40,6 +40,15 @@ pub const ALREADY: &str = "That folder is already on the list.";
 pub const REMOVED: &str = "Removed.";
 pub const FAILED: &str = "Hideout couldn't save that. Nothing changed. Try again.";
 
+/// An Add refused because a list was being saved (#1553): the folder is not listed.
+pub const ADD_BUSY: &str =
+    "Hideout was busy, so the folder wasn't added. Add it again in a moment.";
+
+/// The restart switch refused the same way: it stays where it was saved. The line shows apart
+/// from the switch, so it names it.
+pub const RESTART_BUSY: &str =
+    "Hideout was busy, so Restart apps after a rebuild stayed as it was. Try again in a moment.";
+
 /// A Remove refused because a list was being saved (#1553): nothing changed.
 pub const REMOVE_BUSY: &str = "Hideout was busy, so this folder is still on the list and its apps keep what you allowed. Remove it again in a moment.";
 
@@ -490,6 +499,14 @@ mod tests {
             "Hideout couldn't save that. Nothing changed. Try again."
         );
         assert_eq!(
+            ADD_BUSY,
+            "Hideout was busy, so the folder wasn't added. Add it again in a moment."
+        );
+        assert_eq!(
+            RESTART_BUSY,
+            "Hideout was busy, so Restart apps after a rebuild stayed as it was. Try again in a moment."
+        );
+        assert_eq!(
             REMOVE_BUSY,
             "Hideout was busy, so this folder is still on the list and its apps keep what you allowed. Remove it again in a moment."
         );
@@ -514,6 +531,8 @@ mod tests {
             CONFIRM_TITLE.to_string(),
             CONFIRM_NO_APPS.to_string(),
             FAILED.to_string(),
+            ADD_BUSY.to_string(),
+            RESTART_BUSY.to_string(),
             REMOVE_BUSY.to_string(),
             REMOVED_NOT_TIDY.to_string(),
             REMOVED.to_string(),

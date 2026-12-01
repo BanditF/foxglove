@@ -644,6 +644,13 @@ impl ModulesPage {
                             }
                             false
                         }
+                        // The settings file was held (#1553): the row says so.
+                        Err(why) if a.take_on_busy(&id) => {
+                            log::warn!("Modules page: {id} not turned on, busy ({why})");
+                            let line = hideout_supervisor::words::TURN_ON_BUSY;
+                            self.ask.set_turn_on_failed(&id, line.into());
+                            false
+                        }
                         Err(why) => {
                             log::warn!(
                                 "Modules page: {id} not turned on ({why}); opening its page"
@@ -836,16 +843,25 @@ impl ModulesPage {
 
     /// The row is saved as on and held before the copy is asked to quit: its quit cannot be taken
     /// back, so a hub that exits before the app started still starts it at the next start. True:
-    /// the worker runs and `settle_hand_over` ends the hold. False: nothing runs (it could not be
-    /// saved, or there is no standalone support) and the plain start follows, which shows why.
+    /// nothing is to follow here. Either the worker runs and `settle_hand_over` ends the hold, or
+    /// the settings file was held (#1553): the row says so and the app is not started, as its
+    /// copy was never asked to quit. False: nothing runs (it could not be saved, or there is no
+    /// standalone support) and the plain start follows, which shows why.
     fn begin_hand_over(
         &mut self,
         id: &str,
         starter: Option<crate::permission_actions::Starter>,
     ) -> bool {
-        if let Some(Err(why)) = self.actions.as_deref().map(|a| a.begin_hand_over(id)) {
-            log::warn!("Modules page: {id} not saved as on before the hand-over ({why})");
-            return false;
+        if let Some(a) = self.actions.as_deref() {
+            if let Err(why) = a.begin_hand_over(id) {
+                log::warn!("Modules page: {id} not saved as on before the hand-over ({why})");
+                let busy = a.take_on_busy(id);
+                if busy {
+                    let line = hideout_supervisor::words::TURN_ON_BUSY;
+                    self.ask.set_turn_on_failed(id, line.into());
+                }
+                return busy;
+            }
         }
         let running = self
             .perm
@@ -891,8 +907,13 @@ impl ModulesPage {
             }
             Err(why) => {
                 log::warn!("Modules page: {id} not turned on ({why})");
-                let name = self.name_of(id);
-                let line = hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why);
+                let busy = self.actions.as_deref().is_some_and(|a| a.take_on_busy(id));
+                let line = if busy {
+                    hideout_supervisor::words::TURN_ON_BUSY.into()
+                } else {
+                    let name = self.name_of(id);
+                    hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why)
+                };
                 self.ask.set_turn_on_failed(id, line);
             }
         }
@@ -1317,9 +1338,16 @@ impl ModulesPage {
         }
         for r in &mut rows {
             r.removal = self.ask.state(&r.id);
-            // A refused Start again says nothing once the Off is saved or the app runs.
-            let busy = hideout_supervisor::words::START_AGAIN_BUSY;
-            if r.off_unsaved.is_none() && self.ask.turn_on_line(&r.id) == Some(busy) {
+            // A refused Start again says nothing once the Off is saved or the app runs; a
+            // refused Turn on, once the app is on, however it got there.
+            use hideout_supervisor::words::{START_AGAIN_BUSY, TURN_ON_BUSY};
+            let on = self.installed.iter().any(|m| m.id == r.id && m.enabled);
+            let over = match self.ask.turn_on_line(&r.id) {
+                Some(START_AGAIN_BUSY) => r.off_unsaved.is_none(),
+                Some(TURN_ON_BUSY) => on,
+                _ => false,
+            };
+            if over {
                 self.ask.clear_turn_on_failed(&r.id);
             }
             r.turn_on_note = self.ask.turn_on_line(&r.id).map(String::from);
@@ -1813,7 +1841,7 @@ mod tests {
         }
         fn begin_hand_over(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("begin {id}"));
-            if id == "m.nosave" {
+            if id == "m.nosave" || id == "m.broken" {
                 return Err("inventory not written".into());
             }
             Ok(())
@@ -1943,7 +1971,7 @@ mod tests {
         use crate::permission_actions::{Done, Then};
         let inst = Installed {
             adopted: true,
-            id: "m.nosave".into(),
+            id: "m.broken".into(),
             name: "Art".into(),
             version: "1.0.0".into(),
             enabled: false,
@@ -1967,7 +1995,7 @@ mod tests {
             discover: None,
         };
         page.after_allow(Done {
-            id: "m.nosave".into(),
+            id: "m.broken".into(),
             code: String::new(),
             chosen: Vec::new(),
             declined: Vec::new(),
@@ -1975,12 +2003,64 @@ mod tests {
             handover: true,
         });
         // No "end": a hold that was never taken is not released.
-        assert_eq!(*log.0.borrow(), ["begin m.nosave", "turn-on m.nosave"]);
+        assert_eq!(*log.0.borrow(), ["begin m.broken", "turn-on m.broken"]);
         assert!(!page.installed[0].enabled);
         // Nothing is left for `settle_hand_over` to finish later.
         page.settle_hand_over(false);
         assert_eq!(log.0.borrow().len(), 2);
         assert!(!page.installed[0].enabled);
+    }
+
+    /// #1553: a hand-over refused for a held settings file ends there. The row says Hideout was
+    /// busy, and no start follows beside the copy that was never asked to quit. The line goes
+    /// once the app is on, here by a list another writer saved.
+    #[test]
+    fn a_busy_hand_over_says_so_and_starts_nothing() {
+        use crate::permission_actions::{Done, Then};
+        use hideout_supervisor::words::TURN_ON_BUSY;
+        let inst = |enabled| Installed {
+            adopted: true,
+            id: "m.nosave".into(),
+            name: "Art".into(),
+            version: "1.0.0".into(),
+            enabled,
+            dev: false,
+            dev_folder: None,
+        };
+        let log = Log::default();
+        let mut page = ModulesPage {
+            installed: vec![inst(false)],
+            facts: None,
+            actions: Some(Box::new(log.clone())),
+            safe_by_closes: false,
+            restarts: Default::default(),
+            done: Default::default(),
+            grant: None,
+            perm: None,
+            finder: None,
+            fresh: None,
+            ask: Default::default(),
+            told: Default::default(),
+            discover: None,
+        };
+        page.after_allow(Done {
+            id: "m.nosave".into(),
+            code: String::new(),
+            chosen: Vec::new(),
+            declined: Vec::new(),
+            then: Then::TurnOn,
+            handover: true,
+        });
+        page.settle_hand_over(false);
+        assert_eq!(*log.0.borrow(), ["begin m.nosave"]);
+        assert!(!page.installed[0].enabled);
+        assert_eq!(page.done.module(), None);
+        let (rows, _) = page.rows();
+        assert_eq!(rows[0].turn_on_note.as_deref(), Some(TURN_ON_BUSY));
+        page.installed = vec![inst(true)];
+        let (rows, _) = page.rows();
+        assert_eq!(rows[0].turn_on_note, None);
+        assert_eq!(page.ask.turn_on_line("m.nosave"), None);
     }
 
     const TAG: &str = "https://github.com/BanditF/foxglove/releases/tag/hideout-v0.4.0";
@@ -2407,6 +2487,17 @@ mod tests {
         // No unsaved Off on the row any more: the line goes.
         page.rows();
         assert_eq!(page.ask.turn_on_line("m.nosave"), None);
+        // Turn on refused the same way: the app stays off and its row says so, there.
+        page.set_enabled("m.nosave", false);
+        page.on_click(Click::Primary("m.nosave".into(), Does::TurnOn));
+        let busy = hideout_supervisor::words::TURN_ON_BUSY;
+        assert_eq!(page.ask.turn_on_line("m.nosave"), Some(busy));
+        assert!(!enabled(&page, "m.nosave"));
+        // As after Allow and start: the same line.
+        page.ask.clear_turn_on_failed("m.nosave");
+        page.turn_on_now("m.nosave");
+        assert_eq!(page.ask.turn_on_line("m.nosave"), Some(busy));
+        assert!(!enabled(&page, "m.nosave"));
     }
 
     /// Without a supervisor (a second hub) the confirm removes nothing and the row stays.
