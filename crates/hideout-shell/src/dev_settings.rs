@@ -40,6 +40,9 @@ pub const ALREADY: &str = "That folder is already on the list.";
 pub const REMOVED: &str = "Removed.";
 pub const FAILED: &str = "Hideout couldn't save that. Nothing changed. Try again.";
 
+/// A Remove refused because a list was being saved (#1553): nothing changed.
+pub const REMOVE_BUSY: &str = "Hideout was busy, so this folder is still on the list and its apps keep what you allowed. Remove it again in a moment.";
+
 /// The folder is off the list but the clean-up behind it failed: "Nothing changed" would be untrue.
 pub const REMOVED_NOT_TIDY: &str =
     "Hideout removed the folder but couldn't finish tidying up. It will finish next time it starts.";
@@ -483,6 +486,10 @@ mod tests {
             "Hideout couldn't save that. Nothing changed. Try again."
         );
         assert_eq!(
+            REMOVE_BUSY,
+            "Hideout was busy, so this folder is still on the list and its apps keep what you allowed. Remove it again in a moment."
+        );
+        assert_eq!(
             confirm_body(&[]),
             "No apps from here. Nothing else changes."
         );
@@ -503,6 +510,7 @@ mod tests {
             CONFIRM_TITLE.to_string(),
             CONFIRM_NO_APPS.to_string(),
             FAILED.to_string(),
+            REMOVE_BUSY.to_string(),
             REMOVED_NOT_TIDY.to_string(),
             REMOVED.to_string(),
             MODE_OFF.to_string(),
