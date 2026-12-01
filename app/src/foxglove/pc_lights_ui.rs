@@ -360,7 +360,7 @@ pub fn zones_tip(row: &Row) -> &'static str {
 
 /// What the card is for: its title's hover (#795 O1).
 pub const ABOUT: &str =
-    "Case lights, screens and other lighting devices on this PC, and what each can do.";
+    "Case lights, screens and other lighting devices on this PC, and what each can do. Lights      Foxglove sets turn off when the display turns off or the PC sleeps, and come back when it      wakes.";
 
 /// The labels of the switches whose ⓘ follows them.
 pub const MATCH_SHORT: &str = "Match keyboard";

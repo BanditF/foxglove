@@ -287,6 +287,8 @@ mod imp {
                 .cast::<u32>()
                 .read_unaligned()
         };
+        // What Windows sent (0 off, 1 on, 2 dimmed), so a run on real hardware shows it.
+        eprintln!("Foxglove: display state from Windows: {state}");
         super::set_display_off(state == 0);
         0
     }

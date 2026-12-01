@@ -345,6 +345,11 @@ Foxglove controls them:
   yet** to read what its lights do instead and where to change that, on the device or in an
   app, with the effect or the app named when Foxglove knows them.
 
+Lights Foxglove sets turn off when the display turns off, and come back when it turns on again.
+The OMEN 45L's diamond display stays white. A lock alone changes nothing. Foxglove leaves a
+light alone while it is paused, while an app that fights over the device runs, or when it
+knows no colour or effect to bring back.
+
 Each device shows what it can do as small chips, such as **Per-zone RGB · 5 zones**,
 **Per-LED RGB · 2 lamps**, or **Screen 160×68 · 1-bit · images & animations**. The controls
 follow them: a device with one colour has no zone pickers, and one without lights has none.
