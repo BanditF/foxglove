@@ -1410,8 +1410,7 @@ pub fn page_ui_with_head(
                             } else {
                                 // The visible words are the accessible label; a finished rebuild
                                 // restart is told once through the shell's announcement.
-                                let state =
-                                    ui.label(RichText::new(&r.state).color(c(state_col)));
+                                let state = ui.label(RichText::new(&r.state).color(c(state_col)));
                                 if r.saving {
                                     ui.ctx().accesskit_node_builder(state.id, |n| {
                                         n.set_live(egui::accesskit::Live::Polite);
@@ -1481,8 +1480,7 @@ pub fn page_ui_with_head(
                                 // A running check: the button waits, and the row or the line
                                 // under it says what is happening. Try again stays focusable,
                                 // so the focus keeps its place until the row changes (#1534).
-                                let waits =
-                                    r.saving || (r.checking && p.does == Does::TryAgain);
+                                let waits = r.saving || (r.checking && p.does == Does::TryAgain);
                                 let resp = ui.add_enabled(!r.checking || waits, b);
                                 if waits {
                                     ui.ctx()

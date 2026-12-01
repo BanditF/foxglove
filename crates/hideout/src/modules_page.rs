@@ -439,7 +439,15 @@ struct Answer {
 /// A choice's `done` that quitting waits for, until it is answered or dropped (#1553).
 #[cfg(windows)]
 fn counted(done: impl FnOnce(u64, Turned) + Send + 'static) -> TurnDone {
-    let unfinished = hideout_shell::settings_writer::Unfinished::process().begin();
+    counted_in(&hideout_shell::settings_writer::Unfinished::process(), done)
+}
+
+#[cfg(windows)]
+fn counted_in(
+    saves: &std::sync::Arc<hideout_shell::settings_writer::Unfinished>,
+    done: impl FnOnce(u64, Turned) + Send + 'static,
+) -> TurnDone {
+    let unfinished = saves.begin();
     Box::new(move |nth, turned| {
         let _unfinished = unfinished;
         done(nth, turned);
@@ -2126,7 +2134,7 @@ mod tests {
     #[test]
     fn a_waiting_answer_applies_only_while_it_is_current() {
         use hideout_shell::modules_list::Does;
-        let answer = |does, nth, turned, listed| Answer {
+        let answer = |does, nth, turned, listed| super::Answer {
             id: "m.a".into(),
             does,
             nth,
@@ -2151,10 +2159,15 @@ mod tests {
     /// #1553: quitting waits for a choice until it is answered.
     #[test]
     fn a_waiting_choice_counts_as_an_unfinished_save() {
-        let saves = hideout_shell::settings_writer::Unfinished::process();
-        let done = counted(|_, _| {});
-        assert!(saves.count() > 0);
-        done(1, Turned::Saved);
+        // A count of its own: other tests share the process's.
+        let saves = std::sync::Arc::<hideout_shell::settings_writer::Unfinished>::default();
+        let answered = counted_in(&saves, |_, _| {});
+        let dropped = counted_in(&saves, |_, _| {});
+        assert_eq!(saves.count(), 2);
+        answered(1, Turned::Saved);
+        assert_eq!(saves.count(), 1);
+        drop(dropped);
+        assert_eq!(saves.count(), 0);
     }
 
     /// Slice 2: what follows an Allow. Turn on goes to the supervisor and the row reads on;

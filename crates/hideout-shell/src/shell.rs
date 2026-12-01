@@ -394,12 +394,11 @@ mod quit_tests {
         let saves: Arc<Unfinished> = Arc::default();
         let save = saves.begin();
         assert_eq!(finish_saves_of(&saves, Duration::from_millis(10)), 1);
-        let (go, wait) = std::sync::mpsc::channel::<()>();
+        // Ends well after the next wait has begun, so a quit that doesn't wait leaves it.
         let saver = std::thread::spawn(move || {
-            let _ = wait.recv();
+            std::thread::sleep(Duration::from_millis(300));
             drop(save);
         });
-        go.send(()).unwrap();
         assert_eq!(finish_saves_of(&saves, Duration::from_secs(30)), 0);
         saver.join().unwrap();
     }
