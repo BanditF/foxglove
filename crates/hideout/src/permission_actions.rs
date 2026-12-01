@@ -2034,7 +2034,7 @@ impl PermUi {
     }
 
     /// Takes the worker's answer when it has one (`wait`: tests wait for it).
-    fn files_looked_for(&mut self, wait: bool) {
+    pub(crate) fn files_looked_for(&mut self, wait: bool) {
         let Some(rx) = self.tool_files_look.as_ref() else {
             return;
         };
