@@ -25,6 +25,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -440,6 +441,30 @@ pub fn early(text: &str) {
     }
 }
 
+/// Whether this process was handed a stderr of its own (a console run, or a launcher's).
+static HAD_STDERR: AtomicBool = AtomicBool::new(false);
+
+/// A test copy's notice as the log has it: the first line marked as Foxglove's lines are.
+fn logged(lines: &[String]) -> Vec<String> {
+    let mut out = lines.to_vec();
+    if let Some(first) = out.first_mut() {
+        first.insert_str(0, "Foxglove: ");
+    }
+    out
+}
+
+/// Says a test copy's notice (#1537): through stderr (the log, and a launcher's own stderr).
+/// A start with no stderr of its own also says it on the console it was started from, if any.
+pub fn notice(lines: &[String]) {
+    for line in logged(lines) {
+        eprintln!("{line}");
+    }
+    #[cfg(windows)]
+    if !HAD_STDERR.load(Ordering::Relaxed) {
+        imp::write_on_parent_console(lines);
+    }
+}
+
 /// Opens the log and points stderr and panics at it. Call once, first in `main`. When the first
 /// open fails, the retries run on a thread of their own (#741) so start-up goes on; lines wait
 /// in memory until a log opens.
@@ -493,6 +518,7 @@ pub fn start() {
         &args,
     ));
     let console = imp::capture_stderr();
+    HAD_STDERR.store(console, Ordering::Relaxed);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -561,7 +587,10 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_HANDLE};
+    use windows::Win32::System::Console::{
+        AttachConsole, FreeConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS,
+        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
     use windows::Win32::System::Pipes::CreatePipe;
 
     static CAPTURING: AtomicBool = AtomicBool::new(false);
@@ -574,6 +603,35 @@ mod imp {
     pub fn since_boot_secs() -> Option<u64> {
         // SAFETY: no arguments; reads the tick count.
         Some(unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000)
+    }
+
+    /// Writes `lines` on the console of the process that started this one (a person's
+    /// PowerShell window), then leaves it. With no such console nothing happens; none is made.
+    pub fn write_on_parent_console(lines: &[String]) {
+        let ids = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        // SAFETY: reads the process's own standard handles.
+        let saved = ids.map(|id| unsafe { GetStdHandle(id) }.unwrap_or_default());
+        // Joining a console may point the standard handles at it; they stay as they were
+        // (stderr is the log's pipe).
+        let restore = || {
+            for (id, handle) in ids.into_iter().zip(saved) {
+                // SAFETY: puts back the handle read above.
+                let _ = unsafe { SetStdHandle(id, handle) };
+            }
+        };
+        // SAFETY: joins the parent's console, if it has one; never makes one.
+        if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
+            return;
+        }
+        restore();
+        if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+            // A line break first: the shell's prompt is already on the line.
+            let text = format!("\r\n{}\r\n", lines.join("\r\n"));
+            let _ = console.write_all(text.as_bytes());
+        }
+        // SAFETY: leaves the console joined above.
+        let _ = unsafe { FreeConsole() };
+        restore();
     }
 
     /// Points stderr at a pipe drained into the log. True when there was a real stderr (a
@@ -801,6 +859,16 @@ mod tests {
             redact("left · battery 61% — ünïcode"),
             "left · battery 61% — ünïcode"
         );
+    }
+
+    #[test]
+    fn a_notice_marks_its_first_log_line_only() {
+        let lines = ["Foxglove test copy".to_string(), "To stop it".to_string()];
+        assert_eq!(
+            logged(&lines),
+            ["Foxglove: Foxglove test copy", "To stop it"]
+        );
+        assert!(logged(&[]).is_empty());
     }
 
     #[test]

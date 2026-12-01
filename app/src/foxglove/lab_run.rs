@@ -144,6 +144,7 @@ pub fn start() -> Reach {
     }
     start_devices();
     start_desktop();
+    say_hidden_notice();
     reach
 }
 
@@ -159,6 +160,47 @@ fn start_desktop() {
         ] {
             eprintln!("{line}");
         }
+    }
+}
+
+/// The notice's line that stops the copy with process id `pid` (#1537).
+fn stop_line(pid: u32) -> String {
+    format!("To stop it, run: Stop-Process -Id {pid}")
+}
+
+/// What a test copy with no tray icon says at its start (#1537): how to stop it, and how to see
+/// it next time. None for a normal run, a test build and a copy with a tray icon.
+fn hidden_notice(
+    lab: bool,
+    windows: bool,
+    tray: bool,
+    test_build: bool,
+    pid: u32,
+) -> Option<[String; 4]> {
+    if !lab || tray || test_build {
+        return None;
+    }
+    let [what, next, run] = if windows {
+        [
+            "Foxglove test copy is running with no tray icon, so it can't be quit from the tray.",
+            "To add the tray icon next time, run this line before you start it:",
+            r#"$env:FOXGLOVE_LAB_REAL_TRAY = "1""#,
+        ]
+    } else {
+        [
+            "Foxglove test copy is running with no window and no tray icon.",
+            "To see it next time, run these two lines before you start it:",
+            r#"$env:FOXGLOVE_LAB_REAL_WINDOWS = "1"; $env:FOXGLOVE_LAB_REAL_TRAY = "1""#,
+        ]
+    };
+    Some([what.into(), stop_line(pid), next.into(), run.into()])
+}
+
+/// Says [`hidden_notice`], once, at start.
+fn say_hidden_notice() {
+    let pid = std::process::id();
+    if let Some(lines) = hidden_notice(lab_run(), windows(), tray(), cfg!(test), pid) {
+        super::app_log::notice(&lines);
     }
 }
 
@@ -519,6 +561,90 @@ mod tests {
         let overlay = src("overlay_window.rs");
         assert!(overlay.contains("tray_start()\n"));
         assert!(overlay.contains("&& crate::foxglove::lab_run::windows(),"));
+    }
+
+    /// #1537: only a test copy with no tray icon says how to stop it, in these words.
+    #[test]
+    fn a_copy_with_no_tray_icon_says_how_to_stop_it() {
+        for windows in [false, true] {
+            assert_eq!(hidden_notice(false, windows, false, false, 12345), None);
+            assert_eq!(hidden_notice(false, windows, true, false, 12345), None);
+            assert_eq!(hidden_notice(true, windows, false, true, 12345), None);
+            assert_eq!(hidden_notice(true, windows, true, false, 12345), None);
+        }
+        assert_eq!(
+            hidden_notice(true, false, false, false, 12345).unwrap(),
+            [
+                "Foxglove test copy is running with no window and no tray icon.",
+                "To stop it, run: Stop-Process -Id 12345",
+                "To see it next time, run these two lines before you start it:",
+                r#"$env:FOXGLOVE_LAB_REAL_WINDOWS = "1"; $env:FOXGLOVE_LAB_REAL_TRAY = "1""#,
+            ]
+        );
+        assert_eq!(
+            hidden_notice(true, true, false, false, 12345).unwrap(),
+            [
+                "Foxglove test copy is running with no tray icon, so it can't be quit from the tray.",
+                "To stop it, run: Stop-Process -Id 12345",
+                "To add the tray icon next time, run this line before you start it:",
+                r#"$env:FOXGLOVE_LAB_REAL_TRAY = "1""#,
+            ]
+        );
+        // The command in the stop line is `Stop-Process -Id <digits>`, nothing after it.
+        for pid in [4, u32::MAX] {
+            let line = stop_line(pid);
+            let (_, command) = line.split_once("run: ").expect("a command");
+            let id = command.strip_prefix("Stop-Process -Id ").expect("the shape");
+            assert!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+            assert_eq!(id.parse(), Ok(pid));
+        }
+    }
+
+    /// #1537: no console is ever made; the parent's is joined in one helper only, reached only
+    /// through the notice's decision. Source checks: no test may touch a real console.
+    #[test]
+    fn the_notice_makes_no_console() {
+        fn sources(dir: &Path, found: &mut Vec<(PathBuf, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    found.push((path, text.replace("\r\n", "\n")));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert!(found.len() > 50, "{}", found.len());
+        // Each name is put together here, so that this file doesn't hold it.
+        let alloc = concat!("Alloc", "Console");
+        let attach = concat!("Attach", "Console(");
+        let helper = concat!("write_on_parent_", "console(");
+        for (path, text) in &found {
+            assert!(!text.contains(alloc), "{path:?}");
+            if !path.ends_with("app_log.rs") {
+                assert!(!text.contains(attach), "{path:?}");
+                assert!(!text.contains(helper), "{path:?}");
+            }
+        }
+        let log = include_str!("app_log.rs").replace("\r\n", "\n");
+        assert_eq!(log.matches(attach).count(), 1);
+        let body = &log[log.find(&format!("pub fn {helper}")).expect("the helper")..];
+        let end = body.find("\n    }\n").expect("its end");
+        assert!(body[..end].contains(attach), "joined inside the helper");
+        // The start says it only with the decision's lines.
+        let src = include_str!("lab_run.rs").replace("\r\n", "\n");
+        let decided = concat!(
+            "if let Some(lines) = hidden_notice(lab_run(), windows(), tray(), cfg!(test), pid) {\n",
+            "        super::app_log::no",
+            "tice(&lines);"
+        );
+        assert!(src.contains(decided));
     }
 
     /// A lab run never serves the user's own local API name: the listener is told this is one.
