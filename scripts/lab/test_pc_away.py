@@ -334,13 +334,17 @@ class Steps(unittest.TestCase):
 
     setUp, temp_config, main = PutBack.setUp, PutBack.temp_config, PutBack.main
 
-    def steps(self, owner, lit, answers=10_000):
+    def steps(self, owner, lit, answers=10_000, right=None, usb=False, failed=(), reread=True):
         """`lit(hook text, seconds since the quit or None, after P3)`: whether both halves are
         lit then. `owner`: the lights owner, or `owner(since)`. `answers`: seconds after the quit
-        from which nothing is read any more."""
+        from which nothing is read any more. `right`: as `lit`, for a right half that differs
+        (None from it: not read). `usb`: the right half is on USB. `failed`: the pc-state reads
+        (counted from 1 after the quit) that fail. `reread` False: the owner is read once, then
+        not again until the quit."""
         clock, quit_at, after_p3 = Clock(), [], []
         owned = owner if callable(owner) else lambda since: owner
         run_cfg = self.dir / f'config-{self.configs + 1}'
+        owner_reads, state_reads = [], []
 
         def since():
             if self.world.lab in self.world.running:
@@ -350,8 +354,11 @@ class Steps(unittest.TestCase):
 
         def halves():
             hook = (run_cfg.parent / 'away.txt').read_text(encoding='utf-8').strip()
-            now = lit(hook, since(), bool(after_p3))
-            return {h: {'lit': now, 'wanted': True, 'host': False} for h in ('left', 'right')}
+            at = (hook, since(), bool(after_p3))
+
+            def half(now):
+                return None if now is None else {'lit': now, 'wanted': True, 'host': False}
+            return {'left': half(lit(*at)), 'right': half((right or lit)(*at))}
 
         def gone():
             return (since() or 0) >= answers
@@ -360,32 +367,43 @@ class Steps(unittest.TestCase):
             def __init__(_, lab, env, seconds):
                 end = clock.now + seconds
                 _.proc = mock.Mock(poll=lambda: 0 if clock.now >= end else None)
-                _.log, _.stopped = [(clock.time(), {'baseline': halves()})], False
+                _.log, _.stopped = [] if gone() else [(clock.time(), {'baseline': halves()})], False
 
             @property
             def events(_):
-                if not _.stopped and halves() != pc_away.state_of(_.log[-1][1]):
+                if not (_.stopped or gone()) and halves() != pc_away.state_of(_.log[-1][1]):
                     _.log.append((clock.time(), {'rgb_state': halves()}))
                 return _.log
 
             def started(_, seconds=20):
-                return True
+                return bool(_.log)
 
             def stop(_):
                 _.events
                 _.stopped = True
                 return ''
 
-        def status(*a, **k):
+        def status(*argv, **k):
+            if 'usb' in argv:
+                where = 'right on USB power with peripheral firmware' if usb else 'right is not on USB (on battery)'
+                return 0, f'left: Ok: running\nright: Info: {where}', ''
             if gone():
                 return 1, '', 'made-up: no answer'
             return 0, '\n'.join(('RGB_SHOWN: ' + json.dumps(halves()), 'PC_STATE: {"held": true, "reason": 0}',
-                                 'LIGHTS_OWNER: ' + json.dumps({'owner': owned(since())}))), ''
+                                 'LIGHTS_OWNER: ' + json.dumps({'owner': told(since())}))), ''
+
+        def told(at):
+            owner_reads.append(at)
+            return owned(at) if reread or at is not None or len(owner_reads) == 1 else None
 
         def read(lab, env):
             if gone():
                 return 1, {'error': 'made-up: no answer'}
             ended = (since() or 0) >= 600
+            if since() is not None:
+                state_reads.append(since())
+                if len(state_reads) in failed:
+                    return 1, {'error': 'made-up: no answer'}
             return 0, {'state': 'Awake', 'held': not ended, 'reason': 4 if ended else 0}
 
         def once(read, pred, seconds, poll=0.5):
@@ -463,6 +481,54 @@ class Steps(unittest.TestCase):
         self.assert_lines(said, (('PASS', self.P4), ('FAIL', self.HOLD), ('FAIL', self.DARK)))
         self.assertEqual(said.count(pc_away.NO_ANSWER), 2, said)
 
+    def test_a_right_half_on_battery_is_not_failed_for_going_dark_while_held(self):
+        def right(hook, since, p3):  # dark 20 s after the quit, long before the left's hold ends
+            return own_effect(hook, since, p3) if since is None else since < 20
+        for usb, p4, dark in ((False, 'BLOCKED', 'BLOCKED'), (True, 'FAIL', 'FAIL')):
+            with self.subTest(usb=usb):
+                self.world.running = [self.world.user]
+                said = self.steps(0, own_effect, right=right, usb=usb)
+                self.assert_lines(said, ((p4, self.P4), ('PASS', self.HOLD), (dark, self.DARK)))
+                self.assertEqual(pc_away.RIGHT_BATTERY in said, not usb, said)
+        # The right on battery hides no dark of the left's while held.
+        self.world.running = [self.world.user]
+        said = self.steps(0, lambda hook, since, p3: own_effect(hook, since, p3) if since is None else since < 500,
+                          right=right)
+        self.assert_lines(said, (('FAIL', self.P4), ('FAIL', self.DARK)))
+
+    def test_a_right_half_on_battery_dark_before_the_lock(self):
+        def right(hook, since, p3):
+            return own_effect(hook, since, p3) and not (p3 and since is None)
+        for usb, lock in ((False, 'BLOCKED'), (True, 'FAIL')):
+            with self.subTest(usb=usb):
+                self.world.running = [self.world.user]
+                self.assert_lines(self.steps(0, own_effect, right=right, usb=usb), ((lock, self.LOCK),))
+
+    def test_a_failed_pc_state_read_drops_no_dark(self):
+        # A blink, then the read after it fails; the next finds the hold still on (100) or ended (500).
+        for at, failed in ((100, (1,)), (500, (5,))):
+            def lit(hook, since, p3):
+                return own_effect(hook, since, p3) if since is None else not (at <= since < at + 2 or since >= 600)
+            with self.subTest(at=at):
+                self.world.running = [self.world.user]
+                said = self.steps(0, lit, failed=failed)
+                self.assertIn('held None', said)
+                self.assert_lines(said, (('FAIL', self.P4), ('FAIL', self.DARK)))
+        # A failed read with no dark before it costs nothing.
+        self.world.running = [self.world.user]
+        self.assert_lines(self.steps(0, own_effect, failed=(2,)), (('PASS', self.P4), ('PASS', self.DARK)))
+
+    def test_an_owner_not_read_again_is_never_a_pass(self):
+        said = self.steps(0, own_effect, reread=False)
+        self.assert_lines(said, (('BLOCKED', self.P2), ('BLOCKED', self.P3), ('BLOCKED', self.LOCK)))
+
+    def test_an_unread_right_half_is_named(self):
+        said = self.steps(0, own_effect, right=lambda hook, since, p3: own_effect(hook, since, p3) if since is None
+                          else None)
+        self.assert_lines(said, (('FAIL', self.DARK),))
+        self.assertIn(pc_away.NO_RIGHT, said)
+        self.assertNotIn(pc_away.NO_ANSWER, said)
+
     def test_the_host_link_long_after_the_quit_fails(self):
         said = self.steps(lambda since: 0 if since is None or since < 600 else 3,
                           lambda hook, since, p3: True if since is not None else own_effect(hook, since, p3))
@@ -480,7 +546,7 @@ class Verdicts(unittest.TestCase):
 
     def test_dark_at_display_off(self):
         for ok, was_dark, seen, owners, want in (
-                (True, False, True, (0, 0), self.PASS), (True, False, True, (0, None), self.PASS),
+                (True, False, True, (0, 0), self.PASS), (True, False, True, (0, None), self.BLOCKED),
                 (True, False, True, (1, 1), self.BLOCKED), (True, False, True, (0, 2), self.BLOCKED),
                 (True, False, True, (1, None), self.BLOCKED), (True, False, True, (1, 0), self.PASS),
                 (True, False, True, (None, None), self.BLOCKED),
@@ -501,7 +567,9 @@ class Verdicts(unittest.TestCase):
                 (False, False, True, None, self.FAIL), (False, False, True, 1, self.BLOCKED),
                 (True, True, False, 2, self.BLOCKED), (True, True, False, None, self.BLOCKED)):
             with self.subTest(ok=ok, went_dark=went_dark, dark_end=dark_end, owner=owner):
-                self.assertEqual(self.said(pc_away.lit_verdict(ok, 'd', went_dark, dark_end, owner)), want)
+                got = pc_away.lit_verdict(ok, 'd', went_dark, dark_end, (owner, owner))
+                self.assertEqual(self.said(got), want)
+        self.assertEqual(self.said(pc_away.lit_verdict(True, 'd', True, False, (0, None))), self.BLOCKED)
 
     def test_lock_alone(self):
         for told, dark_at, went_dark, watched, lit_before, owner, want in (
@@ -511,8 +579,9 @@ class Verdicts(unittest.TestCase):
                 ([], None, False, True, False, 0, self.FAIL), ([], None, True, True, True, 1, self.BLOCKED),
                 ([], 5.0, True, True, True, 2, self.BLOCKED), ([], None, True, True, True, None, self.BLOCKED)):
             with self.subTest(told=told, dark_at=dark_at, lit_before=lit_before, owner=owner):
-                got = pc_away.lock_verdict(told, dark_at, went_dark, watched, lit_before, owner)
+                got = pc_away.lock_verdict(told, dark_at, went_dark, watched, lit_before, (owner, owner))
                 self.assertEqual(self.said(got), want)
+        self.assertEqual(self.said(pc_away.lock_verdict([], None, True, True, True, (0, None))), self.BLOCKED)
 
     def test_the_hold_ends_whatever_the_halves_show(self):
         held, idle = (30, True, 0, 'lease'), (602, False, 4, 'idle')
@@ -525,17 +594,20 @@ class Verdicts(unittest.TestCase):
 
     def test_lit_while_held(self):
         first = [(120, True, 0, 'lease')]
+        two, right = {'left', 'right'}, {'right'}
         for reads, held, want in (
-                (first, [(0, False, True)], self.PASS), (first, [(0, True, False)], self.FAIL),
-                (first, [(0, True, False), (1, False, True)], self.FAIL),
-                (first, [(1, True, False)], self.BLOCKED), (first, [(1, False, True)], self.BLOCKED),
-                (first, [(None, False, True)], self.BLOCKED), (first, [(0, False, False)], self.FAIL),
-                (first, [(0, False, True), (0, False, None)], self.BLOCKED),
-                (first, [(0, True, None)], self.FAIL),
+                (first, [(0, (), True)], self.PASS), (first, [(0, two, False)], self.FAIL),
+                (first, [(0, two, False), (1, (), True)], self.FAIL),
+                (first, [(1, two, False)], self.BLOCKED), (first, [(1, (), True)], self.BLOCKED),
+                (first, [(None, (), True)], self.BLOCKED), (first, [(0, (), False)], self.FAIL),
+                (first, [(0, (), True), (0, (), None)], self.BLOCKED),
+                (first, [(0, two, None)], self.FAIL), (first, [(0, right, False)], self.BLOCKED),
+                (first, [(0, {'left'}, False)], self.FAIL),
+                (first, [(0, right, False), (0, {'left'}, False)], self.FAIL),
                 ([(120, False, 4, 'idle')], [], self.FAIL), ([(120, None, None, None)], [], self.FAIL),
                 ([], [], self.FAIL)):
             with self.subTest(reads=reads, held=held):
-                self.assertEqual(self.said(pc_away.held_lit_verdict(reads, held)), want)
+                self.assertEqual(self.said(pc_away.held_lit_verdict(reads, held, False)), want)
 
     def test_dark_after_the_quit(self):
         both, lit = ['left', 'right'], (True, 'd', False)
