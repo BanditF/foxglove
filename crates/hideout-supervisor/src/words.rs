@@ -727,7 +727,10 @@ pub fn every_string() -> Vec<String> {
         PIPE_LIVE_STREAM.into(),
         NOT_SAVED_STOPPED.into(),
         NOT_SAVED.into(),
-        NOT_SAVED_APP.into(),
+        STOPPED_OFF_UNSAVED.into(),
+        off_unsaved_line(OffUnsaved::Busy, r"C:\Hideout"),
+        off_unsaved_line(OffUnsaved::Unsaved, r"C:\Hideout"),
+        START_AGAIN_BUSY.into(),
         not_saved_keeps_read(Some("Art")),
         not_saved_keeps_read(None),
         not_saved_live_stream(false, Some("Art")),
@@ -962,11 +965,6 @@ pub const PIPE_NOT_SAVED: &str =
 
 /// A turn-off that holds for now and couldn't be saved (the Access page, an app's page).
 pub const NOT_SAVED: &str = "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again.";
-
-/// The line under the row of a whole app turned off whose change couldn't be saved, and shown
-/// nowhere else (#1561). `hideout.toml` still says on, so a later read of it may turn the app on
-/// before any restart.
-pub const NOT_SAVED_APP: &str = "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again.";
 
 /// Why a whole app's Off isn't saved (#1553): the fact `module.<id>.off`, null otherwise. While
 /// it is set the app is stopped, and no surface draws or words it as Off.
@@ -1448,6 +1446,30 @@ mod tests {
         }
     }
 
+    /// #1553: the lines of an unsaved Off use no internal word, never say it is off, and each
+    /// refusal ends with what to do.
+    #[test]
+    fn an_unsaved_off_is_never_worded_off() {
+        let folder = r"C:\Hideout";
+        let refusals = [
+            off_unsaved_line(OffUnsaved::Busy, folder),
+            off_unsaved_line(OffUnsaved::Unsaved, folder),
+            START_AGAIN_BUSY.to_string(),
+        ];
+        for s in refusals.iter().map(String::as_str).chain([STOPPED_OFF_UNSAVED]) {
+            for bad in ["module", "hash", "grant", "turned off"] {
+                assert!(!s.to_lowercase().contains(bad), "{bad:?} in {s:?}");
+            }
+        }
+        for s in &refusals {
+            let last = s.trim_end_matches('.').rsplit(". ").next().unwrap();
+            assert!(
+                last.starts_with("Choose ") || last.starts_with("Then choose "),
+                "{s}"
+            );
+        }
+    }
+
     #[test]
     fn wording_matches_the_ux_plan() {
         assert_eq!(
@@ -1779,10 +1801,6 @@ mod tests {
         assert_eq!(
             START_AGAIN_BUSY,
             "Hideout was busy, so this app didn't start. Choose Start again in a moment."
-        );
-        assert_eq!(
-            NOT_SAVED_APP,
-            "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again."
         );
         assert_eq!(
             not_saved_keeps_read(Some("Foxglove")),
@@ -2206,7 +2224,6 @@ mod tests {
             PIPE_STOPPED_UNSAVED.into(),
             NOT_SAVED_STOPPED.into(),
             NOT_SAVED.into(),
-            NOT_SAVED_APP.into(),
             STOPPED_OFF_UNSAVED.into(),
             off_unsaved_line(OffUnsaved::Busy, r"C:\Hideout"),
             off_unsaved_line(OffUnsaved::Unsaved, r"C:\Hideout"),
