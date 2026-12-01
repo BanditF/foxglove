@@ -118,7 +118,7 @@ fn apart_env(hub: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(String
 }
 
 /// Whether `process` is in any job. One that can't be asked counts as in one.
-pub fn in_a_job(process: HANDLE) -> bool {
+pub(crate) fn in_a_job(process: HANDLE) -> bool {
     let mut inside = 0;
     // SAFETY: a process handle with query rights (or the current process); null asks for any job.
     let asked = unsafe { IsProcessInJob(process, std::ptr::null_mut(), &mut inside) };
