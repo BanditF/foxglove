@@ -4844,6 +4844,39 @@ mod path_tests {
     }
 }
 
+/// #1558: what an Allow for a running bridged app is compared with.
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pid_the_hub_holds_with_a_known_program_is_identified() {
+        const EXE: &str = r"C:\test\example.exe";
+        let held = |canon: &str| {
+            Mutex::new(BTreeMap::from([(
+                "example.app".to_string(),
+                Expected {
+                    pid: 41,
+                    exe: PathBuf::from(EXE),
+                    sha256: "a".repeat(64),
+                    canon: canon.to_string(),
+                    pin: None,
+                },
+            )]))
+        };
+        let known = held(EXE);
+        let who = |id: &str, pid| identity_of(&known, id, pid);
+        assert_eq!(
+            who("example.app", Some(41)),
+            Some((EXE.to_string(), "a".repeat(64)))
+        );
+        assert_eq!(who("example.app", Some(42)), None);
+        assert_eq!(who("example.app", None), None);
+        assert_eq!(who("example.other", Some(41)), None);
+        assert_eq!(identity_of(&held(""), "example.app", Some(41)), None);
+    }
+}
+
 /// #1534: settling the last hub's records, and starting beside an earlier copy. The processes
 /// are made up: nothing is started, looked at or ended.
 #[cfg(test)]
