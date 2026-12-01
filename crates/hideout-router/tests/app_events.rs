@@ -459,10 +459,18 @@ fn a_withdrawn_version_hears_no_event() {
     assert!(heard(&out, scenes).is_empty(), "{out:?}");
     assert_eq!(heard(&out, clock), ["gpu.changed"]);
 
-    // A connection it makes while withdrawn hears none either, as a lease's holder too.
+    // A connection it makes while withdrawn hears none either, and gets no lease to hear one
+    // through (#1575): the provider's lease is ended at once and the caller is refused.
     let again = rig.app(SCENES, &[]);
     watch(&mut rig, again);
-    rig.lease(art, again, "example.art.lease", "L2");
+    let out = rig.request(again, "example.art.lease", json!({}));
+    let asked = sends(&out, art).pop().expect("passed on");
+    let out = rig.send(
+        art,
+        json!({"jsonrpc":"2.0","id":asked["id"],"result":{"lease":"L2"}}),
+    );
+    assert_eq!(heard(&out, art), ["lease.closed"]);
+    assert!(sends(&out, again)[0].get("error").is_some(), "{out:?}");
     let out = publish(&mut rig, 3);
     for c in [scenes, again] {
         assert!(heard(&out, c).is_empty(), "{out:?}");
