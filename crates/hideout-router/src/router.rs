@@ -254,20 +254,26 @@ impl ModuleEntry {
         let m = reg.inventory.modules.get(id)?;
         let entry = reg.trust.runnable(id, &m.version).ok().map(|(_, e)| e);
         let dir = reg.module_dir(id, &m.version);
+        // The classes of its channels, from the same lookup the permission dialog uses (§6.2).
+        // The entry that vouches for this installed copy alone says which channels are listed;
+        // with none, `entry` does, and each of them is `unknown`.
+        let vouching = m.anchor.as_deref().and_then(|anchor| {
+            reg.trust
+                .installed_entry(&m.source, anchor, id, &m.version, &m.files)
+        });
+        let channel_risk = vouching
+            .or(entry)
+            .into_iter()
+            .flat_map(|e| e.channels.keys())
+            .map(|k| (k.clone(), reg.channel_shown(id, k).0.word().to_string()))
+            .collect();
         Some(ModuleEntry {
             id: id.into(),
             name: id.into(),
             holder: m.holder(),
             granted: m.granted.clone(),
             catalog_provide: entry.map(|e| e.provide.clone()),
-            channel_risk: entry
-                .map(|e| {
-                    e.channels
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.risk.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            channel_risk,
             activate_on_call: false,
             panels: None,
             settings_dir: dir.join("settings").display().to_string(),

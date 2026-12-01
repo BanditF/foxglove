@@ -31,6 +31,10 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   version it runs is known not to be withdrawn; a withdrawn version gets no new lease; and a
   process of such a version stays refused while another version starts (§7.9, §8.4, §8.5).
   No new message, field or manifest key.
+- **1.28, clarification** (#1634, what a live stream carries): §6.2 now states the four states
+  of a `channel.open` item, the words said for each, which catalog entry vouches for a stream,
+  and that the list code covers them. A stream whose risk class or capability line is missing or
+  unreadable is unknown.
 - **1.28, clarification** (#1570, refusals in words), hub-side only: the `data.reason` a module
   gets from a refused `net.open`, `audio.inputs.set_mute`, `apps.watch`, `lighting.lease` or
   `facts.set` says what it wanted to do and shows no permission's id; a refused `facts.set` now
@@ -1490,11 +1494,30 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 
 - Each offered channel has a catalog entry with a **plain-language capability line** and a
   **risk class**: `normal`, `sensitive` or `keys`.
-- The permission dialog MUST show the capability line, never the channel name alone.
+- The permission dialog, the Apps page and `hideout modules permissions <id>` MUST say what the stream
+  carries, never the channel name alone. A `channel.open` item is in one of four states (#1634):
+
+  | State | Said under the item | Sensitive |
+  |---|---|---|
+  | `normal` | "It carries: <capability line>" | no |
+  | `sensitive` | "Sensitive. It carries: <capability line>" | yes |
+  | `keys` | "Sensitive. It carries: <capability line>" | yes |
+  | `unknown` | "Sensitive. Unknown data from <app>. Hideout can't say what this stream carries." | yes |
+
+- A stream is `unknown` when no catalog entry vouches for it, when its risk class is missing or
+  is not one of the three words, or when nothing is left of its capability line after cleaning.
+  The line is cleaned like an app's name and cut at 160 characters; a `normal` line that had to
+  be cut is shown as `sensitive`. `<app>` is the providing app's installed name, cleaned and cut,
+  else "another app".
+- A catalog entry vouches for an installed provider only when it is in the accepted catalog of
+  the source and trust anchor that provider was installed from, lists its version with exactly
+  the files recorded at that install, and that version isn't revoked. The router takes a
+  channel's class from the same lookup.
+- A list that has a `channel.open` item covers each one's class and said line in its list code,
+  so an Allow for a list shown before either changed is refused (`permission.list_changed`). A
+  list without one has the code it had before.
 - A channel that carries key presses (the link's events feed, and any bridge that forwards it,
   such as the Wallpaper Engine feed) is class `keys`: the same class as `key.events`.
-- A channel with no catalog entry (a sideloaded or private provider without one) is shown as
-  `sensitive` with "Unknown data from <module>".
 
 ### 6.3 Providers are fixed by the catalog
 

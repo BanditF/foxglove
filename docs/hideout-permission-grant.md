@@ -32,6 +32,10 @@ and Permissions section are **not built yet**; this page records what they must 
 - A list that changed while the dialog was open is refused (`permission.list_changed`) and the
   dialog reopens on the new list with the reason on top. After a void, Review then Allow starts
   from the last choice.
+- A live-stream item (`channel.open`) says what the stream carries on a line under it, in the
+  dialog, on the app's page, on the Apps page and in `hideout modules permissions <id>`. A sensitive or
+  unknown stream is listed with the Sensitive items; a stream of key presses sits under "Keys in
+  every app" on the Apps page. The states and words are in contract section 6.2.
 - The Permissions section shows Allowed / Off / Can't be allowed. Tests live in
   `permission_actions.rs` and `crates/hideout-registry/tests/permission_grant.rs`; the render test
   writes `review/built-permission-*.png`.

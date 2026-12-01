@@ -3225,6 +3225,7 @@ fn renders_the_access_page_for_review() {
         items: items
             .iter()
             .map(|(raw, line, group, word)| SectionItem {
+                stream: None,
                 raw: (*raw).into(),
                 line: (*line).into(),
                 group: *group,
@@ -3426,6 +3427,7 @@ fn renders_the_not_limited_states_for_review() {
             .map(|(raw, line, group)| {
                 let sensitive = *group == Group::Sensitive;
                 ListItem {
+                    stream: None,
                     raw: (*raw).into(),
                     line: (*line).into(),
                     group: *group,
@@ -3456,6 +3458,7 @@ fn renders_the_not_limited_states_for_review() {
         let items = rows
             .iter()
             .map(|(raw, line, group)| SectionItem {
+                stream: None,
                 raw: (*raw).into(),
                 line: (*line).into(),
                 group: *group,
@@ -3915,6 +3918,7 @@ fn renders_the_permission_dialog_for_review() {
         let mut items: Vec<ListItem> = rows
             .iter()
             .map(|(raw, line, g)| ListItem {
+                stream: None,
                 raw: (*raw).into(),
                 line: (*line).into(),
                 group: *g,
@@ -3931,6 +3935,7 @@ fn renders_the_permission_dialog_for_review() {
             .collect();
         if extra {
             items.push(ListItem {
+                stream: None,
                 raw: "key.events".into(),
                 line: "See every key you press".into(),
                 group: Group::Sensitive,
@@ -3945,6 +3950,7 @@ fn renders_the_permission_dialog_for_review() {
                 kept: false,
             });
             items.push(ListItem {
+                stream: None,
                 raw: "modules.manage".into(),
                 line: "Turn other modules on and off".into(),
                 group: Group::CantBeAllowed,
@@ -3991,6 +3997,7 @@ fn renders_the_permission_dialog_for_review() {
             .iter()
             .enumerate()
             .map(|(i, (raw, line, g))| SectionItem {
+                stream: None,
                 raw: (*raw).into(),
                 line: (*line).into(),
                 group: *g,
@@ -4002,12 +4009,14 @@ fn renders_the_permission_dialog_for_review() {
             })
             .chain([
                 SectionItem {
+                    stream: None,
                     raw: "key.events".into(),
                     line: "See every key you press".into(),
                     group: Group::Sensitive,
                     word: ItemWord::Off,
                 },
                 SectionItem {
+                    stream: None,
                     raw: "modules.manage".into(),
                     line: "Turn other modules on and off".into(),
                     group: Group::CantBeAllowed,
@@ -4060,6 +4069,7 @@ fn renders_the_permission_dialog_for_review() {
                     let old = d.clone();
                     d.items.retain(|i| i.raw != "provide:pc_lighting.list");
                     d.items.push(ListItem {
+                        stream: None,
                         raw: "provide:lights.set_effect".into(),
                         line: "Change which lighting effect plays".into(),
                         group: Group::MakeChanges,
@@ -4230,12 +4240,14 @@ fn renders_the_grants_more_header_for_review() {
         let mut items: Vec<SectionItem> = old
             .iter()
             .map(|(raw, line, g)| SectionItem {
+                stream: None,
                 raw: (*raw).into(),
                 line: (*line).into(),
                 group: *g,
                 word: ItemWord::Allowed,
             })
             .chain(new.iter().take(n_new).map(|(raw, line, g)| SectionItem {
+                stream: None,
                 raw: (*raw).into(),
                 line: (*line).into(),
                 group: *g,
@@ -4323,6 +4335,7 @@ fn renders_the_grants_more_header_for_review() {
         let mut items: Vec<ListItem> = new
             .iter()
             .map(|(raw, line, g)| ListItem {
+                stream: None,
                 raw: (*raw).into(),
                 line: (*line).into(),
                 group: *g,
@@ -4390,6 +4403,7 @@ fn renders_the_reask_with_allowed_before_for_review() {
     use crate::permission_dialog::{Group, ListItem, PermDialog, Reason};
     use crate::permission_dialog_ui::perm_dialog_ui;
     let it = |raw: &str, line: &str, g, sensitive: bool, before: bool| ListItem {
+        stream: None,
         raw: raw.into(),
         line: line.into(),
         group: g,
@@ -4497,6 +4511,7 @@ fn renders_the_gpu_manager_dialog_for_review() {
             ThemeChoice::Light
         };
         let it = |raw: &str, line: &str, g, sensitive, confirmed| ListItem {
+            stream: None,
             raw: raw.into(),
             line: line.into(),
             group: g,
@@ -4565,6 +4580,7 @@ fn keep_test_dialog(
     use crate::permission_dialog::{Group, ListItem, PermDialog};
     let items = (0..n)
         .map(|i| ListItem {
+            stream: None,
             raw: format!("answer:thing.{i:02}"),
             line: format!("Answer question number {i}"),
             group: Group::AnswerQuestions,
@@ -4902,6 +4918,7 @@ fn the_keep_confirm_answers_cancel_by_default_and_traps_tab() {
 fn first_run_test_dialog() -> crate::permission_dialog::FirstRun {
     use crate::permission_dialog::{FirstRun, Group, ListItem, PermDialog};
     let it = |raw: &str, line: &str, g, sensitive| ListItem {
+        stream: None,
         raw: raw.into(),
         line: line.into(),
         group: g,
@@ -4981,6 +4998,7 @@ fn first_run_realistic_dialog() -> crate::permission_dialog::FirstRun {
     use crate::permission_dialog::{Group, Keep, KeyboardChoice, ListItem};
     let mut d = first_run_test_dialog();
     let it = |raw: &str, line: &str, g, sensitive| ListItem {
+        stream: None,
         raw: raw.into(),
         line: line.into(),
         group: g,
@@ -5168,6 +5186,7 @@ fn the_start_with_windows_dialog_opens_on_not_now() {
 fn fr2_test_dialog() -> crate::permission_dialog::PermDialog {
     use crate::permission_dialog::{Group, ListItem, PermDialog, View};
     let mk = |raw: String, line: &str, group, sensitive: bool| ListItem {
+        stream: None,
         raw,
         line: line.into(),
         group,
@@ -5494,6 +5513,7 @@ const SENSITIVE_RAWS: [&str; 4] = [
 fn the_group_form_keeps_the_risk_sentence_of_items_the_note_does_not_say() {
     use crate::permission_dialog::{Group, ListItem};
     let mk = |raw: &str| ListItem {
+        stream: None,
         raw: raw.into(),
         line: "line".into(),
         group: Group::Sensitive,
@@ -5613,6 +5633,7 @@ fn renders_the_consent_copy_for_review() {
         })
     };
     let item = |raw: &str, line: String| ListItem {
+        stream: None,
         raw: raw.into(),
         line,
         group: Group::ShareStatus,
@@ -6810,6 +6831,7 @@ fn alpha_section(
         items: items
             .iter()
             .map(|(raw, line, group, word)| SectionItem {
+                stream: None,
                 raw: (*raw).into(),
                 line: (*line).into(),
                 group: *group,
@@ -6977,6 +6999,7 @@ fn the_dialog_lists_items_with_no_switch_as_plain_text() {
     use hideout_supervisor::contain::Held;
     let t = crate::theme::tokens(true);
     let item = |raw: &str, line: &str, group: Group| ListItem {
+        stream: None,
         raw: raw.into(),
         line: line.into(),
         group,

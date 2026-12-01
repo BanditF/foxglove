@@ -11,7 +11,7 @@
 //! method does (a test in `hideout-router` keeps it so).
 
 use hideout_contract::capability::{check_grantable, has_switch, Capability};
-use hideout_contract::module::clean_line;
+use hideout_contract::module::{clean_line, hidden_in_argument};
 use hideout_contract::permission::{fact_words, Permission, FACT_NAME_MAX};
 use hideout_contract::{Error, ErrorId};
 use serde::Serialize;
@@ -60,6 +60,62 @@ impl Group {
     }
 }
 
+/// What a live stream carries, as the user is told it (contract §6.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelClass {
+    Normal,
+    Sensitive,
+    Keys,
+    /// No catalog entry vouches for what the stream carries.
+    Unknown,
+}
+
+impl ChannelClass {
+    /// The class as a catalog spells it, and `unknown`.
+    pub fn word(self) -> &'static str {
+        match self {
+            ChannelClass::Normal => "normal",
+            ChannelClass::Sensitive => "sensitive",
+            ChannelClass::Keys => "keys",
+            ChannelClass::Unknown => "unknown",
+        }
+    }
+}
+
+/// The most characters of a catalog's capability line that are shown.
+pub const CAPABILITY_LINE_MAX: usize = 160;
+
+/// A catalog's risk and capability line as they are shown: the class, and the line cleaned and
+/// cut at [`CAPABILITY_LINE_MAX`]. `None` (unknown) unless the risk is a known one and the part of
+/// the line that is shown draws as something: a line of only blank or invisible characters
+/// ([`hidden_in_argument`]) says nothing. A `normal` line that had to be cut can't vouch for
+/// "normal".
+fn vouched(risk: &str, capability: &str) -> Option<(ChannelClass, String)> {
+    let class = match risk {
+        "normal" => ChannelClass::Normal,
+        "sensitive" => ChannelClass::Sensitive,
+        "keys" => ChannelClass::Keys,
+        _ => return None,
+    };
+    let whole = clean_line(capability, usize::MAX)?;
+    let cut = whole.chars().count() > CAPABILITY_LINE_MAX;
+    // A cut line gives its last place to the "\u{2026}".
+    let shown = CAPABILITY_LINE_MAX - usize::from(cut);
+    let draws = |c: char| !c.is_whitespace() && !hidden_in_argument(c);
+    if !whole.chars().take(shown).any(draws) {
+        return None;
+    }
+    if !cut {
+        return Some((class, whole));
+    }
+    let class = match class {
+        ChannelClass::Normal => ChannelClass::Sensitive,
+        other => other,
+    };
+    Some((class, clean_line(&whole, CAPABILITY_LINE_MAX)?))
+}
+
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Item {
@@ -75,6 +131,22 @@ pub struct Item {
     pub sensitive: bool,
     /// Off from an earlier version: the installed manifest no longer asks for it (#1570).
     pub kept: bool,
+    /// What the live stream carries; `None` for a permission that isn't `channel.open`.
+    pub channel: Option<ChannelClass>,
+    /// The line saying what the live stream carries, shown under [`Item::line`].
+    pub carries: Option<String>,
+    /// The name of the app the live stream comes from, as the lines say it.
+    pub from: Option<String>,
+}
+
+/// What `Registry::describe_here` says about one permission string.
+struct Described {
+    group: Group,
+    line: String,
+    sensitive: bool,
+    channel: Option<ChannelClass>,
+    carries: Option<String>,
+    from: Option<String>,
 }
 
 /// The reason lines under "Can't be allowed".
@@ -206,6 +278,12 @@ pub fn describe(raw: &str) -> (Group, String, bool) {
     describe_naming(raw, &|_| None)
 }
 
+/// How a live stream's lines name the app it comes from: its installed name, cleaned and cut.
+fn app_words(name: Option<String>) -> String {
+    name.and_then(|n| clean_line(&n, FACT_NAME_MAX))
+        .unwrap_or_else(|| "another app".into())
+}
+
 /// [`describe`], with `app_name` giving the name of the installed app an id stands for.
 fn describe_naming(raw: &str, app_name: &dyn Fn(&str) -> Option<String>) -> (Group, String, bool) {
     match Capability::parse(raw) {
@@ -217,9 +295,7 @@ fn describe_naming(raw: &str, app_name: &dyn Fn(&str) -> Option<String>) -> (Gro
             return (Group::MakeChanges, line, false);
         }
         Ok(Capability::ChannelOpen { module, channel }) => {
-            let app = app_name(&module)
-                .and_then(|n| clean_line(&n, FACT_NAME_MAX))
-                .unwrap_or_else(|| "another app".into());
+            let app = app_words(app_name(&module));
             let line = format!(
                 "Open the live stream \u{201c}{channel}\u{201d} from {app}: receive from it and \
                  send to it"
@@ -566,13 +642,64 @@ impl Registry {
         }
     }
 
-    /// [`describe`] with this registry's installed apps named.
-    fn describe_here(&self, raw: &str) -> (Group, String, bool) {
-        describe_naming(raw, &|id| {
-            self.manifest(id)
-                .map(|m| m.name)
-                .or_else(|| self.manifest_head(id).map(|h| h.name))
-        })
+    /// The name of the installed app `id` stands for.
+    fn installed_name(&self, id: &str) -> Option<String> {
+        self.manifest(id)
+            .map(|m| m.name)
+            .or_else(|| self.manifest_head(id).map(|h| h.name))
+    }
+
+    /// What the live stream `channel` of the app `module` carries, and the line that says so
+    /// (contract §6.2). The dialog and the router both take the class from here. Only the
+    /// catalog entry that vouches for the installed copy counts
+    /// ([`crate::trust::TrustSet::installed_entry`]).
+    pub fn channel_shown(&self, module: &str, channel: &str) -> (ChannelClass, Option<String>) {
+        let offer = self.inventory.modules.get(module).and_then(|m| {
+            let anchor = m.anchor.as_deref()?;
+            self.trust
+                .installed_entry(&m.source, anchor, module, &m.version, &m.files)?
+                .channels
+                .get(channel)
+        });
+        match offer.and_then(|o| vouched(&o.risk, &o.capability)) {
+            Some((ChannelClass::Normal, line)) => {
+                (ChannelClass::Normal, Some(format!("It carries: {line}")))
+            }
+            Some((class, line)) => (class, Some(format!("Sensitive. It carries: {line}"))),
+            None => {
+                let app = app_words(self.installed_name(module));
+                let line = format!(
+                    "Sensitive. Unknown data from {app}. Hideout can't say what this stream \
+                     carries."
+                );
+                (ChannelClass::Unknown, Some(line))
+            }
+        }
+    }
+
+    /// [`describe`] with this registry's installed apps named, and a live stream grouped by what
+    /// it carries.
+    fn describe_here(&self, raw: &str) -> Described {
+        let (group, line, sensitive) = describe_naming(raw, &|id| self.installed_name(id));
+        let mut d = Described {
+            group,
+            line,
+            sensitive,
+            channel: None,
+            carries: None,
+            from: None,
+        };
+        if let Ok(Capability::ChannelOpen { module, channel }) = Capability::parse(raw) {
+            let (class, carries) = self.channel_shown(&module, &channel);
+            if class != ChannelClass::Normal {
+                d.group = Group::Sensitive;
+                d.sensitive = true;
+            }
+            d.channel = Some(class);
+            d.carries = carries;
+            d.from = Some(app_words(self.installed_name(&module)));
+        }
+        d
     }
 
     /// The permission list of `id` as it is now (asked and not allowed: pending and declined).
@@ -612,7 +739,7 @@ impl Registry {
         let mut items: Vec<Item> = raws
             .into_iter()
             .map(|raw| {
-                let (group, line, sensitive) = self.describe_here(&raw);
+                let d = self.describe_here(&raw);
                 let (state, reason) = match Capability::parse(&raw) {
                     Err(_) => (ItemState::Never, Some(REASON_NEVER)),
                     Ok(c) if overlap(&c) => (ItemState::Overlap, Some(REASON_OVERLAP)),
@@ -622,7 +749,7 @@ impl Registry {
                     },
                 };
                 let group = if state == ItemState::Asked {
-                    group
+                    d.group
                 } else {
                     Group::CantBeAllowed
                 };
@@ -631,10 +758,13 @@ impl Registry {
                     raw,
                     state,
                     group,
-                    line,
+                    line: d.line,
                     reason,
-                    sensitive: sensitive && state == ItemState::Asked,
+                    sensitive: d.sensitive && state == ItemState::Asked,
                     kept,
+                    channel: d.channel,
+                    carries: d.carries,
+                    from: d.from,
                 }
             })
             .collect();
@@ -661,6 +791,20 @@ impl Registry {
         if !run_args.is_empty() {
             doc["run_args"] = serde_json::json!(run_args);
         }
+        // The code also covers what each live stream was said to carry (#1634): a class or a line
+        // that changes after the list was shown changes the code. Only a list with a live stream
+        // adds them, so every other code is what it was before.
+        let channels: std::collections::BTreeMap<&str, serde_json::Value> = items
+            .iter()
+            .filter_map(|i| {
+                let class = i.channel?;
+                let said = serde_json::json!({"class": class, "carries": i.carries});
+                Some((i.raw.as_str(), said))
+            })
+            .collect();
+        if !channels.is_empty() {
+            doc["channels"] = serde_json::json!(channels);
+        }
         let list_hash = foxglove_plugin_trust::sha256_hex(doc.to_string().as_bytes());
         Ok(Listing {
             id: id.into(),
@@ -685,15 +829,18 @@ impl Registry {
             .granted
             .iter()
             .map(|raw| {
-                let (group, line, sensitive) = self.describe_here(raw);
+                let d = self.describe_here(raw);
                 Item {
                     raw: raw.clone(),
                     state: ItemState::Asked,
-                    group,
-                    line,
+                    group: d.group,
+                    line: d.line,
                     reason: None,
-                    sensitive,
+                    sensitive: d.sensitive,
                     kept: false,
+                    channel: d.channel,
+                    carries: d.carries,
+                    from: d.from,
                 }
             })
             .collect();

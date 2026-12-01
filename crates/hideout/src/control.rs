@@ -101,6 +101,10 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) 
             state,
             i.line
         ));
+        // What a live stream carries, under the line column (contract §6.2).
+        if let Some(carries) = &i.carries {
+            s.push_str(&format!("  {:<28} {:<36} {:<16} {carries}\n", "", "", ""));
+        }
     }
     let switched: Vec<&str> = l
         .items
@@ -934,6 +938,44 @@ mod tests {
     use std::sync::mpsc;
 
     const NOW: &str = "2026-11-13T00:00:00Z";
+
+    /// `permissions <id>` says what a live stream carries on its own line, under the line column
+    /// (#1634). Only the text: no hub, no pipe.
+    #[test]
+    fn permissions_prints_what_a_stream_carries_under_its_line() {
+        use hideout_registry::permission::{ChannelClass, Group, Item};
+        let raw = "channel.open:lights/feed";
+        let line = "Open the live stream";
+        let carries = "Sensitive. It carries: Names";
+        let list = Listing {
+            id: "viewer".into(),
+            name: "Example".into(),
+            version: "1.0.0".into(),
+            manifest_sha256: "0".repeat(64),
+            exe_path: String::new(),
+            exe_sha256: String::new(),
+            run_args: Vec::new(),
+            items: vec![Item {
+                raw: raw.into(),
+                state: ItemState::Asked,
+                group: Group::Sensitive,
+                line: line.into(),
+                reason: None,
+                sensitive: true,
+                kept: false,
+                channel: Some(ChannelClass::Sensitive),
+                carries: Some(carries.into()),
+                from: Some("Example Lights".into()),
+            }],
+            list_hash: "0".repeat(64),
+        };
+        let text = render(&list, &[], &[], Held::Unsaid);
+        let want = format!(
+            "  {:<28} {raw:<36} {:<16} {line}\n  {:<28} {:<36} {:<16} {carries}\n",
+            "Sensitive", "waiting", "", "", ""
+        );
+        assert!(text.contains(&want), "{text}");
+    }
 
     struct Fx {
         paths: hideout_shell::paths::HubPaths,
