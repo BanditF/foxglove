@@ -19,10 +19,11 @@ use hideout_shell::egui;
 use hideout_shell::modules_list::offers_turn_off;
 use hideout_shell::permission_dialog::{
     file_of, first_run_header, header, keep_allow_first, keep_changed_open, keep_history,
-    keep_off_note, keep_void_line, update_no_switch_body, Allowed, FirstRun, Group, HeaderKind,
-    ItemWord, Keep, KeepAnswer, KeepConfirm, KeepRow, KeepState, KeyboardChoice, ListItem,
-    PermAnswer, PermDialog, PermHeader, Reach, Reason, Section, SectionItem, BUSY, KEEP_NOT_SAVED,
-    KEEP_REFUSED, KEEP_SYNCED, KEEP_SYNC_UNKNOWN, NOT_SAVED, QUEUED_NO_SWITCH_BODY,
+    keep_off_note, keep_void_line, update_no_switch_body, Allowed, ChannelClass, FirstRun, Group,
+    HeaderKind, ItemWord, Keep, KeepAnswer, KeepConfirm, KeepRow, KeepState, KeyboardChoice,
+    ListItem, PermAnswer, PermDialog, PermHeader, Reach, Reason, Section, SectionItem, Stream,
+    BUSY, KEEP_NOT_SAVED, KEEP_REFUSED, KEEP_SYNCED, KEEP_SYNC_UNKNOWN, NOT_SAVED,
+    QUEUED_NO_SWITCH_BODY,
 };
 use hideout_shell::permission_dialog_ui::{
     first_run_dialog_ui, keep_confirm_ui, perm_dialog_ui, perm_header_ui, section_ui,
@@ -78,6 +79,21 @@ pub struct Done {
     /// The dialog said a standalone copy would be closed (FR5): the page asks the copy to quit
     /// before it starts the app.
     pub handover: bool,
+}
+
+/// What the item says about its live stream, for the dialog and the Apps page.
+fn stream(i: &hideout_registry::permission::Item) -> Option<Stream> {
+    use hideout_registry::permission::ChannelClass as R;
+    Some(Stream {
+        class: match i.channel? {
+            R::Normal => ChannelClass::Normal,
+            R::Sensitive => ChannelClass::Sensitive,
+            R::Keys => ChannelClass::Keys,
+            R::Unknown => ChannelClass::Unknown,
+        },
+        carries: i.carries.clone()?,
+        from: i.from.clone()?,
+    })
 }
 
 fn group(g: RGroup) -> Group {
@@ -365,6 +381,7 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
                 before: before && has_switch(&i.raw),
                 asked: false,
                 kept: i.kept,
+                stream: stream(i),
             }
         })
         .collect();
@@ -505,6 +522,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
             } else {
                 ItemWord::NoSwitch
             },
+            stream: stream(i),
         })
         .collect();
     let mut can_change = v.void.is_some();
@@ -531,6 +549,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
             } else {
                 ItemWord::NoSwitch
             },
+            stream: stream(i),
         });
     }
     if items.is_empty() {
@@ -4242,6 +4261,7 @@ appcontainer = true
         let (g, line, sensitive) = hideout_registry::permission::describe("provide:gpu.*");
         assert_eq!(g, hideout_registry::permission::Group::Sensitive);
         let item = ListItem {
+            stream: None,
             raw: "provide:gpu.*".into(),
             line,
             group: Group::Sensitive,

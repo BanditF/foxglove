@@ -14,7 +14,8 @@
 //! instead and never reads as limited (#1534).
 
 use crate::permission_dialog::{
-    row_mark, Group, ItemWord, Section, CHANGE, NO_SWITCH_ROW, TURN_OFF,
+    lines_under, row_mark, ChannelClass, Group, ItemWord, Section, Stream, CHANGE, NO_SWITCH_ROW,
+    TURN_OFF,
 };
 use crate::theme::{Rgb, Tokens};
 use eframe::egui::{self, RichText};
@@ -194,15 +195,20 @@ pub struct AccessRow {
     pub sensitive: bool,
     /// Why the switch isn't said to limit this, when it isn't (#1529, #1534).
     pub open: Option<Open>,
+    /// For a live stream: what it carries.
+    pub stream: Option<Stream>,
 }
 
 impl AccessRow {
-    /// The line under the permission line: why the row's switch isn't said to limit it, and
-    /// for a row with no switch and no such reason, that Hideout does nothing with it (#1534).
+    /// The line under the permission line: what a live stream carries, then why the row's
+    /// switch isn't said to limit it, and for a row with no switch and no such reason, that
+    /// Hideout does nothing with it (#1534).
     pub fn row_line(&self) -> Option<String> {
-        self.open
+        let mark = self
+            .open
             .map(|why| row_mark(why, &self.name))
-            .or_else(|| (self.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()))
+            .or_else(|| (self.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()));
+        lines_under(self.stream.as_ref(), mark)
     }
 
     /// The row's accessible name under `thing`: what the row shows, in its order.
@@ -310,7 +316,11 @@ pub fn group(sections: &[Section]) -> Vec<ThingGroup> {
             if i.word == ItemWord::CantBeAllowed {
                 continue;
             }
-            let thing = thing_of(&i.raw);
+            // A stream of key presses is where a user looks for what sees the keys (§6.2).
+            let thing = match &i.stream {
+                Some(s) if s.class == ChannelClass::Keys => Thing::Keys,
+                _ => thing_of(&i.raw),
+            };
             let row = AccessRow {
                 app: s.id.clone(),
                 name: s.name.clone(),
@@ -319,6 +329,7 @@ pub fn group(sections: &[Section]) -> Vec<ThingGroup> {
                 word: i.word,
                 sensitive: i.group == Group::Sensitive,
                 open: s.held.open(&i.raw),
+                stream: i.stream.clone(),
             };
             match out.iter_mut().find(|g| g.thing == thing) {
                 Some(g) => g.rows.push(row),
@@ -548,6 +559,7 @@ mod tests {
             items: items
                 .iter()
                 .map(|(raw, group, word)| SectionItem {
+                    stream: None,
                     raw: (*raw).into(),
                     line: format!("line {raw}"),
                     group: *group,

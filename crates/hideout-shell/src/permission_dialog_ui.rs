@@ -549,7 +549,9 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                         }
                         ui.horizontal(|ui| {
                             ui.add_space(24.0);
-                            ui.label(fine(ui, s).color(c(t.text_muted)));
+                            // What a live stream carries can be longer than the row is wide.
+                            let text = fine(ui, s).color(c(t.text_muted));
+                            ui.add(egui::Label::new(text).wrap());
                         });
                     });
                 }

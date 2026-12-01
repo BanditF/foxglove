@@ -11,6 +11,7 @@
 use hideout_contract::capability::{has_switch, Capability};
 use hideout_contract::permission::{OneRun, Permission};
 use hideout_supervisor::contain::{Held, Open};
+use std::borrow::Cow;
 
 pub const ALLOW_NONE: &str = "Allow none";
 /// The button of an app that asks for nothing (there is nothing to count).
@@ -566,6 +567,34 @@ impl Group {
     ];
 }
 
+/// What a live stream carries (contract §6.2): the registry's class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelClass {
+    Normal,
+    Sensitive,
+    Keys,
+    Unknown,
+}
+
+/// What a `channel.open` item says about its stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stream {
+    pub class: ChannelClass,
+    /// The registry's finished line, shown under the item.
+    pub carries: String,
+    /// The app the stream comes from, as the lines name it.
+    pub from: String,
+}
+
+/// `first` (a stream's line) over `mark` (the row's own), whichever there are.
+pub(crate) fn lines_under(stream: Option<&Stream>, mark: Option<String>) -> Option<String> {
+    match (stream, mark) {
+        (Some(s), Some(m)) => Some(format!("{}\n{m}", s.carries)),
+        (Some(s), None) => Some(s.carries.clone()),
+        (None, mark) => mark,
+    }
+}
+
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListItem {
@@ -591,6 +620,8 @@ pub struct ListItem {
     pub asked: bool,
     /// Off from an earlier version: the installed one no longer asks for it (#1570).
     pub kept: bool,
+    /// For a live stream: what it carries.
+    pub stream: Option<Stream>,
 }
 
 impl ListItem {
@@ -615,11 +646,20 @@ impl ListItem {
     }
 
     /// The sub-line the dialog draws: [`item_mark`] for an item its switch doesn't limit,
-    /// else [`Self::sub_line`]. `held`: [`PermDialog::held`].
-    pub fn sub_line_with(&self, held: Held) -> Option<&'static str> {
-        held.open(&self.raw)
+    /// else [`Self::sub_line`]. A live stream's carries line comes first. `held`:
+    /// [`PermDialog::held`].
+    pub fn sub_line_with(&self, held: Held) -> Option<Cow<'_, str>> {
+        let mark = held
+            .open(&self.raw)
             .map(item_mark)
-            .or_else(|| self.sub_line())
+            .or_else(|| self.sub_line());
+        match (&self.stream, mark) {
+            (Some(s), None) => Some(Cow::Borrowed(s.carries.as_str())),
+            (None, mark) => mark.map(Cow::Borrowed),
+            (stream, mark) => {
+                lines_under(stream.as_ref(), mark.map(str::to_string)).map(Cow::Owned)
+            }
+        }
     }
 
     /// [`Self::said`], ending with the not limited line where the item is drawn with it.
@@ -642,6 +682,18 @@ impl ListItem {
 
     /// "This lets <name> <risk>.": what the item lets the app do, in plain words.
     pub fn risk_line(&self, name: &str) -> String {
+        match self.stream.as_ref().map(|s| (s.class, &s.from)) {
+            Some((ChannelClass::Sensitive, _)) => {
+                return format!("This lets {name} receive everything this stream carries.");
+            }
+            Some((ChannelClass::Keys, _)) => {
+                return format!("This lets {name} see every key you press.");
+            }
+            Some((ChannelClass::Unknown, from)) => {
+                return format!("This lets {name} receive whatever {from} sends on it.");
+            }
+            Some((ChannelClass::Normal, _)) | None => {}
+        }
         let risk = match self.raw.as_str() {
             r if r.starts_with("provide:gpu.") => {
                 "see every AI request from every app, \
@@ -672,6 +724,9 @@ impl ListItem {
     /// The accessible name: group verb, line, risk word and state ("..., checked").
     pub fn said(&self) -> String {
         let mut s = format!("{}: {}", self.group.heading(), self.line);
+        if let Some(stream) = &self.stream {
+            s.push_str(&format!(". {}", stream.carries.trim_end_matches('.')));
+        }
         if self.sensitive {
             s.push_str(", sensitive");
         }
@@ -1319,13 +1374,13 @@ impl PermDialog {
             if any_net && net_reach(&i.raw) == Some(NetReach::Remote) {
                 continue;
             }
-            let p = can_phrase(&i.raw);
+            let p = can_phrase(&i.raw, i.stream.as_ref().map(|s| s.class));
             if !phrases.iter().any(|x| x == p) {
                 phrases.push(p.into());
             }
         }
         if asks("files") {
-            phrases.push(can_phrase("files").into());
+            phrases.push(can_phrase("files", None).into());
         }
         let list = match phrases.len() {
             0 => return None,
@@ -1548,7 +1603,13 @@ fn net_reach(raw: &str) -> Option<NetReach> {
 
 /// What a permission lets the app do, in the words of "<name> can: ...". Every sensitive ask
 /// has its own phrase; one this table does not know says so rather than hiding it.
-pub fn can_phrase(raw: &str) -> &'static str {
+pub fn can_phrase(raw: &str, stream: Option<ChannelClass>) -> &'static str {
+    match stream {
+        Some(ChannelClass::Sensitive) => return "receive sensitive data from another app",
+        Some(ChannelClass::Keys) => return "see every key you press",
+        Some(ChannelClass::Unknown) => return "receive unknown data from another app",
+        Some(ChannelClass::Normal) | None => {}
+    }
     match raw {
         "device.hid:keyboard" => "use your keyboard",
         "device.hid:lighting" => "use your PC lights",
@@ -1614,6 +1675,8 @@ pub struct SectionItem {
     pub line: String,
     pub group: Group,
     pub word: ItemWord,
+    /// For a live stream: what it carries.
+    pub stream: Option<Stream>,
 }
 
 /// The Permissions section of one module.
@@ -1681,13 +1744,16 @@ impl Section {
             .join(", ")
     }
 
-    /// The line under a row: why its switch isn't said to limit it (#1529, #1534), and for a
-    /// row with no switch and no such reason, that Hideout does nothing with it.
+    /// The line under a row: what a live stream carries, then why its switch isn't said to
+    /// limit it (#1529, #1534), and for a row with no switch and no such reason, that Hideout
+    /// does nothing with it.
     pub fn row_line(&self, i: &SectionItem) -> Option<String> {
-        self.held
+        let mark = self
+            .held
             .open(&i.raw)
             .map(|why| row_mark(why, &self.name))
-            .or_else(|| (i.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()))
+            .or_else(|| (i.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()));
+        lines_under(i.stream.as_ref(), mark)
     }
 
     /// A row's accessible name: its group, line and state, then the line under it.
@@ -1924,6 +1990,7 @@ mod tests {
 
     fn item(raw: &str, g: Group, sensitive: bool, checked: bool) -> ListItem {
         ListItem {
+            stream: None,
             raw: raw.into(),
             line: format!("line of {raw}"),
             group: g,
@@ -1952,6 +2019,7 @@ mod tests {
                 item("provide:a.set", Group::MakeChanges, false, true),
                 item("provide:b.read", Group::AnswerQuestions, false, true),
                 ListItem {
+                    stream: None,
                     allowable: false,
                     checked: false,
                     reason: Some(
@@ -2089,7 +2157,11 @@ mod tests {
         ] {
             let i = item(raw, Group::Sensitive, true, false);
             for held in [Held::Off, Held::Outside] {
-                assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM), "{raw}");
+                assert_eq!(
+                    i.sub_line_with(held).as_deref(),
+                    Some(NOT_LIMITED_ITEM),
+                    "{raw}"
+                );
                 assert_eq!(
                     i.said_with(held),
                     format!(
@@ -2099,25 +2171,29 @@ mod tests {
                 );
             }
             for held in [Held::Contained, Held::Unsaid] {
-                assert_eq!(i.sub_line_with(held), i.sub_line(), "{raw}");
+                assert_eq!(i.sub_line_with(held).as_deref(), i.sub_line(), "{raw}");
                 assert_eq!(i.said_with(held), i.said());
             }
         }
         let i = item("facts.write:keyboard.*", Group::ShareStatus, false, false);
-        assert_eq!(i.sub_line_with(Held::Off), i.sub_line());
+        assert_eq!(i.sub_line_with(Held::Off).as_deref(), i.sub_line());
         assert_eq!(i.said_with(Held::Off), i.said());
         // #1534: saved secrets read as limited only for an app known to run contained.
         let i = item("secrets", Group::Sensitive, true, false);
         for held in [Held::Off, Held::Outside, Held::Unsaid] {
-            assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM), "{held:?}");
+            assert_eq!(
+                i.sub_line_with(held).as_deref(),
+                Some(NOT_LIMITED_ITEM),
+                "{held:?}"
+            );
             assert!(i.said_with(held).ends_with(NOT_LIMITED_ITEM_SAID));
         }
-        assert_eq!(i.sub_line_with(Held::Contained), i.sub_line());
+        assert_eq!(i.sub_line_with(Held::Contained).as_deref(), i.sub_line());
         assert_eq!(i.said_with(Held::Contained), i.said());
         // Whatever the setting says.
         for held in [Held::Unsaid, Held::Off, Held::Contained] {
             let i = item("ui.window", Group::MakeChanges, false, false);
-            assert_eq!(i.sub_line_with(held), Some(NOT_LIMITED_ITEM));
+            assert_eq!(i.sub_line_with(held).as_deref(), Some(NOT_LIMITED_ITEM));
         }
     }
 
@@ -2130,7 +2206,7 @@ mod tests {
         for i in &d.items {
             let marked = i.raw.starts_with("device.hid:") || i.raw == "hid.raw";
             assert_eq!(
-                i.sub_line_with(d.held()) == Some(DEVICES_ITEM),
+                i.sub_line_with(d.held()).as_deref() == Some(DEVICES_ITEM),
                 marked,
                 "{}",
                 i.raw
@@ -2212,7 +2288,7 @@ mod tests {
                 "key.events",
             ] {
                 let i = item(raw, Group::Sensitive, true, false);
-                assert_eq!(i.sub_line_with(held), Some(ITEM), "{raw}");
+                assert_eq!(i.sub_line_with(held).as_deref(), Some(ITEM), "{raw}");
                 assert_eq!(
                     i.said_with(held),
                     format!(
@@ -2223,8 +2299,9 @@ mod tests {
             }
             // Only Hideout does this one: no mark.
             let i = item("provide:a.set", Group::MakeChanges, false, false);
-            assert_eq!(i.sub_line_with(held), i.sub_line());
+            assert_eq!(i.sub_line_with(held).as_deref(), i.sub_line());
             let entry = |raw: &str| SectionItem {
+                stream: None,
                 raw: raw.into(),
                 line: "Use any network".into(),
                 group: Group::Sensitive,
@@ -2659,6 +2736,7 @@ mod tests {
     fn the_status_line_shows_only_while_the_item_is_off() {
         let mk = |word| {
             vec![SectionItem {
+                stream: None,
                 raw: "facts.write:keyboard.*".into(),
                 line: "Share status".into(),
                 group: Group::ShareStatus,
@@ -2967,6 +3045,7 @@ mod tests {
     #[test]
     fn the_intro_counts_items_from_an_earlier_version_apart() {
         let kept = |raw: &str| ListItem {
+            stream: None,
             kept: true,
             ..item(raw, Group::ShareStatus, false, false)
         };
@@ -2987,6 +3066,7 @@ mod tests {
         assert_eq!(d.intro(), format!("{listed}{two}{each}"));
         // One that can't be allowed any more is in neither count.
         d.items.push(ListItem {
+            stream: None,
             allowable: false,
             group: Group::CantBeAllowed,
             ..kept("facts.write:c.*")
@@ -3116,7 +3196,7 @@ mod tests {
                 "do something Hideout can't describe in a line",
             ),
         ] {
-            assert_eq!(can_phrase(raw), words, "{raw}");
+            assert_eq!(can_phrase(raw, None), words, "{raw}");
         }
         let d = fr2_dialog(&[
             ("net", true),
@@ -3174,8 +3254,8 @@ mod tests {
             let d = fr2_dialog(&[(raw, true)]);
             let line = d.capability_line().unwrap_or_default();
             let want = match raw {
-                "device.hid:keyboard" | "device.hid:lighting" => can_phrase(raw),
-                _ => can_phrase(raw),
+                "device.hid:keyboard" | "device.hid:lighting" => can_phrase(raw, None),
+                _ => can_phrase(raw, None),
             };
             assert!(line.contains(want), "{raw}: {line}");
         }
@@ -3228,7 +3308,7 @@ mod tests {
             "net",
             "files",
         ] {
-            all.push(can_phrase(r).to_string());
+            all.push(can_phrase(r, None).to_string());
         }
         all.extend(d.binding_lines().iter().map(|l| l.to_string()));
         for text in &all {
@@ -3689,6 +3769,7 @@ mod tests {
             item("secrets.ref:vault", Group::Sensitive, true, false),
             item("ui.window", Group::MakeChanges, false, true),
             ListItem {
+                stream: None,
                 allowable: false,
                 reason: Some(
                     "Hideout never allows this for this app, so there is nothing to choose.".into(),

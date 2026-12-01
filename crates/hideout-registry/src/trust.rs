@@ -532,6 +532,28 @@ impl TrustSet {
             })
     }
 
+    /// The entry of `id@version` that vouches for an installed copy: in the accepted catalog of
+    /// the `source` and `anchor` it was installed from, with exactly the `files` recorded at that
+    /// install, and not revoked. What a user is told an app does comes from this entry only
+    /// (contract §6.2), never from another source's entry for the same id and version.
+    pub fn installed_entry(
+        &self,
+        source: &str,
+        anchor: &str,
+        id: &str,
+        version: &str,
+        files: &BTreeMap<String, String>,
+    ) -> Option<&Entry> {
+        if self.revocation(id, version).is_some() {
+            return None;
+        }
+        self.catalogs
+            .iter()
+            .filter(|a| a.source == source && a.anchor == anchor)
+            .flat_map(|a| a.catalog.modules.iter())
+            .find(|e| e.id == id && e.version == version && check_files(files, &e.files).is_ok())
+    }
+
     /// (v1.11) The `min_hub_release` of `id@version` in the accepted catalog of `source`
     /// (the module's own source only), if its entry has a readable one.
     pub fn hub_release(&self, source: &str, id: &str, version: &str) -> Option<&HubRelease> {

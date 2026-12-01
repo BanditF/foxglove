@@ -101,6 +101,10 @@ pub fn render(l: &Listing, granted: &[String], declined: &[String], held: Held) 
             state,
             i.line
         ));
+        // What a live stream carries, under the line column (contract §6.2).
+        if let Some(carries) = &i.carries {
+            s.push_str(&format!("  {:<28} {:<36} {:<16} {carries}\n", "", "", ""));
+        }
     }
     let switched: Vec<&str> = l
         .items
