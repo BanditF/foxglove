@@ -1962,7 +1962,9 @@ impl Supervisor {
     }
 
     /// Asked right before a launch: an Off chosen since the command was made wins. One the
-    /// policy has not heard of yet is told to it here, so the app doesn't stay "starting".
+    /// policy has not heard of yet is told to it here, so the app doesn't stay "starting". It
+    /// is told as [`words::OffUnsaved::Saving`], never as Off: nothing is saved yet, and the
+    /// save, or a later choice that is refused, ends it.
     fn off_holds_launch(&self, id: &str) -> bool {
         let cmds = {
             let c = self.choices();
@@ -1970,7 +1972,11 @@ impl Supervisor {
             if policy.enabled(id) == Some(false) {
                 Vec::new()
             } else if c.off.contains_key(id) {
-                policy.handle(Ev::Disable { id: id.into() }, Instant::now())
+                let ev = Ev::DisableUnsaved {
+                    id: id.into(),
+                    why: words::OffUnsaved::Saving,
+                };
+                policy.handle(ev, Instant::now())
             } else {
                 return false;
             }

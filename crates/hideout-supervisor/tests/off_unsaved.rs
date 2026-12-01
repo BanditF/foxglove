@@ -23,6 +23,7 @@ use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_router::{Out, Router, Settings};
 use hideout_supervisor::driver::{Supervisor, TurnAsk, TurnDone, Turned, OFF_PENDING};
+use hideout_supervisor::policy::Ev;
 
 const ID: &str = "example.side.unsaved";
 /// A second app, for a result that holds two.
@@ -578,6 +579,51 @@ fn a_turn_off_after_a_waiting_turn_on_wins_and_nothing_starts() {
     assert!(!sup.off_pending(ID));
     sup.turn_on(ID).unwrap();
     assert!(sup.pid(ID).is_some());
+}
+
+/// A launch that comes while a Turn off waits to be saved, before the policy was told of it:
+/// nothing starts, and the app is said to be saving, not Off.
+#[test]
+fn a_launch_while_a_turn_off_waits_says_saving_not_off() {
+    let home = home("launch-wait");
+    install(&home);
+    write_app(&home.parent().unwrap().join("second"), OTHER, "Second");
+    add(&home, "second", OTHER);
+    save(&home, true);
+    save_app(&home, OTHER, true);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    assert!(sup.pid(ID).is_some());
+
+    let held = Contended::take(&home);
+    let (done, other) = answer();
+    assert_eq!(sup.ask_turn_off(OTHER, done), TurnAsk::Saving);
+    held.queued.recv_timeout(HUNG).unwrap();
+    // This Turn off waits for the saver, so the policy hasn't heard of it.
+    let off = Supervisor::clone(&sup);
+    let off = std::thread::spawn(move || off.turn_off(ID));
+    let end = Instant::now() + HUNG;
+    while !sup.off_pending(ID) {
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    assert_eq!(fact(&hub), None);
+
+    // A crash, then Start again at once, before the restart's own timer: a launch on this
+    // thread.
+    sup.feed(Ev::Fault { id: ID.into() });
+    sup.start_again(ID);
+    assert_eq!(fact(&hub).as_deref(), Some("saving"));
+    // The crashed copy goes and no new one came.
+    ends(&sup);
+    assert!(on_in_file(&home));
+    held.release();
+
+    assert_eq!(other.recv_timeout(HUNG).unwrap(), Turned::Saved);
+    off.join().unwrap().unwrap();
+    assert_eq!(fact(&hub), None);
+    assert!(!on_in_file(&home));
+    assert!(sup.pid(ID).is_none());
 }
 
 /// A pending Off whose save has not begun: it waits behind another app's held Turn off. The
