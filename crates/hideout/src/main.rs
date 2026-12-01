@@ -490,7 +490,13 @@ fn main() {
         )
         .with_open(Box::new(|id, set_up| {
             // Review... and Set up... leave a request for the Modules page and show that page.
-            review_ask::push(id, set_up);
+            use review_ask::Pressed;
+            let pressed = if set_up {
+                Pressed::SetUp
+            } else {
+                Pressed::Review
+            };
+            review_ask::push(id, pressed);
             hideout_shell::open_module(modules_page::ID);
         }));
         if let Some(hub) = router {

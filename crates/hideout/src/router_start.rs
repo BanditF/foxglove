@@ -101,13 +101,9 @@ impl hideout_shell::TabHooks for Hooks {
     }
 
     fn turn_on(&mut self, module: &str) -> Result<(), String> {
-        self.0.turn_on(module).map_err(|why| {
-            if self.0.take_on_busy(module) {
-                hideout_supervisor::words::START_AGAIN_BUSY.into()
-            } else {
-                let name = self.0.name_of(module);
-                hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why)
-            }
+        turn_on_from_card(&self.0, module, |id| {
+            crate::review_ask::push(id, crate::review_ask::Pressed::StartAgain);
+            hideout_shell::open_module(crate::modules_page::ID);
         })
     }
 
@@ -138,6 +134,29 @@ impl hideout_shell::TabHooks for Hooks {
     fn diagnostics(&mut self, module: &str) -> Option<String> {
         Some(self.0.diagnostics(module, env!("CARGO_PKG_VERSION")))
     }
+}
+
+/// **Start again** on a tab card (#1553): the app is turned on. One that needs the user's OK
+/// first gets the Allow dialog (`allow`), as from its Apps row; any other refusal is the card's
+/// line.
+fn turn_on_from_card(
+    sup: &Supervisor,
+    module: &str,
+    allow: impl FnOnce(&str),
+) -> Result<(), String> {
+    let Err(why) = sup.turn_on(module) else {
+        return Ok(());
+    };
+    if crate::permission_actions::needs_ok(sup.home(), module) {
+        allow(module);
+        return Ok(());
+    }
+    Err(if sup.take_on_busy(module) {
+        hideout_supervisor::words::START_AGAIN_BUSY.into()
+    } else {
+        let name = sup.name_of(module);
+        hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why)
+    })
 }
 
 /// What a notification button hands back: `start-again:<id>`, `open:<id>` (a click on the
@@ -1660,6 +1679,53 @@ permissions = [\"apps.watch:{label}.exe\"]
                 ("Open log".into(), "open-log:m.art".into()),
             ]
         );
+    }
+
+    /// #1553: a tab card's Start again for an app that needs the user's OK asks for its Allow
+    /// dialog and shows no line; any other refusal is the card's line and asks for nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_cards_start_again_that_needs_the_ok_asks_for_the_allow_dialog() {
+        const ID: &str = "example.side.asks";
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-card-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        // Installed and never allowed, so nothing is started; its program does not exist.
+        std::fs::write(
+            src.join("module.toml"),
+            format!(
+                "id = \"{ID}\"\nname = \"Asks\"\nversion = \"1.0.0\"\n\
+                 kind = \"service\"\nfamily = \"third-party\"\nhub = \"1.0\"\n\
+                 visibility = \"private\"\nrun = [\"missing.exe\"]\n\
+                 permissions = [\"devices.read\"]\n"
+            ),
+        )
+        .unwrap();
+        hideout_registry::Registry::open(&home, true)
+            .unwrap()
+            .install(&src, "2026-11-28T00:00:00Z", &|_, _| Ok(()))
+            .unwrap();
+        let router = Router::new(Settings::default(), approver(false));
+        let (events, _rx) = mpsc::channel();
+        let hub = Hub::new(router, events);
+        hub.set_folder_suffix(&hideout_router::server::folder_suffix(&home));
+        let sup = Supervisor::start(&home, hub);
+
+        let mut asked = Vec::new();
+        let got = turn_on_from_card(&sup, ID, |id| asked.push(id.to_string()));
+        assert_eq!(got, Ok(()), "the card names a button it does not have");
+        assert_eq!(asked, [ID]);
+        assert_eq!(sup.pid(ID), None, "started without the user's OK");
+
+        asked.clear();
+        let got = turn_on_from_card(&sup, "example.side.absent", |id| asked.push(id.to_string()));
+        assert!(got.is_err(), "{got:?}");
+        assert!(asked.is_empty(), "{asked:?}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// #1517: while safe mode holds the module, a toast's Start again opens its page and starts

@@ -177,8 +177,9 @@ pub trait TabHooks {
     fn go_back(&mut self, _module: &str) {}
     /// "Turn off <Module>" (the last step).
     fn turn_off(&mut self, _module: &str) {}
-    /// **Start again** on a module stopped with its Off not saved (#1553): turned on. `Err`:
-    /// the line the card shows for the refusal.
+    /// **Start again** on a module stopped with its Off not saved (#1553): turned on. `Ok`: it
+    /// was, or the Allow dialog was opened for it. `Err`: the line the card shows for the
+    /// refusal.
     fn turn_on(&mut self, _module: &str) -> Result<(), String> {
         Ok(())
     }

@@ -258,7 +258,7 @@ impl hideout_shell::Page for AccessPage {
             Some(AccessAsk::TurnOff { app, raw }) => self.turn_off(&app, &raw),
             Some(AccessAsk::Change { app }) => {
                 // The dialog is the Apps page's: leave the request and show that page.
-                crate::review_ask::push(&app, false);
+                crate::review_ask::push(&app, crate::review_ask::Pressed::Review);
                 hideout_shell::open_module(crate::modules_page::ID);
             }
             None => {}
