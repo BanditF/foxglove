@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT
+//! A whole app's Off that can't be saved (#1553): the fact `module.<id>.off` says why, holds
+//! the app off, and goes once Off is saved or the app is started. Windowless: a developer-mode
+//! `ping.exe` app saved as off, which only a Start again runs.
+#![cfg(windows)]
+// It turns on developer mode from the environment, which only a build with `lab-switches`
+// reads.
+#![cfg(feature = "lab-switches")]
+
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
+mod common;
+
+use std::fs::{File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+use hideout_registry::Registry;
+use hideout_router::server::Hub;
+use hideout_router::{Out, Router, Settings};
+
+const ID: &str = "example.side.unsaved";
+
+/// An empty home folder for the test `name`, with the app's folder beside it.
+fn home(name: &str) -> PathBuf {
+    std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
+    let base =
+        crate::scratch::temp_dir().join(format!("hideout-off-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let folder = base.join("src");
+    std::fs::create_dir_all(&folder).unwrap();
+    let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    std::fs::copy(
+        Path::new(&windir).join("System32").join("PING.EXE"),
+        folder.join("ping.exe"),
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("module.toml"),
+        format!(
+            "id = \"{ID}\"\nname = \"Unsaved\"\nversion = \"0.1.0\"\nkind = \"service\"\n\
+             family = \"third-party\"\nhub = \"1.0\"\nvisibility = \"private\"\n\
+             run = [\"ping.exe\", \"-n\", \"60\", \"127.0.0.1\"]\n"
+        ),
+    )
+    .unwrap();
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+/// Adds the app, saved as off.
+fn install(home: &Path) {
+    let folder = home.parent().unwrap().join("src");
+    let mut reg = Registry::open(home, true).unwrap();
+    reg.install(&folder, "2026-11-30T00:00:00Z", &|_, _| Ok(()))
+        .unwrap();
+    reg.set_enabled(ID, false).unwrap();
+}
+
+/// A hub, and the receiving end of its events, for the test to keep.
+fn new_hub() -> (Hub, mpsc::Receiver<Out>) {
+    let router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
+    let (events, rx) = mpsc::channel();
+    (Hub::new(router, events), rx)
+}
+
+/// The settings file's lock, held with no sharing, so a writer here is answered busy.
+fn held(home: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(home.join("hideout.toml.lock"))
+        .unwrap()
+}
+
+fn save(home: &Path, on: bool) {
+    Registry::open(home, true)
+        .unwrap()
+        .set_enabled(ID, on)
+        .unwrap();
+}
+
+fn said(hub: &Hub, key: &str) -> Option<String> {
+    hub.read(|r| {
+        r.fact(&format!("module.{ID}.{key}"))
+            .and_then(|v| v.as_str().map(String::from))
+    })
+}
+
+fn fact(hub: &Hub) -> Option<String> {
+    said(hub, "off")
+}
+
+#[test]
+fn an_unsaved_off_is_said_until_it_is_saved() {
+    let home = home("save");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    // On in the file only: the supervisor still holds it off, so nothing starts.
+    save(&home, true);
+
+    // Busy, by the error's kind.
+    let lock = held(&home);
+    assert!(sup.turn_off(ID).is_err());
+    assert_eq!(fact(&hub).as_deref(), Some("busy"));
+    // Already saved as on: nothing to write, so the held file refuses nothing.
+    assert!(sup.save_on(ID).is_ok());
+    assert!(!sup.take_on_busy(ID));
+    drop(lock);
+
+    // A file that can't be parsed.
+    let file = home.join("hideout.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "not [ toml").unwrap();
+    assert!(sup.turn_off(ID).is_err());
+    assert_eq!(fact(&hub).as_deref(), Some("unsaved"));
+    std::fs::write(&file, text).unwrap();
+
+    // A saved Off clears it.
+    sup.turn_off(ID).unwrap();
+    assert_eq!(fact(&hub), None);
+
+    // A hand-over that failed and couldn't be saved back as off.
+    sup.begin_hand_over(ID).unwrap();
+    let lock = held(&home);
+    sup.end_hand_over(ID, false);
+    assert_eq!(fact(&hub).as_deref(), Some("busy"));
+    drop(lock);
+
+    // Someone else saved it as off: the next read of the file clears it.
+    save(&home, false);
+    sup.reread_off(&Registry::open(&home, true).unwrap());
+    assert_eq!(fact(&hub), None);
+
+    // A save as on that needs a write is marked busy, once.
+    let lock = held(&home);
+    assert!(sup.save_on(ID).is_err());
+    assert!(sup.take_on_busy(ID));
+    assert!(!sup.take_on_busy(ID));
+    drop(lock);
+
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// A list read that still says on, after a failed hand-over, starts nothing, whether the app is
+/// new to the router or known by then. Start again does, with nothing to write (#1553).
+#[test]
+fn a_list_read_does_not_start_an_app_whose_off_is_unsaved() {
+    let home = home("late");
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    // Added after the start, so the supervisor learns of it late.
+    install(&home);
+    sup.begin_hand_over(ID).unwrap();
+    let lock = held(&home);
+    sup.end_hand_over(ID, false);
+    drop(lock);
+    assert_eq!(fact(&hub).as_deref(), Some("busy"));
+
+    // The first read adds it to the router, the second finds it there.
+    for known in [false, true] {
+        assert_eq!(hub.read(|r| r.knows_module(ID)), known);
+        sup.learn(ID);
+        assert_eq!(sup.pid(ID), None);
+        assert_eq!(said(&hub, "state").as_deref(), Some("off"));
+        assert_eq!(fact(&hub).as_deref(), Some("busy"));
+        // The file still says on, so this settles nothing either.
+        sup.reread_off(&Registry::open(&home, true).unwrap());
+        assert_eq!(fact(&hub).as_deref(), Some("busy"));
+    }
+
+    // Already saved as on: the held file refuses nothing, and the hold ends.
+    let lock = held(&home);
+    sup.turn_on(ID).unwrap();
+    assert_eq!(fact(&hub), None);
+    assert_ne!(said(&hub, "state").as_deref(), Some("off"));
+    drop(lock);
+
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// A Remove that takes the app off the list and is then refused busy is said as busy (#1553).
+#[test]
+fn a_remove_refused_busy_is_said_as_busy() {
+    let home = home("remove");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    // On in the file only: the supervisor still holds it off.
+    save(&home, true);
+
+    let lock = held(&home);
+    assert!(sup.remove(ID).is_err());
+    // It was the settings file that refused, not the list of apps.
+    assert!(!sup.take_list_busy(ID));
+    assert_eq!(fact(&hub).as_deref(), Some("busy"));
+    drop(lock);
+    let reg = Registry::open(&home, true).unwrap();
+    assert!(!reg.inventory.modules.contains_key(ID));
+
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}

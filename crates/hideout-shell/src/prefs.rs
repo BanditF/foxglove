@@ -51,8 +51,9 @@ impl TrayPrefs {
     }
 }
 
-/// Tables the shell writes into [`Prefs::rest`] itself (`popout::store`).
-const SHELL_TABLES: &[&str] = &["windows"];
+/// Every top-level key the shell writes: its own fields, and the table it keeps in
+/// [`Prefs::rest`] itself (`popout::store`). Every other key is another writer's.
+const SHELL_KEYS: &[&str] = &["theme", "window", "tray", "keys", "windows"];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -71,14 +72,14 @@ pub struct Prefs {
 }
 
 impl Prefs {
-    /// Parses `text`. A file that doesn't parse gives the defaults and the reason, and is not
-    /// overwritten until the caller decides to (see `load`).
+    /// Parses `text`, or says why it can't (see `load`).
     pub fn parse(text: &str) -> Result<Self, String> {
         toml::from_str(text).map_err(|e| e.to_string())
     }
 
     /// Reads `path`: missing gives the defaults; unreadable or invalid gives the defaults and
-    /// `Err` with the reason, so the hub can log it and keep the bad file.
+    /// `Err` with the reason, so the hub can log it. See [`Prefs::save`] for what a later
+    /// save does with such a file.
     pub fn load(path: &Path) -> (Self, Option<String>) {
         match std::fs::read_to_string(path) {
             Ok(text) => match Self::parse(&text) {
@@ -94,30 +95,43 @@ impl Prefs {
         toml::to_string(self).unwrap_or_default()
     }
 
-    /// Writes atomically: a temp file next to `path`, then a rename over it. The keys the
-    /// shell doesn't own come from the file as it is now, not as it was at load: the
-    /// supervisor writes `[modules]` and `safe_mode` while the window is open (#1029), and a
-    /// placement save must not put back what it changed.
+    /// Writes under the file's lock (`hideout_acl::hold_hub_file`, #1553), replacing the file
+    /// whole. The shell's own keys are written as held here, whatever the file has for them,
+    /// so one value the shell can't read doesn't stop its saves. Every other key is written
+    /// as the file has it under the lock, never as it was at load: the supervisor writes
+    /// `[modules]` and `safe_mode` while the window is open (#1029), and a placement save
+    /// must not put back what it changed. With no file there are no other keys to write.
+    ///
+    /// Another writer holding the file for the whole wait gives `WouldBlock`; a file that is
+    /// there and can't be read, or isn't TOML, is refused. Either way the file is as it was,
+    /// and `self` keeps the shell's tables for the next save.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            hideout_acl::create_private_dir_all(dir)?;
-        }
-        let mut out = self.clone();
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(now) = Self::parse(&text) {
-                out.rest = now.rest;
-                // Tables the shell keeps in `rest` itself stay as the shell has them.
-                for key in SHELL_TABLES {
-                    match self.rest.get(*key) {
-                        Some(v) => out.rest.insert((*key).into(), v.clone()),
-                        None => out.rest.remove(*key),
-                    };
-                }
+        self.save_after_read(path, || ())
+    }
+
+    /// [`Prefs::save`], running `after_read` between reading the file and replacing it, while
+    /// the lock is held (tests).
+    #[doc(hidden)]
+    pub fn save_after_read(&self, path: &Path, after_read: impl FnOnce()) -> io::Result<()> {
+        let wait = hideout_acl::HUB_FILE_WAIT;
+        hideout_acl::hold_hub_file(path, wait, |text| -> io::Result<(Option<String>, ())> {
+            after_read();
+            let mut next = match text {
+                Some(text) => toml::from_str::<toml::Table>(text)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+                None => toml::Table::new(),
+            };
+            let mut mine = toml::Table::try_from(self).map_err(io::Error::other)?;
+            for key in SHELL_KEYS {
+                match mine.remove(*key) {
+                    Some(v) => next.insert((*key).into(), v),
+                    None => next.remove(*key),
+                };
             }
-        }
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, out.to_toml())?;
-        std::fs::rename(&tmp, path)
+            // Not `to_toml`: text that can't be made must not replace the file with nothing.
+            let next = toml::to_string(&next).map_err(io::Error::other)?;
+            Ok((Some(next), ()))
+        })
     }
 }
 

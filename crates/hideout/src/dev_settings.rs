@@ -8,6 +8,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use hideout_registry::dev_folder::{path_within, DevFolderRefusal, FolderProblem,
 use hideout_registry::drive::NotLocalKind;
 use hideout_registry::inventory::{IdentityClass, ADOPTED};
 use hideout_registry::keyboard::same_path;
-use hideout_registry::{DevFlags, Registry};
+use hideout_registry::{DevFlags, Failure, Registry};
 use hideout_shell::dev_settings::{
     self as words, AppAction, AppState, DevApp, DevClick, DevControl, DevRow, DevView, Note,
 };
@@ -239,8 +240,14 @@ impl RegistryDev {
                 let still_listed = self
                     .open()
                     .is_none_or(|r| r.dev_folder_rows().iter().any(|x| x.path == path));
+                let busy = matches!(&e, Failure::Io(e) if e.kind() == ErrorKind::WouldBlock);
                 if still_listed {
-                    self.say(words::FAILED, true);
+                    let line = if busy {
+                        words::REMOVE_BUSY
+                    } else {
+                        words::FAILED
+                    };
+                    self.say(line, true);
                 } else {
                     self.say(words::REMOVED_NOT_TIDY, true);
                 }
@@ -384,6 +391,13 @@ fn restate(v: &mut DevView, kept: &BTreeMap<String, bool>, facts: Option<&Facts>
             if let Some(&enabled) = kept.get(&app.id) {
                 let f = facts.and_then(|f| f(&format!("module.{}.state", app.id)));
                 app.state = run_state(enabled, f.as_ref());
+                // Never Off while its Off isn't saved (#1553), in the row's and the tab's words.
+                let unsaved = facts
+                    .and_then(|f| f(&format!("module.{}.off", app.id)))
+                    .is_some_and(|v| v.is_string());
+                if unsaved && app.state == AppState::Off {
+                    app.state = AppState::OffUnsaved;
+                }
             }
         }
     }
@@ -603,6 +617,38 @@ mod tests {
         assert!(c.view().restart);
     }
 
+    /// #1553: a Remove while the settings file is held says Hideout was busy, and the folder
+    /// stays on the list, to be removed again.
+    #[cfg(windows)]
+    #[test]
+    fn a_busy_remove_says_so_and_keeps_the_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (mut c, next, home) = ctl("rmbusy", true);
+        *next.borrow_mut() = Some(temp("rmbusy-dir"));
+        c.click(DevClick::Add);
+        let path = c.view().folders[0].path.clone();
+        // The settings file's lock, held with no sharing, so the Remove is answered busy.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(home.join("hideout.toml.lock"))
+            .unwrap();
+        c.click(DevClick::Remove(path.clone()));
+        drop(held);
+        let v = c.view();
+        let note = v.note.unwrap();
+        assert_eq!(note.text, words::REMOVE_BUSY);
+        assert!(note.error);
+        assert_eq!(v.folders.len(), 1);
+        assert_eq!(listed(&home), vec![path.clone()]);
+        c.click(DevClick::Remove(path));
+        assert_eq!(c.view().note.unwrap().text, words::REMOVED);
+        assert!(listed(&home).is_empty());
+    }
+
     #[test]
     fn remove_only_takes_a_listed_folder() {
         let (mut c, next, home) = ctl("rmstray", true);
@@ -670,11 +716,13 @@ mod tests {
         use serde_json::json;
         let fact = Rc::new(RefCell::new(None::<serde_json::Value>));
         let f2 = fact.clone();
+        let unsaved = Rc::new(RefCell::new(None::<serde_json::Value>));
+        let u2 = unsaved.clone();
         let (mut c, _n, _h) = ctl("restate", true);
-        c = c.with_facts(Box::new(move |k| {
-            (k == "module.vulpes.state")
-                .then(|| f2.borrow().clone())
-                .flatten()
+        c = c.with_facts(Box::new(move |k| match k {
+            "module.vulpes.state" => f2.borrow().clone(),
+            "module.vulpes.off" => u2.borrow().clone(),
+            _ => None,
         }));
         c.kept.insert("vulpes".into(), true);
         c.kept.insert("idle".into(), false);
@@ -697,6 +745,11 @@ mod tests {
         assert_eq!(state(&mut c), AppState::Restarting);
         *fact.borrow_mut() = None;
         assert_eq!(state(&mut c), AppState::Off, "no fact is never running");
+        // #1553: an Off that isn't saved is never drawn as Off.
+        *unsaved.borrow_mut() = Some(json!("busy"));
+        assert_eq!(state(&mut c), AppState::OffUnsaved);
+        *unsaved.borrow_mut() = None;
+        assert_eq!(state(&mut c), AppState::Off);
         // The app that is turned off stays off whatever the fact says.
         *fact.borrow_mut() = Some(json!("running"));
         assert_eq!(c.view().folders[0].apps[1].state, AppState::Off);

@@ -40,6 +40,9 @@ pub const ALREADY: &str = "That folder is already on the list.";
 pub const REMOVED: &str = "Removed.";
 pub const FAILED: &str = "Hideout couldn't save that. Nothing changed. Try again.";
 
+/// A Remove refused because a list was being saved (#1553): nothing changed.
+pub const REMOVE_BUSY: &str = "Hideout was busy, so this folder is still on the list and its apps keep what you allowed. Remove it again in a moment.";
+
 /// The folder is off the list but the clean-up behind it failed: "Nothing changed" would be untrue.
 pub const REMOVED_NOT_TIDY: &str =
     "Hideout removed the folder but couldn't finish tidying up. It will finish next time it starts.";
@@ -72,6 +75,8 @@ pub enum AppState {
     Restarting,
     /// Kept, stopped after crashes or could not start.
     Stopped,
+    /// Kept, stopped with its Off not saved (#1553).
+    OffUnsaved,
     /// Its OK is void or it asks for more.
     NeedsOk,
     /// Inside the folder and allowed, but its rebuilds are not kept yet.
@@ -96,6 +101,7 @@ impl AppState {
             AppState::Off => "Off",
             AppState::Restarting => "Restarting\u{2026}",
             AppState::Stopped => "Stopped",
+            AppState::OffUnsaved => hideout_supervisor::words::STOPPED_OFF_UNSAVED,
             AppState::NeedsOk => "Needs your OK",
             AppState::NotKept => "Not kept over rebuilds yet",
             AppState::NotAllowed => "Not allowed yet",
@@ -119,6 +125,7 @@ impl AppState {
                 | AppState::Off
                 | AppState::Restarting
                 | AppState::Stopped
+                | AppState::OffUnsaved
                 | AppState::Ignored
         )
     }
@@ -483,6 +490,10 @@ mod tests {
             "Hideout couldn't save that. Nothing changed. Try again."
         );
         assert_eq!(
+            REMOVE_BUSY,
+            "Hideout was busy, so this folder is still on the list and its apps keep what you allowed. Remove it again in a moment."
+        );
+        assert_eq!(
             confirm_body(&[]),
             "No apps from here. Nothing else changes."
         );
@@ -503,6 +514,7 @@ mod tests {
             CONFIRM_TITLE.to_string(),
             CONFIRM_NO_APPS.to_string(),
             FAILED.to_string(),
+            REMOVE_BUSY.to_string(),
             REMOVED_NOT_TIDY.to_string(),
             REMOVED.to_string(),
             MODE_OFF.to_string(),
@@ -549,6 +561,7 @@ mod tests {
             (AppState::Off, "Off", None),
             (AppState::Restarting, "Restarting\u{2026}", None),
             (AppState::Stopped, "Stopped", None),
+            (AppState::OffUnsaved, "Stopped, Off not saved", None),
             (AppState::NeedsOk, "Needs your OK", Some(AppAction::Review)),
             (
                 AppState::NotKept,

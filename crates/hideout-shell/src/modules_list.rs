@@ -74,6 +74,9 @@ pub enum Does {
     /// A changed app (its file next to Hideout differs from the registered one): Update in
     /// Hideout registers the file again, then the Allow dialog opens.
     UpdateInHideout,
+    /// The menu's **Start again** on a row stopped with its Off not saved (#1553): turns the
+    /// app on. Not the ladder's [`Does::StartAgain`].
+    StartAgainOn,
 }
 
 /// The row menu's button (its accessible name is "More actions for <module>").
@@ -81,6 +84,8 @@ pub const MORE: &str = "More actions";
 /// The menu's first item on the row of an app that can be turned off there
 /// ([`Row::can_turn_off`], #1561).
 pub const TURN_OFF: &str = "Turn off";
+/// The menu's first item on a row stopped with its Off not saved ([`Row::can_start_again`]).
+pub const START_AGAIN_ON: &str = "Start again";
 /// The menu's item on every row, set apart below [`TURN_OFF`].
 pub const REMOVE_MENU: &str = "Remove from Hideout\u{2026}";
 /// The confirm's question, for `name`.
@@ -423,11 +428,7 @@ impl RemoveAsk {
     pub fn set_turn_on_failed(&mut self, id: &str, line: String) {
         self.turn_on.insert(id.into(), line);
     }
-    /// A Turn off that stopped the app and couldn't be saved: the row says so, in the same
-    /// place, until the next try.
-    pub fn set_turn_off_unsaved(&mut self, id: &str) {
-        self.turn_on.insert(id.into(), words::NOT_SAVED_APP.into());
-    }
+
     /// Puts a row's Turn on or Turn off line away (the next try, or it worked).
     pub fn clear_turn_on_failed(&mut self, id: &str) {
         self.turn_on.remove(id);
@@ -540,6 +541,11 @@ pub struct Row {
     /// crash: the row's menu offers **Turn off** (#1561). Not during an update or a planned
     /// restart; a stopped row has its own button instead.
     pub can_turn_off: bool,
+    /// The app is stopped and its Off isn't saved (`module.<id>.off`, #1553): never drawn as
+    /// Off. Its line is set by [`off_unsaved_words`].
+    pub off_unsaved: Option<words::OffUnsaved>,
+    /// The row's menu offers **Start again** ([`Does::StartAgainOn`]), apart from Remove.
+    pub can_start_again: bool,
 }
 
 /// What a click on the page asks for.
@@ -638,6 +644,15 @@ pub fn kept_changed_words(r: &mut Row) {
         label: words::REVIEW_OK.into(),
         does: Does::Review,
     });
+}
+
+/// The line under a row stopped with its Off not saved (#1553); a line already there (a refused
+/// Start again) stays in its place. `folder`: Hideout's own folder.
+pub fn off_unsaved_words(r: &mut Row, folder: &str) {
+    if let Some(why) = r.off_unsaved {
+        r.turn_on_note
+            .get_or_insert_with(|| words::off_unsaved_line(why, folder));
+    }
 }
 
 /// Turn on, Turn off and Update in Hideout: the buttons a search locks.
@@ -762,7 +777,22 @@ pub fn row_changed(
         };
         primary(label, Does::CheckUpdates)
     };
+    // Stopped, and its Off isn't saved (#1553): before every branch that could read Off.
+    let off_unsaved = get("off")
+        .filter(|_| matches!(state.as_deref(), None | Some("off")))
+        .map(|v| {
+            if v == words::OffUnsaved::Busy.id() {
+                words::OffUnsaved::Busy
+            } else {
+                words::OffUnsaved::Unsaved
+            }
+        });
     let (words, stopped, main) = match state.as_deref() {
+        _ if off_unsaved.is_some() => (
+            words::STOPPED_OFF_UNSAVED.into(),
+            true,
+            primary(TURN_OFF, Does::TurnOff),
+        ),
         Some("revoked") => (
             words::withdrawn_row(withdrawn.as_deref().unwrap_or(&m.version)),
             true,
@@ -969,6 +999,10 @@ pub fn row_changed(
         removal: None,
         turn_on_note: None,
         can_turn_off,
+        off_unsaved,
+        // Not while safe mode holds the app (#1517): it would start nothing.
+        can_start_again: off_unsaved.is_some()
+            && fact(&format!("module.{}.held", m.id)).and_then(|v| v.as_bool()) != Some(true),
         check_note,
         checking: (checks && checking) || (not_started && looking),
         attention: not_started || earlier_off || relaunch_shown,
@@ -1373,6 +1407,16 @@ pub fn page_ui_with_head(
                                 let more =
                                     ui.menu_button(RichText::new("\u{2026}").size(16.0), |ui| {
                                         // A search locks both like Turn on / Turn off.
+                                        if r.can_start_again {
+                                            let on = egui::Button::new(START_AGAIN_ON);
+                                            if ui.add_enabled(!top.locked, on).clicked() {
+                                                let id = r.id.clone();
+                                                click =
+                                                    Some(Click::Primary(id, Does::StartAgainOn));
+                                                ui.close();
+                                            }
+                                            ui.separator();
+                                        }
                                         if r.can_turn_off {
                                             let off = egui::Button::new(TURN_OFF);
                                             if ui.add_enabled(!top.locked, off).clicked() {
@@ -1567,11 +1611,7 @@ mod tests {
         assert_eq!(a.turn_on_line("m"), Some(other.as_str()));
         a.clear_turn_on_failed("m");
         assert_eq!(a.turn_on_line("m"), None);
-        a.set_turn_off_unsaved("m");
-        assert_eq!(
-            a.turn_on_line("m"),
-            Some(hideout_supervisor::words::NOT_SAVED_APP)
-        );
+        a.set_turn_on_failed("m", other.clone());
         a.retain_listed(|_| false);
         assert_eq!(a.turn_on_line("m"), None);
     }
@@ -1939,6 +1979,8 @@ mod tests {
             attention: false,
             held: None,
             can_turn_off: false,
+            off_unsaved: None,
+            can_start_again: false,
         };
         let mut rows = vec![
             mk("Beat", false, false),
@@ -3118,21 +3160,14 @@ mod tests {
         assert!(no_switch.contains(TURN_OFF), "{no_switch}");
         assert!(no_switch.contains(&format!("{TITLE} page")), "{no_switch}");
         assert_eq!(named(&row_menu, TURN_OFF), Some(false), "{row_menu:?}");
-        // An off that couldn't be saved says to turn it off again. For a whole app that is the
-        // same row menu item, once the app is on again; a permission's own Turn off stays where
-        // it was (permission_actions.rs).
+        // A permission turn-off that couldn't be saved says to turn it off again; that Turn off
+        // stays where it was (permission_actions.rs).
         for line in [
-            words::NOT_SAVED_APP.to_string(),
             words::not_saved_keeps_read(Some("One")),
             words::not_saved_live_stream(true, Some("One")),
         ] {
             assert!(line.to_lowercase().contains("turn it off again"), "{line}");
         }
-        let mut back_on = row_of("m.one", "One", false);
-        back_on.turn_on_note = Some(words::NOT_SAVED_APP.into());
-        let (menu, _) = pressed(&[back_on], false, &["More actions for One"]);
-        assert!(named(&menu, words::NOT_SAVED_APP).is_some(), "{menu:?}");
-        assert_eq!(named(&menu, TURN_OFF), Some(false), "{menu:?}");
         // Saved secrets under a running app: quit from the tray, by the tray's label.
         for line in [
             words::allowed_secrets_later(Some("One")),
@@ -3142,11 +3177,106 @@ mod tests {
             let quit = crate::tray::QUIT_LABEL.to_lowercase();
             assert!(line.to_lowercase().contains(&quit), "{line}");
         }
-        // The row's line is on screen as written.
-        let mut unsaved = row(&off, &|_| None, None);
-        unsaved.turn_on_note = Some(words::NOT_SAVED_APP.into());
-        let (nodes, _) = pressed(&[unsaved], false, &[]);
-        assert!(named(&nodes, words::NOT_SAVED_APP).is_some(), "{nodes:?}");
+        // A whole app's unsaved Off (#1553): both lines name Turn off, the row's main button.
+        for why in [words::OffUnsaved::Busy, words::OffUnsaved::Unsaved] {
+            let line = words::off_unsaved_line(why, r"C:\Hideout");
+            assert!(line.contains(TURN_OFF), "{line}");
+            let mut r = unsaved_row(why.id(), false);
+            off_unsaved_words(&mut r, r"C:\Hideout");
+            assert_eq!(r.primary.as_ref().unwrap().label, TURN_OFF);
+            let (nodes, _) = pressed(&[r], false, &[]);
+            assert!(named(&nodes, &line).is_some(), "{nodes:?}");
+            assert_eq!(named(&nodes, TURN_OFF), Some(false), "{nodes:?}");
+        }
+    }
+
+    /// The row of an app that is on in the file, off in the policy, with `module.<id>.off` set;
+    /// `others` adds the withdrawn, earlier-copy and changed facts, which would otherwise win.
+    fn unsaved_row(why: &str, others: bool) -> Row {
+        let app = Installed {
+            id: "m.one".into(),
+            name: "One".into(),
+            version: "1.0.0".into(),
+            enabled: true,
+            dev: false,
+            dev_folder: None,
+            adopted: true,
+        };
+        let fact = |k: &str| -> Option<Value> {
+            match k.strip_prefix("module.m.one.")? {
+                "state" => Some(Value::from("off")),
+                "off" => Some(Value::from(why)),
+                "revoked" if others => Some(serde_json::json!({"version": "1.0.0"})),
+                "earlier" if others => Some(Value::from("checking")),
+                _ => None,
+            }
+        };
+        row_changed(&app, &[], &fact, None, others)
+    }
+
+    /// #1553: an app whose Off isn't saved is stopped, never Off: Turn off saves it, Start again
+    /// is in the menu, and the branch wins over withdrawn, changed and earlier-copy facts.
+    #[test]
+    fn an_unsaved_off_row_is_stopped_never_off() {
+        let more = "More actions for One";
+        for (why, id) in [
+            (words::OffUnsaved::Busy, "busy"),
+            (words::OffUnsaved::Unsaved, "unsaved"),
+        ] {
+            for others in [false, true] {
+                let mut r = unsaved_row(id, others);
+                assert_eq!(r.state, words::STOPPED_OFF_UNSAVED);
+                assert!(r.stopped && !r.off && !r.can_turn_off);
+                off_unsaved_words(&mut r, r"C:\Hideout");
+                let line = words::off_unsaved_line(why, r"C:\Hideout");
+                assert_eq!(r.turn_on_note.as_deref(), Some(line.as_str()));
+                let rows = [r];
+                let (menu, _) = pressed(&rows, false, &[more]);
+                for name in [TURN_OFF, START_AGAIN_ON, REMOVE_MENU] {
+                    assert_eq!(named(&menu, name), Some(false), "{name}: {menu:?}");
+                }
+                assert_eq!(named(&menu, words::TURN_ON), None, "{menu:?}");
+                assert_eq!(named(&menu, "Off"), None, "{menu:?}");
+                let (_, click) = pressed(&rows, false, &[TURN_OFF]);
+                assert_eq!(click, Some(Click::Primary("m.one".into(), Does::TurnOff)));
+                let (_, click) = pressed(&rows, false, &[more, START_AGAIN_ON]);
+                let on = Click::Primary("m.one".into(), Does::StartAgainOn);
+                assert_eq!(click, Some(on));
+                let (locked, click) = pressed(&rows, true, &[more]);
+                assert_eq!(named(&locked, START_AGAIN_ON), Some(true), "{locked:?}");
+                assert_eq!(click, None);
+                // The line is a polite live region whose label is its text.
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let t = crate::theme::tokens(false);
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        page_ui(ui, &t, &rows, None);
+                    });
+                });
+                let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+                assert!(nodes.iter().any(|(_, n)| n.label() == Some(line.as_str())
+                    && n.live() == Some(egui::accesskit::Live::Polite)));
+            }
+        }
+        // Running again: On, and no line.
+        let app = Installed {
+            id: "m.one".into(),
+            name: "One".into(),
+            version: "1.0.0".into(),
+            enabled: true,
+            dev: false,
+            dev_folder: None,
+            adopted: false,
+        };
+        let fact = |k: &str| match k {
+            "module.m.one.state" => Some(Value::from("running")),
+            "module.m.one.off" => Some(Value::from("busy")),
+            _ => None,
+        };
+        let mut r = row(&app, &fact, None);
+        off_unsaved_words(&mut r, r"C:\Hideout");
+        assert_eq!((r.state.as_str(), r.turn_on_note), ("On", None));
     }
 
     /// The confirm shows only under the row that was asked about, says plainly what happens

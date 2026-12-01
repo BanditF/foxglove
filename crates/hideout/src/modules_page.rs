@@ -27,6 +27,10 @@ pub trait Actions {
     fn go_back(&self, id: &str);
     fn turn_off(&self, id: &str) -> Result<(), String>;
     fn turn_on(&self, id: &str) -> Result<(), String>;
+    /// Whether the last refused turn on of `id` was a held settings file. Says so once.
+    fn take_on_busy(&self, _id: &str) -> bool {
+        false
+    }
     /// A hand-over begins: the row is saved as on without starting it and held, so a hub that
     /// restarts before the app started brings it up. Fakes may do nothing.
     fn begin_hand_over(&self, _id: &str) -> Result<(), String> {
@@ -215,6 +219,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     }
     fn turn_on(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::turn_on(self, id)
+    }
+    fn take_on_busy(&self, id: &str) -> bool {
+        hideout_supervisor::driver::Supervisor::take_on_busy(self, id)
     }
     fn begin_hand_over(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::begin_hand_over(self, id)
@@ -580,12 +587,32 @@ impl ModulesPage {
                     false
                 }
                 (Does::TurnOff, Some(a)) => {
-                    match a.turn_off(&id) {
-                        Ok(()) => self.ask.clear_turn_on_failed(&id),
-                        // The supervisor logs why.
-                        Err(_) => self.ask.set_turn_off_unsaved(&id),
+                    self.ask.clear_turn_on_failed(&id);
+                    // An Off that isn't saved stays on in the list (#1553): the row draws it as
+                    // stopped from the supervisor's fact, and the supervisor logs why.
+                    if a.turn_off(&id).is_ok() {
+                        self.set_enabled(&id, false);
                     }
-                    self.set_enabled(&id, false);
+                    false
+                }
+                (Does::StartAgainOn, Some(a)) => {
+                    self.ask.clear_turn_on_failed(&id);
+                    match a.turn_on(&id) {
+                        Ok(()) => self.after_start(&id, Ok(())),
+                        Err(_) if self.perm.as_ref().is_some_and(|p| p.needs_ok(&id)) => {
+                            if let Some(p) = self.perm.as_mut() {
+                                p.open(&id, crate::permission_actions::Opener::TurnOn);
+                            }
+                        }
+                        Err(why) => {
+                            if a.take_on_busy(&id) {
+                                let line = hideout_supervisor::words::START_AGAIN_BUSY;
+                                self.ask.set_turn_on_failed(&id, line.into());
+                            } else {
+                                self.after_start(&id, Err(why));
+                            }
+                        }
+                    }
                     false
                 }
                 (Does::TurnOn, Some(a)) => {
@@ -890,9 +917,12 @@ impl ModulesPage {
                 .as_deref()
                 .is_none_or(|a| a.end_hand_over(&id, h.went));
             if !wanted {
-                // Turned off while the copy was being closed: the row stays off.
+                // Turned off while the copy was being closed: the row stays off, unless that
+                // Off isn't saved (#1553).
                 log::info!("Modules page: {id} turned off during the hand-over; not started");
-                self.set_enabled(&id, false);
+                if !self.off_unsaved(&id) {
+                    self.set_enabled(&id, false);
+                }
                 // Nor a "Start again" note, when its copy stayed.
                 if let Some(p) = self.perm.as_mut() {
                     p.handover_notes.retain(|n| n.id != id);
@@ -932,12 +962,16 @@ impl ModulesPage {
     /// now, so Update in Hideout stays in reach when the row offers something else.
     fn update_in_hideout(&mut self, id: &str) {
         let was_running = self.installed.iter().any(|m| m.id == id && m.enabled);
+        // An unsaved off doesn't stop the update; the supervisor logs it, and the app stays on
+        // in the list, drawn as stopped (#1553).
+        let mut stop_unsaved = false;
         if was_running {
             if let Some(a) = self.actions.as_deref() {
-                // An unsaved off doesn't stop the update; the supervisor logs it.
-                let _ = a.turn_off(id);
+                stop_unsaved = a.turn_off(id).is_err();
             }
-            self.set_enabled(id, false);
+            if !stop_unsaved {
+                self.set_enabled(id, false);
+            }
         }
         let ids: Vec<String> = self.installed.iter().map(|m| m.id.clone()).collect();
         // Which addition of the app its saved secrets belong to, before it is registered again.
@@ -995,7 +1029,8 @@ impl ModulesPage {
         let name = self.name_of(&updated);
         let name = name.as_deref();
         // It ran and nothing needs a choice: it runs again now, as the new version. A start that
-        // fails leaves the usual failure line on the row and the note says it is off.
+        // fails leaves the usual failure line on the row and the note says it is off, or
+        // stopped when the stop wasn't saved.
         let mut restarted = false;
         if was_running && !waits {
             if let Some(result) = self.actions.as_deref().map(|a| a.turn_on(&updated)) {
@@ -1013,8 +1048,12 @@ impl ModulesPage {
             .as_deref()
             .and_then(|h| secrets_note(h, before, declared, &updated, name));
         if let Some(d) = self.discover.as_mut() {
-            let mut said =
-                crate::discover::words::updated_after(name, was_running && !restarted, waits);
+            use crate::discover::words as found;
+            let mut said = if stop_unsaved && !restarted {
+                found::updated_stopped(name, waits)
+            } else {
+                found::updated_after(name, was_running && !restarted, waits)
+            };
             said.push_str(secrets.as_deref().unwrap_or_default());
             d.state.note = Some(crate::discover::Note::about(&updated, said));
         }
@@ -1118,6 +1157,14 @@ impl ModulesPage {
             Press::NotNow(o) => self.done.put_off(o),
             Press::Hide => self.done.hide(),
         }
+    }
+
+    /// Whether `module.<id>.off` says the app's Off isn't saved (#1553).
+    fn off_unsaved(&self, id: &str) -> bool {
+        self.facts
+            .as_ref()
+            .and_then(|f| f(&format!("module.{id}.off")))
+            .is_some_and(|v| !v.is_null())
     }
 
     fn set_enabled(&mut self, id: &str, on: bool) {
@@ -1260,7 +1307,19 @@ impl ModulesPage {
         }
         for r in &mut rows {
             r.removal = self.ask.state(&r.id);
+            // A refused Start again says nothing once the Off is saved or the app runs.
+            let busy = hideout_supervisor::words::START_AGAIN_BUSY;
+            if r.off_unsaved.is_none() && self.ask.turn_on_line(&r.id) == Some(busy) {
+                self.ask.clear_turn_on_failed(&r.id);
+            }
             r.turn_on_note = self.ask.turn_on_line(&r.id).map(String::from);
+            if r.off_unsaved.is_some() {
+                let folder = hideout_shell::paths::HubPaths::from_env().map_or_else(
+                    || "Hideout's folder".to_string(),
+                    |p| p.root.display().to_string(),
+                );
+                hideout_shell::modules_list::off_unsaved_words(r, &folder);
+            }
         }
         // While an app's standalone copy is being closed, a Turn on would start it beside that
         // copy: the button comes back when the hand-over is done (#1561).
@@ -1385,14 +1444,16 @@ impl hideout_shell::Page for ModulesPage {
     fn ui(&mut self, ui: &mut hideout_shell::egui::Ui, t: &hideout_shell::theme::Tokens) {
         use hideout_shell::modules_list::{page_ui_with_head, Banner, Click, Find, Top};
         let (rows, counting) = self.rows();
-        // Review... / Set up... pressed on Settings > Developer: open that app's dialog (the
-        // user's own click made the request; Allow is still theirs).
+        // Review... / Set up... pressed on Settings > Developer, or Start again on a tab card:
+        // open that app's dialog (the user's own click made the request; Allow is still theirs).
         let asked = crate::review_ask::take();
-        if let (Some(p), Some((id, set_up))) = (self.perm.as_mut(), asked.last()) {
-            let how = if *set_up {
-                crate::permission_actions::Opener::Header
-            } else {
-                p.review_opener(id)
+        if let (Some(p), Some((id, pressed))) = (self.perm.as_mut(), asked.last()) {
+            use crate::permission_actions::Opener;
+            use crate::review_ask::Pressed;
+            let how = match pressed {
+                Pressed::SetUp => Opener::Header,
+                Pressed::Review => p.review_opener(id),
+                Pressed::StartAgain => Opener::TurnOn,
             };
             p.open(id, how);
         }
@@ -1736,6 +1797,9 @@ mod tests {
                 return Err("inventory not written".into());
             }
             Ok(())
+        }
+        fn take_on_busy(&self, id: &str) -> bool {
+            id == "m.nosave"
         }
         fn begin_hand_over(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("begin {id}"));
@@ -2287,12 +2351,12 @@ mod tests {
         assert_eq!(state(&mut page, "m.late"), Some(Some(Removal::Failed)));
     }
 
-    /// A Turn off that can't be saved says so under that row, not under one that was saved
-    /// (#1561); the line goes with the next Turn on, and with the app leaving the list.
+    /// #1553: a Turn off that fails draws nothing as Off (the supervisor's fact says what the
+    /// row is), and a Start again refused for a held settings file says so.
     #[test]
-    fn an_unsaved_turn_off_says_so_under_the_row() {
+    fn a_failed_turn_off_leaves_the_app_on_in_the_list() {
         use hideout_shell::modules_list::{Click, Does};
-        use hideout_supervisor::words::NOT_SAVED_APP;
+        use hideout_supervisor::words::START_AGAIN_BUSY;
         let inst = |id: &str| Installed {
             adopted: false,
             id: id.into(),
@@ -2303,9 +2367,8 @@ mod tests {
             dev_folder: None,
         };
         let log = Log::default();
-        let fresh = Fresh::default();
         let mut page = ModulesPage {
-            installed: vec![inst("m.stuck"), inst("m.fine"), inst("m.broken")],
+            installed: vec![inst("m.stuck"), inst("m.fine"), inst("m.nosave")],
             facts: None,
             actions: Some(Box::new(log.clone())),
             safe_by_closes: false,
@@ -2316,32 +2379,24 @@ mod tests {
             grant: None,
             perm: None,
             finder: None,
-            fresh: Some(fresh.clone()),
+            fresh: None,
             discover: None,
         };
-        let line = |p: &mut ModulesPage, id: &str| {
-            let rows = p.rows().0;
-            let row = rows.into_iter().find(|r| r.id == id).unwrap();
-            row.turn_on_note
+        let enabled = |p: &ModulesPage, id: &str| -> bool {
+            p.installed.iter().any(|m| m.id == id && m.enabled)
         };
         page.on_click(Click::Primary("m.stuck".into(), Does::TurnOff));
         page.on_click(Click::Primary("m.fine".into(), Does::TurnOff));
         assert_eq!(*log.0.borrow(), ["turn-off m.stuck", "turn-off m.fine"]);
-        assert_eq!(line(&mut page, "m.stuck").as_deref(), Some(NOT_SAVED_APP));
-        assert_eq!(line(&mut page, "m.fine"), None);
-        page.on_click(Click::Primary("m.stuck".into(), Does::TurnOn));
-        assert_eq!(line(&mut page, "m.stuck"), None);
-        // A Turn on that fails too: the line about the Turn off doesn't outlive it.
-        page.on_click(Click::Primary("m.broken".into(), Does::TurnOff));
-        assert_eq!(line(&mut page, "m.broken").as_deref(), Some(NOT_SAVED_APP));
-        page.on_click(Click::Primary("m.broken".into(), Does::TurnOn));
-        assert_eq!(line(&mut page, "m.broken"), None);
-        // A new list without the app: the page drops its line.
-        page.on_click(Click::Primary("m.stuck".into(), Does::TurnOff));
-        assert!(page.ask.turn_on_line("m.stuck").is_some());
-        assert!(fresh.put(vec![inst("m.fine")]));
-        page.rows();
+        assert!(enabled(&page, "m.stuck"));
+        assert!(!enabled(&page, "m.fine"));
         assert_eq!(page.ask.turn_on_line("m.stuck"), None);
+        page.on_click(Click::Primary("m.nosave".into(), Does::StartAgainOn));
+        assert_eq!(log.0.borrow().last().unwrap(), "turn-on m.nosave");
+        assert_eq!(page.ask.turn_on_line("m.nosave"), Some(START_AGAIN_BUSY));
+        // No unsaved Off on the row any more: the line goes.
+        page.rows();
+        assert_eq!(page.ask.turn_on_line("m.nosave"), None);
     }
 
     /// Without a supervisor (a second hub) the confirm removes nothing and the row stays.
@@ -2847,6 +2902,53 @@ mod tests {
             assert!(!texts.iter().any(|x| x == said), "{name}: {texts:?}");
             let add = words::add_label("Gadget");
             assert!(texts.contains(&add), "{name}: {texts:?}");
+        }
+    }
+
+    /// A supervisor whose Off can't be saved and whose start fails.
+    struct NotSavedStop;
+    impl Actions for NotSavedStop {
+        fn start_normally(&self) {}
+        fn start_again(&self, _: &str) {}
+        fn start_with_defaults(&self, _: &str) {}
+        fn go_back(&self, _: &str) {}
+        fn turn_off(&self, _: &str) -> Result<(), String> {
+            Err("not saved".into())
+        }
+        fn turn_on(&self, _: &str) -> Result<(), String> {
+            Err("no start".into())
+        }
+        fn check_for_updates(&self, _: &str) {}
+        fn force_update(&self, _: &str) {}
+    }
+
+    /// #1553: when the stop before Update in Hideout isn't saved, the note says the app is
+    /// stopped, never off.
+    #[test]
+    fn an_update_after_an_unsaved_stop_says_stopped() {
+        use crate::discover::tests::GADGET;
+        use hideout_shell::modules_list::{Click, Does};
+        for (name, same_program, said) in [
+            (
+                "unsaved-stop-waits",
+                false,
+                "Updated Gadget. It's stopped until you choose what it may do.",
+            ),
+            (
+                "unsaved-stop-start",
+                true,
+                "Updated Gadget. It's stopped. To run it, choose Start again in its row's menu.",
+            ),
+        ] {
+            let (mut page, _log) = changed_page(name, true, same_program);
+            page.actions = Some(Box::new(NotSavedStop));
+            page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
+            let note = note_of(&page).unwrap_or_default();
+            if same_program {
+                assert!(note.starts_with(said), "{name}: {note}");
+            } else {
+                assert_eq!(note, said, "{name}");
+            }
         }
     }
 

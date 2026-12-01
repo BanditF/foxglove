@@ -186,6 +186,18 @@ pub enum Ev {
     Relaunched {
         id: String,
     },
+    /// A turn-off whose save failed (#1553): stopped as by [`Ev::Disable`], and
+    /// `module.<id>.off` says why before the state reads off.
+    DisableUnsaved {
+        id: String,
+        why: words::OffUnsaved,
+    },
+    /// What the driver found of an app's saved Off. `Some`: it isn't saved (a failed hand-over
+    /// or removal). `None`: it is saved, or the app left the list.
+    SavedBack {
+        id: String,
+        failed: Option<words::OffUnsaved>,
+    },
     /// `module.ready` (§7.5).
     Ready {
         id: String,
@@ -532,6 +544,9 @@ pub struct Policy {
     earlier: BTreeMap<String, Left>,
     /// Apps ended because they couldn't be taken back, until their [`Ev::Known`].
     relaunched: BTreeSet<String>,
+    /// Apps whose `module.<id>.off` is set (#1553): held off whatever a list read says. Apart
+    /// from the slots, as an app may have none.
+    off_unsaved: BTreeSet<String>,
 }
 
 fn publish(out: &mut Vec<Cmd>, key: String, value: Value) {
@@ -619,11 +634,56 @@ impl Policy {
     pub fn forget(&mut self, id: &str) -> bool {
         self.notified.remove(id);
         self.relaunched.remove(id);
+        self.off_unsaved.remove(id);
         self.history.remove(id);
         if let Some(r) = self.round.as_mut() {
             r.remove(id);
         }
         self.slots.remove(id).is_some()
+    }
+
+    /// The apps whose Off isn't saved (#1553).
+    pub fn off_unsaved(&self) -> Vec<String> {
+        self.off_unsaved.iter().cloned().collect()
+    }
+
+    /// Whether `id`'s Off isn't saved, so a file that still says on doesn't turn it on
+    /// (#1553).
+    pub fn off_is_unsaved(&self, id: &str) -> bool {
+        self.off_unsaved.contains(id)
+    }
+
+    fn say_off_unsaved(&mut self, id: &str, why: words::OffUnsaved, out: &mut Vec<Cmd>) {
+        self.off_unsaved.insert(id.into());
+        publish(out, format!("module.{id}.off"), json!(why.id()));
+    }
+
+    fn clear_off_unsaved(&mut self, id: &str, out: &mut Vec<Cmd>) {
+        if self.off_unsaved.remove(id) {
+            publish(out, format!("module.{id}.off"), Value::Null);
+        }
+    }
+
+    /// Off in the policy, with nothing of it left to run or to come.
+    fn disable(&mut self, id: &str, out: &mut Vec<Cmd>) {
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        s.enabled = false;
+        s.restart_at = None;
+        s.ready_by = None;
+        s.adopt_by = None;
+        s.exit_by = None;
+        s.then_launch = false;
+        s.update = None;
+        s.held = false;
+        // Sent whether or not an instance is known to run: off leaves nothing of it running,
+        // also what an ended instance left behind (#1450).
+        s.ended = true;
+        out.push(Cmd::Kill { id: id.into() });
+        self.set_state(id, State::Off, None, out);
+        // A crash restart's countdown ends with it.
+        publish(out, format!("module.{id}.restart"), Value::Null);
     }
 
     /// The ids of every module the policy knows.
@@ -643,6 +703,11 @@ impl Policy {
     /// Whether the policy holds `id` as on (`None`: not known).
     pub fn enabled(&self, id: &str) -> Option<bool> {
         self.slots.get(id).map(|s| s.enabled)
+    }
+
+    /// The app's name from its file, as last learnt (`None`: not known).
+    pub fn name(&self, id: &str) -> Option<&str> {
+        self.slots.get(id).map(|s| s.name.as_str())
     }
 
     /// Crashes in the window ending at `now`.
@@ -756,6 +821,10 @@ impl Policy {
             format!("module.{id}.reason"),
             reason.map_or(Value::Null, Value::String),
         );
+        // After the state, so a stopped app never reads as plain Off in between (#1553).
+        if state != State::Off {
+            self.clear_off_unsaved(id, out);
+        }
         // R4: the row's "Rebuilt and restarted" line shows from the Running after a rebuild
         // restart until the next state change. The driver puts the clock time in.
         let Some(s) = self.slots.get_mut(id) else {
@@ -1139,6 +1208,9 @@ impl Policy {
                 at_enable,
                 previous,
             } => {
+                // A list read that still says on doesn't undo an unsaved Off: only a start, a
+                // saved Off or a removal settles it (#1553).
+                let enabled = enabled && !self.off_is_unsaved(&id);
                 let relaunched = self.relaunched.remove(&id);
                 let earlier = self.earlier.get(&id).copied();
                 let s = self.slots.entry(id.clone()).or_insert_with(|| Slot {
@@ -1588,26 +1660,24 @@ impl Policy {
                         self.start_by_hand(&id, false, &mut out);
                     }
                 }
+                self.clear_off_unsaved(&id, &mut out);
             }
             Ev::Disable { id } => {
-                if let Some(s) = self.slots.get_mut(&id) {
-                    s.enabled = false;
-                    s.restart_at = None;
-                    s.ready_by = None;
-                    s.adopt_by = None;
-                    s.exit_by = None;
-                    s.then_launch = false;
-                    s.update = None;
-                    s.held = false;
-                    // Sent whether or not an instance is known to run: off leaves nothing of
-                    // it running, also what an ended instance left behind (#1450).
-                    s.ended = true;
-                    out.push(Cmd::Kill { id: id.clone() });
-                    self.set_state(&id, State::Off, None, &mut out);
-                    // A crash restart's countdown ends with it.
-                    publish(&mut out, format!("module.{id}.restart"), Value::Null);
-                }
+                self.clear_off_unsaved(&id, &mut out);
+                self.disable(&id, &mut out);
             }
+            Ev::DisableUnsaved { id, why } => {
+                self.say_off_unsaved(&id, why, &mut out);
+                self.disable(&id, &mut out);
+            }
+            // Only an app that reads off, or one with no slot, can be drawn as Off.
+            Ev::SavedBack { id, failed } => match failed {
+                Some(why) if self.state(&id).is_none_or(|s| s == State::Off) => {
+                    self.say_off_unsaved(&id, why, &mut out);
+                }
+                Some(_) => {}
+                None => self.clear_off_unsaved(&id, &mut out),
+            },
             Ev::Revoked {
                 id,
                 version,
@@ -2294,6 +2364,15 @@ fn history_line(ev: &Ev, p: &Policy) -> Option<(String, String)> {
             (id.clone(), "step tried: turn-off".into())
         }
         Ev::Disable { id } => (id.clone(), "disabled".into()),
+        Ev::DisableUnsaved { id, .. } if state(id) == Some(State::CrashStopped) => {
+            (id.clone(), "step tried: turn-off; off not saved".into())
+        }
+        Ev::DisableUnsaved { id, .. } => (id.clone(), "disabled; off not saved".into()),
+        Ev::SavedBack {
+            id,
+            failed: Some(_),
+        } => (id.clone(), "off not saved".into()),
+        Ev::SavedBack { failed: None, .. } => return None,
         Ev::Revoked { id, version, .. } => {
             if p.slots.get(id).and_then(|s| s.withdrawn.as_deref()) == Some(version.as_str()) {
                 return None;
@@ -2453,6 +2532,72 @@ mod earlier_copy_tests {
 
     fn earlier(why: Option<Left>) -> Ev {
         Ev::Earlier { id: ID.into(), why }
+    }
+
+    /// #1553: an Off that couldn't be saved is said before the state reads off, goes with every
+    /// start, saved Off and removal, and holds the app off against a list read that still
+    /// says on.
+    #[test]
+    fn an_unsaved_off_is_said_until_something_settles_it() {
+        use crate::words::OffUnsaved;
+        let t = Instant::now();
+        let unsaved = || Ev::DisableUnsaved {
+            id: ID.into(),
+            why: OffUnsaved::Busy,
+        };
+        let mut p = Policy::new();
+        p.handle(known(true, true), t);
+
+        let cmds = p.handle(unsaved(), t);
+        assert_eq!(p.state(ID), Some(State::Off));
+        assert_eq!(fact(&cmds, "off"), Some(json!("busy")));
+        let at = |k: &str| {
+            let want = format!("module.{ID}.{k}");
+            cmds.iter()
+                .position(|c| matches!(c, Cmd::Publish { key, .. } if *key == want))
+        };
+        assert!(at("off") < at("state"));
+        // A read that says off settles nothing here.
+        assert_eq!(fact(&p.handle(known(false, true), t), "off"), None);
+        // One that still says on starts nothing: still off, and still said.
+        let cmds = p.handle(known(true, true), t);
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
+        assert_eq!(fact(&cmds, "state"), Some(json!("off")));
+        assert_eq!(fact(&cmds, "off"), None);
+        assert_eq!(p.enabled(ID), Some(false));
+        assert_eq!(p.off_unsaved(), [ID]);
+        // Start again releases it.
+        let cmds = p.handle(Ev::Enable { id: ID.into() }, t);
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
+        assert_eq!(fact(&cmds, "off"), Some(Value::Null));
+
+        for settles in [
+            Ev::Disable { id: ID.into() },
+            Ev::Enable { id: ID.into() },
+            Ev::SavedBack {
+                id: ID.into(),
+                failed: None,
+            },
+        ] {
+            p.handle(unsaved(), t);
+            assert_eq!(fact(&p.handle(settles, t), "off"), Some(Value::Null));
+            assert!(p.off_unsaved().is_empty());
+        }
+        // Nothing to clear: nothing published.
+        let cmds = p.handle(Ev::Disable { id: ID.into() }, t);
+        assert_eq!(fact(&cmds, "off"), None);
+
+        p.handle(unsaved(), t);
+        assert!(p.forget(ID));
+        assert!(p.off_unsaved().is_empty());
+        // An app with no slot has the fact all the same.
+        let cmds = p.handle(unsaved(), t);
+        assert_eq!(fact(&cmds, "off"), Some(json!("busy")));
+        // Learnt only now, from a file that says on: held off too.
+        let cmds = p.handle(known(true, true), t);
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
+        assert_eq!(fact(&cmds, "state"), Some(json!("off")));
+        assert_eq!(p.off_unsaved(), [ID]);
     }
 
     fn start_again() -> Ev {

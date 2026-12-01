@@ -146,6 +146,11 @@ mod tests {
             panel_state(&PanelState::Greyed("off".into())),
             TabState::Off
         );
+        // Off, and not saved (#1553).
+        assert_eq!(
+            panel_state(&PanelState::Greyed("stopped".into())),
+            TabState::Stopped("Stopped, Off not saved".into())
+        );
         assert!(matches!(
             panel_state(&PanelState::Rejected("ui.limits".into())),
             TabState::Stopped(w) if !w.contains('.')

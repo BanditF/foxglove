@@ -559,7 +559,8 @@ impl Registry {
     }
 
     /// Runs `step` once, after a writer has checked what it read and before it saves (tests
-    /// only: where another writer's change lands). Allow and the update attestation take it.
+    /// only: where another writer's change lands). Allow, the update attestation and adding or
+    /// removing a dev folder take it.
     #[cfg(feature = "test-probes")]
     pub fn at_next_save(&mut self, step: impl FnOnce() + Send + 'static) {
         self.next_save = Some(Box::new(step));
@@ -845,18 +846,42 @@ impl Registry {
         Ok(out)
     }
 
-    /// Applies `f` to the hub config held here and to `hideout.toml` as it is on disk now, and
-    /// saves that: only the change is written. A lab module's "on unless the file says
-    /// otherwise" lives in memory only ([`Registry::load_lab`]); writing the whole held table
-    /// would save it as a choice (#1076), and would write back over what another writer saved.
+    /// Applies `f` to `hideout.toml` as it is on disk now and saves that: only the change is
+    /// written. A lab module's "on unless the file says otherwise" lives in memory only
+    /// ([`Registry::load_lab`]); writing the whole held table would save it as a choice (#1076),
+    /// and would write back over what another writer saved. The config held here takes the
+    /// change only once it is saved: after an error it says what it said before (#1553).
     fn change_hub(&mut self, f: impl Fn(&mut HubConfig)) -> Result<(), Failure> {
+        self.change_hub_file(|disk| {
+            f(disk);
+            Ok((true, ()))
+        })?;
         f(&mut self.hub);
-        let path = self.home.join("hideout.toml");
-        let mut disk = HubConfig::load(&path)??;
-        f(&mut disk);
-        hideout_acl::create_private_dir_all(&self.home)?;
-        disk.save(&path)?;
         Ok(())
+    }
+
+    /// Holds `hideout.toml.lock` ([`hideout_acl::hold_hub_file`]) while `change` gets the file
+    /// as it is then, and saves what `change` left if it answers `true`. A lock held elsewhere
+    /// for the whole wait is [`io::ErrorKind::WouldBlock`]; a file that can't be read or parsed
+    /// is refused. The config held here is not touched. `change` takes no other lock and calls
+    /// no other writer.
+    fn change_hub_file<T>(
+        &self,
+        change: impl FnOnce(&mut HubConfig) -> Result<(bool, T), Failure>,
+    ) -> Result<T, Failure> {
+        hideout_acl::hold_hub_file(
+            &self.home.join("hideout.toml"),
+            hideout_acl::HUB_FILE_WAIT,
+            |text| -> Result<(Option<String>, T), Failure> {
+                let mut disk = match text {
+                    Some(text) => HubConfig::parse(text)?,
+                    None => HubConfig::default(),
+                };
+                let (save, out) = change(&mut disk)?;
+                let next = if save { Some(disk.text()?) } else { None };
+                Ok((next, out))
+            },
+        )
     }
 
     /// Verifies `root.json` against the pinned key, stores the raised `seen`, and only then uses

@@ -47,6 +47,10 @@ pub mod words {
     pub fn stopped(name: &str) -> String {
         format!("{name} stopped. Press Start again on its row below.")
     }
+    /// Stopped, with its Off not saved (#1553): never said to be off.
+    pub fn off_unsaved(name: &str) -> String {
+        format!("{name} is stopped, but Off wasn't saved. Its row below says what to do.")
+    }
 }
 
 /// One later offer. It identifies a line and what its button opens; it carries no choice.
@@ -158,10 +162,19 @@ impl Done {
             .and_then(|v| v.as_str().map(str::to_string));
         let held =
             (i.facts)(&format!("module.{module}.held")).and_then(|v| v.as_bool()) == Some(true);
-        let status = held
-            .then(|| held_status(i.name, state.as_deref(), i.search_stop))
-            .flatten()
-            .unwrap_or_else(|| status_line(i.name, state.as_deref(), i.facts));
+        // `module.<id>.off` is set (#1553): the same rule as the row's.
+        let unsaved = matches!(state.as_deref(), None | Some("off"))
+            && (i.facts)(&format!("module.{module}.off")).is_some_and(|v| v.is_string());
+        let status = if unsaved {
+            Status {
+                head: words::off_unsaved(i.name),
+                rest: String::new(),
+            }
+        } else {
+            held.then(|| held_status(i.name, state.as_deref(), i.search_stop))
+                .flatten()
+                .unwrap_or_else(|| status_line(i.name, state.as_deref(), i.facts))
+        };
         let running = state.as_deref() == Some("running");
         let show = if !running {
             None
@@ -481,6 +494,39 @@ mod tests {
             c.status.head,
             "Foxglove stopped. Press Start again on its row below."
         );
+    }
+
+    /// #1553: an app whose Off isn't saved is never said to be off, held or not.
+    #[test]
+    fn an_unsaved_off_is_said_as_stopped_never_off() {
+        for why in ["busy", "unsaved"] {
+            for held in [false, true] {
+                let f = facts(&[
+                    ("module.foxglove.state", json!("off")),
+                    ("module.foxglove.off", json!(why)),
+                    ("module.foxglove.held", json!(held)),
+                ]);
+                let c = done().card(&inputs(&f)).unwrap();
+                assert_eq!(
+                    c.status.head,
+                    "Foxglove is stopped, but Off wasn't saved. Its row below says what to do."
+                );
+                assert_eq!(c.status.rest, "");
+                assert_eq!((c.show, c.hint), (None, None));
+                assert!(c.offers.is_empty());
+            }
+        }
+        // The fact taken back, or the app running again: the usual lines.
+        for (state, off, head) in [
+            ("off", Value::Null, "Foxglove is off."),
+            ("running", json!("busy"), "Foxglove is running."),
+        ] {
+            let f = facts(&[
+                ("module.foxglove.state", json!(state)),
+                ("module.foxglove.off", off),
+            ]);
+            assert_eq!(done().card(&inputs(&f)).unwrap().status.head, head);
+        }
     }
 
     #[test]

@@ -1394,9 +1394,10 @@ fn the_flyout_needs_line_reads_right() {
 
 use std::time::Duration;
 
-/// What the ladder's buttons asked of the supervisor.
+/// What the ladder's buttons asked of the supervisor, and the line a **Start again** of an
+/// app stopped with its Off not saved is refused with (#1553).
 #[derive(Clone, Default)]
-struct Asked(Arc<Mutex<Vec<String>>>);
+struct Asked(Arc<Mutex<Vec<String>>>, Arc<Mutex<Option<String>>>);
 
 impl TabHooks for Asked {
     fn start_again(&mut self, m: &str) {
@@ -1410,6 +1411,10 @@ impl TabHooks for Asked {
     }
     fn turn_off(&mut self, m: &str) {
         self.0.lock().unwrap().push(format!("turn-off {m}"));
+    }
+    fn turn_on(&mut self, m: &str) -> Result<(), String> {
+        self.0.lock().unwrap().push(format!("turn-on {m}"));
+        self.1.lock().unwrap().clone().map_or(Ok(()), Err)
     }
     fn check_for_updates(&mut self, m: &str) {
         self.0.lock().unwrap().push(format!("check {m}"));
@@ -1749,6 +1754,168 @@ fn the_stopped_card_offers_one_step_and_its_button_has_the_focus() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1553: an app stopped with its Off not saved has its own card and is never drawn Off.
+/// **Turn off** (focused) saves it again; **Start again** turns it on, and a refusal shows its
+/// line, announced.
+#[test]
+fn an_unsaved_off_card_offers_turn_off_and_start_again() {
+    use crate::modules_list::{START_AGAIN_ON, TURN_OFF};
+    use hideout_supervisor::words::{off_unsaved_line, OffUnsaved, START_AGAIN_BUSY};
+    fn at(out: &egui::FullOutput, text: &str) -> egui::Pos2 {
+        fn walk(s: &epaint::Shape, text: &str) -> Option<egui::Pos2> {
+            match s {
+                epaint::Shape::Text(t) if t.galley.text() == text => Some(t.pos),
+                epaint::Shape::Vec(all) => all.iter().find_map(|s| walk(s, text)),
+                _ => None,
+            }
+        }
+        let pos = out.shapes.iter().find_map(|c| walk(&c.shape, text));
+        pos.expect(text) + egui::vec2(4.0, 4.0)
+    }
+    fn said(out: &egui::FullOutput) -> Vec<String> {
+        let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+        nodes
+            .iter()
+            .filter(|(_, n)| n.live() == Some(egui::accesskit::Live::Polite))
+            .filter_map(|(_, n)| n.label().map(String::from))
+            .collect()
+    }
+    let ctx = ctx();
+    ctx.enable_accesskit();
+    let dir = temp_dir("off-unsaved");
+    let (mut hub, rec) = supervised(
+        &dir,
+        &[
+            ("state", serde_json::json!("off")),
+            ("off", serde_json::json!(OffUnsaved::Busy.id())),
+        ],
+    );
+    let folder = hub.shared.paths.root.display().to_string();
+    let line = off_unsaved_line(OffUnsaved::Busy, &folder);
+    let out = frames(&ctx, &mut hub, vec![]);
+    let t = drawn(&out);
+    for s in ["Art isn't running", line.as_str(), TURN_OFF, START_AGAIN_ON] {
+        assert!(t.iter().any(|d| d == s), "{s:?}: {t:?}");
+    }
+    assert!(said(&out).contains(&line), "{:?}", said(&out));
+    let i = hub.tabs.position(&TabId::panel(SUP, "art")).unwrap();
+    assert!(hub.look(i).state != TabState::Off);
+
+    // The main button has the focus.
+    let _ = frames(&ctx, &mut hub, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(*rec.0.lock().unwrap(), vec![format!("turn-off {SUP}")]);
+
+    // Start again, refused.
+    *rec.1.lock().unwrap() = Some(START_AGAIN_BUSY.into());
+    let pos = at(&out, START_AGAIN_ON);
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let _ = frames(&ctx, &mut hub, vec![Event::PointerMoved(pos)]);
+    let _ = frames(&ctx, &mut hub, vec![button(true)]);
+    let _ = frames(&ctx, &mut hub, vec![button(false)]);
+    let out = frames(&ctx, &mut hub, vec![]);
+    assert_eq!(
+        *rec.0.lock().unwrap(),
+        vec![format!("turn-off {SUP}"), format!("turn-on {SUP}")]
+    );
+    assert!(
+        drawn(&out).iter().any(|d| d == START_AGAIN_BUSY),
+        "{:?}",
+        drawn(&out)
+    );
+    assert!(said(&out).iter().any(|d| d == START_AGAIN_BUSY));
+
+    // Off saved: the card goes, and its refusal with it.
+    hub.panels
+        .set_fact(&format!("module.{SUP}.off"), serde_json::Value::Null);
+    let t = drawn(&frames(&ctx, &mut hub, vec![]));
+    assert!(!t.iter().any(|d| d == START_AGAIN_BUSY), "{t:?}");
+    assert!(!t.iter().any(|d| d == "Art isn't running"), "{t:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1553: the Apps row, the tab card and the done card of an app stopped with its Off not saved,
+/// both themes (`HIDEOUT_REVIEW_DIR`, files `ux-1553-*.png`).
+#[test]
+fn renders_the_unsaved_off_surfaces_for_review() {
+    use crate::done_card::{card_ui, Done, Inputs};
+    use crate::modules_list::{off_unsaved_words, page_ui, row, Installed};
+    use hideout_supervisor::words::OffUnsaved;
+    let fact = |k: &str| -> Option<serde_json::Value> {
+        match k {
+            "module.art.state" => Some("off".into()),
+            "module.art.off" => Some(OffUnsaved::Busy.id().into()),
+            _ => None,
+        }
+    };
+    let app = Installed {
+        id: "art".into(),
+        name: "Art".into(),
+        version: "1.0.0".into(),
+        enabled: true,
+        dev: false,
+        dev_folder: None,
+        adopted: false,
+    };
+    let mut done = Done::default();
+    done.show_for("art");
+    for (dark, theme, tag) in [
+        (true, ThemeChoice::Dark, "dark"),
+        (false, ThemeChoice::Light, "light"),
+    ] {
+        let t = crate::theme::tokens(dark);
+        let mut r = row(&app, &fact, None);
+        off_unsaved_words(&mut r, r"C:\Hideout");
+        let rows = [r];
+        let Some(rgba) = rasterise_in(theme, 1000, 260, Vec::new(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                page_ui(ui, &t, &rows, None);
+            });
+        }) else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        save_png(&format!("ux-1553-apps-row-{tag}.png"), 1000, 260, rgba);
+
+        let dir = temp_dir("off-unsaved-png");
+        let (mut hub, _) = supervised(
+            &dir,
+            &[
+                ("state", serde_json::json!("off")),
+                ("off", serde_json::json!(OffUnsaved::Busy.id())),
+            ],
+        );
+        if let Some(rgba) = rasterise_in(theme, 1100, 520, Vec::new(), |c| hub.frame(c)) {
+            save_png(&format!("ux-1553-tab-card-{tag}.png"), 1100, 520, rgba);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        if let Some(rgba) = rasterise_in(theme, 760, 200, Vec::new(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let i = Inputs {
+                    name: "Art",
+                    facts: &fact,
+                    identify: None,
+                    hint: None,
+                    has_page: true,
+                    sharing_open: false,
+                    more: Vec::new(),
+                    search_stop: false,
+                };
+                if let Some(card) = done.card(&i) {
+                    card_ui(ui, &t, &card);
+                }
+            });
+        }) {
+            save_png(&format!("ux-1553-done-card-{tag}.png"), 760, 200, rgba);
+        }
+    }
 }
 
 #[test]

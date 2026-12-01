@@ -97,6 +97,19 @@ pub mod words {
             (true, false) => format!("Updated {name}. It's off until you turn it on."),
         }
     }
+    /// The note after **Update in Hideout** when the stop before it couldn't be saved and the
+    /// app did not start again (#1553): it is stopped, never said to be off. `waits` as for
+    /// [`updated_after`].
+    pub fn updated_stopped(name: Option<&str>, waits: bool) -> String {
+        let name = name.unwrap_or("the app");
+        if waits {
+            format!("Updated {name}. It's stopped until you choose what it may do.")
+        } else {
+            format!(
+                "Updated {name}. It's stopped. To run it, choose Start again in its row's menu."
+            )
+        }
+    }
     /// Added to the update note of an app with a page, when secrets saved before won't be
     /// used.
     pub const SECRETS_BEFORE_PAGE: &str = " Hideout can't be sure it's the same app (for \

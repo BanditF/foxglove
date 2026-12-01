@@ -9,9 +9,12 @@
 //! - [`Descriptor::job`]: the current user and SYSTEM, closed to lower integrity (a module's job).
 //! - [`ensure_private_dir`] fixes an existing folder (returns whether it changed anything),
 //!   [`create_private_dir_all`] makes a missing one private on creation, [`dacl`] reads a DACL.
+//! - [`hold_hub_file`] changes a settings file with one writer at a time across processes.
 //!
 //! On other platforms the folder helpers only create the folder.
 
+mod hub_file;
+pub use hub_file::{hold_hub_file, HUB_FILE_WAIT};
 #[cfg(windows)]
 pub mod signin_event;
 #[cfg(windows)]
