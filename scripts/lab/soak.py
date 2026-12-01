@@ -21,16 +21,19 @@ its redraw count grew since the start.
 
 Health counts (#1542) are since each half's boot, so the soak reads them (health.read) after the
 app's connect read and again at the end (soak_health.py). The connect's "keyboard health warning"
-line is ignored only when every count in it reads the same in the line and both times. The one
-expected change is step 2's own: after a passing re-link each half's split_drops must be exactly 1
+line is ignored only when every count in it reads the same in the line and both times. The only
+expected changes are step 2's own: after a passing re-link each half's split_drops must be exactly 1
 higher, between two more reads taken just before and after step 2, and unchanged before and after
-them. Any other change fails, and so does a half that restarted. A split_drops count below its
+them. The left's relay requests failed may be 0 or 1 higher between those two reads (a request in
+flight when the link drops), unchanged before and after them; the line may then read either value.
+That rise is BLOCKED where it can't be placed or sized: a re-link read missing, or no row (below the
+warning level) before the re-link and one after it that may be more than 1 higher. Any other change,
+the right's refused count included, fails, and so does a half that restarted. A split_drops count below its
 warning level has no row: with none at either read its rise is not seen, and with one only at the
 end the check is BLOCKED or FAIL. Without a row both just before and just after step 2, the rise is
 judged from the start to the end. With a half not read at the start or the end, no line is ignored
 and the count check is BLOCKED unless something else fails it. The two re-link reads also say
-whether the relay's failed requests rose during it (printed, and in summary.json; such a rise
-still fails the count check).
+whether the relay's failed requests rose during it (printed, and in summary.json).
 
 Bounded: a watchdog ends everything at --cap-min (35) whatever runs; each lab step has its own
 timeout. Before anything starts the PC must have had no user input for --idle-s (120) seconds,
@@ -182,15 +185,16 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
         log = cfg / 'logs' / 'foxglove.log'
         lines = log.read_text(encoding='utf-8-sig', errors='replace').splitlines() if log.exists() else []
         allowed = [re.compile(a) for a in args.allow]
-        errors, excused = soak_health.split_errors(lines, ERROR, allowed, health0, health1, rise)
+        relink = (relink_before, relink_after)
+        errors, excused = soak_health.split_errors(lines, ERROR, allowed, health0, health1, rise, relink)
         shown = ['\n  '.join([l, *why]) for l, why in errors]
         (out / 'error-lines.txt').write_text('\n'.join(shown), encoding='utf-8')
         (out / 'unchanged-health-lines.txt').write_text('\n'.join(excused), encoding='utf-8')
         check('end: no error lines in foxglove.log', bool(lines) and not errors,
               f'{len(errors)} of {len(lines)} lines, {len(excused)} explained health warning(s) ignored '
               f'(see {out / "error-lines.txt"})' + ''.join('\n    ' + e.replace('\n', '\n    ') for e in shown[:10]))
-        status, detail = soak_health.compare(health0, health1, rise, (relink_before, relink_after))
-        check("end: no health count changed during the soak, the re-link's own split drops apart",
+        status, detail = soak_health.compare(health0, health1, rise, relink)
+        check("end: no health count changed during the soak, the re-link's own rises apart",
               status == 'PASS', detail, blocked=status == 'BLOCKED')
         relay_failed = soak_health.relay_timeline([
             ('at the start', health0), ('before the re-link', relink_before),

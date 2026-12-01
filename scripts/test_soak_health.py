@@ -321,19 +321,133 @@ class Around(unittest.TestCase):
         self.assertEqual(self.judged([], [], split(3, 3), split(3, 3))[0], 'BLOCKED')
 
 
+class RelayFailed(unittest.TestCase):
+    """The left may count one failed relay request at the re-link, and nothing else may change."""
+
+    def judged(self, was, before, after, now):
+        """compare's status and reasons, and whether a connect's line (the start's counts, or the end's
+        where the start has no relay row) is excused, for four readings: a left count (None: no row), or a Reading as it is. The split
+        drops rise as the re-link's own."""
+        def read(v, drops, make=end):
+            if isinstance(v, h.Reading):
+                return v
+            said = '1 request failed' if v == 1 else f'{v} requests failed'
+            return make(([] if v is None else [row('relay', RELAY, said)]) + drops)
+
+        old, new = split(5, 4), split(6, 5)
+        first, last = read(was, old, start), read(now, new)
+        relink = (read(before, old), read(after, new))
+        status, why = h.compare(first, last, RISE, relink)
+        logged = first if h._LEFT_FAILED in first.counts else last  # a line that has the relay's row, if any
+        return status, why, h.excuse(line(logged.rows[2:]), first, last, RISE, relink)[0]
+
+    def passes(self, *four):
+        self.assertEqual(self.judged(*four), ('PASS', [], True), four)
+
+    def fails(self, *four):
+        status, why, excused = self.judged(*four)
+        self.assertEqual((status, excused), ('FAIL', False), (four, why))
+        self.assertTrue(all('relay_refused' in w for w in why), why)
+
+    def test_no_rise_or_one_at_the_re_link_passes(self):
+        self.passes(12, 12, 12, 12)
+        self.passes(12, 12, 13, 13)
+
+    def test_a_line_may_read_either_side_of_the_rise_only(self):
+        first, last = start(counts()), end(counts(failed=8, left=6, right=5))
+        around = (first, last)
+        for failed, ok in [(7, True), (8, True), (6, False), (9, False)]:
+            got = h.excuse(line(counts(failed=failed)), first, last, RISE, around)
+            self.assertEqual(got[0], ok, (failed, got))
+        errors, excused = h.split_errors([line()], ERROR, [], first, last, RISE, around)
+        self.assertEqual((errors, excused), ([], [line()]))
+        # Not without the reads around the re-link, nor without a re-link that happened.
+        self.assertFalse(h.excuse(line(), first, last, RISE)[0])
+        self.assertFalse(h.excuse(line(), first, last, None, around)[0])
+        self.assertEqual(h.compare(first, last, None, around)[0], 'FAIL')
+
+    def test_any_other_count_in_the_line_still_counts(self):
+        first, last = start(counts()), end(counts(failed=8, left=6, right=5))
+        more = counts() + [row('lighting', 'Right lights', '3 updates to the right half failed')]
+        ok, why = h.excuse(line(more), first, last, RISE, (first, last))
+        self.assertFalse(ok)
+        self.assertEqual(len(why), 1, why)
+        self.assertIn('light_sync_fails', why[0])
+
+    def test_a_rise_of_two_or_a_fall_at_the_re_link_fails(self):
+        self.fails(12, 12, 14, 14)
+        self.fails(12, 12, 11, 11)
+        self.fails(12, 12, None, None)
+
+    def test_a_change_outside_the_re_link_fails(self):
+        self.fails(12, 13, 13, 13)
+        self.fails(12, 12, 12, 13)
+        self.fails(12, 12, 13, 14)
+        self.fails(12, 13, 14, 14)
+        self.fails(None, 5, 5, 5)
+
+    def test_the_right_half_s_refused_count_may_not_change(self):
+        def read(n, make=end):
+            return make(counts() + [row('relay', "Right half's relay", f'{n} ops refused')])
+
+        for values in [(6, 6, 7, 7), (6, 7, 7, 7), (6, 6, 6, 7)]:
+            first = read(values[0], start)
+            before, after, last = (read(n) for n in values[1:])
+            # These rows' split drops don't rise, so only the relay's allowance is asked for.
+            status, why = h.compare(first, last, {h._LEFT_FAILED: 1}, (before, after))
+            self.assertEqual((status, len(why)), ('FAIL', 1), (values, why))
+            self.assertIn("Right half's relay", why[0])
+            ok, why = h.excuse(line(first.rows[2:]), first, last, {h._LEFT_FAILED: 1}, (before, after))
+            self.assertFalse(ok)
+            self.assertEqual(len(why), 1, why)
+            self.assertIn("Right half's relay", why[0])
+
+    def test_no_row_is_a_count_below_the_warning_level(self):
+        for four in [(None, None, None, None), (None, None, 1, 1)]:  # at most 1, whatever it was
+            self.assertEqual(self.judged(*four)[:2], ('PASS', []), four)
+        # From as few as 0 or as many as 4, a first row of 5 may or may not be 1 more; 6 is more.
+        status, why, _ = self.judged(None, None, 5, 5)
+        self.assertEqual((status, len(why)), ('BLOCKED', 1), why)
+        self.assertIn("can't be shown", why[0])
+        self.fails(None, None, 6, 6)
+
+    def test_a_reading_not_taken_is_not_zero(self):
+        gone = h.Reading(missing=['health not read: gone'])
+        for around in [(gone, 13), (12, gone), (gone, gone)]:
+            status, why, excused = self.judged(12, *around, 13)
+            self.assertEqual((status, excused), ('BLOCKED', False), (around, why))
+            self.assertIn("can't be placed", why[0])
+        status, why, excused = self.judged(12, gone, gone, 12)  # unchanged; only the split drops are noted
+        self.assertEqual((status, excused), ('PASS', True), why)
+        self.assertFalse([w for w in why if 'relay_refused' in w])
+        self.fails(12, gone, gone, 14)
+        self.fails(12, 13, gone, 13)
+        self.fails(12, gone, 12, 13)
+        # A read of the right half alone says nothing about the left's count.
+        right = h.reading([half('Right')] + split(right=4), 1900, 1901)
+        status, why, excused = self.judged(12, right, 13, 13)
+        self.assertEqual((status, excused), ('BLOCKED', False), why)
+        # Nor does an end that wasn't read: blocked, not a fall to nothing.
+        self.assertEqual(self.judged(12, 12, 13, gone)[0], 'BLOCKED')
+
+    def test_the_warning_level_is_health_toml_s(self):
+        table = (ROOT / 'crates' / 'foxglove-link' / 'data' / 'health.toml').read_text(encoding='utf-8')
+        self.assertEqual(int(re.search(r'^relay_refused = (\d+),', table, re.M)[1]), h.RELAY_WARN)
+
+
 class Soak(unittest.TestCase):
     """soak.py from its start to its verdict, over a fake labkit and foxglove-lab: nothing is launched,
     read from a keyboard or waited for."""
 
-    COUNTS = "end: no health count changed during the soak, the re-link's own split drops apart"
+    COUNTS = "end: no health count changed during the soak, the re-link's own rises apart"
 
-    def soak(self, *reads):
+    def soak(self, *reads, log='2026-11-28 10:00:00Z Foxglove: started\n'):
         tmp = tempfile.TemporaryDirectory(prefix='soak-test-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         cfg = root / 'cfg'
         (cfg / 'logs').mkdir(parents=True)
-        (cfg / 'logs' / 'foxglove.log').write_text('2026-11-28 10:00:00Z Foxglove: started\n', encoding='utf-8')
+        (cfg / 'logs' / 'foxglove.log').write_text(log, encoding='utf-8')
         healths = [[half('Left'), half('Right')] + rows for rows in reads]
         results, redraw, restored = {}, [], []
 
@@ -396,9 +510,22 @@ class Soak(unittest.TestCase):
         results, summary = self.soak(old, old, new, new)
         self.assertTrue(results.pop('finished'))
         failed = {name: detail for name, (ok, detail) in results.items() if not ok}
-        self.assertEqual(list(failed), [self.COUNTS], failed)  # the relay's own rise, which still fails
+        self.assertEqual(list(failed), [self.COUNTS], failed)  # a rise of 2, more than the re-link's
         self.assertEqual(len(summary['relay_failed']), 2)
         self.assertIn('during the re-link: rose', summary['relay_failed'][0])
+
+    def test_one_relay_failure_at_the_re_link_passes_the_line_and_the_counts(self):
+        old, new = counts(), counts(failed=8, left=6, right=5)
+        logged = line() + '\n'
+        results, _ = self.soak(old, old, new, new, log=logged)
+        self.assertTrue(results.pop('finished'))
+        self.assertTrue(all(ok for ok, _ in results.values()), results)
+        # The same rise after the re-link fails both.
+        late = counts(left=6, right=5)
+        results, _ = self.soak(old, old, late, new, log=logged)
+        self.assertTrue(results.pop('finished'))
+        self.assertEqual(sorted(name for name, (ok, _) in results.items() if not ok),
+                         sorted([self.COUNTS, 'end: no error lines in foxglove.log']))
 
     def test_the_count_check_is_told_when_the_drop_happened(self):
         old, new = counts(), counts(left=6, right=5)
