@@ -328,20 +328,20 @@ pub fn control_text(c: Control) -> &'static str {
 
 /// What a device Foxglove can't drive yet does instead (#614, #1610): its lights keep their
 /// own look, also with the display off, and where to change that: on the device or in
-/// `lighting_app`, else in the program that came with it. The look is named when the catalog
+/// `lighting_app`, else in the app that came with it. The look is named when the catalog
 /// lists an effect (the first of its `effects` is the one it shows on its own).
 pub fn not_yet_text(effects: &[String], lighting_app: Option<&str>) -> String {
     let look = match effects.first().map(|e| e.trim()).filter(|e| !e.is_empty()) {
         Some(effect) => format!("their own effect ({effect})"),
         None => "their own look".into(),
     };
-    let program = lighting_app
+    let app = lighting_app
         .map(str::trim)
         .filter(|a| !a.is_empty())
-        .unwrap_or("the program that came with it");
+        .unwrap_or("the app that came with it");
     format!(
         "Foxglove can't set these lights. They keep {look}, also when the display is off: \
-         change that on the device or in {program}."
+         change that on the device or in {app}."
     )
 }
 
@@ -2166,16 +2166,16 @@ pub mod tests {
 
     /// #1610: the hover of a not-yet device with no known effect and no `lighting_app`.
     const NOT_YET: &str = "Foxglove can't set these lights. They keep their own look, also when \
-                           the display is off: change that on the device or in the program that \
+                           the display is off: change that on the device or in the app that \
                            came with it.";
 
     /// The same for one the catalog lists the rainbow effect on.
     const NOT_YET_RAINBOW: &str = "Foxglove can't set these lights. They keep their own effect \
                                    (rainbow), also when the display is off: change that on the \
-                                   device or in the program that came with it.";
+                                   device or in the app that came with it.";
 
     /// #614, #1610: a device Foxglove can't drive keeps its own look, its effect named from the
-    /// catalog when it lists one (the first), and the program only as the catalog names it.
+    /// catalog when it lists one (the first), and the app only as the catalog names it.
     #[test]
     fn a_device_not_controllable_yet_keeps_its_own_effect() {
         let effects = |e: &[&str]| e.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -2233,7 +2233,7 @@ pub mod tests {
         assert!(!text.contains("No lights Foxglove knows of"), "{text}");
         v.pc.devices[0].lighting_app = Some("Glow".into());
         let text = reachable(&v);
-        let named = NOT_YET.replace("the program that came with it", "Glow");
+        let named = NOT_YET.replace("the app that came with it", "Glow");
         assert!(text.contains(&named), "{text}");
         assert!(!text.contains(NOT_YET), "{text}");
     }

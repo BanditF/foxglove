@@ -116,10 +116,10 @@ Lights that aren't a keyboard (case boards, coolers, mice) go through `pc_lighti
   `NotYet` (recognised, but no driver, or a driver that lacks the command it needs:
   `CatalogDevice::controllable`). A `NotYet` row's hover says its lights keep their own look,
   also when the display is off, and where to change that: "Foxglove can't set these lights. They
-  keep their own look, also when the display is off: change that on the device or in the program
+  keep their own look, also when the display is off: change that on the device or in the app
   that came with it." The same text is on the ⓘ after the row's "Not controllable yet", which
   takes Tab focus and Enter or Space. The first of its catalog `effects` is named when there is
-  one ("their own effect (rainbow)"), and its catalog `lighting_app` replaces "the program that
+  one ("their own effect (rainbow)"), and its catalog `lighting_app` replaces "the app that
   came with it". The row has no "No lights Foxglove knows of" chip. Its `[[device.conflict]]`
   apps aren't warned about, since there are no Foxglove colours to override.
 - **Drivers** implement `LightingDevice`: name, named zones, static colour per zone, off, and
@@ -153,7 +153,7 @@ Lights that aren't a keyboard (case boards, coolers, mice) go through `pc_lighti
   as a cooler with `unconfirmed = true` (named from vendor software, never seen on hardware).
 - **Vendor quirks are data (#558):** `kind` (case, cooler, strip, peripheral, other) says what a
   device is for scenes and the page, and `[[device.conflict]]` names apps that fight Foxglove
-  over it (`app`, `processes`, optional `hint`). The optional `lighting_app` names the program
+  over it (`app`, `processes`, optional `hint`). The optional `lighting_app` names the app
   that sets a device's own lights, set only when established. No vendor's name or process is in
   the code. A listed-only device (`protocol = "none"`, such as the mouse `3794:A300`) has no
   driver: the Lights page never writes to it.

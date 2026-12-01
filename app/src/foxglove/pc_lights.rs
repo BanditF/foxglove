@@ -89,7 +89,7 @@ pub struct Row {
     pub kind: foxglove_devices::pc_lighting::DeviceKind,
     /// How its thumbnail is drawn, when the catalog says (#803).
     pub shape: Option<foxglove_devices::pc_lighting::Shape>,
-    /// The program that sets its own lights, when the catalog says (#1610).
+    /// The app that sets its own lights, when the catalog says (#1610).
     pub lighting_app: Option<String>,
     /// A Dynamic Lighting device Foxglove drives: whether Windows lets it now (#691).
     pub lamp_access: Option<pcl::LampAccess>,
@@ -1592,7 +1592,7 @@ impl Worker {
                 };
                 // Your own entry for a bundled board keeps what the bundled one knows of it:
                 // its kind, the apps that fight Foxglove over it, its calibration hint and the
-                // program that sets its own lights.
+                // app that sets its own lights.
                 if let Some(b) = self.bundled.find(device.vid, device.pid) {
                     if device.kind == pcl::DeviceKind::Other {
                         device.kind = b.kind;
@@ -4818,7 +4818,7 @@ zones = [{ id = 3, name = \"Logo\" }]
         std::fs::create_dir_all(&dir).unwrap();
         let local = dir.join("lighting-catalog.local.toml");
         let (mut w, sent) = worker_at(Settings::default(), Some(local.clone()));
-        // No bundled model names a program yet: give this one a made-up one to keep.
+        // No bundled model names an app yet: give this one a made-up one to keep.
         w.bundled
             .devices
             .iter_mut()
