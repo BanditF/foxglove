@@ -128,6 +128,75 @@ function Get-LimitReset($o, [string]$Text, [datetime]$At) {
     $reset
 }
 
+# The first -Count lines of a transcript, or with -Tail the last, reading only the bytes needed
+# (Get-Content -Tail took 44 s on one 2 MB file with very long lines). The file is opened shared: a
+# session may be appending, and a half-written last line is returned as it stands. Lines are cut at
+# newline bytes, which never occur inside a UTF-8 character, and decoded only after that. A tail
+# never returns a partial first line. No line is dropped for being long; only past -MaxBytes does
+# `capped` come back true: a head then holds the cut text, a tail the lines after the first newline
+# inside the limit (so a line starting exactly at the limit is dropped too, and a final line longer
+# than the limit leaves none). `failed` is true when the file could not be read (locked, denied, gone,
+# cut short while being read, out of memory); an empty file is not a failure.
+function Read-TranscriptLines {
+    param([string]$Path, [int]$Count, [switch]$Tail, [int]$ChunkBytes = 65536, [long]$MaxBytes = 64MB)
+    $none = @{ lines = [string[]]@(); capped = $false; failed = $false }
+    $failed = @{ lines = [string[]]@(); capped = $false; failed = $true }
+    $fs = $null
+    try {
+        $fs = New-Object IO.FileStream -ArgumentList $Path, ([IO.FileMode]::Open), ([IO.FileAccess]::Read), ([IO.FileShare]'ReadWrite, Delete') -ErrorAction Stop
+        $len = $fs.Length
+        $chunks = New-Object 'Collections.Generic.List[byte[]]'
+        $read = [long]0; $found = 0; $from = 0; $done = $false
+        while (-not $done -and $read -lt $len -and $read -lt $MaxBytes) {
+            $n = [int][Math]::Min([Math]::Min([long]$ChunkBytes, [long]($len - $read)), [long]($MaxBytes - $read))
+            $buf = New-Object byte[] $n
+            if ($Tail) { $null = $fs.Seek($len - $read - $n, [IO.SeekOrigin]::Begin) }
+            $got = 0
+            while ($got -lt $n) { $r = $fs.Read($buf, $got, $n - $got); if ($r -le 0) { return $failed }; $got += $r }
+            if ($Tail) {
+                # Backwards to the Count-th newline, not counting the one that ends the final line.
+                $i = if ($read -eq 0 -and $buf[$n - 1] -eq 10) { $n - 2 } else { $n - 1 }
+                while ($i -ge 0) {
+                    $i = [Array]::LastIndexOf($buf, [byte]10, $i)
+                    if ($i -lt 0) { break }
+                    if (++$found -ge $Count) { $from = $i + 1; $done = $true; break }
+                    $i--
+                }
+                $chunks.Insert(0, $buf)
+            } else {
+                $i = 0
+                while ($i -lt $n) {
+                    $i = [Array]::IndexOf($buf, [byte]10, $i)
+                    if ($i -lt 0) { break }
+                    $i++
+                    if (++$found -ge $Count) { $done = $true; break }
+                }
+                $chunks.Add($buf)
+            }
+            $read += $n
+        }
+        if ($read -eq 0) { return $none }
+        $capped = -not $done -and $read -lt $len
+        $all = New-Object IO.MemoryStream
+        for ($c = 0; $c -lt $chunks.Count; $c++) {
+            $skip = if ($c -eq 0) { $from } else { 0 }
+            $all.Write($chunks[$c], $skip, $chunks[$c].Length - $skip)
+        }
+        $text = [Text.Encoding]::UTF8.GetString($all.ToArray())
+        if ($Tail -and $capped) {   # the oldest piece starts in the middle of a line
+            $cut = $text.IndexOf([char]10)
+            $text = if ($cut -ge 0) { $text.Substring($cut + 1) } else { '' }
+        }
+        if ($text.Length -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+        if ($text.Length -eq 0) { return @{ lines = [string[]]@(); capped = $capped; failed = $false } }
+        foreach ($end in "`n", "`r") { if ($text.EndsWith($end)) { $text = $text.Substring(0, $text.Length - 1) } }
+        $lines = [string[]]($text -split "\r?\n")
+        if (-not $Tail -and $lines.Count -gt $Count) { $lines = [string[]]$lines[0..($Count - 1)] }
+        @{ lines = $lines; capped = $capped; failed = $false }
+    } catch { $failed }
+    finally { if ($fs) { $fs.Dispose() } }
+}
+
 # A transcript's last lines in, the limit message out if its newest reply or prompt is a usage-limit
 # error that is still current, else $null. Only fixed-shape text leaves here (it goes into the Hub's
 # alarm). Current: the message is younger than -MaxAgeHours and its reset time (if it can be told)
@@ -236,19 +305,30 @@ $facts.user_queue_open_items = $queue
 # Progress: minutes since the newest signal of work.
 # Transcripts: this project's folder and its worktrees' folders (<name>-*), subagent files included.
 $dirs = @($ProjectDir) + @(Get-ChildItem (Split-Path $ProjectDir -Parent) -Directory -Filter "$(Split-Path $ProjectDir -Leaf)-*" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-$all = @($dirs | ForEach-Object { Get-ChildItem $_ -Filter *.jsonl -File -Recurse -ErrorAction SilentlyContinue } | Sort-Object LastWriteTime -Descending)
+$files = @($dirs | ForEach-Object { Get-ChildItem $_ -Filter *.jsonl -File -Recurse -ErrorAction SilentlyContinue })
+# Only the files of the last 12 h are sorted and opened; older ones only if none of those is work.
+$recentFrom = $now.AddHours(-12)
+$recent = @($files | Where-Object { $_.LastWriteTime -gt $recentFrom } | Sort-Object LastWriteTime -Descending)
 $stallRuns = @{}
 function Test-StallRun($f) {
-    if (-not $stallRuns.ContainsKey($f.FullName)) { $stallRuns[$f.FullName] = [bool]((Get-Content $f.FullName -TotalCount 5) -match 'foxglove-stall-check|Foxglove stall check') }
+    if (-not $stallRuns.ContainsKey($f.FullName)) { $stallRuns[$f.FullName] = [bool](@((Read-TranscriptLines $f.FullName 5).lines) -match 'foxglove-stall-check|Foxglove stall check') }
     $stallRuns[$f.FullName]
 }
 $isHub = { $_.Name -like "$ExcludeTranscriptPrefix*" -or $_.FullName -like "*\$ExcludeTranscriptPrefix*\subagents\*" }
-$work = @($all | Where-Object { -not (& $isHub) } | Select-Object -First 60 | Where-Object { -not (Test-StallRun $_) })
+function Get-WorkFiles($Sorted) { $Sorted | Where-Object { -not (& $isHub) } | Select-Object -First 60 | Where-Object { -not (Test-StallRun $_) } }
+$work = @(Get-WorkFiles $recent)
+if (-not $work.Count) { $work = @(Get-WorkFiles @($files | Sort-Object LastWriteTime -Descending)) }
 $sessionT = ($work | Select-Object -First 1).LastWriteTime
 $newSession = $work | Where-Object { $_.Directory.Name -ne 'subagents' -and $_.CreationTime -gt $now.AddMinutes(-60) } | Select-Object -First 1
 # Usage-limit stops (the Hub's included: it must be seen even though it never counts as work).
-$limits = @($all | Where-Object { $_.LastWriteTime -gt $now.AddHours(-12) } | Select-Object -First 80 | Where-Object { -not (Test-StallRun $_) } | ForEach-Object {
-        $tail = @(Get-Content $_.FullName -Tail 40 -Encoding UTF8)
+# Tails over the read limit or not read at all: either can hide a stop, so the summary line says so
+# and is not `ok`.
+$script:cutTails = 0; $script:unreadTails = 0
+$limits = @($recent | Select-Object -First 80 | Where-Object { -not (Test-StallRun $_) } | ForEach-Object {
+        $read = Read-TranscriptLines $_.FullName 40 -Tail
+        if ($read.capped) { $script:cutTails++ }
+        if ($read.failed) { $script:unreadTails++ }
+        $tail = @($read.lines)
         $isAgent = $_.FullName -like '*\subagents\*'
         # A stopped agent never moves again, so it is reported for a shorter time.
         $hit = Get-LimitStop $tail -Now $now -FileTime $_.LastWriteTime -MaxAgeHours $(if ($isAgent) { 2 } else { 12 })
@@ -261,6 +341,8 @@ $limits = @($all | Where-Object { $_.LastWriteTime -gt $now.AddHours(-12) } | Se
         }
     })
 $facts.limits = $limits
+$facts.cut_tails = $script:cutTails
+$facts.unread_tails = $script:unreadTails
 $commitT = (Get-ChildItem (Join-Path $GitDir 'worktrees\*\index'), (Join-Path $GitDir 'index'), (Join-Path $GitDir 'logs\HEAD') -File -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
 $prMin = if ($prRows.Count) { ($prRows | Measure-Object -Property idle_min -Minimum).Minimum } else { $null }
@@ -294,4 +376,7 @@ $json | Set-Content (Join-Path $ToolsDir 'stall-status.json') -Encoding UTF8
 $alarmPath = Join-Path $ToolsDir 'stall-alarm.txt'
 if ($d.action -eq 'alarm') { ($d.lines -join "`n") | Set-Content $alarmPath -Encoding UTF8 } elseif (Test-Path $alarmPath) { Remove-Item $alarmPath -ErrorAction SilentlyContinue }
 Write-Output $json
-Stop-OpsJob -Status 'ok' -Text "action $($d.action), $(@($d.stalled).Count) stalled"
+$partial = ''
+if ($script:cutTails) { $partial += ", $($script:cutTails) transcript tail(s) over the read limit" }
+if ($script:unreadTails) { $partial += ", $($script:unreadTails) transcript tail(s) not read" }
+Stop-OpsJob -Status $(if ($partial) { 'partial' } else { 'ok' }) -Text "action $($d.action), $(@($d.stalled).Count) stalled$partial"

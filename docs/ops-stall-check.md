@@ -10,16 +10,41 @@ background command: it waits on `stall-status.json`, prints the first new alarm 
 and exits, which wakes the Hub; the Hub acts and arms it again. It also ends after 12 h
 (`-MaxHours`), naming the last check time. It must be armed again after a Hub restart.
 
+The watch also reports a dead check (a line starting `h:`): 150 min (`-StaleMin`) of awake time
+with no new `last_check`, a status file that was never written included. It adds no loop: at its
+own wake-ups (a file change, or every 5 min) the time since the last one counts as awake, unless
+it is over 11 min (`-MaxGapSec`), which means the PC slept or no watch ran. After such a gap it
+stays quiet for 15 min (`-SettleMin`) so the missed run can happen. The count is kept across
+re-arms and the line is said again after 6 h (a clock set back does not hold it). Only watched, awake time counts, so a dead check is
+reported only while a watch is armed; a sleep shorter than 11 min counts as awake.
+
+## Run time and limits
+
+A run must stay far under its 120 s limit. Transcripts are listed, only those written in the last
+12 h are sorted and opened (older ones only if none of those is work), and only the first 5 or
+last 40 lines are read, as bytes from either end (`Read-TranscriptLines`). Do not go back to
+`Get-Content -Tail`: on lines of hundreds of KB it takes tens of seconds per file. Long lines are
+read whole up to a 64 MB read limit. Past it a tail starts after the first newline inside the limit,
+so a line starting exactly there is dropped too, and a final line over 64 MB leaves no lines (a limit
+stop in such a file can be missed); `cut_tails` counts these. A tail that cannot be read (locked,
+denied, gone, cut short while read, out of memory) is counted in `unread_tails`. If either count is
+above 0 the summary line says `stall-check partial:` with the count, not `ok`.
+
+A run that overruns is killed by the watchdog (task result -1), which writes `<name> killed: over
+the N s time limit, stopped after M s` to `summary.log`, trying up to 5 times a second apart if the
+file is held (every ops script, `ops-common.ps1`).
+
 Output, in `<folder holding worktrees\>\worktrees\_tools\`:
 
 - `stall-status.json`: `last_check`, `stalled[]` (`rule`, `what`, `since`, `confirmed`), `action`
   (`none`, `alarm`, `freeze_lifted`), plus the facts (`progress`, `grace`, `jobs`,
-  `disk`, `open_prs`, `strikes`, `alarm`).
+  `disk`, `open_prs`, `strikes`, `alarm`, `cut_tails`, `unread_tails`).
 - `stall-alarm.txt`: the alarm lines, only while an alarm is confirmed.
 - `stall-state.json`: two-strikes memory. `game-freeze.flag`: if present and no game runs, it is
   removed and `action` is `freeze_lifted`.
 - `stall-seen.json`: `at`, `key`, `message` of the last alarm the watch printed. The same alarm
   (ignoring minute and GB counts) is not printed again for 6 h.
+- `stall-awake.json`: the watch's count of awake time since `last_check`.
 - `stall-test.flag`: if present and no game runs, it is removed and the run raises a test alarm.
 
 Test the whole path, with the watch armed: create `_tools\stall-test.flag`, then
