@@ -20,14 +20,16 @@ keyboard switch FOXGLOVE_LAB_REAL_KEYBOARD=1 isn't set (the case types on the re
 import argparse, ctypes, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
-import appdata_redirect
 from labkit import (PIPE, REPO, TARGET, give_back, ps, said_before_timeout, lights_changing, put_lights_back, require_app_ok, require_lab_build,
                     require_real_keyboard, rgb, start_guard, temp_folder, tool_arg, underglow_way_back)  # tool_arg: absolute paths, relative ones from the repo root (#618)
+import appdata_redirect  # in scripts/, which labkit puts on the path: after labkit
 import lab_env
 PLUGIN = 'org.foxglove.focus-timer'
 # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
 # sessions' work and must never be stopped.
 STOP_FOXGLOVE = "Get-Process -Name foxglove -ErrorAction SilentlyContinue | % { $_.Path; Stop-Process -Id $_.Id -Confirm:$false }"
+KEY_CHECKS = ('keyboard taps F13 (D7 02 &kp F13) and the timer pauses', 'paused timer holds still',
+              'a second F13 resumes it', 'resumed timer counts down')
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove build under test')
@@ -71,10 +73,11 @@ for k in keymaps:
 env = lab_env.child_env(os.environ, cfg, PIPE, real_keyboard=True)
 
 results = []
-def check(name, ok, detail):
-    results.append(ok)
-    print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}", flush=True)
-    return ok
+blocked_checks = []
+def check(name, ok, detail, blocked=False):
+    (blocked_checks if blocked else results).append(name if blocked else ok)
+    print(f"{'BLOCKED' if blocked else 'PASS' if ok else 'FAIL'} {name}: {detail}", flush=True)
+    return ok and not blocked
 
 
 def facts():
@@ -139,19 +142,26 @@ try:
     check('focus timer installed and publishing', ok and f.get('focus.paused') == 'false', f)
     ok, ab = counting()
     check('timer counts down before the key', ok, f'focus.remaining {ab}')
-    sent, out = tap_f13()
-    # The keyboard answering "ok" does not say the key reached the PC (#1564): only the timer does.
-    paused, f = wait_facts(lambda f: f.get('focus.paused') == 'true', 3)
-    check('keyboard taps F13 (D7 02 &kp F13) and the timer pauses', sent and paused,
-          f'{out}; {f}' + ('; the keyboard accepted the tap but nothing acted on it: the key may be dropped '
-                           '(F13-F24 need the firmware of #1564)' if sent and not paused else ''))
-    ok, ab = counting()
-    check('paused timer holds still', not ok and ab[0] is not None and ab[0] == ab[1], f'focus.remaining {ab}')
-    ok, out = tap_f13()
-    ok2, f = wait_facts(lambda f: f.get('focus.paused') == 'false', 3)
-    check('a second F13 resumes it', paused and ok and ok2, f)
-    ok, ab = counting()
-    check('resumed timer counts down', ok, f'focus.remaining {ab}')
+    before = facts()
+    if before.get('focus.paused') != 'false':  # a dropped key would look like one that worked
+        for name in KEY_CHECKS:
+            check(name, False, f'the timer did not read as running before the key ({before}), so nothing was '
+                  'tapped: fix the earlier failure and run again', blocked=True)
+    else:
+        sent, out = tap_f13()
+        # The keyboard answering "ok" does not say the key reached the PC (#1564): only the timer does.
+        paused, f = wait_facts(lambda f: f.get('focus.paused') == 'true', 3)
+        check(KEY_CHECKS[0], sent and paused,
+              f'{out}; {f}' + ('; the keyboard accepted the tap but nothing acted on it: the key may be dropped '
+                               '(F13-F24 need the firmware of #1564)' if sent and not paused else ''))
+        ok, ab = counting()
+        check(KEY_CHECKS[1], not ok and ab[0] is not None and ab[0] == ab[1], f'focus.remaining {ab}')
+        ok, out = tap_f13()
+        ok2, f = wait_facts(lambda f: f.get('focus.paused') == 'false', 3)
+        resumed = check(KEY_CHECKS[2], paused and ok and ok2, f)
+        ok, ab = counting()
+        check(KEY_CHECKS[3], resumed and ok,
+              f'focus.remaining {ab}' + ('' if resumed else '; nothing was seen to resume'))
 finally:
     app.terminate()
     try:
@@ -164,5 +174,6 @@ finally:
     finally:
         restored = give_back(previous)  # to the tray, on the user's own name; never a lab build
         print('restored:', restored, flush=True)
-print('RESULT', 'PASS' if results and all(results) else 'FAIL')
-sys.exit(0 if results and all(results) else 1)
+failed = not results or not all(results)
+print('RESULT', 'FAIL' if failed else 'BLOCKED' if blocked_checks else 'PASS')
+sys.exit(1 if failed else 2 if blocked_checks else 0)

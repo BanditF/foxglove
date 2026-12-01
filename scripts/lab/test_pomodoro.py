@@ -139,5 +139,42 @@ class KeyCheck(unittest.TestCase):
         self.assertEqual(self.run_key(['paused']), (False, ['BLOCKED'], []))
 
 
+class CrashChecks(unittest.TestCase):
+    """Nothing after the crash passes unless the plugin crashed and came back."""
+
+    def run_crash(self, *pid_readings):
+        said, killed = [], []
+        readings = iter(pid_readings)
+
+        def check(name, ok, detail='', blocked=False):
+            said.append(('BLOCKED' if blocked else 'PASS' if ok else 'FAIL', str(detail)))
+            return ok and not blocked
+
+        def wait(read, want, seconds):
+            v = read()
+            return want(v), v
+        crash = _load('crash_checks', check=check, wait=wait, kill=killed.append,
+                      hue_is=lambda hue: lambda s: s == hue, RIGHT_LAG=1)
+        left = iter([100])  # before the crash; the restarted plugin reads 90 from then on
+        crash(lambda: next(readings), lambda: {}, lambda f=None: next(left, 90), lambda: 0)
+        return [s for s, _ in said], [d for _, d in said], killed
+
+    def test_a_restart_is_judged(self):
+        self.assertEqual(self.run_crash(['1'], ['2'])[::2], (['PASS'] * 3, ['focus-timer']))
+
+    def test_a_kill_that_did_nothing_is_blocked(self):
+        said, details, _ = self.run_crash(['1'], ['1'])
+        self.assertEqual(said, ['BLOCKED'] * 3)
+        self.assertIn('Task Manager and run again', details[0])
+
+    def test_a_plugin_that_did_not_come_back_fails_all_three(self):
+        self.assertEqual(self.run_crash(['1'], [])[0], ['FAIL'] * 3)
+
+    def test_no_plugin_to_kill_is_blocked(self):
+        said, details, killed = self.run_crash([])
+        self.assertEqual((said, killed), (['BLOCKED'] * 3, []))
+        self.assertIn('run again', details[0])
+
+
 if __name__ == '__main__':
     unittest.main()

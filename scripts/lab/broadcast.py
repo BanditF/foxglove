@@ -56,9 +56,9 @@ class Done(Exception):
     """The case has said all it can: leave it, putting back what it changed."""
 
 
-def waits_for_obs(connected, facts, log):
-    """The plugin runs (it publishes "not connected") and the mock heard nothing from it at all."""
-    return not connected and facts.get('connected') == 'false' and not log
+def waits_for_obs(connected, facts, connections):
+    """The plugin runs (it publishes "not connected") and never even connected to the mock."""
+    return not connected and facts.get('connected') == 'false' and not connections
 
 
 check = Checks()
@@ -117,7 +117,7 @@ try:
             print('>>> In the Foxglove window this script opened: Plugins → Broadcast Status → '
                   'OBS WebSocket password → Save (unless it is saved already)', flush=True)
         ok, f = wait(facts, lambda f: f.get('connected') == 'true', 300 if args.real_obs else 30)
-        if not args.real_obs and waits_for_obs(ok, f, mock.log):
+        if not args.real_obs and waits_for_obs(ok, f, mock.connections):
             check('connects with the password from the secret store', False,
                   'the plugin never tried the mock: it connects only once an obs64.exe window appears, and this '
                   'run has no stand-in for one (#1565). Run with --real-obs', blocked=True)

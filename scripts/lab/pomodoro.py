@@ -61,6 +61,36 @@ def key_check(name, tap, usage, facts, took):
     sent = tap(usage)
     ok, f = wait(facts, took, 3)
     return check(name, sent and ok, f'tap sent {sent}; {f}')
+
+
+def crash_checks(pids, facts, remaining, read):
+    """The plugin is killed: Foxglove restarts it, and the new one carries the countdown on and takes
+    the lease again. BLOCKED when nothing crashed: not running, or still running after the kill."""
+    names = ('crash: Foxglove restarts the plugin',
+             'crash: the countdown carries on from its deadline (no reset)',
+             'crash: the restarted plugin leases red again')
+    crashed, left = pids(), remaining()
+    ok, now = False, []
+    if crashed:
+        kill('focus-timer')
+        ok, now = wait(pids, lambda p: p and not set(p) & set(crashed), 15)
+    if not crashed or set(now) & set(crashed):
+        why = (f'focus-timer {crashed} still runs after the kill, so nothing crashed: end it in Task Manager '
+               'and run again' if crashed else
+               'focus-timer was not running, so there was nothing to crash: fix the earlier failure and run again')
+        for name in names:
+            check(name, False, why, blocked=True)
+        return
+    check(names[0], ok, f'{crashed} -> {now}')
+    if not ok:
+        for name in names[1:]:
+            check(name, False, 'the plugin did not come back')
+        return
+    ok, f = wait(facts, lambda f: remaining(f) is not None and remaining(f) < (left or 0), 15)
+    check(names[1], ok, f'{left} before -> {f}')
+    check(names[2], *wait(read, hue_is(0), RIGHT_LAG))
+
+
 RIGHT_LAG = 10
 original = rgb(lab, {**__import__('os').environ})
 print('lights before:', original, flush=True)
@@ -131,12 +161,6 @@ with underglow_kept(check, args.app, lab, original) as changing, App(args.app, c
                   lambda f: (remaining(f) or 0) >= 25 * 60 - 3)
 
     pids = lambda: ps('(Get-Process focus-timer -ErrorAction SilentlyContinue).Id').split()
-    crashed, left = pids(), remaining()
-    kill('focus-timer')
-    ok, now = wait(pids, lambda p: p and p != crashed, 15)
-    check('crash: Foxglove restarts the plugin', ok, f'{crashed} -> {now}')
-    ok, f = wait(facts, lambda f: remaining(f) is not None and remaining(f) < (left or 0), 15)
-    check('crash: the countdown carries on from its deadline (no reset)', ok, f'{left} before -> {f}')
-    check('crash: the restarted plugin leases red again', *wait(read, hue_is(0), RIGHT_LAG))
+    crash_checks(pids, facts, remaining, read)
 
 check.finish()

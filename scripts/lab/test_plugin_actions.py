@@ -31,7 +31,7 @@ def with_keymap(appdata):
     (cfg / 'keymap-test.studio').write_bytes(b'keymap')
 
 
-def load(plugin, reading=READING, pauses=True, private=None, exit_raises=False, calls=None, out=None):
+def load(plugin, reading=READING, pauses=True, private=None, exit_raises=False, calls=None, out=None, paused_from_read=None):
     """Imports plugin_actions with the board check faked (timer counting, F13 passing); (module, [exits])."""
     argv = ['plugin_actions.py', '--app', sys.executable, '--cli', sys.executable,
             '--lab', sys.executable, '--plugin', str(plugin)]
@@ -44,6 +44,9 @@ def load(plugin, reading=READING, pauses=True, private=None, exit_raises=False, 
         elif '--suite' in args:
             state['taps'] += 1
             out = 'PASS f13-tap\n'
+        elif paused_from_read and not state['taps'] and state['reads'] + 1 >= paused_from_read:
+            state['reads'] += 1  # paused before any key was tapped
+            out = 'focus.paused = true\nfocus.remaining = 40\n'
         elif pauses and state['taps'] % 2:  # a tap paused the timer: the remaining holds still
             out = 'focus.paused = true\nfocus.remaining = 40\n'
         else:
@@ -79,6 +82,7 @@ def load(plugin, reading=READING, pauses=True, private=None, exit_raises=False, 
             mock.patch.object(ctypes, 'windll', mock.MagicMock(**{'user32.OpenInputDesktop.return_value': 1}), create=True):  # no windll on Linux CI
         import plugin_actions
     plugin_actions.asked, plugin_actions.lights = asked, state['lights']
+    plugin_actions.taps = state['taps']
     return plugin_actions, state['exits']
 
 
@@ -198,6 +202,35 @@ class Blocked(unittest.TestCase):
         self.assertTrue(tap.startswith('FAIL ') and '#1564' in tap, tap)
         resume, = [x for x in lines if 'second F13 resumes' in x]
         self.assertTrue(resume.startswith('FAIL '), resume)
+        counts, = [x for x in lines if 'resumed timer counts down' in x]
+        self.assertTrue(counts.startswith('FAIL '), 'nothing resumed: ' + counts)
+        self.assertEqual(exits, [1])
+
+    def paused_before_the_key(self, from_read):
+        with_keymap(self.root / 'appdata')
+        clock = {'t': 0.0}
+
+        def tick():
+            clock['t'] += 1
+            return clock['t']
+        with mock.patch.object(time, 'time', side_effect=tick):
+            said = io.StringIO()
+            pa, exits = load(self.root, out=said, paused_from_read=from_read)
+        self.assertEqual(pa.taps, 0, 'nothing was tapped')
+        lines = said.getvalue().splitlines()
+        for name in pa.KEY_CHECKS:
+            line, = [x for x in lines if name in x]
+            self.assertTrue(line.startswith('BLOCKED ') and 'run again' in line, line)
+        return lines, exits
+
+    def test_a_timer_paused_just_before_the_key_is_blocked(self):
+        lines, exits = self.paused_before_the_key(4)  # after the three reads that saw it running
+        self.assertEqual(lines[-1], 'RESULT BLOCKED')
+        self.assertEqual(exits, [2])
+
+    def test_a_timer_paused_from_the_start_fails_and_taps_nothing(self):
+        lines, exits = self.paused_before_the_key(1)
+        self.assertEqual(lines[-1], 'RESULT FAIL')
         self.assertEqual(exits, [1])
 
     def refused(self, **kw):
