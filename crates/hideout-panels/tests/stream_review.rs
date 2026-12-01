@@ -807,6 +807,30 @@ fn a_refused_previews_words_stay_inside_its_box() {
                     "{at}: Open log is below the words"
                 );
             }
+            // A cut line ends with "\u{2026}" on its last row, which shows whole.
+            if bh >= 100.0 {
+                let (galley, pos, clip) = shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        epaint::Shape::Text(t) if t.galley.text() == words => {
+                            Some((t.galley.clone(), t.pos, s.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(galley.elided, !roomy, "{at}: cut only without room");
+                let last = galley.rows.last().unwrap();
+                assert_eq!(
+                    last.glyphs.last().map(|g| g.chr) == Some('\u{2026}'),
+                    !roomy,
+                    "{at}: the ellipsis marks the cut"
+                );
+                let last = last.rect().translate(pos.to_vec2());
+                assert!(
+                    clip.expand(0.5).contains_rect(last),
+                    "{at}: the last row {last:?} is whole in {clip:?}"
+                );
+            }
             if roomy {
                 let (all, painted) = text(&words).unwrap();
                 assert_eq!(all, painted, "{at}: the whole line shows");
@@ -815,6 +839,96 @@ fn a_refused_previews_words_stay_inside_its_box() {
                     "{at}: the line is on its backing"
                 );
             }
+        }
+    }
+}
+
+/// Hovering a refused preview's backing shows the whole line, cut or not; Open log still
+/// opens the log.
+#[test]
+fn a_refused_previews_backing_has_the_whole_line_on_hover() {
+    let Some(fonts) = fonts() else {
+        eprintln!("no system font; tooltip test skipped");
+        return;
+    };
+    for state in ["not-allowed", "too-much", "refused"] {
+        for (bw, bh) in [(296.0f32, 148.0f32), (160.0, 100.0)] {
+            let at = format!("{state} in {bw} by {bh}");
+            let (mut h, page, k, g) = one(json!({"type": "image", "id": "shot", "props":
+                {"label": "Screen preview", "aspect": bw / bh, "width": bw,
+                 "stream": "screen"}}));
+            refuse(&mut h, &k, g, state);
+            let words = look_words(h.streams.look(&k, true, Instant::now())).unwrap();
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts.clone());
+            ctx.set_visuals(egui::Visuals::dark());
+            let mut time = 0.0;
+            // One frame, a second after the last: the shapes, the box and the stream controls.
+            let mut run = |events: Vec<egui::Event>| {
+                time += 1.0;
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut rect = Rect::NOTHING;
+                let mut acts = Vec::new();
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let report = panel_ui(&mut h, ui, &page);
+                        rect = report.rects["shot"];
+                        acts.extend(report.stream_acts);
+                    });
+                });
+                (out.shapes, rect, acts)
+            };
+            // How often the whole line is drawn: on the backing, and in the tooltip.
+            let lines = |shapes: &[epaint::ClippedShape]| {
+                shapes
+                    .iter()
+                    .filter(
+                        |s| matches!(&s.shape, epaint::Shape::Text(t) if t.galley.text() == words),
+                    )
+                    .count()
+            };
+            run(vec![]);
+            let (shapes, rect, _) = run(vec![]);
+            assert_eq!(lines(&shapes), 1, "{at}: no tooltip without the pointer");
+            let fill = egui::Visuals::dark().extreme_bg_color;
+            let back = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    epaint::Shape::Rect(r) if r.fill == fill && r.rect != rect => Some(r.rect),
+                    _ => None,
+                })
+                .expect("a backing");
+            run(vec![egui::Event::PointerMoved(back.center())]);
+            run(vec![]);
+            let (shapes, _, _) = run(vec![]);
+            assert_eq!(lines(&shapes), 2, "{at}: the tooltip has the whole line");
+            let button = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    epaint::Shape::Text(t) if t.galley.text() == "Open log" => {
+                        Some(s.shape.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("Open log is drawn");
+            let click = |pressed| egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(vec![egui::Event::PointerMoved(button)]);
+            // Both in one frame: the frames are further apart than a click may last.
+            let acts = run(vec![click(true), click(false)]).2;
+            assert!(
+                acts.iter().any(|a| matches!(a, StreamAct::OpenLog(_))),
+                "{at}: Open log opens the log: {acts:?}"
+            );
         }
     }
 }

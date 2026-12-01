@@ -9,8 +9,8 @@ use crate::streams::{
     accessible_description, look_words, Look, Picture, StreamAct, StreamKey, Streams, TRIMMED_LINE,
 };
 use egui::{
-    Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, TextureOptions, Ui, Vec2,
-    WidgetInfo, WidgetType,
+    text::LayoutJob, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, TextureOptions,
+    Ui, Vec2, WidgetInfo, WidgetType,
 };
 use hideout_contract::panel::Node;
 use serde_json::{Map, Value};
@@ -83,7 +83,9 @@ fn paint_backing(ui: &Ui, r: Rect) {
 
 /// A refused preview: the warning mark and the words on one chip backing, Open log below.
 /// Nothing leaves `rect`: words too tall for it drop to 12 px and take its full width, and
-/// what still does not fit is cut off above Open log (after a whole line, where one fits).
+/// what still does not fit is cut off above Open log: after the last whole line, which then
+/// ends with "…" (a box too low for one line clips it). Hovering the backing shows the whole
+/// line, cut or not.
 fn refusal(ui: &mut Ui, rect: Rect, words: &str) -> egui::Response {
     const MARK: f32 = 16.0;
     const GAP: f32 = 6.0;
@@ -93,15 +95,33 @@ fn refusal(ui: &mut Ui, rect: Rect, words: &str) -> egui::Response {
     const BUTTON: Vec2 = Vec2::new(88.0, 24.0);
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     let warn = ui.visuals().warn_fg_color;
-    let lay = |size: f32, side: f32| {
+    let lay = |size: f32, side: f32, max_rows: usize| {
         let room = (rect.width() - 2.0 * (side + PAD) - MARK - GAP).max(1.0);
-        ui.painter()
-            .layout(words.to_string(), FontId::proportional(size), warn, room)
+        let font = FontId::proportional(size);
+        let mut job = LayoutJob::simple(words.to_string(), font, warn, room);
+        job.wrap.max_rows = max_rows;
+        job.wrap.overflow_character = Some('\u{2026}');
+        ui.painter().layout_job(job)
     };
     let tall = |text: f32| text.max(MARK) + 2.0 * PAD;
-    let mut galley = lay(14.0, EDGE);
-    if tall(galley.size().y) + EDGE + BUTTON.y > rect.height() {
-        galley = lay(12.0, 0.0);
+    let fits = |text: f32| tall(text) + EDGE + BUTTON.y <= rect.height();
+    let mut galley = lay(14.0, EDGE, usize::MAX);
+    if !fits(galley.size().y) {
+        galley = lay(12.0, 0.0, usize::MAX);
+    }
+    let whole = fits(galley.size().y);
+    if !whole {
+        // The rows that fit between the box's top edge and Open log; at least one.
+        let room = rect.height() - 3.0 * EDGE - BUTTON.y;
+        let shown = galley
+            .rows
+            .iter()
+            .take_while(|row| tall(row.rect().bottom()) <= room)
+            .count()
+            .max(1);
+        if shown < galley.rows.len() {
+            galley = lay(12.0, 0.0, shown);
+        }
     }
     let size = Vec2::new(
         2.0 * PAD + MARK + GAP + galley.size().x,
@@ -110,26 +130,15 @@ fn refusal(ui: &mut Ui, rect: Rect, words: &str) -> egui::Response {
     let total = size.y + EDGE + BUTTON.y;
     let c = rect.center();
     // Centred when it fits; otherwise from the top, with Open log kept at the bottom.
-    let (top, button_top) = if total <= rect.height() {
+    let (top, button_top) = if whole {
         let top = c.y - total / 2.0;
         (top, top + size.y + EDGE)
     } else {
         (rect.top() + EDGE, rect.bottom() - EDGE - BUTTON.y)
     };
     let mut back = Rect::from_min_size(Pos2::new(c.x - size.x / 2.0, top), size);
-    let limit = button_top - EDGE;
-    // Below this the words are cut: the backing's edge, or above its padding after whole lines.
-    let mut cut = limit;
-    if back.max.y > limit {
-        let lines = galley
-            .rows
-            .iter()
-            .map(|row| back.top() + tall(row.rect().bottom()))
-            .take_while(|bottom| *bottom <= limit)
-            .last();
-        back.max.y = lines.unwrap_or(limit);
-        cut = lines.map_or(limit, |bottom| bottom - PAD);
-    }
+    // Only a box too low for one line still reaches past this.
+    back.max.y = back.max.y.min(button_top - EDGE);
     if back.is_positive() {
         paint_backing(ui, back);
         let p = ui.painter().with_clip_rect(back);
@@ -151,13 +160,10 @@ fn refusal(ui: &mut Ui, rect: Rect, words: &str) -> egui::Response {
         );
         // A single line sits in the middle of the mark's height.
         let y = back.top() + PAD + (MARK - galley.size().y).max(0.0) / 2.0;
-        let mut words_clip = back;
-        words_clip.max.y = words_clip.max.y.min(cut);
-        ui.painter().with_clip_rect(words_clip).galley(
-            Pos2::new(left + MARK + GAP, y),
-            galley,
-            warn,
-        );
+        p.galley(Pos2::new(left + MARK + GAP, y), galley, warn);
+        // Always, cut or not, so the box behaves the same at every size.
+        ui.interact(back, ui.id().with("hideout.stream.refusal"), Sense::hover())
+            .on_hover_text(words);
     }
     let w = BUTTON.x.min(rect.width() - 2.0 * EDGE).max(0.0);
     let b = Rect::from_min_size(Pos2::new(c.x - w / 2.0, button_top), Vec2::new(w, BUTTON.y));
