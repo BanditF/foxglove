@@ -366,11 +366,22 @@ impl Shared {
     }
 }
 
-/// Waits for the saves a writer thread still has, before Hideout ends (#1553).
+/// Waits for the saves a writer thread still has, before Hideout ends (#1553). A Windows
+/// session end does not come here.
 fn finish_saves() {
-    if !Unfinished::process().wait(hideout_acl::HUB_FILE_WAIT * 2) {
-        log::warn!("quitting with a settings save unfinished: that change may not be saved");
+    finish_saves_of(&Unfinished::process(), hideout_acl::HUB_FILE_WAIT);
+}
+
+/// Waits one file wait for each save in the queue and one more, eight at most. Returns how
+/// many saves it left behind, which it logs.
+fn finish_saves_of(saves: &Unfinished, file_wait: std::time::Duration) -> usize {
+    let queued = u32::try_from(saves.count()).unwrap_or(u32::MAX);
+    if saves.wait(file_wait * (queued.clamp(1, 7) + 1)) {
+        return 0;
     }
+    let left = saves.count();
+    log::warn!("quitting with {left} settings save(s) unfinished: those changes may not be saved");
+    left
 }
 
 /// Starts the hub and returns when it exits. A second hub on the same folder only brings the
@@ -1748,13 +1759,7 @@ impl Hub {
         if !matches!(self.panels.module_state(module), None | Some("off")) {
             return None;
         }
-        self.panels.off_unsaved(module).map(|v| {
-            if v == OffUnsaved::Busy.id() {
-                OffUnsaved::Busy
-            } else {
-                OffUnsaved::Unsaved
-            }
-        })
+        self.panels.off_unsaved(module).map(OffUnsaved::from_id)
     }
 
     /// Safe mode holds the module back (`module.<id>.held`, #1517): a button that would start
@@ -1965,7 +1970,10 @@ impl Hub {
         region_card(ui, t, &title, |ui| {
             ui.label(egui::RichText::new(&title).size(16.0).color(c(t.text)));
             ui.add_space(4.0);
-            let note = ui.label(egui::RichText::new(&line).color(c(t.danger)));
+            // Saving (#1553) is no failure: muted, and no second choice until it ends.
+            let saving = why == hideout_supervisor::words::OffUnsaved::Saving;
+            let color = if saving { t.text_muted } else { t.danger };
+            let note = ui.label(egui::RichText::new(&line).color(c(color)));
             let said = line.clone();
             ui.ctx().accesskit_node_builder(note.id, |n| {
                 n.set_live(egui::accesskit::Live::Polite);
@@ -1975,11 +1983,13 @@ impl Hub {
                 held_line_ui(ui, t, l);
             }
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                off = main_button(ui, t, TURN_OFF, focus).clicked();
-                if held.is_none() {
-                    on = ui.button(START_AGAIN_ON).clicked();
-                }
+            ui.add_enabled_ui(!saving, |ui| {
+                ui.horizontal(|ui| {
+                    off = main_button(ui, t, TURN_OFF, focus).clicked();
+                    if held.is_none() {
+                        on = ui.button(START_AGAIN_ON).clicked();
+                    }
+                });
             });
         });
         if off || on {

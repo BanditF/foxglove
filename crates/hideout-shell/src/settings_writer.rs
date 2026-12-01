@@ -41,6 +41,11 @@ impl Unfinished {
         InFlight(self.clone())
     }
 
+    /// How many saves are unfinished now.
+    pub fn count(&self) -> usize {
+        *locked(&self.count)
+    }
+
     /// Blocks until no save is unfinished (woken by the last one ending), `limit` at most.
     /// False: some still are.
     pub fn wait(&self, limit: Duration) -> bool {

@@ -531,6 +531,8 @@ pub struct Row {
     /// "Checking\u{2026}"; the **Try again** of a look at an earlier copy (#1534) keeps its
     /// words and can still have the focus.
     pub checking: bool,
+    /// A Turn on or Turn off waits for the settings file (#1553): see [`saving_words`].
+    pub saving: bool,
     /// The state line is drawn in the attention colour (#1534): an earlier copy may run, or
     /// the app was started again because Hideout couldn't reconnect to it.
     pub attention: bool,
@@ -631,6 +633,21 @@ pub fn search_words(r: &mut Row, on: Option<bool>) {
     r.label = words::row_label(&r.name, state);
 }
 
+/// The row while its Turn on or Turn off waits for the settings file (#1553): "Saving\u{2026}",
+/// and its button keeps its place and does nothing. Nothing is drawn as saved or as refused.
+pub fn saving_words(r: &mut Row) {
+    let saving = crate::dev_settings::SAVING;
+    r.saving = true;
+    r.checking = true;
+    r.state = saving.into();
+    r.label = words::row_label(&r.name, saving);
+    r.stopped = false;
+    r.attention = false;
+    r.can_turn_off = false;
+    r.can_start_again = false;
+    r.turn_on_note = None;
+}
+
 /// The row of an app that is on, whose file changed under "Keep my OK" (#1465): it runs with what
 /// carried over, and Review... opens the Allow dialog for the rest. Only a plain On row changes;
 /// anything that needs the user more (stopped, off, restarting) keeps its own words.
@@ -649,7 +666,7 @@ pub fn kept_changed_words(r: &mut Row) {
 /// The line under a row stopped with its Off not saved (#1553); a line already there (a refused
 /// Start again) stays in its place. `folder`: Hideout's own folder.
 pub fn off_unsaved_words(r: &mut Row, folder: &str) {
-    if let Some(why) = r.off_unsaved {
+    if let Some(why) = r.off_unsaved.filter(|w| *w != words::OffUnsaved::Saving) {
         r.turn_on_note
             .get_or_insert_with(|| words::off_unsaved_line(why, folder));
     }
@@ -780,13 +797,7 @@ pub fn row_changed(
     // Stopped, and its Off isn't saved (#1553): before every branch that could read Off.
     let off_unsaved = get("off")
         .filter(|_| matches!(state.as_deref(), None | Some("off")))
-        .map(|v| {
-            if v == words::OffUnsaved::Busy.id() {
-                words::OffUnsaved::Busy
-            } else {
-                words::OffUnsaved::Unsaved
-            }
-        });
+        .map(|v| words::OffUnsaved::from_id(&v));
     let (words, stopped, main) = match state.as_deref() {
         _ if off_unsaved.is_some() => (
             words::STOPPED_OFF_UNSAVED.into(),
@@ -995,7 +1006,7 @@ pub fn row_changed(
             _ => None,
         })
         .flatten();
-    Row {
+    let mut row = Row {
         removal: None,
         turn_on_note: None,
         can_turn_off,
@@ -1005,6 +1016,7 @@ pub fn row_changed(
             && fact(&format!("module.{}.held", m.id)).and_then(|v| v.as_bool()) != Some(true),
         check_note,
         checking: (checks && checking) || (not_started && looking),
+        saving: false,
         attention: not_started || earlier_off || relaunch_shown,
         held,
         adopted: m.adopted,
@@ -1077,7 +1089,12 @@ pub fn row_changed(
         state: words,
         stopped,
         primary: main,
+    };
+    // A Turn off still waiting for the settings file (#1553): no answer to word yet.
+    if row.off_unsaved == Some(words::OffUnsaved::Saving) {
+        saving_words(&mut row);
     }
+    row
 }
 
 /// The list's order: rows that need the user first, then the others A–Z, Off last. No
@@ -1393,7 +1410,12 @@ pub fn page_ui_with_head(
                             } else {
                                 // The visible words are the accessible label; a finished rebuild
                                 // restart is told once through the shell's announcement.
-                                ui.label(RichText::new(&r.state).color(c(state_col)));
+                                let state = ui.label(RichText::new(&r.state).color(c(state_col)));
+                                if r.saving {
+                                    ui.ctx().accesskit_node_builder(state.id, |n| {
+                                        n.set_live(egui::accesskit::Live::Polite);
+                                    });
+                                }
                             }
                         });
                         let busy = r.removal == Some(Removal::Removing);
@@ -1429,7 +1451,7 @@ pub fn page_ui_with_head(
                                         }
                                         if ui
                                             .add_enabled(
-                                                !top.locked,
+                                                !top.locked && !r.saving,
                                                 egui::Button::new(REMOVE_MENU),
                                             )
                                             .clicked()
@@ -1458,7 +1480,7 @@ pub fn page_ui_with_head(
                                 // A running check: the button waits, and the row or the line
                                 // under it says what is happening. Try again stays focusable,
                                 // so the focus keeps its place until the row changes (#1534).
-                                let waits = r.checking && p.does == Does::TryAgain;
+                                let waits = r.saving || (r.checking && p.does == Does::TryAgain);
                                 let resp = ui.add_enabled(!r.checking || waits, b);
                                 if waits {
                                     ui.ctx()
@@ -1976,6 +1998,7 @@ mod tests {
             turn_on_note: None,
             check_note: None,
             checking: false,
+            saving: false,
             attention: false,
             held: None,
             can_turn_off: false,
