@@ -1,7 +1,7 @@
 # Release checklist: Foxglove 0.2.0
 
 App `app-v0.2.0` and firmware `fw-v0.2.0`, from one candidate commit on main. The release
-agent fills in the evidence column; On-call runs the hardware rows; the user gives the go.
+agent fills in the evidence column; On-call runs the hardware rows; the user gives the release go.
 Nothing here is tagged or published until the last section, and that needs the user's go in
 chat for the exact commit, artifacts and notes.
 
@@ -92,7 +92,8 @@ A drop of more than a few KiB against the last main build needs a reason in the 
 
 ## 4. Release gate and sitting (On-call, hardware)
 
-The user's go for each flash; the release gate never flashes.
+Each flash is the Hub's call, except a GA flash, which needs the user's go; the release gate
+never flashes.
 
 - [ ] On-call flashes the candidate's **dev** pair (left first, then right; RESCUE.md).
 - [ ] `powershell -File scripts\release-test.ps1 -Firmware <candidate firmware folder> -NonInteractive -AllowApp`
@@ -118,7 +119,7 @@ The user's go for each flash; the release gate never flashes.
 
 - [ ] The known-good build RESCUE.md names is on this PC, both halves, and passes
       `foxglove_flash.py --firmware <folder> --half both --dry-run`.
-- [ ] One rollback rehearsal on hardware (On-call, the user's go): flash the candidate, then the
+- [ ] One rollback rehearsal on hardware (On-call, the Hub's go): flash the candidate, then the
       known-good build back with `foxglove_flash.py`, typing over USB after each half. Note that
       the known-good build reports 0.1.0, so **Update firmware…** would ask to allow the
       downgrade; the flasher doesn't.
