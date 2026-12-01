@@ -1314,8 +1314,10 @@ impl ModulesPage {
             }
             r.turn_on_note = self.ask.turn_on_line(&r.id).map(String::from);
             if r.off_unsaved.is_some() {
-                let folder = hideout_shell::paths::HubPaths::from_env()
-                    .map_or_else(String::new, |p| p.root.display().to_string());
+                let folder = hideout_shell::paths::HubPaths::from_env().map_or_else(
+                    || "Hideout's folder".to_string(),
+                    |p| p.root.display().to_string(),
+                );
                 hideout_shell::modules_list::off_unsaved_words(r, &folder);
             }
         }

@@ -391,12 +391,12 @@ fn restate(v: &mut DevView, kept: &BTreeMap<String, bool>, facts: Option<&Facts>
             if let Some(&enabled) = kept.get(&app.id) {
                 let f = facts.and_then(|f| f(&format!("module.{}.state", app.id)));
                 app.state = run_state(enabled, f.as_ref());
-                // Never Off while its Off isn't saved (#1553): stopped.
+                // Never Off while its Off isn't saved (#1553), in the row's and the tab's words.
                 let unsaved = facts
                     .and_then(|f| f(&format!("module.{}.off", app.id)))
                     .is_some_and(|v| v.is_string());
                 if unsaved && app.state == AppState::Off {
-                    app.state = AppState::Stopped;
+                    app.state = AppState::OffUnsaved;
                 }
             }
         }
@@ -716,11 +716,13 @@ mod tests {
         use serde_json::json;
         let fact = Rc::new(RefCell::new(None::<serde_json::Value>));
         let f2 = fact.clone();
+        let unsaved = Rc::new(RefCell::new(None::<serde_json::Value>));
+        let u2 = unsaved.clone();
         let (mut c, _n, _h) = ctl("restate", true);
-        c = c.with_facts(Box::new(move |k| {
-            (k == "module.vulpes.state")
-                .then(|| f2.borrow().clone())
-                .flatten()
+        c = c.with_facts(Box::new(move |k| match k {
+            "module.vulpes.state" => f2.borrow().clone(),
+            "module.vulpes.off" => u2.borrow().clone(),
+            _ => None,
         }));
         c.kept.insert("vulpes".into(), true);
         c.kept.insert("idle".into(), false);
@@ -743,6 +745,11 @@ mod tests {
         assert_eq!(state(&mut c), AppState::Restarting);
         *fact.borrow_mut() = None;
         assert_eq!(state(&mut c), AppState::Off, "no fact is never running");
+        // #1553: an Off that isn't saved is never drawn as Off.
+        *unsaved.borrow_mut() = Some(json!("busy"));
+        assert_eq!(state(&mut c), AppState::OffUnsaved);
+        *unsaved.borrow_mut() = None;
+        assert_eq!(state(&mut c), AppState::Off);
         // The app that is turned off stays off whatever the fact says.
         *fact.borrow_mut() = Some(json!("running"));
         assert_eq!(c.view().folders[0].apps[1].state, AppState::Off);

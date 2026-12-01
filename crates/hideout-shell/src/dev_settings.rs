@@ -75,6 +75,8 @@ pub enum AppState {
     Restarting,
     /// Kept, stopped after crashes or could not start.
     Stopped,
+    /// Kept, stopped with its Off not saved (#1553).
+    OffUnsaved,
     /// Its OK is void or it asks for more.
     NeedsOk,
     /// Inside the folder and allowed, but its rebuilds are not kept yet.
@@ -99,6 +101,7 @@ impl AppState {
             AppState::Off => "Off",
             AppState::Restarting => "Restarting\u{2026}",
             AppState::Stopped => "Stopped",
+            AppState::OffUnsaved => hideout_supervisor::words::STOPPED_OFF_UNSAVED,
             AppState::NeedsOk => "Needs your OK",
             AppState::NotKept => "Not kept over rebuilds yet",
             AppState::NotAllowed => "Not allowed yet",
@@ -122,6 +125,7 @@ impl AppState {
                 | AppState::Off
                 | AppState::Restarting
                 | AppState::Stopped
+                | AppState::OffUnsaved
                 | AppState::Ignored
         )
     }
@@ -557,6 +561,7 @@ mod tests {
             (AppState::Off, "Off", None),
             (AppState::Restarting, "Restarting\u{2026}", None),
             (AppState::Stopped, "Stopped", None),
+            (AppState::OffUnsaved, "Stopped, Off not saved", None),
             (AppState::NeedsOk, "Needs your OK", Some(AppAction::Review)),
             (
                 AppState::NotKept,
