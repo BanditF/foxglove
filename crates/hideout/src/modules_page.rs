@@ -2932,6 +2932,66 @@ mod tests {
         fn force_update(&self, _: &str) {}
     }
 
+    /// A supervisor that holds the app stopped with its Off unsaved, and records what it is asked.
+    struct Held(std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>);
+    impl Actions for Held {
+        fn start_normally(&self) {}
+        fn start_again(&self, _: &str) {
+            self.0.borrow_mut().push("start-again");
+        }
+        fn start_with_defaults(&self, _: &str) {
+            self.0.borrow_mut().push("start-with-defaults");
+        }
+        fn go_back(&self, _: &str) {
+            self.0.borrow_mut().push("go-back");
+        }
+        fn turn_off(&self, _: &str) -> Result<(), String> {
+            self.0.borrow_mut().push("turn-off");
+            Ok(())
+        }
+        fn turn_on(&self, _: &str) -> Result<(), String> {
+            self.0.borrow_mut().push("turn-on");
+            Ok(())
+        }
+        fn check_for_updates(&self, _: &str) {}
+        fn force_update(&self, _: &str) {}
+        fn off_held(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    /// #1561: Update in Hideout on an app held stopped asks for no start and no stop, also when
+    /// the update fails, and the note says it is stopped.
+    #[test]
+    fn an_update_leaves_a_held_app_stopped() {
+        use crate::discover::tests::GADGET;
+        let waits = "Updated Gadget. It's stopped until you choose what it may do.";
+        let nothing =
+            "Updated Gadget. It's stopped. To run it, choose Start again in its row's menu.";
+        for (name, same_program, said) in [
+            ("held-waits", false, Some(waits)),
+            ("held-nothing-waits", true, Some(nothing)),
+            ("held-failed", true, None),
+        ] {
+            let (mut page, _log) = changed_page(name, true, same_program);
+            let asked = std::rc::Rc::<std::cell::RefCell<Vec<&'static str>>>::default();
+            page.actions = Some(Box::new(Held(asked.clone())));
+            if said.is_none() {
+                // The file changes again between the look and the add: refused.
+                let d = page.discover.as_mut().unwrap();
+                d.state.found[0].text = Some("not the file".into());
+            }
+            page.update_in_hideout(GADGET);
+            assert!(asked.borrow().is_empty(), "{name}: {:?}", asked.borrow());
+            let note = note_of(&page).unwrap_or_default();
+            match said {
+                // Saved secrets may add a sentence after it.
+                Some(said) => assert!(note.starts_with(said), "{name}: {note}"),
+                None => assert!(!note.starts_with("Updated"), "{name}: {note}"),
+            }
+        }
+    }
+
     /// #1553: when the stop before Update in Hideout isn't saved, the note says the app is
     /// stopped, never off.
     #[test]
