@@ -299,6 +299,9 @@ pub struct Registry {
     /// A test's step for the next save ([`Registry::at_next_save`]).
     #[cfg(feature = "test-probes")]
     next_save: Option<Box<dyn FnOnce() + Send>>,
+    /// A test's step for the end of the next hold ([`Registry::at_next_release`]).
+    #[cfg(feature = "test-probes")]
+    next_release: Option<Box<dyn FnOnce() + Send>>,
     home: PathBuf,
     pub inventory: Inventory,
     pub hub: HubConfig,
@@ -495,6 +498,8 @@ impl Registry {
         let mut reg = Registry {
             #[cfg(feature = "test-probes")]
             next_save: None,
+            #[cfg(feature = "test-probes")]
+            next_release: None,
             home: home.to_path_buf(),
             inventory,
             hub,
@@ -554,6 +559,13 @@ impl Registry {
     #[cfg(feature = "test-probes")]
     pub fn at_next_save(&mut self, step: impl FnOnce() + Send + 'static) {
         self.next_save = Some(Box::new(step));
+    }
+
+    /// Runs `step` once, when the next change to the list has been written and everything done
+    /// under the same hold is done, just before the list is released (tests only).
+    #[cfg(feature = "test-probes")]
+    pub fn at_next_release(&mut self, step: impl FnOnce() + Send + 'static) {
+        self.next_release = Some(Box::new(step));
     }
 
     /// Between a writer's checks and its save; nothing happens here outside a test.
@@ -788,21 +800,43 @@ impl Registry {
         &mut self,
         f: impl FnOnce(&mut Inventory) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
+        self.change_inventory_then(f, |_| ())
+    }
+
+    /// [`Registry::change_inventory`] with a step for once the file is written: `then` runs
+    /// with the list still held. It calls no writer of the list.
+    fn change_inventory_then<T>(
+        &mut self,
+        f: impl FnOnce(&mut Inventory) -> Result<T, Failure>,
+        then: impl FnOnce(&T),
+    ) -> Result<T, Failure> {
         hideout_acl::create_private_dir_all(&self.home)?;
         let lab = self.lab_entries();
         let mut seen = BTreeMap::new();
         self.join_seen(&mut seen);
-        let (disk, out) = Inventory::try_update(&self.home.join("inventory.json"), |inv| {
-            inv.modules.retain(|_, m| m.source != LAB);
-            // In memory only (never written); a saved record under the same id stands.
-            for (id, m) in lab {
-                inv.modules.entry(id).or_insert(m);
-            }
-            for (anchor, s) in &seen {
-                inv.seen.entry(anchor.clone()).or_default().merge(s);
-            }
-            f(inv)
-        })?;
+        #[cfg(feature = "test-probes")]
+        let release = self.next_release.take();
+        let (disk, out) = Inventory::try_update_then(
+            &self.home.join("inventory.json"),
+            |inv| {
+                inv.modules.retain(|_, m| m.source != LAB);
+                // In memory only (never written); a saved record under the same id stands.
+                for (id, m) in lab {
+                    inv.modules.entry(id).or_insert(m);
+                }
+                for (anchor, s) in &seen {
+                    inv.seen.entry(anchor.clone()).or_default().merge(s);
+                }
+                f(inv)
+            },
+            |out| {
+                then(out);
+                #[cfg(feature = "test-probes")]
+                if let Some(step) = release {
+                    step();
+                }
+            },
+        )?;
         self.inventory = disk;
         Ok(out)
     }
@@ -1317,66 +1351,72 @@ impl Registry {
         let base = self.home.join("modules").join(&m.id);
         // Everything carried over comes from the record as it is at the save, so a permission
         // turned off while this ran stays off.
-        let replaced = self.change_inventory(|inv| {
-            let record = inv.modules.get(&m.id);
-            // A lab entry that joined meanwhile is no record of this app's.
-            if listed_as(record) != checked || record.is_some_and(|o| o.source != ADOPTED) {
-                return Err(inventory::busy().into());
-            }
-            let mut old = record.cloned();
-            if let Some(o) = old.as_mut() {
-                if !o.same_origin(ADOPTED, None, m.kind, None) {
-                    void_carried(o, now);
+        self.change_inventory_then(
+            |inv| {
+                let record = inv.modules.get(&m.id);
+                // A lab entry that joined meanwhile is no record of this app's.
+                if listed_as(record) != checked || record.is_some_and(|o| o.source != ADOPTED) {
+                    return Err(inventory::busy().into());
                 }
-            }
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(dir.join("module.toml"), text)?;
-            let replaced = old
-                .as_ref()
-                .filter(|o| o.version != m.version)
-                .map(|o| base.join(&o.version));
-            let entry = Installed {
-                version: m.version.clone(),
-                kind: m.kind,
-                family: m.family,
-                visibility: m.visibility,
-                source: ADOPTED.into(),
-                anchor: None,
-                channel: "adopted".into(),
-                sideload_folder: None,
-                installed: old
+                let mut old = record.cloned();
+                if let Some(o) = old.as_mut() {
+                    if !o.same_origin(ADOPTED, None, m.kind, None) {
+                        void_carried(o, now);
+                    }
+                }
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(dir.join("module.toml"), text)?;
+                let replaced = old
                     .as_ref()
-                    .map_or_else(|| now.into(), |o| o.installed.clone()),
-                files: BTreeMap::new(),
-                footprint: Vec::new(),
-                previous: None,
-                granted: old.as_ref().map(|o| o.granted.clone()).unwrap_or_default(),
-                pending_permissions: Vec::new(),
-                declined_permissions: old
-                    .as_ref()
-                    .map(|o| o.declined_permissions.clone())
-                    .unwrap_or_default(),
-                last_choice: old
-                    .as_ref()
-                    .map(|o| o.last_choice.clone())
-                    .unwrap_or_default(),
-                bound: old.as_ref().and_then(|o| o.bound.clone()),
-                one_run: old.as_ref().and_then(|o| o.one_run.clone()),
-                // Registering again keeps the user's grant as it is: it is checked against the
-                // program's path and hash at every launch, never carried by the id.
-                keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
-                identity: None,
-                addition,
-            };
-            inv.modules.insert(m.id.clone(), entry);
-            inv.ask(&m.id, &m.permissions);
-            Ok(replaced)
-        })?;
-        if let Some(prev) = replaced {
-            // The record of the version it replaced goes; its data folder, if any, stays.
-            let _ = std::fs::remove_file(prev.join("module.toml"));
-            let _ = std::fs::remove_dir(prev);
-        }
+                    .filter(|o| o.version != m.version)
+                    .map(|o| base.join(&o.version));
+                let entry = Installed {
+                    version: m.version.clone(),
+                    kind: m.kind,
+                    family: m.family,
+                    visibility: m.visibility,
+                    source: ADOPTED.into(),
+                    anchor: None,
+                    channel: "adopted".into(),
+                    sideload_folder: None,
+                    installed: old
+                        .as_ref()
+                        .map_or_else(|| now.into(), |o| o.installed.clone()),
+                    files: BTreeMap::new(),
+                    footprint: Vec::new(),
+                    previous: None,
+                    granted: old.as_ref().map(|o| o.granted.clone()).unwrap_or_default(),
+                    pending_permissions: Vec::new(),
+                    declined_permissions: old
+                        .as_ref()
+                        .map(|o| o.declined_permissions.clone())
+                        .unwrap_or_default(),
+                    last_choice: old
+                        .as_ref()
+                        .map(|o| o.last_choice.clone())
+                        .unwrap_or_default(),
+                    bound: old.as_ref().and_then(|o| o.bound.clone()),
+                    one_run: old.as_ref().and_then(|o| o.one_run.clone()),
+                    // Registering again keeps the user's grant as it is: it is checked against
+                    // the program's path and hash at every launch, never carried by the id.
+                    keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
+                    identity: None,
+                    addition,
+                };
+                inv.modules.insert(m.id.clone(), entry);
+                inv.ask(&m.id, &m.permissions);
+                Ok(replaced)
+            },
+            // The record of the version it replaced goes once the saved list no longer names
+            // it, and before another writer can add that version again; its data folder, if
+            // any, stays.
+            |replaced: &Option<PathBuf>| {
+                if let Some(prev) = replaced {
+                    let _ = std::fs::remove_file(prev.join("module.toml"));
+                    let _ = std::fs::remove_dir(prev);
+                }
+            },
+        )?;
         Ok(self.inventory.modules[&m.id].clone())
     }
 

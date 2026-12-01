@@ -15,10 +15,14 @@ const ID: &str = "vulpes";
 /// An app added from a sideload folder: such an id has two labels.
 const SERVICE_ID: &str = "example.service";
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+fn folder_of(name: &str) -> PathBuf {
+    std::env::temp_dir()
         .join("hideout-list-save-tests")
-        .join(format!("{}-{name}", std::process::id()));
+        .join(format!("{}-{name}", std::process::id()))
+}
+
+fn temp(name: &str) -> PathBuf {
+    let dir = folder_of(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -354,6 +358,226 @@ fn while_the_list_is_held_a_writer_is_told_it_is_busy_and_writes_nothing() {
     reg.revoke_items(ID, Some(&["hub.notify".to_string()]))
         .unwrap();
     assert_eq!(on_disk(&home).modules[ID].granted, ["ui.window"]);
+}
+
+/// What a holder writes into `inventory.lock`. A file saying this and open for writing nowhere
+/// is deleted by the next writer, so what these bytes promise must not change.
+const HELD_OPEN: &[u8] = b"hideout-lock-v1: held while open\n";
+/// Set for the other process of the tests below: the hub folder whose list it holds.
+const HOLD_IN: &str = "HIDEOUT_TEST_HOLD_LIST_IN";
+const HOLDING: &str = "the list is held";
+
+/// Removes, when dropped, what [`temp`] or [`app`] made for this name. It comes first in its
+/// test, so that whatever has a file there open is closed before.
+struct Removes(String);
+
+impl Drop for Removes {
+    fn drop(&mut self) {
+        for part in ["", "-install", "-manifest", "-home"] {
+            let _ = std::fs::remove_dir_all(folder_of(&format!("{}{part}", self.0)));
+        }
+    }
+}
+
+/// Whether a writer can't have the list under `home` now.
+fn held(home: &Path) -> bool {
+    Inventory::hold(&home.join("inventory.json"))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+/// Not a test by itself: with [`HOLD_IN`] set, as [`holder`] starts it, it holds the list there,
+/// says so and waits to be stopped.
+#[test]
+fn another_process_that_holds_the_list() {
+    let Some(home) = std::env::var_os(HOLD_IN) else {
+        return;
+    };
+    let _held = Inventory::hold(&Path::new(&home).join("inventory.json")).unwrap();
+    println!("{HOLDING}");
+    // Until stopped, or until the test that started this process is gone.
+    let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+}
+
+/// Another process, without a window, that holds the list under `home` when this answers.
+#[cfg(windows)]
+fn holder(home: &Path) -> std::process::Child {
+    use std::io::BufRead;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "another_process_that_holds_the_list",
+            "--nocapture",
+        ])
+        .env(HOLD_IN, home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .unwrap();
+    let said = std::io::BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .any(|line| line.unwrap().contains(HOLDING));
+    assert!(said, "the other process holds nothing");
+    child
+}
+
+#[cfg(windows)]
+#[test]
+fn a_hold_of_a_stopped_process_blocks_no_later_save() {
+    let _removes = Removes("stopped".into());
+    let (home, folder) = app("stopped");
+    let mut reg = Registry::open(&home, false).unwrap();
+    register(&mut reg, &folder).unwrap();
+    allow_both(&mut reg);
+    let lock = home.join("inventory.lock");
+    let mut other = holder(&home);
+    let off = ["hub.notify".to_string()];
+    // While that process runs, its hold stands.
+    assert!(busy(reg.revoke_items(ID, Some(&off))));
+    assert!(lock.exists());
+
+    // Stopped with no chance to release anything.
+    other.kill().unwrap();
+    other.wait().unwrap();
+
+    assert!(!lock.exists());
+    reg.revoke_items(ID, Some(&off)).unwrap();
+    assert_eq!(on_disk(&home).modules[ID].granted, ["ui.window"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_hold_file_still_there_after_the_pc_stopped_blocks_no_later_save() {
+    let _removes = Removes("pc-stopped".into());
+    let (home, folder) = app("pc-stopped");
+    let mut reg = Registry::open(&home, false).unwrap();
+    register(&mut reg, &folder).unwrap();
+    allow_both(&mut reg);
+    let lock = home.join("inventory.lock");
+    // The system never got to delete it: the file is there and nobody has it open.
+    std::fs::write(&lock, HELD_OPEN).unwrap();
+
+    reg.revoke_items(ID, Some(&["hub.notify".to_string()]))
+        .unwrap();
+
+    assert_eq!(on_disk(&home).modules[ID].granted, ["ui.window"]);
+    assert!(!lock.exists());
+}
+
+#[test]
+fn a_hold_file_that_may_be_in_use_is_left_alone() {
+    let _removes = Removes("in-use".into());
+    let home = temp("in-use");
+    let lock = home.join("inventory.lock");
+    // An earlier Hideout writes nothing into its file and doesn't keep it open; the others are
+    // not the text a holder writes.
+    let longer = [HELD_OPEN, b"more"].concat();
+    let part = &HELD_OPEN[..HELD_OPEN.len() - 1];
+    for text in [&b""[..], part, &longer, b"hideout-lock-v2\n"] {
+        std::fs::write(&lock, text).unwrap();
+        assert!(held(&home), "{text:?}");
+        assert_eq!(std::fs::read(&lock).unwrap(), text);
+    }
+    // The text, in a file somebody has open for writing.
+    std::fs::write(&lock, HELD_OPEN).unwrap();
+    let open = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+    assert!(held(&home));
+    assert!(lock.exists());
+    drop(open);
+}
+
+#[test]
+fn a_hold_excludes_every_other_writer_until_it_is_dropped() {
+    let _removes = Removes("excludes".into());
+    let home = temp("excludes");
+    let lock = home.join("inventory.lock");
+    let hold = Inventory::hold(&home.join("inventory.json")).unwrap();
+    assert!(held(&home));
+    // An earlier Hideout takes the list by creating this file.
+    let earlier = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock);
+    assert_eq!(
+        earlier.unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert!(lock.exists());
+    drop(hold);
+    assert!(!lock.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn writers_that_find_a_left_hold_file_together_never_both_hold_the_list() {
+    for round in 0..20 {
+        let name = format!("together-{round}");
+        let _removes = Removes(name.clone());
+        let home = temp(&name);
+        std::fs::write(home.join("inventory.lock"), HELD_OPEN).unwrap();
+        let list = home.join("inventory.json");
+        let start = std::sync::Barrier::new(4);
+        // Every hold taken is kept until all have tried.
+        let holds: Vec<_> = std::thread::scope(|s| {
+            let writers: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        Inventory::hold(&list).ok()
+                    })
+                })
+                .collect();
+            writers
+                .into_iter()
+                .filter_map(|w| w.join().unwrap())
+                .collect()
+        });
+        assert!(holds.len() <= 1, "round {round}: {} holds", holds.len());
+    }
+}
+
+/// What must hold: the record file of a replaced version goes only once the saved list no
+/// longer names that version, and while the list is still held.
+#[cfg(windows)]
+#[test]
+fn a_replaced_versions_record_file_is_deleted_while_the_list_is_held() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let _removes = Removes("replaced".into());
+    let (home, folder) = app("replaced");
+    let mut reg = Registry::open(&home, false).unwrap();
+    register(&mut reg, &folder).unwrap();
+    let manifest = folder.join("module.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("0.4.0", "0.5.0")).unwrap();
+    let old = reg.module_dir(ID, "0.4.0").join("module.toml");
+
+    // A list that can be read but not replaced: the save fails and the record file stays.
+    let unreplaceable = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(home.join("inventory.json"))
+        .unwrap();
+    assert!(register(&mut reg, &folder).is_err());
+    assert!(old.is_file());
+    drop(unreplaceable);
+
+    let seen = Arc::new(Mutex::new(None));
+    let (at, file, out) = (home.clone(), old.clone(), seen.clone());
+    reg.at_next_release(move || {
+        let named = on_disk(&at).modules[ID].version.clone();
+        *out.lock().unwrap() = Some((named, file.exists(), held(&at)));
+    });
+    register(&mut reg, &folder).unwrap();
+
+    assert_eq!(
+        seen.lock().unwrap().take(),
+        Some(("0.5.0".to_string(), false, true))
+    );
 }
 
 #[test]

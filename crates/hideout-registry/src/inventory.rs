@@ -406,16 +406,29 @@ impl Inventory {
         path: &Path,
         f: impl FnOnce(&mut Inventory) -> Result<T, E>,
     ) -> Result<(Inventory, T), E> {
+        Inventory::try_update_then(path, f, |_| ())
+    }
+
+    /// [`Inventory::try_update`] with a step for once the file is written: `then` runs with
+    /// `inventory.lock` still held, so before another writer can change the list. It calls no
+    /// writer of the list.
+    pub(crate) fn try_update_then<T, E: From<io::Error>>(
+        path: &Path,
+        f: impl FnOnce(&mut Inventory) -> Result<T, E>,
+        then: impl FnOnce(&T),
+    ) -> Result<(Inventory, T), E> {
         let _lock = Inventory::hold(path)?;
         let mut inv = Inventory::load(path)?;
         let out = f(&mut inv)?;
         inv.write(path)?;
+        then(&out);
         Ok((inv, out))
     }
 
     /// Takes `inventory.lock` beside `path`: until the answer is dropped, no writer changes the
     /// list. It doesn't wait: a lock held elsewhere answers [`io::ErrorKind::WouldBlock`] now.
-    /// Not re-entrant: whoever holds it calls no writer of the list.
+    /// On Windows a hold ends with its process, however that ends. Not re-entrant: whoever holds
+    /// it calls no writer of the list.
     pub fn hold(path: &Path) -> io::Result<ListHeld> {
         Lock::take(&path.with_file_name("inventory.lock")).map(ListHeld)
     }
@@ -525,28 +538,115 @@ pub(crate) fn busy() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, "inventory.lock is held")
 }
 
-/// `inventory.lock`: created exclusively, removed on drop.
-struct Lock(PathBuf);
+/// What a holder writes into `inventory.lock`. A file saying this was made by a holder that
+/// keeps it open for writing for as long as it holds the list, so one that nobody has open for
+/// writing is held by nobody. A build that holds the list in any other way writes another text.
+const HELD_OPEN: &[u8] = b"hideout-lock-v1: held while open\n";
+
+/// `inventory.lock`: whoever creates it holds the list. Created exclusively and removed on drop.
+/// On Windows the file is also deleted by the system when its holder ends without dropping it.
+struct Lock {
+    path: PathBuf,
+    /// Open for writing as long as the list is held ([`HELD_OPEN`]).
+    file: std::fs::File,
+}
 
 impl Lock {
     fn take(path: &Path) -> io::Result<Lock> {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| {
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    busy()
-                } else {
-                    e
+        match Lock::create(path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if !delete_left_behind(path) {
+                    return Err(busy());
                 }
-            })?;
-        Ok(Lock(path.to_path_buf()))
+                // Once more: another writer may have been first, or something still has the
+                // deleted file open.
+                Lock::create(path).map_err(|e| match e.kind() {
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied => busy(),
+                    _ => e,
+                })
+            }
+            other => other,
+        }
+    }
+
+    fn create(path: &Path) -> io::Result<Lock> {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Foundation::GENERIC_WRITE;
+            use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE};
+            options
+                .access_mode(GENERIC_WRITE | DELETE)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+        }
+        let file = options.open(path)?;
+        let mut lock = Lock {
+            path: path.to_path_buf(),
+            file,
+        };
+        lock.file.write_all(HELD_OPEN)?;
+        // So that the text is there to read if the whole PC stops while the list is held. A
+        // disk that can't do this still holds the list.
+        let _ = lock.file.sync_all();
+        Ok(lock)
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // While the file is still open, so the name is this holder's own.
+        let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// Deletes an `inventory.lock` that is still there though nobody holds it: the PC stopped while
+/// it was held, so the system never deleted it. Only a file that says [`HELD_OPEN`] and that
+/// nobody has open for writing is one. Any other, an earlier Hideout's empty file included,
+/// may be held and stays. Answers whether it deleted the file.
+#[cfg(windows)]
+fn delete_left_behind(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+        FILE_SHARE_DELETE, FILE_SHARE_READ,
+    };
+    // Not sharing writes: this open fails while a holder has the file.
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut text = Vec::new();
+    let read = (&file)
+        .take(HELD_OPEN.len() as u64 + 1)
+        .read_to_end(&mut text);
+    if read.is_err() || text != HELD_OPEN {
+        return false;
+    }
+    let delete = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // Through the handle that read it, never by name: the name may be a new holder's by now.
+    // SAFETY: `file` is open with DELETE access, and `delete` is the struct this information
+    // class takes, with its own size.
+    unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            std::ptr::from_ref(&delete).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        ) != 0
+    }
+}
+
+/// Without Windows' share modes nothing here tells a left file from a held one: it stays.
+#[cfg(not(windows))]
+fn delete_left_behind(_path: &Path) -> bool {
+    false
 }
