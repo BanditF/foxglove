@@ -71,17 +71,27 @@ pub struct PluginRecord {
 /// used to drop them).
 const RECORDS: &str = "plugins.installed";
 
-/// Why nothing changed: the saved section can't be read, so it isn't saved over.
-pub const RECORDS_UNREADABLE: &str = "Foxglove couldn't read your saved plugin permissions, so it changed nothing. Remove the plugin that can't run, then try again.";
-
 /// The records as stored, by plugin id. A change touches only its own plugin's entry, so what
 /// this version can't read in any record is saved as it was (#1574).
 fn records() -> Result<toml::Table, String> {
-    match super::store::section(STORE_OWNER, RECORDS).load::<toml::Value>() {
+    records_from(super::store::section(STORE_OWNER, RECORDS).load())
+}
+
+/// The records in what a load of their section gave. `Err` says why nothing changes (it isn't
+/// saved over) and what recovers (#1570).
+fn records_from(loaded: Result<Option<toml::Value>, String>) -> Result<toml::Table, String> {
+    match loaded {
         Ok(None) => Ok(toml::Table::new()),
         Ok(Some(toml::Value::Table(t))) => Ok(t),
-        // The store couldn't be read, or what is there isn't records.
-        _ => Err(RECORDS_UNREADABLE.into()),
+        // What is there isn't records.
+        Ok(Some(_)) => Err(format!(
+            "Foxglove couldn't read your saved plugin list in {}, so it changed nothing. Open that file in Notepad, delete the \"installed\" entry under [plugins], save, then install your plugins again.",
+            super::store::path().unwrap_or_default().display()
+        )),
+        // The store couldn't be read; `why` starts with the file's path.
+        Err(why) => Err(format!(
+            "Foxglove couldn't read its settings file, so it changed nothing ({why}). Close any program that has this file open, then try again. If the message names a line, open the file in Notepad, fix that line, save, then try again."
+        )),
     }
 }
 
@@ -872,8 +882,12 @@ permissions = [\"facts.write:weather.*\", \"key.events\"]
 
         // A section that isn't a table of records is never saved over.
         super::super::store::save(RECORDS, &1).unwrap();
-        assert_eq!(set_enabled(OTHER, true), Err(RECORDS_UNREADABLE.into()));
-        assert_eq!(remove(OTHER), Err(RECORDS_UNREADABLE.into()));
+        let refused = format!(
+            "Foxglove couldn't read your saved plugin list in {}, so it changed nothing. Open that file in Notepad, delete the \"installed\" entry under [plugins], save, then install your plugins again.",
+            super::super::store::path().unwrap().display()
+        );
+        assert_eq!(set_enabled(OTHER, true), Err(refused.clone()));
+        assert_eq!(remove(OTHER), Err(refused.clone()));
         let staged = Staged {
             manifest: left[0].manifest.clone(),
             dir: plugins_dir().unwrap().join(".staging-1574"),
@@ -882,7 +896,7 @@ permissions = [\"facts.write:weather.*\", \"key.events\"]
             allowed_before: false,
             clash: None,
         };
-        assert_eq!(commit(staged, true), Err(RECORDS_UNREADABLE.into()));
+        assert_eq!(commit(staged, true), Err(refused));
         assert!(plugins_dir().unwrap().join(OTHER).is_dir());
         assert_eq!(
             super::super::store::load::<i64>(RECORDS),
@@ -891,6 +905,25 @@ permissions = [\"facts.write:weather.*\", \"key.events\"]
         );
         super::super::store::save(RECORDS, &toml::Table::new()).unwrap();
         let _ = std::fs::remove_dir_all(plugins_dir().unwrap());
+    }
+
+    /// #1570: a settings file that can't be read gets its own way out. A file of this test's
+    /// own: breaking the shared store would fail the tests running beside it.
+    #[test]
+    fn an_unreadable_settings_file_says_how_to_recover() {
+        use super::super::store;
+        let path = store::test_config_dir().join("records-unreadable.toml");
+        std::fs::write(&path, "[plugins\n").unwrap();
+        let why = store::try_load_at::<toml::Value>(&path, RECORDS).unwrap_err();
+        let at = format!("{}: TOML parse error at line 1, column ", path.display());
+        assert!(why.starts_with(&at), "{why}");
+        assert_eq!(
+            records_from(Err(why.clone())),
+            Err(format!(
+                "Foxglove couldn't read its settings file, so it changed nothing ({why}). Close any program that has this file open, then try again. If the message names a line, open the file in Notepad, fix that line, save, then try again."
+            ))
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     const MIC_BUILD: &str = "id = \"org.foxglove.mic-mute\"
