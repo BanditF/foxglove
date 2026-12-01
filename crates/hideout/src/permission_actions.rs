@@ -3230,7 +3230,7 @@ mod tests {
         }
 
         let mut f = fx("access-later", &["net"]);
-        f.ui.open(ID, Opener::Window);
+        f.ui.open(ID, Opener::Change);
         let d = f.ui.dialog.as_mut().unwrap();
         d.set_checked("net", true);
         for i in &mut d.items {
