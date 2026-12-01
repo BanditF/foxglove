@@ -1840,6 +1840,84 @@ fn an_unsaved_off_card_offers_turn_off_and_start_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #1553: the Apps row, the tab card and the done card of an app stopped with its Off not saved,
+/// both themes (`HIDEOUT_REVIEW_DIR`, files `ux-1553-*.png`).
+#[test]
+fn renders_the_unsaved_off_surfaces_for_review() {
+    use crate::done_card::{card_ui, Done, Inputs};
+    use crate::modules_list::{off_unsaved_words, page_ui, row, Installed};
+    use hideout_supervisor::words::OffUnsaved;
+    let fact = |k: &str| -> Option<serde_json::Value> {
+        match k {
+            "module.art.state" => Some("off".into()),
+            "module.art.off" => Some(OffUnsaved::Busy.id().into()),
+            _ => None,
+        }
+    };
+    let app = Installed {
+        id: "art".into(),
+        name: "Art".into(),
+        version: "1.0.0".into(),
+        enabled: true,
+        dev: false,
+        dev_folder: None,
+        adopted: false,
+    };
+    let mut done = Done::default();
+    done.show_for("art");
+    for (dark, theme, tag) in [
+        (true, ThemeChoice::Dark, "dark"),
+        (false, ThemeChoice::Light, "light"),
+    ] {
+        let t = crate::theme::tokens(dark);
+        let mut r = row(&app, &fact, None);
+        off_unsaved_words(&mut r, r"C:\Hideout");
+        let rows = [r];
+        let Some(rgba) = rasterise_in(theme, 1000, 260, Vec::new(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                page_ui(ui, &t, &rows, None);
+            });
+        }) else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        save_png(&format!("ux-1553-apps-row-{tag}.png"), 1000, 260, rgba);
+
+        let dir = temp_dir("off-unsaved-png");
+        let (mut hub, _) = supervised(
+            &dir,
+            &[
+                ("state", serde_json::json!("off")),
+                ("off", serde_json::json!(OffUnsaved::Busy.id())),
+            ],
+        );
+        if let Some(rgba) = rasterise_in(theme, 1100, 520, Vec::new(), |c| hub.frame(c)) {
+            save_png(&format!("ux-1553-tab-card-{tag}.png"), 1100, 520, rgba);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        if let Some(rgba) = rasterise_in(theme, 760, 200, Vec::new(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let i = Inputs {
+                    name: "Art",
+                    facts: &fact,
+                    identify: None,
+                    hint: None,
+                    has_page: true,
+                    sharing_open: false,
+                    more: Vec::new(),
+                    search_stop: false,
+                };
+                if let Some(card) = done.card(&i) {
+                    card_ui(ui, &t, &card);
+                }
+            });
+        }) {
+            save_png(&format!("ux-1553-done-card-{tag}.png"), 760, 200, rgba);
+        }
+    }
+}
+
 #[test]
 fn a_launch_failure_reads_couldnt_start() {
     let ctx = ctx();
