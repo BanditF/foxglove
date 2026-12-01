@@ -398,6 +398,16 @@ struct Conn {
     /// A connection of an app whose version was revoked ([`Router::revoke`]), whether it was
     /// made before or after: no channel is handed out to it or from it. Never unset.
     revoked: bool,
+    /// A connection of a held instance that a start of the app left behind
+    /// ([`Router::revocation_ends_at_start`]): refused channels like the hold itself.
+    held: bool,
+}
+
+/// Whether `c` is a connection of the app `module`. A bridged one is its app's before
+/// `initialize`.
+fn is_of(c: &Conn, module: &str) -> bool {
+    matches!(&c.who, Who::Module { id, .. } if id == module)
+        || matches!(&c.origin, Origin::Bridged(id) if id == module)
 }
 
 /// Who waits for an answer.
@@ -621,8 +631,10 @@ pub struct Router {
     asked_seq: u64,
     asked_at: HashMap<String, u64>,
     /// The apps whose version was revoked, with that version: no connection they make gets a
-    /// channel, until the version is restored or another one starts.
+    /// channel, until that version is no longer withdrawn or another one starts.
     revoked_apps: HashMap<String, String>,
+    /// Taken-back instances not yet judged ([`Router::hold_channels`]): module and version.
+    held_apps: HashMap<String, Option<String>>,
     /// The app that wrote each fact an app wrote, so a write permission that goes off takes its
     /// values with it (§8.8).
     fact_writers: HashMap<String, String>,
@@ -780,6 +792,7 @@ impl Router {
             asked_seq: 0,
             asked_at: HashMap::new(),
             revoked_apps: HashMap::new(),
+            held_apps: HashMap::new(),
             fact_writers: HashMap::new(),
             root_areas: Vec::new(),
             // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
@@ -1288,6 +1301,7 @@ impl Router {
                 forgotten: false,
                 addition: None,
                 revoked: false,
+                held: false,
             },
         );
         id
@@ -2657,14 +2671,10 @@ impl Router {
     pub fn revoke(&mut self, module: &str, version: &str, reason: &str) -> Vec<Out> {
         let mut out = Vec::new();
         self.revoked_apps.insert(module.into(), version.into());
-        // A bridged connection is the module's before its `initialize`.
         let conns: Vec<ConnId> = self
             .conns
             .iter()
-            .filter(|(_, c)| {
-                matches!(&c.who, Who::Module { id, .. } if id == module)
-                    || matches!(&c.origin, Origin::Bridged(id) if id == module)
-            })
+            .filter(|(_, c)| is_of(c, module))
             .map(|(k, _)| *k)
             .collect();
         for k in &conns {
@@ -2700,18 +2710,63 @@ impl Router {
         out
     }
 
-    /// An accepted catalog no longer revokes the installed version of `module`: the
+    /// An accepted catalog no longer revokes the withdrawn version of `module`: the
     /// connections it makes from now on get channels as usual. Those already refused stay so.
     pub fn lift_revocation(&mut self, module: &str) {
         self.revoked_apps.remove(module);
     }
 
-    /// The hub is about to start `version` of `module`: a revocation of another version doesn't
-    /// reach the connections the new process makes. One of this very version stays.
+    /// The hub is about to start `version` of `module`: a revocation of another version, or a
+    /// hold ([`Router::hold_channels`]), doesn't reach the connections the new process makes.
+    /// A revocation of this very version stays. An older process that has not ended stays as
+    /// it was: its connections keep their refusal, and its launch token opens no new one.
     pub fn revocation_ends_at_start(&mut self, module: &str, version: &str) {
-        if self.revoked_apps.get(module).is_some_and(|v| v != version) {
+        let another = self.revoked_apps.get(module).is_some_and(|v| v != version);
+        if another {
             self.revoked_apps.remove(module);
         }
+        let held = self.held_apps.remove(module).is_some();
+        if held {
+            for c in self.conns.values_mut().filter(|c| is_of(c, module)) {
+                c.held = true;
+            }
+        }
+        if another || held {
+            self.tokens.remove(module);
+        }
+    }
+
+    /// The apps a revocation is kept for, each with the withdrawn version.
+    pub fn revoked_versions(&self) -> Vec<(String, String)> {
+        let apps = self.revoked_apps.iter();
+        apps.map(|(m, v)| (m.clone(), v.clone())).collect()
+    }
+
+    /// An instance of `module` was taken back, and whether the `version` it runs is withdrawn
+    /// can't be told yet (§7.9): no channel to or from it until the hub has judged it.
+    pub fn hold_channels(&mut self, module: &str, version: Option<String>) {
+        self.held_apps.insert(module.into(), version);
+    }
+
+    /// The apps held by [`Router::hold_channels`], each with its version when that is known.
+    pub fn held_versions(&self) -> Vec<(String, Option<String>)> {
+        let apps = self.held_apps.iter();
+        apps.map(|(m, v)| (m.clone(), v.clone())).collect()
+    }
+
+    /// The hub has judged the held instance of `module`: the hold ends.
+    pub fn release_hold(&mut self, module: &str) {
+        self.held_apps.remove(module);
+        for c in self.conns.values_mut().filter(|c| is_of(c, module)) {
+            c.held = false;
+        }
+    }
+
+    /// Whether `conn` is one of an instance held by [`Router::hold_channels`].
+    fn channels_held(&self, conn: ConnId) -> bool {
+        self.conns
+            .get(&conn)
+            .is_some_and(|c| c.held || self.held_apps.keys().any(|module| is_of(c, module)))
     }
 
     /// `id` left the inventory (#1054): the router drops what it knew of it, as if the hub had
@@ -2748,6 +2803,7 @@ impl Router {
         self.turned_off.remove(id);
         self.asked_at.remove(id);
         self.revoked_apps.remove(id);
+        self.held_apps.remove(id);
         self.fact_writers.retain(|_, m| m != id);
         self.triggers.remove(id);
         self.routes.retain(|r| r.module != id);
@@ -4612,10 +4668,11 @@ impl Router {
                 // What the caller held when it asked may be gone by now (the user forgot the
                 // program while the provider made the pipe): the grant is not handed out, and
                 // the provider drops the pipe it made.
-                if self
-                    .conns
-                    .get(&caller)
-                    .is_some_and(|c| c.revoked || !c.caps.opens(&module, &channel))
+                if self.channels_held(caller)
+                    || self
+                        .conns
+                        .get(&caller)
+                        .is_some_and(|c| c.revoked || !c.caps.opens(&module, &channel))
                 {
                     if result.is_ok() {
                         channel_closed_to(conn, &channel, pid, out);
@@ -4766,10 +4823,11 @@ impl Router {
         }
         // The caller's grant narrowed while this call ran (a permission switched off, or
         // (#1470) a program the user forgot), and it no longer holds what the call needed: it
-        // is not made the holder. The lease the provider made ends at once, and the caller is
-        // told what a later call of it is told.
+        // is not made the holder. Nor is a withdrawn version (§12.4), whenever it asked. The
+        // lease the provider made ends at once, and the caller is told it is denied.
         if let Some(cc) = self.conns.get(&c) {
-            if let Some(lost) = needs.iter().find(|n| !still_holds(&cc.caps, n)) {
+            let lost = needs.iter().find(|n| !still_holds(&cc.caps, n));
+            if cc.revoked || lost.is_some() {
                 let who = cc.who.clone();
                 if self.leases.remove(&key).is_some() {
                     self.sync_lease_holders(out);
@@ -4780,7 +4838,8 @@ impl Router {
                     hideout_contract::lease::reason::REVOKED,
                     out,
                 );
-                let reason = self.needs_permission(c, &who, method, Some(lost));
+                let lost = lost.or_else(|| needs.first());
+                let reason = self.needs_permission(c, &who, method, lost);
                 return Err(json!({
                     "code": code::DENIED,
                     "message": "denied",
@@ -5430,7 +5489,7 @@ impl Router {
             return out.push(Out::Send(conn, denied(&id, Some(reason))));
         }
         let revoked = self.conns.get(&conn).is_some_and(|c| c.revoked);
-        if revoked || !caps.opens(&module, &channel) {
+        if revoked || self.channels_held(conn) || !caps.opens(&module, &channel) {
             let reason = self.channel_refusal(conn, &module, &channel);
             return out.push(Out::Send(conn, denied(&id, Some(&reason))));
         }
@@ -5540,12 +5599,12 @@ impl Router {
             .is_some_and(|e| e.catalog_provide.is_none() || e.channel_risk.contains_key(channel))
     }
 
-    /// [`Router::may_offer`] for what the provider connection `conn` holds now. A revoked one
-    /// offers nothing.
+    /// [`Router::may_offer`] for what the provider connection `conn` holds now. A revoked or
+    /// held one offers nothing.
     fn still_offers(&self, conn: ConnId, module: &str, channel: &str) -> bool {
-        self.conns
-            .get(&conn)
-            .is_some_and(|c| !c.revoked && self.may_offer(module, &c.caps, channel))
+        self.conns.get(&conn).is_some_and(|c| {
+            !c.revoked && !self.channels_held(conn) && self.may_offer(module, &c.caps, channel)
+        })
     }
 
     /// Refuses a channel open the provider connection `provider` can't serve. The reason names
@@ -5560,6 +5619,7 @@ impl Router {
     ) {
         let not_allowed = self.conns.get(&provider).is_some_and(|c| {
             !c.revoked
+                && !self.channels_held(provider)
                 && self.could_offer(module, channel)
                 && self.offer_off(module, &c.caps, channel)
         });

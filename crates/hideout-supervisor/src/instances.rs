@@ -55,6 +55,10 @@ pub struct Record {
     /// Set when a hub could neither take this process back nor end it: it may still run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier: Option<Earlier>,
+    /// The app version the process was started as: a hub that takes it back judges its
+    /// withdrawal by this (§7.9). Absent in older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 impl Record {
@@ -599,6 +603,7 @@ mod tests {
             job: "Local\\hideout-job".into(),
             image: Some(IMAGE.into()),
             earlier: None,
+            version: None,
         }
     }
 

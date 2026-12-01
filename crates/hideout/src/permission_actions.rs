@@ -3764,6 +3764,7 @@ on = [\"open\", \"call\"]
             job: String::new(),
             image: Some(me.native_image().unwrap()),
             earlier: None,
+            version: None,
         }
     }
 

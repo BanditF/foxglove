@@ -714,15 +714,62 @@ fn launch_hook(stage: &str) {
     }
 }
 
-/// Lets a taken-back instance reconnect with its token. A version revoked while the hub was
-/// away gets no channel from that reconnect on: the router is told in the same step.
-fn let_back_in(hub: &Hub, reg: Option<&Registry>, id: &str, token: &str) {
-    let revoked = reg.and_then(|reg| reg.revocation_of(id));
+/// Lets a taken-back instance reconnect with its token, judged by the version it runs (§7.9,
+/// §8.4). A version revoked while the hub was away gets no channel from that reconnect on;
+/// one that can't be judged yet gets none until [`rejudge_versions`] can. The router is told
+/// in the same step.
+fn let_back_in(hub: &Hub, reg: Option<&Registry>, home: &Path, id: &str, rec: &Record) {
+    let version = rec
+        .version
+        .clone()
+        .or_else(|| version_folder(home, id, &rec.exe));
+    let verdict = reg.and_then(|reg| reg.version_withdrawal(id, version.as_deref()));
+    let judged = verdict.is_some();
+    // A revoked installed version counts too: the app is stopped for it.
+    let revoked = verdict
+        .flatten()
+        .or_else(|| reg.and_then(|reg| reg.revocation_of(id)));
     hub.act(|r| {
         let out = revoked
             .as_ref()
             .map_or_else(Vec::new, |v| r.revoke(id, &v.version, &v.reason));
-        r.set_token(id, token);
+        if !judged {
+            r.hold_channels(id, version.clone());
+        }
+        r.set_token(id, &rec.token);
+        out
+    });
+}
+
+/// The version of a record that names none (written by an older hub), when its program runs
+/// from the app's version folder.
+fn version_folder(home: &Path, id: &str, exe: &Path) -> Option<String> {
+    let inside = exe.strip_prefix(home.join("modules").join(id)).ok()?;
+    let mut parts = inside.components();
+    let version = parts.next()?.as_os_str().to_str()?;
+    parts.next().map(|_| version.to_string())
+}
+
+/// Judges again, with what `reg` read, what the router refuses by version (§8.4): a
+/// revocation of a version no longer withdrawn ends, whichever version is installed, and a
+/// held instance that can now be judged is revoked or let go.
+fn rejudge_versions(hub: &Hub, reg: &Registry) {
+    hub.act(|r| {
+        for (id, version) in r.revoked_versions() {
+            if matches!(reg.version_withdrawal(&id, Some(&version)), Some(None)) {
+                r.lift_revocation(&id);
+            }
+        }
+        let mut out = Vec::new();
+        for (id, version) in r.held_versions() {
+            let Some(verdict) = reg.version_withdrawal(&id, version.as_deref()) else {
+                continue;
+            };
+            if let Some(v) = verdict {
+                out.extend(r.revoke(&id, &v.version, &v.reason));
+            }
+            r.release_hold(&id);
+        }
         out
     });
 }
@@ -1167,6 +1214,7 @@ impl Supervisor {
                 return;
             }
         };
+        rejudge_versions(&self.0.hub, &reg);
         let known = self.0.policy.lock().unwrap().known();
         for id in known {
             let now = self
@@ -1189,15 +1237,6 @@ impl Supervisor {
                 None if now.is_some() => {
                     log::info!("supervisor: {id}: no longer withdrawn");
                     self.0.withdrawals.lock().unwrap().remove(&id);
-                    // The withdrawn version itself is restored. When another one is installed
-                    // instead, its start tells the router.
-                    let installed = reg.inventory.modules.get(&id).map(|m| &m.version);
-                    if installed == now.as_ref() {
-                        self.0.hub.act(|r| {
-                            r.lift_revocation(&id);
-                            Vec::new()
-                        });
-                    }
                     self.feed(Ev::Cleared { id });
                 }
                 None => {}
@@ -3228,7 +3267,7 @@ impl Supervisor {
     /// Narrows the router's in-memory grants to what the file holds, for every module, and in
     /// the same step tells it what each app asks for (#1534): a start is never judged by an
     /// older list than the file's.
-    fn narrow_router_to(&self, reg: &Registry, asked_seq: u64) {
+    fn narrow_router_to(&self, reg: &Registry, allow_seq: u64, asked_seq: u64) {
         let files: HashMap<String, Vec<String>> = reg
             .inventory
             .modules
@@ -3239,7 +3278,7 @@ impl Supervisor {
         launch_hook("asked-read");
         self.0.hub.act(|r| {
             r.set_asked(asked, asked_seq);
-            r.narrow_module_grants(&files)
+            r.narrow_module_grants_read_at(&files, allow_seq)
         });
     }
 
@@ -3301,12 +3340,13 @@ impl Supervisor {
             }
             Err(e) => log::warn!("supervisor: {id}: the registry can't be read: {e:?}"),
         }
-        // Noted before the read: a newer asked list the router takes meanwhile is only added to.
-        let asked_seq = self.0.hub.read(|r| r.asked_seq());
+        // Noted before the read: a newer asked list the router takes meanwhile is only added
+        // to, and what a later Allow gave is not narrowed away.
+        let (allow_seq, asked_seq) = self.0.hub.read(|r| (r.allow_seq(), r.asked_seq()));
         let reg = Registry::open_from_env(&self.0.home).map_err(|e| format!("{e:?}"))?;
         // What the router holds in memory follows the file after the keep step: items the step
         // moved to waiting must not stay live in the router (#1465).
-        self.narrow_router_to(&reg, asked_seq);
+        self.narrow_router_to(&reg, allow_seq, asked_seq);
         let l = reg.pre_launch(id).map_err(|e| match e.id() {
             Some(NEEDS_HUB) => NEEDS_HUB.to_string(),
             // The file is there but this read failed: refused, and not a wait for the OK (the
@@ -3525,6 +3565,7 @@ impl Supervisor {
                     job: job.name.clone(),
                     image,
                     earlier: None,
+                    version: Some(l.version.clone()),
                 },
             );
         }
@@ -3685,7 +3726,7 @@ impl Supervisor {
         }
         let mut rec = rec.clone();
         rec.job = job.as_ref().map(|j| j.name.clone()).unwrap_or_default();
-        let_back_in(&self.0.hub, reg.as_ref(), id, &rec.token);
+        let_back_in(&self.0.hub, reg.as_ref(), &self.0.home, id, &rec);
         self.0
             .last_started
             .lock()
@@ -4687,6 +4728,7 @@ mod left_tests {
             job: String::new(),
             image: Some(IMAGE.into()),
             earlier: None,
+            version: None,
         }
     }
 
@@ -4997,6 +5039,10 @@ mod left_tests {
 #[cfg(test)]
 #[path = "driver_narrow_tests.rs"]
 mod narrow_tests;
+
+#[cfg(test)]
+#[path = "driver_withdrawn_tests.rs"]
+mod withdrawn_tests;
 
 #[cfg(test)]
 mod prepared_tests {

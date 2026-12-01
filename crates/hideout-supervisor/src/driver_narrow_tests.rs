@@ -168,6 +168,28 @@ fn a_launch_narrows_the_router_to_its_read() {
 }
 
 #[test]
+fn a_launchs_read_does_not_narrow_a_later_allow() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let app = App::new("launch-allow");
+    app.asks(&[NOTIFY]);
+    let hub = app.hub();
+    let sup = Supervisor::start(&app.home(), hub.clone());
+
+    // The user allows the item after the launch read the file, which held no grant.
+    let later = hub.clone();
+    set_launch_hook(Some(Box::new(move |at| {
+        if at == "asked-read" {
+            holds(&later, &[NOTIFY]);
+        }
+    })));
+    app.remove_program();
+    let started = sup.launch_checked(ID, None, true);
+    set_launch_hook(None);
+    assert!(started.is_err());
+    assert_eq!(grants(&hub), [NOTIFY]);
+}
+
+#[test]
 fn a_launchs_older_read_only_adds_to_what_is_asked() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let app = App::new("launch-older");

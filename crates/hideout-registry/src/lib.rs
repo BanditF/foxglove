@@ -2000,6 +2000,21 @@ impl Registry {
         }
     }
 
+    /// Whether `version` of `id`, installed or only running, is withdrawn: `None` while that
+    /// can't be told (no version, or the source's withdrawals can't be read), `Some(None)`
+    /// when it is not. Sideloads and adopted modules are never withdrawn.
+    pub fn version_withdrawal(&self, id: &str, version: Option<&str>) -> Option<Option<Revoked>> {
+        let source = self.inventory.modules.get(id).map(|m| m.source.as_str());
+        if source.is_some_and(|s| s == SIDELOAD || s == ADOPTED) {
+            return Some(None);
+        }
+        let version = version?;
+        match self.revocation_at(id, version) {
+            Some(r) => Some(Some(r)),
+            None => self.withdrawals_known(id).then_some(None),
+        }
+    }
+
     /// The revocation of `id`'s installed version, running or not (#1026): the supervisor
     /// stops it and won't start it (state `revoked`, §7.8 v1.9).
     pub fn revocation_of(&self, id: &str) -> Option<Revoked> {

@@ -967,3 +967,47 @@ fn a_revocation_ends_only_on_the_hubs_word() {
         assert_eq!(!sends(&out, p).is_empty(), ends, "{n}: {out:?}");
     }
 }
+
+/// A held instance (taken back, its version not yet judged) gets no channel, to open or to
+/// offer, until the hold ends.
+#[test]
+fn a_held_app_gets_no_channel_until_the_hold_ends() {
+    for (who, code) in [(VIEWER, 5), (ART, -32601)] {
+        let (mut r, p) = mock();
+        let c = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        r.hold_channels(who, None);
+        let out = ask_to_open(&mut r, c);
+        assert!(sends(&out, p).is_empty(), "{who}: {out:?}");
+        assert_eq!(refused(&out, c), code, "{who}");
+        r.release_hold(who);
+        let out = ask_to_open(&mut r, c);
+        assert!(!sends(&out, p).is_empty(), "{who}: {out:?}");
+    }
+}
+
+/// A start of another version leaves the older process as it was: its connections stay
+/// refused, and its launch token opens no new one.
+#[test]
+fn a_start_of_another_version_leaves_the_older_process_refused() {
+    for held in [false, true] {
+        let (mut r, p) = mock();
+        let old = app(&mut r, VIEWER, &[OPEN], &[], 2000);
+        if held {
+            r.hold_channels(VIEWER, None);
+        } else {
+            r.revoke(VIEWER, "0.0.9", "withdrawn");
+        }
+        r.set_token(VIEWER, "old");
+        r.revocation_ends_at_start(VIEWER, "0.1.0");
+        let out = ask_to_open(&mut r, old);
+        assert!(sends(&out, p).is_empty(), "{held}: {out:?}");
+        let again = r.connect(Origin::Pipe);
+        let init = json!({"id": VIEWER, "version": "0.1.0", "instance": "i", "token": "old",
+            "hub": "1.3", "api": {}});
+        let out = request(&mut r, again, 0, "initialize", init);
+        assert!(
+            sends(&out, again)[0].get("error").is_some(),
+            "{held}: {out:?}"
+        );
+    }
+}
