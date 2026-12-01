@@ -355,8 +355,10 @@ pub enum Msg {
     /// next [`Msg::Woke`] with `settled` unset.
     Dark,
     /// Foxglove paused or resumed: while the display is off, a pause puts the lights back and
-    /// a resume darkens them.
+    /// a resume darkens them. Not dark, a resume writes what is still owed.
     PauseChanged,
+    /// Foxglove is quitting ([`hand_back`]): no board is left dark.
+    HandBack,
 }
 
 /// How long after a wake the saved colours go on a second (last) time: a controller can come
@@ -381,7 +383,7 @@ pub fn pause_changed() {
 fn not_back(name: &str) -> String {
     format!(
         "{name}: its colours didn't come back after the display woke. Pick a colour and click \
-         Apply to set them again."
+         Apply colours to set them again."
     )
 }
 
@@ -694,6 +696,8 @@ pub struct Worker {
     drivers: BTreeMap<String, Veiled>,
     /// The lights are to be dark ([`lights_dark`]).
     dark: bool,
+    /// [`Msg::HandBack`] was handled: nothing goes dark any more.
+    quitting: bool,
     pub settings: Settings,
     /// What the keyboard last reported it shows ("Match keyboard" follows it).
     follow: Option<KeyboardLights>,
@@ -795,6 +799,7 @@ impl Worker {
             rescan: false,
             drivers: BTreeMap::new(),
             dark: false,
+            quitting: false,
             settings,
             follow: None,
             conflicts: Vec::new(),
@@ -1108,6 +1113,13 @@ impl Worker {
                 return colors.into_iter().map(|c| Some(rgb(c))).collect();
             }
         }
+        self.stored_colors(f)
+    }
+
+    /// The saved colours alone, per zone: what a next start can put back. A followed colour
+    /// is only in memory.
+    fn stored_colors(&self, f: &Found) -> Vec<Option<Rgb>> {
+        let saved = self.settings.devices.get(&f.key);
         f.zones
             .iter()
             .map(|z| {
@@ -1173,13 +1185,15 @@ impl Worker {
         if let Some(c) = self.conflicts.iter().find(|c| c.key == f.key) {
             return Err(format!("{} is running", c.app));
         }
-        let saved = self.saved_colors(f);
+        let saved = self.stored_colors(f);
         let effect = self.saved_effect(&f.key).is_some();
         let leased = self.leased.contains_key(&f.key);
         let Some(d) = self.drivers.get_mut(&f.key) else {
             return Err("not open".into());
         };
         let Some(mut colors) = pcl::dark_colours(f.away, &f.zones, d.zones().len()) else {
+            // Held all the same: what is written meanwhile waits for the wake.
+            d.hold();
             return Err("left to its firmware".into());
         };
         let lamps = f.control == Control::LampArray;
@@ -1187,16 +1201,15 @@ impl Worker {
             d.hold();
             return Err("Windows doesn't let Foxglove drive it now".into());
         }
-        // Only what can be brought back goes dark: a zone with no way back would stay dark
-        // after the wake.
+        // Only what a next start can bring back goes dark: a saved colour, or every zone with
+        // a saved effect. A colour only in memory (a scene, a preview) would be lost with the
+        // process, and the zone left black. The exception is a leased board: its known colours
+        // go dark, and a quit writes them back ([`Msg::HandBack`]).
         let known = d.colors();
-        let set_up = leased || saved.iter().any(Option::is_some);
-        let all_known = !lamps && !known.is_empty() && known.iter().all(Option::is_some);
         colors.retain(|&(i, _)| {
             effect
-                || all_known
                 || saved.get(i).is_some_and(Option::is_some)
-                || (set_up && known.get(i).is_some_and(Option::is_some))
+                || (leased && known.get(i).is_some_and(Option::is_some))
         });
         if colors.is_empty() {
             d.hold();
@@ -1208,6 +1221,9 @@ impl Worker {
     /// The display went off: every board Foxglove drives and can bring back goes dark, once.
     /// Gives the log line. Nothing is written while paused.
     pub fn go_dark(&mut self, paused: bool) -> String {
+        if self.quitting {
+            return "PC lights: nothing to darken (Foxglove is quitting)".into();
+        }
         self.dark = true;
         if paused {
             return "PC lights: nothing to darken (Foxglove is paused)".into();
@@ -1259,7 +1275,8 @@ impl Worker {
         self.write_back(false, "after the display woke")
     }
 
-    /// [`Self::woke`]'s writes; `only_owed`: just the boards that were taken dark.
+    /// [`Self::woke`]'s writes; `only_owed`: just the boards taken dark, or with a write held
+    /// back from them.
     fn write_back(&mut self, only_owed: bool, when: &str) -> usize {
         let scene = self.scene.is_some();
         let due: Vec<Found> = self
@@ -1271,7 +1288,7 @@ impl Worker {
                 };
                 let free = !scene && !self.leased.contains_key(&f.key);
                 f.control != Control::NotYet
-                    && (d.owed() || (free && !only_owed))
+                    && (d.due() || (free && !only_owed))
                     && !self.conflicts.iter().any(|c| c.key == f.key)
             })
             .cloned()
@@ -1295,7 +1312,8 @@ impl Worker {
                         Some((i, c.or(saved.get(i).copied().flatten())?))
                     })
                     .collect();
-                if colors.is_empty() {
+                // A darkened board is written even so: its zones fall back to white.
+                if colors.is_empty() && !owed {
                     continue;
                 }
                 d.set_zones(&colors)
@@ -1330,6 +1348,53 @@ impl Worker {
         if self.status.as_ref().is_some_and(|s| **s == *line) {
             self.status = None;
         }
+    }
+
+    /// Foxglove is quitting: no board is left dark, or waiting for a write it was held back
+    /// from. A scene or a lease still on such a board ends first, recorded under the hold, so
+    /// the one write puts on what the board goes back to. Nothing at all with nothing due.
+    fn quit_dark(&mut self) {
+        self.quitting = true;
+        self.dark = false;
+        let due: Vec<String> = self
+            .drivers
+            .iter()
+            .filter(|(_, d)| d.due())
+            .map(|(key, _)| key.clone())
+            .collect();
+        if due.is_empty() {
+            self.drivers.values_mut().for_each(Veiled::lift);
+            return;
+        }
+        for key in &due {
+            if let Some(d) = self.drivers.get_mut(key) {
+                d.hold();
+            }
+        }
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|s| due.iter().any(|k| s.contains_key(k)))
+        {
+            self.scene_end();
+        }
+        for key in &due {
+            let Some(before) = self.leased.remove(key) else {
+                continue;
+            };
+            let saved = self
+                .found
+                .iter()
+                .find(|f| &f.key == key)
+                .map(|f| self.saved_colors(f))
+                .unwrap_or_default();
+            if let Some(d) = self.drivers.get_mut(key) {
+                // Held: only recorded, so it can't fail.
+                let _ = d.set_zones(&pcl::restore_colors(&before, &saved));
+            }
+        }
+        self.drivers.values_mut().for_each(Veiled::lift);
+        self.write_back(true, "for the quit");
     }
 
     /// After the second try: says which boards still lack their colours.
@@ -1552,6 +1617,7 @@ impl Worker {
                 | Msg::Woke { .. }
                 | Msg::Dark
                 | Msg::PauseChanged
+                | Msg::HandBack
         );
         if paused && writes {
             let place = place_of(&msg);
@@ -1581,7 +1647,14 @@ impl Worker {
                 let line = self.go_dark(paused);
                 eprintln!("Foxglove: {line}");
             }
-            Msg::PauseChanged if !self.dark => {}
+            // A resume (or the feature coming back) with the display on pays what a failed or
+            // held-back write still owes.
+            Msg::PauseChanged if !self.dark => {
+                if !paused {
+                    self.write_back(true, "after the resume");
+                    self.say_not_back();
+                }
+            }
             Msg::PauseChanged if paused => {
                 self.drivers.values_mut().for_each(Veiled::lift);
                 self.write_back(true, "for the pause");
@@ -1590,6 +1663,7 @@ impl Worker {
                 let line = self.go_dark(false);
                 eprintln!("Foxglove: {line}");
             }
+            Msg::HandBack => self.quit_dark(),
             Msg::OpenRgbSettings(settings) => {
                 if settings != self.openrgb.settings {
                     self.openrgb.settings = settings;
@@ -1785,9 +1859,9 @@ impl Worker {
                     ..*device
                 };
                 // Your own entry for a bundled board keeps what the bundled one knows of it:
-                // its kind, the apps that fight Foxglove over it, its calibration hint, the
-                // app that sets its own lights and what it does while the PC is away (its
-                // zones' own values come with the catalog merge).
+                // its kind, the apps that fight Foxglove over it, its calibration hint and the
+                // app that sets its own lights (what it does while the PC is away comes with
+                // the catalog merge).
                 if let Some(b) = self.bundled.find(device.vid, device.pid) {
                     if device.kind == pcl::DeviceKind::Other {
                         device.kind = b.kind;
@@ -1800,12 +1874,6 @@ impl Worker {
                     }
                     if device.lighting_app.is_none() {
                         device.lighting_app = b.lighting_app.clone();
-                    }
-                    if device.away == pcl::DeviceAway::default() {
-                        device.away = b.away;
-                    }
-                    if device.sleep.is_none() {
-                        device.sleep = b.sleep;
                     }
                 }
                 self.local.put(device);
@@ -2572,18 +2640,25 @@ pub fn start() {
             if own_may_change || worker.scene_boards() != boards {
                 worker.publish_scene_own();
             }
-            // One later pass per wake, on a bounded wait; a wake during the wait shares it.
-            if settle && !WAKE_SETTLING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            // One later pass, [`WAKE_SETTLE`] after the newest wake, on one waiting thread.
+            if settle && settling().woke(std::time::Instant::now()) {
                 let tx = tx.clone();
                 let waiter = std::thread::Builder::new().name("pc-lights-wake".into());
                 let started = waiter.spawn(move || {
-                    std::thread::sleep(WAKE_SETTLE);
-                    WAKE_SETTLING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    let mut wait = WAKE_SETTLE;
+                    loop {
+                        std::thread::sleep(wait);
+                        // A newer wake: its own time isn't up yet.
+                        let Some(left) = settling().left(std::time::Instant::now()) else {
+                            break;
+                        };
+                        wait = left;
+                    }
                     let _ = ticketed(&tx, Msg::Woke { settled: true });
                 });
                 // No thread, no later pass this time; the next wake asks again.
                 if started.is_err() {
-                    WAKE_SETTLING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    settling().waiting = false;
                 }
             }
             if std::mem::take(&mut worker.rescan) {
@@ -2637,8 +2712,40 @@ pub fn start() {
     });
 }
 
-/// A wake's later pass is waiting ([`WAKE_SETTLE`]).
-static WAKE_SETTLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The later pass a wake is owed ([`WAKE_SETTLE`]).
+struct Settle {
+    /// The newest wake.
+    woke_at: Option<std::time::Instant>,
+    /// A thread is waiting for it.
+    waiting: bool,
+}
+
+impl Settle {
+    /// A wake at `now`. Whether a waiter has to be started.
+    fn woke(&mut self, now: std::time::Instant) -> bool {
+        self.woke_at = Some(now);
+        !std::mem::replace(&mut self.waiting, true)
+    }
+
+    /// The waiter's time is up: how much longer the newest wake needs, else it is done.
+    fn left(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let left = self
+            .woke_at
+            .and_then(|at| (at + WAKE_SETTLE).checked_duration_since(now))
+            .filter(|left| !left.is_zero());
+        self.waiting = left.is_some();
+        left
+    }
+}
+
+static SETTLE: Mutex<Settle> = Mutex::new(Settle {
+    woke_at: None,
+    waiting: false,
+});
+
+fn settling() -> std::sync::MutexGuard<'static, Settle> {
+    SETTLE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The store's section for the OpenRGB settings (#471).
 pub const OPENRGB_SECTION: &str = "openrgb";
@@ -2669,6 +2776,12 @@ fn scene_ended() {
     let (count, changed) = &SCENE_ENDS;
     *count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
     changed.notify_all();
+}
+
+/// For a quit: no board stays dark ([`Msg::HandBack`]). Waits at most `timeout`; false if the
+/// worker didn't finish in time.
+pub fn hand_back(timeout: std::time::Duration) -> bool {
+    QUEUE.get().is_none() || send_and_wait(Msg::HandBack, timeout).is_some()
 }
 
 /// Ends a scene on the boards and waits (at most `timeout`) until their colours are back, so
@@ -3135,6 +3248,245 @@ mod tests {
         assert_eq!(take(&sent), case_dark_reports());
         w.handle(dark_msg(false), false, &mut |_| {});
         assert_eq!(take(&sent), case_saved_reports());
+    }
+
+    /// The HID writer that refuses while `fail` is set.
+    struct Flaky(Sent, Arc<std::sync::atomic::AtomicBool>);
+
+    impl HidWriter for Flaky {
+        fn send(&mut self, reports: &[Vec<u8>]) -> foxglove_devices::Result<()> {
+            if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(DeviceError::Disconnected);
+            }
+            self.0.lock().unwrap().extend(reports.iter().cloned());
+            Ok(())
+        }
+    }
+
+    /// The 45L's reports for one colour per zone, through the same path as any colour.
+    fn case_reports(colors: &[(usize, [u8; 3])]) -> Vec<Vec<u8>> {
+        let (mut w, sent) = worker(Settings::default());
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        let set = Msg::Set {
+            key: CASE.into(),
+            colors: colors.to_vec(),
+        };
+        w.handle(set, false, &mut |_| {});
+        take(&sent)
+    }
+
+    fn case_white_reports() -> Vec<Vec<u8>> {
+        case_reports(&[0, 1, 2, 3, 4].map(|i| (i, [255; 3])))
+    }
+
+    fn lease(colour: [u8; 3]) -> Msg {
+        Msg::LeaseShow {
+            key: CASE.into(),
+            colors: (0..5).map(|i| (i, colour)).collect(),
+        }
+    }
+
+    /// A next process on the same saved settings, as the first scan finds the case.
+    fn restarted(before: &Worker, display_off: bool) -> (Worker, Sent) {
+        let saved = toml::to_string(&before.settings).unwrap();
+        let (mut w, sent) = worker(toml::from_str(&saved).unwrap());
+        w.read_display(|| display_off);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        (w, sent)
+    }
+
+    /// #1610: a restart while saved boards are dark lights them again, with the display on at
+    /// the start or only later.
+    #[test]
+    fn restart_parity_a_dark_board_comes_back() {
+        for display_off in [false, true] {
+            let (mut w, _sent) = worker(case_saved());
+            w.scan(&case_hid(), &mut nothing(), false, true);
+            w.handle(Msg::Dark, false, &mut |_| {});
+            let (mut after, sent) = restarted(&w, display_off);
+            if display_off {
+                assert_eq!(take(&sent), case_dark_reports());
+                after.handle(dark_msg(false), false, &mut |_| {});
+            }
+            assert_eq!(take(&sent), case_saved_reports(), "{display_off}");
+        }
+    }
+
+    /// #1610: a board only a scene or a preview colours, with nothing saved, is never darkened,
+    /// so no restart can leave it black.
+    #[test]
+    fn restart_parity_memory_only_colours_are_left_alone() {
+        let preview = Msg::Show {
+            key: CASE.into(),
+            colors: (0..5).map(|i| (i, [7, 7, 7])).collect(),
+        };
+        let frame = Msg::SceneFrame {
+            key: CASE.into(),
+            colors: (0..5).map(|i| (i, [9, 9, 9])).collect(),
+        };
+        for msgs in [vec![preview], vec![Msg::SceneStart, frame]] {
+            let (mut w, sent) = worker(Settings::default());
+            w.scan(&case_hid(), &mut nothing(), false, true);
+            for msg in msgs {
+                w.handle(msg, false, &mut |_| {});
+            }
+            take(&sent);
+            w.handle(Msg::Dark, false, &mut |_| {});
+            w.handle(Msg::HandBack, false, &mut |_| {});
+            assert!(take(&sent).is_empty());
+            let (_after, sent) = restarted(&w, false);
+            assert!(take(&sent).is_empty());
+        }
+    }
+
+    /// #1610: a leased board with nothing saved goes dark, and a quit writes it back before
+    /// the process goes, also while paused after a failed write-back; nothing darkens after.
+    #[test]
+    fn restart_parity_a_quit_writes_a_dark_leased_board_back() {
+        for ended_in_the_dark in [false, true] {
+            let (mut w, sent) = worker(Settings::default());
+            w.scan(&case_hid(), &mut nothing(), false, true);
+            w.handle(lease([8, 8, 8]), false, &mut |_| {});
+            take(&sent);
+            w.handle(Msg::Dark, false, &mut |_| {});
+            assert_eq!(take(&sent), case_dark_reports());
+            if ended_in_the_dark {
+                w.handle(Msg::LeaseEnd(CASE.into()), false, &mut |_| {});
+                assert!(take(&sent).is_empty());
+            }
+            w.handle(Msg::HandBack, false, &mut |_| {});
+            // Nothing was known before the lease and nothing is saved: white.
+            assert_eq!(take(&sent), case_white_reports(), "{ended_in_the_dark}");
+            w.handle(Msg::Dark, false, &mut |_| {});
+            assert!(take(&sent).is_empty(), "quitting: nothing goes dark");
+        }
+    }
+
+    /// #1610: a quit while dark puts a saved board's colours back, and a quit with the display
+    /// on writes nothing.
+    #[test]
+    fn a_quit_leaves_no_board_dark() {
+        let (mut w, sent) = worker(case_saved());
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        take(&sent);
+        w.handle(Msg::HandBack, false, &mut |_| {});
+        assert!(take(&sent).is_empty());
+        let (mut w, sent) = worker(case_saved());
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        w.handle(Msg::Dark, false, &mut |_| {});
+        take(&sent);
+        w.handle(Msg::HandBack, true, &mut |_| {});
+        assert_eq!(take(&sent), case_saved_reports());
+    }
+
+    /// #1610: with only the fans saved, the fans go dark and nothing is written to the diamond
+    /// or the interior.
+    #[test]
+    fn only_the_saved_fans_go_dark() {
+        let mut settings = case_saved();
+        let saved = settings.devices.get_mut(CASE).unwrap();
+        saved.colors.retain(|z, _| z != "1" && z != "2");
+        let (mut w, sent) = worker(settings);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        take(&sent);
+        w.handle(Msg::Dark, false, &mut |_| {});
+        let dark: Vec<_> = [5, 6, 7].map(|z| report(z, [0; 3])).into();
+        assert_eq!(take(&sent), dark);
+        w.handle(dark_msg(false), false, &mut |_| {});
+        assert_eq!(take(&sent), case_saved_reports()[2..]);
+    }
+
+    /// #1610: a lease that starts while dark shows at the wake, on a board that had nothing to
+    /// darken; so does a write to a board left to its firmware.
+    #[test]
+    fn a_write_held_in_the_dark_arrives_at_the_wake() {
+        for own in [false, true] {
+            let (mut w, sent) = worker(Settings::default());
+            w.scan(&case_hid(), &mut nothing(), false, true);
+            if own {
+                for f in &mut w.found {
+                    f.away = pcl::DeviceAway::Own;
+                }
+            }
+            w.handle(Msg::Dark, false, &mut |_| {});
+            w.handle(lease([8, 8, 8]), false, &mut |_| {});
+            assert!(take(&sent).is_empty(), "own: {own}");
+            w.handle(dark_msg(false), false, &mut |_| {});
+            let want = case_reports(&[0, 1, 2, 3, 4].map(|i| (i, [8, 8, 8])));
+            assert_eq!(take(&sent), want, "own: {own}");
+        }
+    }
+
+    /// #1610: a darkened board that has an effect saved, no colour, and a scene that doesn't
+    /// draw it at the wake goes white rather than stay black.
+    #[test]
+    fn a_darkened_board_with_nothing_to_write_goes_white() {
+        let mut settings = Settings::default();
+        settings.devices.insert(
+            CASE.into(),
+            Saved {
+                colors: Default::default(),
+                match_keyboard: false,
+                effect: Some("breathing".into()),
+            },
+        );
+        let (mut w, sent) = worker(settings);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        // As after a restart in the dark: no colour is known.
+        w.drivers.clear();
+        w.found.clear();
+        w.scene = Some(BTreeMap::from([(CASE.to_string(), vec![None; 5])]));
+        w.dark = true;
+        w.scan(&case_hid(), &mut nothing(), false, false);
+        take(&sent);
+        w.handle(dark_msg(false), false, &mut |_| {});
+        assert_eq!(take(&sent), case_white_reports());
+    }
+
+    /// #1610: a write-back that failed for a pause is made at the resume, and the card says
+    /// so if it fails again.
+    #[test]
+    fn a_resume_pays_what_is_still_owed() {
+        use std::sync::atomic::Ordering::SeqCst;
+        for works in [true, false] {
+            let sent: Sent = Arc::default();
+            let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (s, f) = (sent.clone(), fail.clone());
+            let writers: Writers = Box::new(move |_path: &str| {
+                Ok(Box::new(Flaky(s.clone(), f.clone())) as Box<dyn HidWriter>)
+            });
+            let lamps: LampArrays = Box::new(|| vec![g502()]);
+            let mut w = Worker::new(Catalog::bundled(), None, case_saved(), writers, lamps);
+            w.scan(&case_hid(), &mut nothing(), false, true);
+            w.handle(Msg::Dark, false, &mut |_| {});
+            take(&sent);
+            fail.store(true, SeqCst);
+            w.handle(Msg::PauseChanged, true, &mut |_| {});
+            w.handle(dark_msg(false), true, &mut |_| {});
+            fail.store(!works, SeqCst);
+            w.handle(Msg::PauseChanged, false, &mut |_| {});
+            let card = w.snapshot().results.iter().any(|r| r.place == Place::Card);
+            assert_eq!(card, !works);
+            if works {
+                assert_eq!(take(&sent), case_saved_reports());
+            }
+        }
+    }
+
+    /// #1610: a second wake during the wait gets its own full wait, on the same waiter.
+    #[test]
+    fn a_newer_wake_is_waited_for() {
+        let t = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        let mut s = Settle {
+            woke_at: None,
+            waiting: false,
+        };
+        assert!(s.woke(t), "starts a waiter");
+        assert!(!s.woke(t + ms(4900)), "the same one");
+        assert_eq!(s.left(t + WAKE_SETTLE), Some(ms(4900)));
+        assert_eq!(s.left(t + ms(4900) + WAKE_SETTLE), None);
+        assert!(s.woke(t + ms(20_000)), "a new one");
     }
 
     /// #1610: the display state read at startup decides how the first boards arrive.

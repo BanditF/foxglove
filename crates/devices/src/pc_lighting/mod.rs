@@ -230,7 +230,7 @@ pub fn discover(catalog: &Catalog, hid: &[HidEntry]) -> Vec<Found> {
                 kind: known.kind,
                 shape: known.shape,
                 lighting_app: known.lighting_app.clone(),
-                away: known.away,
+                away: known.at_away(),
                 sleep: known.at_sleep(),
                 conflicts: known.conflicts.clone(),
             });

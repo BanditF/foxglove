@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 /// The most a quit waits for its hand-backs: the process is gone in under 5 s.
 pub const BUDGET: Duration = Duration::from_secs(4);
 
+/// The most the quit waits for dark PC lights to be written back (#1610).
+const LIGHTS_BACK: Duration = Duration::from_millis(1500);
+
 /// A chain of hand-backs that runs on its own thread.
 pub type Chain = (&'static str, Box<dyn FnOnce() + Send>);
 
@@ -92,6 +95,10 @@ pub fn hand_back(why: &str) {
                 super::hold_lease::stop(); // no lease left for a later app
                 super::calibrate_ui::cancel(); // mid-calibration: the colours go back
                 super::led_map_ui::quit(); // mid "Find my LEDs": the lights go back
+                                           // After the scene and the leases have ended: no PC light stays dark (#1610).
+                if !super::pc_lights::hand_back(LIGHTS_BACK) {
+                    super::app_log::early("Foxglove: quitting; PC lights may still be dark");
+                }
                 super::lamp_hold::stop(); // the keyboard's LampArrays to the next controller
             }),
         ),

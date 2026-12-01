@@ -250,8 +250,9 @@ pub struct CatalogDevice {
     pub lighting_app: Option<String>,
     /// `away = "own"` for a device left alone while the display is off or the computer
     /// sleeps; it goes dark when unset (#1610).
+    /// Unset is [`Self::at_away`]'s default, and takes a replaced bundled entry's value.
     #[serde(default)]
-    pub away: DeviceAway,
+    pub away: Option<DeviceAway>,
     /// What it does at sleep, where that differs from [`Self::away`] ([`Self::at_sleep`]).
     #[serde(default)]
     pub sleep: Option<DeviceAway>,
@@ -318,7 +319,7 @@ impl CatalogDevice {
             kind: DeviceKind::Other,
             shape: None,
             lighting_app: None,
-            away: DeviceAway::Dark,
+            away: None,
             sleep: None,
             conflicts: Vec::new(),
             zones,
@@ -345,9 +346,14 @@ impl CatalogDevice {
         }
     }
 
-    /// What it does at sleep: [`Self::sleep`], else the same as [`Self::away`].
+    /// What it does while the display is off: [`Self::away`], else dark.
+    pub fn at_away(&self) -> DeviceAway {
+        self.away.unwrap_or_default()
+    }
+
+    /// What it does at sleep: [`Self::sleep`], else the same as [`Self::at_away`].
     pub fn at_sleep(&self) -> DeviceAway {
-        self.sleep.unwrap_or(self.away)
+        self.sleep.unwrap_or(self.at_away())
     }
 
     /// What the board can do, as the catalog says.
@@ -413,8 +419,8 @@ impl CatalogDevice {
         if let Some(app) = &self.lighting_app {
             out.push_str(&format!("lighting_app = {}\n", quote(app)));
         }
-        if self.away != DeviceAway::Dark {
-            out.push_str(&format!("away = \"{}\"\n", self.away.id()));
+        if let Some(away) = self.away {
+            out.push_str(&format!("away = \"{}\"\n", away.id()));
         }
         if let Some(sleep) = self.sleep {
             out.push_str(&format!("sleep = \"{}\"\n", sleep.id()));
@@ -553,9 +559,10 @@ impl Catalog {
     }
 
     /// The user's own entries over this catalog: a local entry replaces a bundled one for the
-    /// same VID/PID, and a local hint a bundled one with the same id. A local zone that
-    /// doesn't say what it shows while away takes that from the replaced entry's same zone,
-    /// so an entry saved before the key existed keeps its white zone (#1610).
+    /// same VID/PID, and a local hint a bundled one with the same id. A local entry, or one
+    /// of its zones, that doesn't say what it does while away (or at sleep) takes that from
+    /// the replaced entry (the same zone), so an entry saved before the keys existed keeps
+    /// its white zone (#1610).
     pub fn with_local(mut self, local: &Catalog) -> Self {
         for h in &local.hints {
             self.hints.retain(|b| b.id != h.id);
@@ -565,6 +572,8 @@ impl Catalog {
             let mut d = d.clone();
             d.local = true;
             if let Some(known) = self.find(d.vid, d.pid) {
+                d.away = d.away.or(known.away);
+                d.sleep = d.sleep.or(known.sleep);
                 for zone in &mut d.zones {
                     zone.away = zone.away.or_else(|| {
                         let same = known.zones.iter().find(|k| k.id == zone.id);
@@ -896,14 +905,20 @@ mod tests {
         // Without the new keys an entry reads and is written as before: dark.
         let plain = Catalog::parse(&entry("", "")).unwrap();
         let d = &plain.devices[0];
-        assert_eq!((d.away, d.at_sleep()), (DeviceAway::Dark, DeviceAway::Dark));
+        assert_eq!(
+            (d.at_away(), d.at_sleep()),
+            (DeviceAway::Dark, DeviceAway::Dark)
+        );
         assert_eq!(d.zones[0].away, None);
         assert!(!d.to_toml().contains("away"), "{}", d.to_toml());
         assert!(!d.to_toml().contains("sleep"), "{}", d.to_toml());
         // `sleep` follows `away` unless it says otherwise.
         let own = Catalog::parse(&entry("away = \"own\"\n", ", away = \"white\"")).unwrap();
         let d = &own.devices[0];
-        assert_eq!((d.away, d.at_sleep()), (DeviceAway::Own, DeviceAway::Own));
+        assert_eq!(
+            (d.at_away(), d.at_sleep()),
+            (DeviceAway::Own, DeviceAway::Own)
+        );
         assert_eq!(d.zones[0].away, Some(ZoneAway::White));
         let back = Catalog::parse(&d.to_toml()).expect("written back");
         assert_eq!(&back.devices[0], &{
@@ -914,7 +929,10 @@ mod tests {
         });
         let split = Catalog::parse(&entry("sleep = \"own\"\n", "")).unwrap();
         let d = &split.devices[0];
-        assert_eq!((d.away, d.at_sleep()), (DeviceAway::Dark, DeviceAway::Own));
+        assert_eq!(
+            (d.at_away(), d.at_sleep()),
+            (DeviceAway::Dark, DeviceAway::Own)
+        );
         let back = Catalog::parse(&d.to_toml()).expect("written back");
         assert_eq!(back.devices[0].sleep, Some(DeviceAway::Own));
         assert!(Catalog::parse(&entry("away = \"white\"\n", "")).is_err());
@@ -938,7 +956,7 @@ mod tests {
             let merged = Catalog::bundled().with_local(local);
             let case = merged.find(0x103c, 0x84fd).unwrap();
             assert!(case.local);
-            dark_colours(case.away, &case.zones, case.zones.len())
+            dark_colours(case.at_away(), &case.zones, case.zones.len())
         };
         let old = local("");
         assert_eq!(dark(&old), Some(vec![(0, BLACK), (1, WHITE)]), "by zone id");
@@ -954,6 +972,26 @@ mod tests {
             Some(vec![(0, BLACK), (1, BLACK)]),
             "still its own"
         );
+        // The device's own keys merge the same way; an explicit `dark` stays.
+        let entry = |keys: &str| {
+            Catalog::parse(&format!(
+                "[[device]]\nname = \"Mine\"\nvid = 1\npid = 2\nprotocol = \"none\"\n{keys}"
+            ))
+            .unwrap()
+        };
+        let merged = |keys: &str| {
+            let bundled = entry("away = \"own\"\nsleep = \"own\"\n");
+            let merged = bundled.with_local(&entry(keys));
+            let d = merged.find(1, 2).unwrap();
+            (d.at_away(), d.at_sleep())
+        };
+        assert_eq!(merged(""), (DeviceAway::Own, DeviceAway::Own));
+        assert_eq!(
+            merged("away = \"dark\"\n"),
+            (DeviceAway::Dark, DeviceAway::Own)
+        );
+        let kept = entry("away = \"dark\"\n");
+        assert!(kept.devices[0].to_toml().contains("away = \"dark\""));
     }
 
     #[test]
@@ -964,7 +1002,7 @@ mod tests {
         let ids: Vec<u8> = case.zones.iter().map(|z| z.id).collect();
         assert_eq!(ids, vec![1, 2, 5, 6, 7]);
         assert_eq!(
-            dark_colours(case.away, &case.zones, case.zones.len()),
+            dark_colours(case.at_away(), &case.zones, case.zones.len()),
             Some(vec![
                 (0, WHITE),
                 (1, BLACK),

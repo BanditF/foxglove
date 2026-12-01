@@ -3,11 +3,12 @@
 //! while it is dark.
 //!
 //! The one reason so far is the display being off (sleep joins it with the next slice). A lock
-//! alone is none, and quitting changes nothing. It all runs on [`super::away`]'s edges: no poll
+//! alone is none. Quitting while dark writes the boards back
+//! ([`super::pc_lights::hand_back`]). It all runs on [`super::away`]'s edges: no poll
 //! and no timer. Where Windows never says the display went off, nothing here happens; each
 //! signal heard is logged, so a run on real hardware shows which arrived.
 
-use foxglove_devices::pc_lighting::{LampAccess, LightingDevice, OnboardEffect};
+use foxglove_devices::pc_lighting::{LampAccess, LightingDevice, OnboardEffect, WHITE};
 use foxglove_devices::{Result, Rgb};
 
 use super::away::{self, Change, Subscription};
@@ -51,8 +52,10 @@ pub struct Veiled {
     /// The colours standing for the board while it shows the dark instead, until a write puts
     /// them on again.
     kept: Option<Vec<Option<Rgb>>>,
-    /// The board was sent the dark and nothing has taken on it since.
-    owed: bool,
+    /// The zones sent the dark that nothing has taken on since.
+    darkened: Vec<usize>,
+    /// Something was written while the board was held, and hasn't reached it.
+    pending: bool,
     /// The effect asked for while dark.
     kept_effect: Option<String>,
 }
@@ -63,7 +66,8 @@ impl Veiled {
             inner,
             dark: false,
             kept: None,
-            owed: false,
+            darkened: Vec::new(),
+            pending: false,
             kept_effect: None,
         }
     }
@@ -82,7 +86,11 @@ impl Veiled {
     /// Holds the device and sends it its dark colours. What [`Self::colors`] says stays.
     pub fn darken(&mut self, colors: &[(usize, Rgb)]) -> Result<()> {
         self.hold();
-        self.owed = true;
+        for &(i, _) in colors {
+            if !self.darkened.contains(&i) {
+                self.darkened.push(i);
+            }
+        }
         self.inner.set_zones(colors)
     }
 
@@ -94,7 +102,19 @@ impl Veiled {
 
     /// Whether the board was sent the dark and hasn't had its colours or effect back.
     pub fn owed(&self) -> bool {
-        self.owed
+        !self.darkened.is_empty()
+    }
+
+    /// Whether the board still has something coming: [`Self::owed`], or a write that was held
+    /// back from it.
+    pub fn due(&self) -> bool {
+        self.owed() || self.pending
+    }
+
+    /// A write took: nothing is outstanding.
+    fn settled(&mut self) {
+        self.darkened.clear();
+        self.pending = false;
     }
 }
 
@@ -123,7 +143,7 @@ impl LightingDevice for Veiled {
     }
 
     /// Dark: kept for later. After the dark, the first write puts every kept colour back with
-    /// it.
+    /// it, and white on a darkened zone with no colour at all: none stays black.
     fn set_zones(&mut self, colors: &[(usize, Rgb)]) -> Result<()> {
         let Some(kept) = self.kept.as_mut() else {
             return self.inner.set_zones(colors);
@@ -131,10 +151,16 @@ impl LightingDevice for Veiled {
         if self.dark {
             merge(kept, colors);
             self.kept_effect = None;
+            self.pending = true;
             return Ok(());
         }
         let mut all = kept.clone();
         merge(&mut all, colors);
+        for &i in &self.darkened {
+            if let Some(slot) = all.get_mut(i) {
+                slot.get_or_insert(WHITE);
+            }
+        }
         let all: Vec<_> = all
             .into_iter()
             .enumerate()
@@ -142,7 +168,7 @@ impl LightingDevice for Veiled {
             .collect();
         self.inner.set_zones(&all)?;
         self.kept = None;
-        self.owed = false;
+        self.settled();
         Ok(())
     }
 
@@ -166,10 +192,11 @@ impl LightingDevice for Veiled {
     fn set_effect(&mut self, name: &str, colors: &[(usize, Vec<Rgb>)]) -> Result<()> {
         if self.dark {
             self.kept_effect = Some(name.to_string());
+            self.pending = true;
             return Ok(());
         }
         self.inner.set_effect(name, colors)?;
-        self.owed = false;
+        self.settled();
         Ok(())
     }
 }
