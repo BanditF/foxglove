@@ -68,14 +68,14 @@ model unloaded after. Post at most 20 lines on the issue, relabel `local-review`
 `tools\digest.ps1 <file>` (local model; big outputs over 8k chars) gives a digest: a POINTER to where to read, never evidence. Open the raw lines it points to before you act, quote nothing from the digest as fact, and read the raw whole when the digest says "not stated" or you act on a cause, verdict or count. Shadow test 11/13-14: 28/30 digests were fine, 2 inverted a clause (a cause, a CI status). Exit 3 = game or busy GPU: read the raw.
 
 ## Session economy
-- Session economy (docs/agents.md, Models and sessions): restart at ~150k context with a state note; one session per issue, retries by SendMessage, check merged PRs before starting; Sonnet for engineers.
+- Session economy (docs/agents.md, Models and sessions): standing sessions run on auto-compaction (no restart at a context size); one session per issue, retries by SendMessage, check merged PRs before starting; Sonnet for engineers.
 
 ## Talking to the Hub
 - The Hub only sees what you send it with `SendMessage`. Send ONE line at each milestone: PR opened,
   merged, blocked, design note or report ready. No one-word interim replies.
 - Never end a turn while your own PR is in the gate or CI: wait on its result (events, bounded),
   merge if green, then continue with the next queue item in the same turn. End a turn only when the
-  queue is empty, you are blocked, or weekly usage hits 92%.
+  queue is empty, you are blocked, or weekly usage hits 99% (the only usage stop).
 
 ## Report
 To the Hub, in at most 5 lines: the board state (both halves' build), what passed and failed,

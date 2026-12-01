@@ -41,9 +41,13 @@ it `compute:claude`. Tag every issue you triage.
 - Merge only after the author says "ready to merge", the gate passed and the code-reviewer agent
   approved. Follow-ups go in new PRs.
 - Steps: one PR at a time, in stack order. Rebase the PR onto current main so it holds only its
-  own changes, run `scripts/check.ps1` on that head, push, wait for CI on that head, then
-  `gh pr merge <n> --squash` (one squash commit per PR). Never merge a stack through its top PR,
-  close lower PRs as "included", or retitle a PR to the whole stack.
+  own changes, run `scripts/check.ps1` on that head, push, wait for the checks GitHub starts by
+  itself on that head, then `gh pr merge <n> --squash` (one squash commit per PR). Never merge a
+  stack through its top PR, close lower PRs as "included", or retitle a PR to the whole stack.
+- Which CI: `checks.yml` (scripts, config), `zmk-sim.yml` and the firmware builds (firmware
+  paths) start by themselves; wait for them to pass. The Rust and app workflows run only by hand,
+  so for `crates/` and `app/` `check.ps1` is the gate. `scripts/merge-pr.sh` does not wait for CI:
+  use it only for a PR that starts no GitHub check.
 - Base rule (the guard checks it, `scripts/hooks/guard.py` `expected_base`):
   - `backport/*`, `*-backport`, and `*-0.x` go to `release/0.x`, except `docs/*-0.x`;
   - `forward/*` and `*-main` go to `main`;
@@ -52,7 +56,8 @@ it `compute:claude`. Tag every issue you triage.
 - Keep a separate merge worktree, each with its own target dir, for main and for `release/0.1`.
   Never share one `CARGO_TARGET_DIR` between them.
 - After each merge, run `scripts/clean-worktrees.ps1 -Apply`.
-- Never push `app-v*` or `fw-v*` tags. Publishing a release needs the user's explicit OK.
+- Never push `app-v*` or `fw-v*` tags from this session: tags are the Hub's call. Publishing a
+  release (a tag push can publish by itself) needs the user's explicit OK.
 
 ## While a game runs
 
@@ -71,13 +76,13 @@ Everything else continues as normal: local builds (at below-normal priority), `g
   (release/0.1). `clean-worktrees.ps1` skips both names.
 - Firmware changes need a Test lab hardware pass. On-call flashes. Test-and-revert flashes have
   a standing OK. Send flash-ready firmware (build run plus health checks) to the Hub: other
-  flashes, rollbacks included, are the Hub's call. GA flashes, tags and system changes need the
-  user's go via the Hub; reset taps are a human step.
+  flashes, rollbacks included, and tags are the Hub's call. GA flashes, public releases and system
+  changes need the user's go via the Hub; reset taps are a human step.
 - Human-only steps go as rows in the needs-human queue (#90), batched, with exact steps and time.
   Never one by one.
 
 ## Session economy
-- Session economy (docs/agents.md, Models and sessions): restart at ~150k context with a state note; one session per issue, retries by SendMessage, check merged PRs before starting; Sonnet for engineers.
+- Session economy (docs/agents.md, Models and sessions): standing sessions run on auto-compaction (no restart at a context size); one session per issue, retries by SendMessage, check merged PRs before starting; Sonnet for engineers.
 
 ## Usage limits and waiting work
 - Never run this session on Fable. A subagent that stops with "You've hit your ... limit" is re-run
@@ -94,9 +99,11 @@ Everything else continues as normal: local builds (at below-normal priority), `g
 ## Talking to the Hub
 - The Hub only sees what you send it with `SendMessage`. Send ONE line at each milestone: PR opened,
   merged, blocked, design note or report ready. No one-word interim replies.
+- Always hold one queue item that needs nothing from the user, so a blocking question never stops
+  all work.
 - Never end a turn while your own PR is in the gate or CI: wait on its result (events, bounded),
   merge if green, then continue with the next queue item in the same turn. End a turn only when the
-  queue is empty, you are blocked, or weekly usage hits 92%.
+  queue is empty, you are blocked, or weekly usage hits 99% (the only usage stop).
 
 ## Report
 To the Hub, in at most 5 lines: what merged (PR numbers from `gh` output only), what's next,
