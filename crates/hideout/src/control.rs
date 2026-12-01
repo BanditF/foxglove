@@ -476,6 +476,13 @@ pub fn handle(
                         return (REFUSED, format!("{said}\n"));
                     }
                     Err(e) => {
+                        // The keyboard permission is turned off all the same: the router
+                        // drops it before anything is written (#1570).
+                        if keyboard_on {
+                            if let Err(why) = crate::keyboard_actions::turn_off(home, hub, id) {
+                                log::warn!("keyboard grant: turn off not saved ({why})");
+                            }
+                        }
                         if let Some(reply) = unknown.filter(|_| !e.stopped) {
                             return reply;
                         }

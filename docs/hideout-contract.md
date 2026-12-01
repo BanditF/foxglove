@@ -2120,7 +2120,8 @@ doesn't have exit 1, say there is no such app and change nothing. A `revoke` of 
 the same only when the running hub held no permission under it (allowed, or kept for an app it
 had not learnt yet) and no keyboard permission, and the request stopped nothing that ran;
 otherwise it turns off or stops what there is, with the replies of a turn-off. An app list that
-can't be read doesn't count as not having the id.
+can't be read doesn't count as not having the id. A `revoke` with `--keyboard` turns the keyboard
+permission off even when the turn-off of the items it names can't be saved.
 `grant`, `deny` and `revoke` are requests to the
 **running hub** (its control pipe): without
 a hub they exit 5 and change nothing. There is no `--yes` and no `--all` for grant; a missing code
