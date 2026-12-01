@@ -3012,6 +3012,133 @@ mod tests {
         d
     }
 
+    /// A dialog asking for one live stream of each class, as the registry describes them.
+    fn stream_dialog() -> PermDialog {
+        use ChannelClass::{Keys, Normal, Sensitive, Unknown};
+        let stream = |raw: &str, class: ChannelClass, carries: &str| {
+            let sensitive = class != Normal;
+            let g = if sensitive {
+                Group::Sensitive
+            } else {
+                Group::MakeChanges
+            };
+            ListItem {
+                stream: Some(Stream {
+                    class,
+                    carries: carries.into(),
+                    from: "Example Lights".into(),
+                }),
+                ..item(raw, g, sensitive, !sensitive)
+            }
+        };
+        let mut d = dialog();
+        d.items = vec![
+            stream("channel.open:lights/a", Normal, "It carries: Colours"),
+            stream(
+                "channel.open:lights/b",
+                Sensitive,
+                "Sensitive. It carries: Names",
+            ),
+            stream(
+                "channel.open:lights/c",
+                Keys,
+                "Sensitive. It carries: Every key",
+            ),
+            stream(
+                "channel.open:lights/d",
+                Unknown,
+                "Sensitive. Unknown data from Example Lights. Hideout can't say what this \
+                 stream carries.",
+            ),
+        ];
+        d
+    }
+
+    #[test]
+    fn a_live_stream_is_said_with_what_it_carries() {
+        let d = stream_dialog();
+        let said: Vec<String> = d.items.iter().map(|i| i.said()).collect();
+        assert_eq!(
+            said,
+            [
+                "Make changes when an app asks: line of channel.open:lights/a. It carries: \
+                 Colours, checked",
+                "Sensitive: line of channel.open:lights/b. Sensitive. It carries: Names, \
+                 sensitive, not checked",
+                "Sensitive: line of channel.open:lights/c. Sensitive. It carries: Every key, \
+                 sensitive, not checked",
+                "Sensitive: line of channel.open:lights/d. Sensitive. Unknown data from Example \
+                 Lights. Hideout can't say what this stream carries, sensitive, not checked",
+            ]
+        );
+        for i in &d.items {
+            let carries = i.stream.as_ref().map(|s| s.carries.as_str());
+            assert_eq!(i.sub_line_with(d.held()).as_deref(), carries, "{}", i.raw);
+        }
+    }
+
+    #[test]
+    fn a_live_stream_has_the_risk_words_of_its_class() {
+        let mut d = stream_dialog();
+        assert_eq!(d.items[0].group_risk_line("Foxglove"), None);
+        for (i, risk) in [
+            "This lets Foxglove receive everything this stream carries.",
+            "This lets Foxglove see every key you press.",
+            "This lets Foxglove receive whatever Example Lights sends on it.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let item = &d.items[i + 1];
+            assert_eq!(item.risk_line("Foxglove"), risk);
+            assert_eq!(item.group_risk_line("Foxglove").as_deref(), Some(risk));
+            assert_eq!(
+                item.confirm_line("Foxglove"),
+                format!("{}. {risk}", item.line)
+            );
+        }
+        assert_eq!(
+            d.capability_line().unwrap(),
+            "Foxglove can: receive sensitive data from another app, see every key you press, \
+             and receive unknown data from another app."
+        );
+        assert_eq!(
+            d.sensitive_note(),
+            "Hideout can't limit what Foxglove does with these."
+        );
+        // A keys stream and every key press are said once.
+        let keys = d.items.remove(2);
+        d.items = vec![item("key.events", Group::Sensitive, true, false), keys];
+        assert_eq!(
+            d.capability_line().unwrap(),
+            "Foxglove can: see every key you press."
+        );
+    }
+
+    #[test]
+    fn a_sensitive_live_stream_is_only_set_by_hand_and_confirmed() {
+        let mut d = stream_dialog();
+        // The All box covers the normal stream alone.
+        d.toggle_all();
+        d.toggle_all();
+        let checked: Vec<bool> = d.items.iter().map(|i| i.checked).collect();
+        assert_eq!(checked[1..], [false, false, false]);
+        for raw in ["b", "c", "d"] {
+            d.set_checked(&format!("channel.open:lights/{raw}"), true);
+        }
+        for i in &d.items[1..] {
+            assert!(
+                i.checked && !i.counts(),
+                "not before I understand: {}",
+                i.raw
+            );
+        }
+        for i in &mut d.items {
+            i.confirmed = i.sensitive;
+        }
+        assert!(d.items[1..].iter().all(|i| i.counts()));
+    }
+
     #[test]
     fn the_capability_line_is_built_from_the_asks_sensitive_first() {
         let d = fr2_dialog(&[

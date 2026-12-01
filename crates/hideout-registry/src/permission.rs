@@ -11,7 +11,7 @@
 //! method does (a test in `hideout-router` keeps it so).
 
 use hideout_contract::capability::{check_grantable, has_switch, Capability};
-use hideout_contract::module::clean_line;
+use hideout_contract::module::{clean_line, hidden_in_argument};
 use hideout_contract::permission::{fact_words, Permission, FACT_NAME_MAX};
 use hideout_contract::{Error, ErrorId};
 use serde::Serialize;
@@ -87,8 +87,10 @@ impl ChannelClass {
 pub const CAPABILITY_LINE_MAX: usize = 160;
 
 /// A catalog's risk and capability line as they are shown: the class, and the line cleaned and
-/// cut at [`CAPABILITY_LINE_MAX`]. `None` (unknown) unless the risk is a known one and something
-/// is left of the line. A `normal` line that had to be cut can't vouch for "normal".
+/// cut at [`CAPABILITY_LINE_MAX`]. `None` (unknown) unless the risk is a known one and the part of
+/// the line that is shown draws as something: a line of only blank or invisible characters
+/// ([`hidden_in_argument`]) says nothing. A `normal` line that had to be cut can't vouch for
+/// "normal".
 fn vouched(risk: &str, capability: &str) -> Option<(ChannelClass, String)> {
     let class = match risk {
         "normal" => ChannelClass::Normal,
@@ -97,7 +99,14 @@ fn vouched(risk: &str, capability: &str) -> Option<(ChannelClass, String)> {
         _ => return None,
     };
     let whole = clean_line(capability, usize::MAX)?;
-    if whole.chars().count() <= CAPABILITY_LINE_MAX {
+    let cut = whole.chars().count() > CAPABILITY_LINE_MAX;
+    // A cut line gives its last place to the "\u{2026}".
+    let shown = CAPABILITY_LINE_MAX - usize::from(cut);
+    let draws = |c: char| !c.is_whitespace() && !hidden_in_argument(c);
+    if !whole.chars().take(shown).any(draws) {
+        return None;
+    }
+    if !cut {
         return Some((class, whole));
     }
     let class = match class {

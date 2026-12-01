@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hideout_contract::module::Visibility;
-use hideout_registry::permission::{ChannelClass, Group, Item};
+use hideout_registry::permission::{ChannelClass, Group, Item, LIST_FORMAT};
 use hideout_registry::trust::{Accepted, Catalog, Entry};
 use hideout_registry::Registry;
 use serde_json::{json, Value};
@@ -100,6 +100,8 @@ fn each_state_has_its_class_group_and_line() {
     let long = "a".repeat(160);
     let over = "a".repeat(161);
     let cut = format!("Sensitive. It carries: {}\u{2026}", "a".repeat(159));
+    // Nothing of what would be shown draws.
+    let blank_start = format!("{}a", "\u{2800}".repeat(160));
     let whole = format!("It carries: {long}");
     use ChannelClass::{Keys, Normal, Sensitive, Unknown};
     for (risk, line, class, carries) in [
@@ -129,6 +131,16 @@ fn each_state_has_its_class_group_and_line() {
         ),
         ("normal", long.as_str(), Normal, whole.as_str()),
         ("normal", over.as_str(), Sensitive, cut.as_str()),
+        ("normal", "\u{3164}", Unknown, UNKNOWN),
+        ("sensitive", "\u{2800} \u{2800}", Unknown, UNKNOWN),
+        ("keys", "\u{115f}\u{1160}\u{ffa0}\u{fe0f}", Unknown, UNKNOWN),
+        ("normal", blank_start.as_str(), Unknown, UNKNOWN),
+        (
+            "normal",
+            "\u{2800}Colours",
+            Normal,
+            "It carries: \u{2800}Colours",
+        ),
     ] {
         offered(&mut reg, json!({ "capability": line, "risk": risk }));
         let shown = reg.channel_shown(FROM, "feed");
@@ -205,4 +217,36 @@ fn the_list_code_changes_with_what_a_stream_was_said_to_carry() {
         assert_eq!(id.as_deref(), Some("permission.list_changed"));
         assert!(reg.inventory.modules[APP].granted.is_empty());
     }
+}
+
+/// A list with no live stream has the code it had before streams were said (#1634): the digest of
+/// exactly these fields, so a stored OK still matches.
+#[test]
+fn the_code_of_a_list_without_a_stream_is_what_it_was() {
+    let (mut reg, _) = fx("plain-code");
+    let dir = scratch::temp_dir()
+        .join("hideout-channel-tests")
+        .join(format!("{}-plain-code", std::process::id()));
+    register(&mut reg, &dir, "plain", "Plain", "\"hub.notify\"");
+    let list = reg.permission_list("plain").unwrap();
+    assert!(!list.items.is_empty());
+    assert!(list.items.iter().all(|i| i.channel.is_none()));
+    assert!(list.run_args.is_empty());
+    let mut items: Vec<&Item> = list.items.iter().collect();
+    items.sort_by(|a, b| a.raw.cmp(&b.raw));
+    let items: Vec<Value> = items
+        .iter()
+        .map(|i| json!({"raw": i.raw, "state": i.state}))
+        .collect();
+    let before = json!({
+        "format": LIST_FORMAT,
+        "id": list.id,
+        "version": list.version,
+        "manifest_sha256": list.manifest_sha256,
+        "exe_path": list.exe_path.to_lowercase(),
+        "exe_sha256": list.exe_sha256,
+        "items": items,
+    });
+    let before = foxglove_plugin_trust::sha256_hex(before.to_string().as_bytes());
+    assert_eq!(list.list_hash, before);
 }

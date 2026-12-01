@@ -576,6 +576,78 @@ mod tests {
         }
     }
 
+    /// A stream of key presses goes under the keys; the others stay between apps, each said
+    /// with what it carries (#1634).
+    #[test]
+    fn a_live_stream_goes_by_what_it_carries() {
+        let streams = [
+            (
+                "channel.open:lights/a",
+                ChannelClass::Normal,
+                "It carries: Colours",
+            ),
+            (
+                "channel.open:lights/b",
+                ChannelClass::Sensitive,
+                "Sensitive. It carries: Names",
+            ),
+            (
+                "channel.open:lights/c",
+                ChannelClass::Keys,
+                "Sensitive. It carries: Every key",
+            ),
+            (
+                "channel.open:lights/d",
+                ChannelClass::Unknown,
+                "Sensitive. Unknown data from Example Lights. Hideout can't say what this stream \
+                 carries.",
+            ),
+        ];
+        let items = streams.map(|(raw, class, _)| {
+            let g = if class == ChannelClass::Normal {
+                Group::MakeChanges
+            } else {
+                Group::Sensitive
+            };
+            (raw, g, ItemWord::Allowed)
+        });
+        let mut s = section("a", "Example", &items);
+        for (i, (_, class, carries)) in s.items.iter_mut().zip(streams) {
+            i.stream = Some(Stream {
+                class,
+                carries: carries.into(),
+                from: "Example Lights".into(),
+            });
+        }
+        let g = group(&[s]);
+        let things: Vec<(Thing, bool, Vec<&str>)> = g
+            .iter()
+            .map(|g| {
+                let mut raws: Vec<&str> = g.rows.iter().map(|r| r.raw.as_str()).collect();
+                raws.sort_unstable();
+                (g.thing, g.sensitive(), raws)
+            })
+            .collect();
+        assert_eq!(things.len(), 2);
+        assert!(things.contains(&(Thing::Keys, true, vec![streams[2].0])));
+        assert!(things.contains(&(
+            Thing::BetweenApps,
+            true,
+            vec![streams[0].0, streams[1].0, streams[3].0]
+        )));
+        for g in &g {
+            for r in &g.rows {
+                let carries = streams.iter().find(|s| s.0 == r.raw).unwrap().2;
+                assert_eq!(r.row_line().as_deref(), Some(carries));
+                assert!(
+                    r.said(g.thing).ends_with(&format!(". {carries}")),
+                    "{}",
+                    r.said(g.thing)
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_permission_goes_under_its_thing() {
         for (raw, thing) in [

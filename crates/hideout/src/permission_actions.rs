@@ -3469,6 +3469,58 @@ mod tests {
         assert!(!note(&f).contains(ID), "{}", note(&f));
     }
 
+    /// What a list item says about its live stream reaches the dialog and the app's page
+    /// (#1634), for an item that waits and for an allowed one.
+    #[test]
+    fn a_live_streams_class_and_line_reach_the_dialog_and_the_app_page() {
+        use hideout_registry::permission::ChannelClass as R;
+        const OPEN: &str = "channel.open:fennec/art";
+        const UNKNOWN: &str = "Sensitive. Unknown data from another app. Hideout can't say what \
+                               this stream carries.";
+        let f = fx("stream-carried", &[OPEN]);
+        // The app it comes from isn't installed.
+        let d = build_dialog(&f.home, ID, None).unwrap();
+        let i = d.items.iter().find(|i| i.raw == OPEN).unwrap();
+        let s = i.stream.as_ref().unwrap();
+        assert_eq!(
+            (s.class, s.carries.as_str(), s.from.as_str()),
+            (ChannelClass::Unknown, UNKNOWN, "another app")
+        );
+        assert!(i.sensitive && !i.checked && i.group == Group::Sensitive);
+
+        for (said, class, carries) in [
+            (R::Normal, ChannelClass::Normal, "It carries: Colours"),
+            (
+                R::Sensitive,
+                ChannelClass::Sensitive,
+                "Sensitive. It carries: Names",
+            ),
+            (
+                R::Keys,
+                ChannelClass::Keys,
+                "Sensitive. It carries: Every key",
+            ),
+            (R::Unknown, ChannelClass::Unknown, UNKNOWN),
+        ] {
+            for allowed in [false, true] {
+                let mut v = view(&f);
+                let item = v.listing.items.iter_mut().find(|i| i.raw == OPEN).unwrap();
+                item.channel = Some(said);
+                item.carries = Some(carries.into());
+                if allowed {
+                    v.granted = std::mem::take(&mut v.listing.items);
+                    v.pending.clear();
+                }
+                let section = section_for(ID, &v, false).unwrap();
+                let row = section.items.iter().find(|i| i.raw == OPEN).unwrap();
+                assert_eq!(row.stream.as_ref().map(|s| s.class), Some(class));
+                assert_eq!(row.group, Group::Sensitive);
+                let under = section.row_line(row).unwrap();
+                assert_eq!(under.lines().next(), Some(carries), "{under}");
+            }
+        }
+    }
+
     /// #1534: turning off a permission to open or offer a live stream says a stream already
     /// coming may stay open; turning off anything else doesn't. When the app also keeps saved
     /// secrets it read, one line says both.
