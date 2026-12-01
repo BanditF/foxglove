@@ -683,7 +683,7 @@ fn watch_inventory(
                 }
             }
             // An app someone else saved as off no longer has an unsaved Off (#1553).
-            sup.reread_off(&reg);
+            sup.reread_off();
             note_needs_hub_names(&reg);
             rebuilds.sync(&reg, &sup);
             // Added but not in the registry yet (a lab folder whose manifest isn't written):

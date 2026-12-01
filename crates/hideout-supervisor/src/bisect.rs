@@ -429,6 +429,10 @@ pub enum Act {
     StartNormally,
     /// Try again.
     TryAgain,
+    /// Try again on a result whose Turn off couldn't be saved (#1561): saves it.
+    SaveOff,
+    /// Close that result.
+    Close,
 }
 
 /// Which card the bar shows.
@@ -441,11 +445,16 @@ pub enum Kind {
     Found,
     NotFound,
     HubItself,
+    /// The result's Turn off couldn't be saved: the app is stopped (#1561).
+    Held,
 }
 
 impl Kind {
     pub fn is_result(self) -> bool {
-        matches!(self, Kind::Found | Kind::NotFound | Kind::HubItself)
+        matches!(
+            self,
+            Kind::Found | Kind::NotFound | Kind::HubItself | Kind::Held
+        )
     }
 }
 
@@ -817,6 +826,12 @@ pub mod words {
             _ => format!("rounds {}", and_list(&r)),
         };
         format!("Hideout closed in {which} with {module} on, and stayed open without it.")
+    }
+
+    pub const CLOSE: &str = "Close";
+
+    pub fn held_title(module: &str) -> String {
+        format!("{module}: stopped until Hideout closes")
     }
 
     pub fn turn_off(module: &str) -> String {

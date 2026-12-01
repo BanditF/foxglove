@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hideout_contract::capability::has_switch;
@@ -174,6 +174,17 @@ fn read_manifest(reg: &Registry, id: &str) -> Read {
         }
         m => Read::Module(m.ok()),
     }
+}
+
+/// What the app list's two files hold now, to tell a change to them from any other change
+/// in the folder (a save that failed leaves one too).
+fn list_stamp(home: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for file in ["inventory.json", "hideout.toml"] {
+        std::fs::read(home.join(file)).ok().hash(&mut h);
+    }
+    h.finish()
 }
 
 /// The root-cause graph's edges from `id` (§4.4), when it has any.
@@ -531,6 +542,11 @@ struct Inner {
     /// what the inventory watch reads from `hideout.toml` until the hand-over ends. `true`: the
     /// user turned the app off meanwhile, so the hand-over starts nothing.
     handing: Mutex<BTreeMap<String, bool>>,
+    /// Held through a Turn off, the saving and starting of a Turn on, and one retry of an
+    /// unsaved Off ([`Supervisor::reread_off`]), so a retry never undoes a later choice.
+    choosing: Mutex<()>,
+    /// What the app list read as when an unsaved Off was said or last tried, by app.
+    list_seen: Mutex<BTreeMap<String, u64>>,
     remove_done: Mutex<Option<RemoveDone>>,
     /// Notifications made before the shell's notifier was set (a withdrawal found at hub start):
     /// delivered by [`Supervisor::set_notifier`]. At most [`EARLY_NOTES`].
@@ -850,6 +866,8 @@ impl Supervisor {
             list_busy: Mutex::new(BTreeSet::new()),
             on_busy: Mutex::new(BTreeSet::new()),
             handing: Mutex::new(BTreeMap::new()),
+            choosing: Mutex::new(()),
+            list_seen: Mutex::new(BTreeMap::new()),
             remove_done: Mutex::new(None),
             early: Mutex::new(Vec::new()),
             calls: Mutex::new(BTreeMap::new()),
@@ -1639,6 +1657,7 @@ impl Supervisor {
         // Marked before anything is written, so the hand-over's start sees it
         // ([`Supervisor::start_after_hand_over`]).
         self.mark_turned_off(id, true);
+        let choosing = self.0.choosing.lock().unwrap();
         // From the environment, so a lab hub's lab modules are known and saved too (#1076).
         let saved =
             Registry::open_from_env(&self.0.home).and_then(|mut r| r.set_enabled(id, false));
@@ -1650,10 +1669,14 @@ impl Supervisor {
             .err()
             .filter(|_| self.file_says_on(id))
             .map(words::OffUnsaved::of);
-        self.feed(match unsaved {
+        if unsaved.is_some() {
+            self.note_list(id);
+        }
+        let ev = match unsaved {
             Some(why) => Ev::DisableUnsaved { id: id.into(), why },
             None => Ev::Disable { id: id.into() },
-        });
+        };
+        self.feed_choice(ev, choosing);
         // An app whose manifest can't be used has nothing for the policy to stop, so what it
         // left is ended here too (#1588).
         self.end_retired(id);
@@ -1665,15 +1688,43 @@ impl Supervisor {
         Registry::open_from_env(&self.0.home).map_or(true, |r| r.hub.enabled(id))
     }
 
-    /// The inventory watch read `reg` (#1553): an app saved as off by now no longer has an
-    /// unsaved Off, unless a hand-over still holds it.
-    pub fn reread_off(&self, reg: &Registry) {
+    /// Why `id`'s Off isn't saved, while it isn't (#1553).
+    pub fn off_unsaved(&self, id: &str) -> Option<words::OffUnsaved> {
+        self.0.policy.lock().unwrap().off_unsaved_why(id)
+    }
+
+    fn note_list(&self, id: &str) {
+        let now = list_stamp(&self.0.home);
+        self.0.list_seen.lock().unwrap().insert(id.into(), now);
+    }
+
+    /// The inventory watch woke (#1553, #1561). An app saved as off by now no longer has an
+    /// unsaved Off. One still saved as on stays stopped, whoever wrote that, and if the app list
+    /// changed since the last try its Off is saved once more; a try that fails says nothing new.
+    /// An app held for a hand-over is left alone.
+    pub fn reread_off(&self) {
         // Taken first: the policy's lock is not held while the hand-overs' is taken.
         let unsaved = self.0.policy.lock().unwrap().off_unsaved();
         for id in unsaved {
-            if !reg.hub.enabled(&id) && !self.hand_over_held(&id) {
-                self.feed(Ev::SavedBack { id, failed: None });
+            let choosing = self.0.choosing.lock().unwrap();
+            // Looked at under the lock: a Start again or a Turn off may have settled it.
+            if self.off_unsaved(&id).is_none() || self.hand_over_held(&id) {
+                continue;
             }
+            if self.file_says_on(&id) {
+                let now = list_stamp(&self.0.home);
+                if self.0.list_seen.lock().unwrap().insert(id.clone(), now) == Some(now) {
+                    continue;
+                }
+                let saved = Registry::open_from_env(&self.0.home)
+                    .and_then(|mut r| r.set_enabled(&id, false));
+                if let Err(e) = saved {
+                    log::info!("supervisor: {id}: off still not saved: {e:?}");
+                    continue;
+                }
+                log::info!("supervisor: {id}: off saved at a change of the app list");
+            }
+            self.feed_choice(Ev::SavedBack { id, failed: None }, choosing);
         }
     }
 
@@ -1766,6 +1817,7 @@ impl Supervisor {
             } else {
                 words::OffUnsaved::Unsaved
             };
+            self.note_list(id);
             self.feed(Ev::SavedBack {
                 id: id.into(),
                 failed: Some(why),
@@ -2203,15 +2255,18 @@ impl Supervisor {
     }
 
     fn save_and_start(&self, id: &str) -> Result<(), String> {
+        let choosing = self.0.choosing.lock().unwrap();
         self.save_on(id)?;
         if self.safe_mode() {
             log::info!("supervisor: {id}: turned on; not started in safe mode");
         }
         // Turned on again while its Remove waited for it to stop: the Remove is dropped.
-        if self.0.removing.lock().unwrap().remove(id).is_some() {
+        let dropped = self.0.removing.lock().unwrap().remove(id).is_some();
+        // The user's Turn on ends an unsaved Off, also when there was nothing to write.
+        self.feed_choice(Ev::Enable { id: id.into() }, choosing);
+        if dropped {
             self.remove_done(id, Err("turned on again".into()));
         }
-        self.feed(Ev::Enable { id: id.into() });
         // A fact it waits for that was set while it was off starts it now (§4.6, v1.10).
         self.0.hub.act(|r| r.activation_due(Some(id)));
         Ok(())
@@ -2267,6 +2322,9 @@ impl Supervisor {
             .err()
             .filter(|_| self.file_says_on(id))
             .map(words::OffUnsaved::of);
+        if failed.is_some() {
+            self.note_list(id);
+        }
         // Said while the app is still held, so nothing reads it as settled in between.
         self.feed(Ev::SavedBack {
             id: id.into(),
@@ -2474,6 +2532,15 @@ impl Supervisor {
     /// One event into the policy; carries out what it returns.
     pub fn feed(&self, ev: Ev) {
         let cmds = self.0.policy.lock().unwrap().handle(ev, Instant::now());
+        self.run(cmds);
+        self.0.lab.stepped();
+    }
+
+    /// [`Self::feed`] for a choice made under `choosing`: the policy takes it under the lock,
+    /// and what follows runs after.
+    fn feed_choice(&self, ev: Ev, choosing: MutexGuard<'_, ()>) {
+        let cmds = self.0.policy.lock().unwrap().handle(ev, Instant::now());
+        drop(choosing);
         self.run(cmds);
         self.0.lab.stepped();
     }

@@ -136,7 +136,7 @@ fn an_unsaved_off_is_said_until_it_is_saved() {
 
     // Someone else saved it as off: the next read of the file clears it.
     save(&home, false);
-    sup.reread_off(&Registry::open(&home, true).unwrap());
+    sup.reread_off();
     assert_eq!(fact(&hub), None);
 
     // A save as on that needs a write is marked busy, once.
@@ -173,7 +173,7 @@ fn a_list_read_does_not_start_an_app_whose_off_is_unsaved() {
         assert_eq!(said(&hub, "state").as_deref(), Some("off"));
         assert_eq!(fact(&hub).as_deref(), Some("busy"));
         // The file still says on, so this settles nothing either.
-        sup.reread_off(&Registry::open(&home, true).unwrap());
+        sup.reread_off();
         assert_eq!(fact(&hub).as_deref(), Some("busy"));
     }
 
@@ -184,6 +184,125 @@ fn a_list_read_does_not_start_an_app_whose_off_is_unsaved() {
     assert_ne!(said(&hub, "state").as_deref(), Some("off"));
     drop(lock);
 
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// A change in the settings file that keeps the app saved as on.
+fn touch(home: &Path) {
+    let file = home.join("hideout.toml");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("# changed\n");
+    std::fs::write(file, text).unwrap();
+}
+
+/// While the Off isn't saved, a change of the app list tries to save it once, over a file
+/// someone else left saying on; no change, no try. Hideout opened again starts it (#1561).
+#[test]
+fn a_change_of_the_app_list_saves_the_off_once() {
+    let home = home("retry");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    save(&home, true);
+    let lock = held(&home);
+    assert!(sup.turn_off(ID).is_err());
+    drop(lock);
+    let on = || Registry::open(&home, true).unwrap().hub.enabled(ID);
+
+    // Nothing in the list changed (the failed save's own files wake the watch too).
+    sup.reread_off();
+    assert!(on());
+    assert_eq!(fact(&hub).as_deref(), Some("busy"));
+
+    // A change while the file is held: the try fails and says nothing new.
+    touch(&home);
+    let lock = held(&home);
+    sup.reread_off();
+    drop(lock);
+    assert_eq!(fact(&hub).as_deref(), Some("busy"));
+    // That change is used up.
+    sup.reread_off();
+    assert!(on());
+
+    touch(&home);
+    sup.reread_off();
+    assert!(!on());
+    assert_eq!(fact(&hub), None);
+    assert_eq!(said(&hub, "state").as_deref(), Some("off"));
+    assert_eq!(sup.pid(ID), None);
+
+    // Held again, then Hideout closes: the next one reads the file, which says on.
+    save(&home, true);
+    let lock = held(&home);
+    assert!(sup.turn_off(ID).is_err());
+    drop(lock);
+    drop(sup);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    assert_eq!(fact(&hub), None);
+    assert!(sup.pid(ID).is_some());
+    sup.turn_off(ID).unwrap();
+
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// The finder's result keeps its bar when its Turn off can't be saved (#1561).
+#[test]
+fn the_finders_result_stays_while_its_off_is_unsaved() {
+    use hideout_supervisor::bisect::{Act, Entry, Exit, Kind, Phase, Search};
+    use hideout_supervisor::finder::Finder;
+    let home = home("finder");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    save(&home, true);
+    let found = || {
+        let mut s = Search::new(vec![Entry {
+            ids: vec![ID.into()],
+            names: vec!["Unsaved".into()],
+        }])
+        .unwrap();
+        s.closed();
+        assert!(matches!(s.phase, Phase::Found { .. }), "{:?}", s.phase);
+        s.save(&home).unwrap();
+        Finder::start(&home, sup.clone(), Exit::Clean, "test")
+    };
+
+    let finder = found();
+    let lock = held(&home);
+    finder.act(Act::TurnOff);
+    let v = finder.view().unwrap();
+    assert_eq!(v.kind, Kind::Held);
+    assert_eq!(v.title, "Unsaved: stopped until Hideout closes");
+    assert_eq!(
+        v.lines,
+        ["Stopped until Hideout closes. Hideout was busy and couldn't save Off, so this app may start again the next time Hideout opens. Choose Try again in a moment to save it."]
+    );
+    assert_eq!(
+        v.buttons,
+        [
+            (Act::SaveOff, "Try again".to_string()),
+            (Act::Close, "Close".to_string())
+        ]
+    );
+    finder.act(Act::SaveOff);
+    assert!(finder.view().is_some_and(|n| n.seq > v.seq));
+    finder.act(Act::Close);
+    assert_eq!(finder.view(), None);
+    assert_eq!(fact(&hub).as_deref(), Some("busy"));
+
+    let finder = found();
+    finder.act(Act::TurnOff);
+    assert!(finder.view().is_some());
+    drop(lock);
+    finder.act(Act::SaveOff);
+    assert_eq!(finder.view(), None);
+    assert_eq!(fact(&hub), None);
+    assert_eq!(sup.pid(ID), None);
+
+    drop(finder);
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
