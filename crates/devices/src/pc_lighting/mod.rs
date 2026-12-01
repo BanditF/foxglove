@@ -104,6 +104,8 @@ pub struct Found {
     pub kind: DeviceKind,
     /// How its thumbnail is drawn, when the catalog says (#803).
     pub shape: Option<Shape>,
+    /// The app that sets its own lights, when the catalog says (#1610).
+    pub lighting_app: Option<String>,
     /// Apps that may fight Foxglove over its lights, from the catalog.
     pub conflicts: Vec<Conflict>,
 }
@@ -223,6 +225,7 @@ pub fn discover(catalog: &Catalog, hid: &[HidEntry]) -> Vec<Found> {
                 size: known.size,
                 kind: known.kind,
                 shape: known.shape,
+                lighting_app: known.lighting_app.clone(),
                 conflicts: known.conflicts.clone(),
             });
         }
@@ -256,6 +259,7 @@ pub fn discover(catalog: &Catalog, hid: &[HidEntry]) -> Vec<Found> {
             size: None,
             kind: DeviceKind::Other,
             shape: None,
+            lighting_app: None,
             conflicts: Vec::new(),
         });
     }
@@ -570,6 +574,31 @@ mod tests {
             path: path.into(),
             ..Default::default()
         }
+    }
+
+    /// #1610: the mouse's interfaces (a lamp-array one among them) make one row, listed only,
+    /// and "Add a device…" doesn't offer it.
+    #[test]
+    fn the_mouse_is_one_row_not_yet_controllable_and_not_offered_to_add() {
+        let catalog = Catalog::bundled();
+        let hid = vec![
+            entry(0x3794, 0xa300, 1, 2, "mouse"),
+            entry(0x3794, 0xa300, 0xff00, 1, "vendor"),
+            entry(
+                0x3794,
+                0xa300,
+                LAMP_ARRAY_USAGE_PAGE,
+                LAMP_ARRAY_USAGE,
+                "lamps",
+            ),
+        ];
+        let found = discover(&catalog, &hid);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].name, "Wireless mouse");
+        assert_eq!(found[0].control, Control::NotYet);
+        assert_eq!(found[0].lighting_app, None);
+        assert!(found[0].zones.is_empty());
+        assert!(unknown(&catalog, &hid).is_empty());
     }
 
     #[test]

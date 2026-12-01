@@ -89,6 +89,8 @@ pub struct Row {
     pub kind: foxglove_devices::pc_lighting::DeviceKind,
     /// How its thumbnail is drawn, when the catalog says (#803).
     pub shape: Option<foxglove_devices::pc_lighting::Shape>,
+    /// The app that sets its own lights, when the catalog says (#1610).
+    pub lighting_app: Option<String>,
     /// A Dynamic Lighting device Foxglove drives: whether Windows lets it now (#691).
     pub lamp_access: Option<pcl::LampAccess>,
     /// The effects it plays by itself that Foxglove can start, as its driver offers them.
@@ -1600,6 +1602,9 @@ impl Worker {
                     if device.calibration_hint.is_none() {
                         device.calibration_hint = b.calibration_hint.clone();
                     }
+                    if device.lighting_app.is_none() {
+                        device.lighting_app = b.lighting_app.clone();
+                    }
                 }
                 self.local.put(device);
                 self.save_local();
@@ -1912,6 +1917,7 @@ impl Worker {
                 size: None,
                 kind: pcl::DeviceKind::default(),
                 shape: None,
+                lighting_app: None,
                 conflicts: Vec::new(),
             };
             let Some(handle) = (self.lamp_opener)(&found) else {
@@ -2178,6 +2184,7 @@ impl Worker {
                     zone_roles: f.zones.iter().map(|z| z.role).collect(),
                     kind: f.kind,
                     shape: f.shape,
+                    lighting_app: f.lighting_app.clone(),
                     lamp_access: self.drivers.get(&f.key).and_then(|d| d.lamp_access()),
                     effects: self
                         .drivers
