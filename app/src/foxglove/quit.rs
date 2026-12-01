@@ -19,7 +19,8 @@
 //!  - the live feed and the wallpapers, which don't touch the keyboard.
 //!
 //! What hasn't finished by then is left as it is, with a log line, and the process exits.
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Once};
 use std::time::{Duration, Instant};
 
 /// The most a quit waits for its hand-backs: the process is gone in under 5 s.
@@ -64,15 +65,20 @@ pub fn within(deadline: Instant, chains: Vec<Chain>) -> Vec<&'static str> {
 /// from outside leaves exactly as a quit from the tray does. The hand-backs are the bounded part
 /// (4 s at most); a chain that is stuck is left as it is, and the process still exits.
 pub fn quit_app(why: &str) -> ! {
-    static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    // The first quit wins; a second one (the tray during a hand-over's quit, or the reverse)
-    // waits for the exit, so two hand-backs never run at once.
-    if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    leave_or_wait();
+    quit_with(why, hand_back, || std::process::exit(0))
+}
+
+/// The first way out wins. [`quit_app`], a planned exit and the GPU-reset restart ask here: the
+/// first goes on and must end the process; a later one (the tray during a hand-over's quit, a
+/// reset during an update's install) waits here for that exit (#1646).
+pub fn leave_or_wait() {
+    static LEAVING: AtomicBool = AtomicBool::new(false);
+    if LEAVING.swap(true, Ordering::SeqCst) {
         loop {
             std::thread::park();
         }
     }
-    quit_with(why, hand_back, || std::process::exit(0))
 }
 
 /// [`quit_app`] with its two steps given (tests pass their own and see the order).
@@ -81,8 +87,15 @@ pub fn quit_with<T>(why: &str, hand_back: impl FnOnce(&str), exit: impl FnOnce()
     exit()
 }
 
-/// The app's hand-backs before it exits, within [`BUDGET`]. Logs how it went.
+/// The app's hand-backs before it exits, within [`BUDGET`]. They run once: a later caller
+/// waits for the first run to end, so its exit can't cut that run short (#1646).
 pub fn hand_back(why: &str) {
+    static HANDED: Once = Once::new();
+    HANDED.call_once(|| hand_back_now(why));
+}
+
+/// [`hand_back`]'s one run. Logs how it went.
+fn hand_back_now(why: &str) {
     // A suspend from here on writes no PC light (#1610).
     super::lights_dark::quitting();
     let start = Instant::now();
@@ -298,6 +311,37 @@ mod tests {
         let back = planned.find("quit::hand_back(why)").unwrap();
         assert!(back < planned.find("end_process(").unwrap());
         assert_eq!(hub.matches("end_process(").count(), 2); // declared, and that call
+    }
+
+    /// #1646: one way out and one hand-back run. Source checks, as the real ones would hand
+    /// this PC's devices back or park the test.
+    #[test]
+    fn the_exits_share_one_claim_and_one_hand_back() {
+        let body = |src: &str, head: &str| {
+            let src = src.replace("\r\n", "\n");
+            let rest = &src[src.find(head).expect(head)..];
+            rest[..rest.find("\n}\n").unwrap()].to_string()
+        };
+        let quit = include_str!("quit.rs");
+        assert!(body(quit, "\npub fn hand_back(").contains("HANDED.call_once("));
+        for (src, head, then) in [
+            (quit, "\npub fn quit_app(", "quit_with("),
+            (
+                include_str!("hub_link.rs"),
+                "\npub fn planned_exit(",
+                "quit::hand_back(",
+            ),
+        ] {
+            let body = body(src, head);
+            let claim = body.find("leave_or_wait();").expect(head);
+            assert!(claim < body.find(then).unwrap(), "{head}");
+        }
+        let reset = include_str!("gpu_reset.rs").replace("\r\n", "\n");
+        let reset = &reset[reset.find("pub fn restart(history: &str) {").unwrap()..];
+        let claim = reset.find("quit::leave_or_wait();").unwrap();
+        // After the last early return, so a process that goes on never holds the claim.
+        assert!(reset.find("return;").unwrap() < claim);
+        assert!(claim < reset.find("quit::hand_back(").unwrap());
     }
 
     #[test]
