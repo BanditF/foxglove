@@ -1333,23 +1333,34 @@ def leased_colour(check, name, read, original, hue, seconds, tolerance=5):
     """colour_taken as a check; True only when the colour was proven."""
     ok, unprovable, s = colour_taken(read, original, hue, seconds, tolerance)
     if unprovable:
-        check(name, False, f'the underglow already read as hue {hue} before the run and has not changed, so this '
-              f'would pass with no lease: set another colour on the Lights page and run again ({s})', blocked=True)
+        check(name, False, f'the underglow already read as hue {hue} before this and has not changed, so this '
+              'would pass with no lease: fix any earlier line or set another colour on the Lights page, and run '
+              f'again ({s})', blocked=True)
     else:
         check(name, ok, s)
     return ok
 
 
-def given_back(check, name, taken, read, original, seconds):
-    """The underglow reads as before the run again. That says something only after the colour was
-    seen to be `taken`: lights that never changed read as before too."""
-    if not taken:
-        check(name, False, 'the lights were not seen to change, so reading as before proves nothing: fix the '
-              'earlier line and run again', blocked=True)
+def given_back(check, name, taken, read, original, seconds, due=True):
+    """The underglow reads as before the run again. Lights that still differ fail. Reading as before
+    says something only after the colour was seen to be `taken`: lights that never changed read so
+    too. `due`: the step that gives them back was seen to happen; without it a lease may rightly
+    still hold them, so nothing is read."""
+    if not due:
+        check(name, False, 'the step that gives the lights back was not seen to happen, so how they read now proves '
+              'nothing: fix the earlier line and run again', blocked=True)
         return False
     ok, s = wait(read, lambda s: same(s, original), seconds)
-    check(name, ok, s)
-    return ok
+    if len(original) != 2 or (not taken and len(s) != 2):
+        check(name, False, f'no reading of both halves to compare (before {original}, now {s}): check that the '
+              'keyboard answers and run again', blocked=True)
+    elif ok and not taken:
+        check(name, False, 'the lights were not seen to change, so reading as before proves nothing: fix the earlier '
+              f'line or set another colour on the Lights page, and run again ({s})', blocked=True)
+    else:
+        check(name, ok, s)
+        return ok
+    return False
 
 
 class AppGone(RuntimeError):

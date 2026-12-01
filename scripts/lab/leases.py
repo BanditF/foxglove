@@ -42,40 +42,44 @@ try:
         lights_changing(underglow_way_back(before))
         changed = True
 
-        def shows(name, hue, after=True):
-            """A lease's colour, proven. `after`: the step it follows on from was seen; without it the
-            colour on the keyboard says nothing about this step."""
-            if not after:
-                check(name, False, 'the colour this follows was not seen, so it proves nothing: fix the earlier line '
-                      'and run again', blocked=True)
-                return False
-            return leased_colour(check, name, read, before, hue, RIGHT_LAG)
+        last = [before]  # the reading of the step before: each colour is proven as a change from it
+
+        def seen():
+            last[0] = read()
+            return last[0]
+
+        def shows(name, hue):
+            return leased_colour(check, name, seen, last[0], hue, RIGHT_LAG)
 
         lease(a, 120, 'low')
         shows('A low green shows', 120)
         lease(b, 240, 'normal')
-        blue = shows('B normal blue shows over A low', 240)
+        shows('B normal blue shows over A low', 240)
         red = lease(a, 0, 'high')
         on_top = shows('A high red shows over B normal', 0)
         lease(b, 60, 'low')
         name = 'B low yellow does not take over from red'
-        if on_top:
-            ok, s = wait(read, hue_is(60), 4)
-            check(name, not ok and hue_is(0)(s), s)
+        yellow, s = wait(seen, hue_is(60), 4)
+        if yellow or not hue_is(0)(s):  # anything but red here is wrong, whatever was seen before
+            check(name, False, s)
+        elif on_top:
+            check(name, True, s)
         else:
-            check(name, False, 'red was not seen on top, so there was nothing to take over: fix the earlier line and '
-                  'run again', blocked=True)
+            check(name, False, 'red was not proven on top, so there was nothing to take over: fix the earlier line '
+                  f'and run again ({s})', blocked=True)
         a.call('lighting.release', {'lease': red})
-        back = shows('A releases red: B normal blue is back', 240, on_top and blue)
+        shows('A releases red: B normal blue is back', 240)
         b.close()
-        green = shows("B's connection closes: A low green is back", 120, back)
+        green = shows("B's connection closes: A low green is back", 120)
+        # reading as before ends the case only if A's green was proven and reads unlike before
+        proof = green and not same(last[0], before)
         a.close()
-        given_back(check, 'last lease ends: the lights are as before', green, read, before, RIGHT_LAG)
+        given_back(check, 'last lease ends: the lights are as before', proof, read, before, RIGHT_LAG)
         wait(read, lambda s: same(s, before), RIGHT_LAG)  # whatever the checks could prove
         time.sleep(5)
         s = read()
         confirmed = same(s, before)
-        check('...and still as before 5 s later', confirmed, s, blocked=confirmed and not green)
+        check('...and still as before 5 s later', confirmed, s, blocked=confirmed and not proof)
 finally:
     if changed and confirmed:  # seen as before, and still so: nothing to write
         lights_put_back(underglow_way_back(before))

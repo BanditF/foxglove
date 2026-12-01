@@ -18,7 +18,7 @@ def halves(left, right=None, brt=60):
 
 
 class Colour(unittest.TestCase):
-    def said(self, original, now, taken=None):
+    def said(self, original, now, taken=None, due=True):
         said = []
 
         def check(name, ok, detail, blocked=False):
@@ -29,7 +29,7 @@ class Colour(unittest.TestCase):
             if taken is None:
                 ok = labkit.leased_colour(check, 'red', lambda: now, original, 0, 3)
             else:
-                ok = labkit.given_back(check, 'back', taken, lambda: now, original, 3)
+                ok = labkit.given_back(check, 'back', taken, lambda: now, original, 3, due)
         return ok, said
 
     def test_a_change_to_the_colour_passes(self):
@@ -53,6 +53,18 @@ class Colour(unittest.TestCase):
         self.assertEqual(self.said(halves(120), halves(120), taken=True), (True, ['PASS']))
         self.assertEqual(self.said(halves(120), halves(0), taken=True), (False, ['FAIL']))
         self.assertEqual(self.said(halves(120), halves(120), taken=False), (False, ['BLOCKED']))
+
+    def test_lights_that_differ_fail_though_the_colour_was_never_proven(self):
+        self.assertEqual(self.said(halves(0, 120), halves(0), taken=False), (False, ['FAIL']))
+        self.assertEqual(self.said(halves(120), halves(0, 120), taken=False), (False, ['FAIL']))
+
+    def test_a_missing_reading_proves_nothing_about_an_unproven_colour(self):
+        self.assertEqual(self.said(halves(120), [], taken=False), (False, ['BLOCKED']))
+        self.assertEqual(self.said([], halves(0), taken=False), (False, ['BLOCKED']))
+        self.assertEqual(self.said(halves(120), [], taken=True), (False, ['FAIL']))
+
+    def test_lights_not_yet_due_back_are_blocked(self):
+        self.assertEqual(self.said(halves(120), halves(0), taken=True, due=False), (False, ['BLOCKED']))
 
 
 if __name__ == '__main__':

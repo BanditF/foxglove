@@ -188,8 +188,8 @@ with underglow_kept(check, args.app, lab, original) as changing, App(args.app, c
         pausable = lambda f: 'focus.paused' in f
         paused = key_check('keyboard taps F13 (D7 02 &kp F13) and the timer pauses', tap, 0x70068, facts,
                            lambda f: f.get('focus.paused') == 'true', pausable)
-        given_back(check, 'paused: the lease is given back (lights as before the plugin)', red and paused, read,
-                   original, RIGHT_LAG)
+        given_back(check, 'paused: the lease is given back (lights as before the plugin)', red, read,
+                   original, RIGHT_LAG, due=paused)  # a timer not paused rightly keeps its lease
         if paused:
             a = remaining(); n = frames(3); b = remaining()
             check('paused: time and panel hold still', a is not None and a == b and n == 1,

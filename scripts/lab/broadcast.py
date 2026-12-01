@@ -27,7 +27,7 @@ Build first: cargo build --release -p plugin-broadcast-status -p foxglove-cli -p
 import argparse, os, re, secrets, shutil, subprocess, time
 from pathlib import Path
 
-from labkit import (App, tool_arg, Checks, REPO, TARGET, colour_taken, given_back, leased_colour, require_real_keyboard,
+from labkit import (App, tool_arg, Checks, REPO, TARGET, given_back, leased_colour, require_real_keyboard,
                     require_real_windows, rgb, temp_config, underglow_kept, wait)
 from obs_mock import ObsMock
 
@@ -114,7 +114,7 @@ try:
 
         read = lambda: rgb(lab, app.env)
         colour = lambda name, hue, tol=5: leased_colour(check, name, read, original, hue, RIGHT_LAG, tol)
-        back = lambda name, taken: given_back(check, name, taken, read, original, RIGHT_LAG)
+        back = lambda name, taken, due=True: given_back(check, name, taken, read, original, RIGHT_LAG, due)
         if args.real_obs:
             print('>>> In the Foxglove window this script opened: Plugins → Broadcast Status → '
                   'OBS WebSocket password → Save (unless it is saved already)', flush=True)
@@ -150,8 +150,9 @@ try:
             scene = facts().get('scene')
             step('switch to another scene (add one first if there is only one)', 'scene switch: broadcast.scene follows',
                  lambda f: f.get('scene') not in (None, scene))
-            step('click Stop Recording', 'stopped: broadcast.recording false', lambda f: f.get('recording') == 'false')
-            back('stopped: the lights as before', taken)
+            stopped = step('click Stop Recording', 'stopped: broadcast.recording false',
+                           lambda f: f.get('recording') == 'false')
+            back('stopped: the lights as before', taken, stopped)
             check("stopped: READY, then Foxglove's panel", *wait(lambda: near(frame()), bool, 10))
             step('quit OBS (File → Exit)', 'OBS quits: broadcast.connected false', lambda f: f.get('connected') == 'false')
             print('>>> In OBS: start OBS again', flush=True)
@@ -187,7 +188,7 @@ try:
         check("...then Foxglove's panel again", *wait(lambda: near(frame()), bool, 8))
 
         mock.set(recording=True)
-        taken = colour_taken(read, original, 0, RIGHT_LAG)[0]
+        taken = colour('recording again: red on both halves', 0)
         mock.stop()
         ok, f = wait(facts, lambda f: f.get('connected') == 'false', 5)
         check('OBS quits: broadcast.connected false', ok, f)
