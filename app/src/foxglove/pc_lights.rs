@@ -809,6 +809,10 @@ pub struct Worker {
 /// The Keyboard card's pick while a scene draws the held keyboard through Windows (#768).
 const SCENE_FIRST: &str = "a scene is running; this look shows when it ends";
 
+/// The Keyboard card while an app in Hideout holds its lights, or the PC lights that hold the
+/// worker's writes (#1568). At most [`super::theme::BAR_MAX_CHARS`].
+const HIDEOUT_HAS_LIGHTS: &str = "An app in Hideout has the lights. Turn it off to set them.";
+
 /// The keyboard's own LampArray as the Lights worker draws it (#749 b): the same host handle as
 /// any Dynamic Lighting device's, opened by the same opener, one colour on every lamp.
 struct KeyboardLamp {
@@ -1867,11 +1871,16 @@ impl Worker {
         );
         if paused && writes {
             let place = place_of(&msg);
-            self.say(
-                place,
-                Tone::Problem,
-                super::pause::REFUSED.replace("the keyboard", "the lights"),
-            );
+            // The card's pick held back by the hand-off of PC lights, not by a pause (#1568).
+            if matches!(msg, Msg::KeyboardLamp { .. }) && (self.only_pc_lights_released)() {
+                self.say(place, Tone::Note, HIDEOUT_HAS_LIGHTS);
+            } else {
+                self.say(
+                    place,
+                    Tone::Problem,
+                    super::pause::REFUSED.replace("the keyboard", "the lights"),
+                );
+            }
             return;
         }
         match msg {
@@ -2406,11 +2415,7 @@ impl Worker {
         animated: bool,
     ) {
         if (self.keyboard_released)() {
-            self.say(
-                Place::Keyboard,
-                Tone::Note,
-                "An app in Hideout has the lights.",
-            );
+            self.say(Place::Keyboard, Tone::Note, HIDEOUT_HAS_LIGHTS);
             return;
         }
         if let Some(l) = look.filter(|_| animated) {
@@ -5922,6 +5927,25 @@ mod tests {
             w.handle(msg, true, &mut |_| {});
             assert!(drained().is_empty(), "scene, message {i}");
         }
+    }
+
+    /// #1568: a pick held back only by the hand-off of PC lights says who has the lights and
+    /// what to do; a pause keeps its own line. Neither writes.
+    #[test]
+    fn a_pick_refused_by_the_hand_off_does_not_say_paused() {
+        let calls = LampCalls::default();
+        let (mut w, _) = picked(&calls);
+        w.only_pc_lights_released = || false;
+        w.handle(corne_pick(), true, &mut no_wait());
+        assert_eq!(
+            w.status.as_deref(),
+            Some("Foxglove is paused: resume it to change the lights")
+        );
+        w.only_pc_lights_released = || true;
+        w.handle(corne_pick(), true, &mut no_wait());
+        assert_eq!(w.status.as_deref(), Some(HIDEOUT_HAS_LIGHTS));
+        assert!(HIDEOUT_HAS_LIGHTS.chars().count() <= super::super::theme::BAR_MAX_CHARS);
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     /// #1568: while another module has the keyboard's lights, no wake, resume, scene end,
