@@ -755,6 +755,8 @@ To try Foxglove without touching your real settings, run a test copy from PowerS
    `$env:FOXGLOVE_LAB_REAL_TRAY = "1"`
 5. Start it:
    `& "$env:LOCALAPPDATA\Programs\Foxglove\foxglove.exe"`
+
+   If you skipped steps 3 and 4, this window prints the copy's stop line.
 6. When you're done, choose **Quit** from the copy's tray icon. If your usual Foxglove is running,
    there are two icons.
 7. Close that PowerShell window.
@@ -765,6 +767,10 @@ notifications, or ask online for updates or the published plugin catalog.
 **Set both steps 3 and 4.** Without them the copy can run unseen, and starting it again won't show
 it. To stop an unseen copy:
 
-1. Quit your usual Foxglove from its tray icon.
-2. In Task Manager's **Details** tab, end `foxglove.exe`.
-3. Start your usual Foxglove from the Start menu.
+1. Run the `Stop-Process` line the PowerShell window printed.
+
+If that window is closed, open the copy's log,
+`$env:TEMP\foxglove-try\logs\foxglove.log`, and run the `Stop-Process` line in it.
+
+Set `FOXGLOVE_CONFIG_DIR` only in that PowerShell window. Set for your Windows account, it
+makes every start of Foxglove a hidden test copy.
