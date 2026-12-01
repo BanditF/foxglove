@@ -341,10 +341,9 @@ Foxglove controls them:
   says which. Foxglove keeps your colours and puts them back when Windows hands the device
   back. A device you turned off in Settings > Personalization > Dynamic Lighting stays off.
 - **Not controllable yet**, such as the OMEN liquid cooler or a wireless mouse Foxglove
-  recognises: listed so you know it was seen. Foxglove can't set these lights. They keep their
-  own look, also when the display is off: change it on the device or in the program that came
-  with it. Hover **Not controllable yet** to read this, with the effect or the app named when
-  Foxglove knows them.
+  recognises: listed so you know it was seen. Hover or Tab to the ⓘ after **Not controllable
+  yet** to read what its lights do instead and where to change that, on the device or in a
+  program, with the effect or the program named when Foxglove knows them.
 
 Each device shows what it can do as small chips, such as **Per-zone RGB · 5 zones**,
 **Per-LED RGB · 2 lamps**, or **Screen 160×68 · 1-bit · images & animations**. The controls

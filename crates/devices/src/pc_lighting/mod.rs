@@ -104,7 +104,7 @@ pub struct Found {
     pub kind: DeviceKind,
     /// How its thumbnail is drawn, when the catalog says (#803).
     pub shape: Option<Shape>,
-    /// The app that sets its own lights, when the catalog says (#1610).
+    /// The program that sets its own lights, when the catalog says (#1610).
     pub lighting_app: Option<String>,
     /// Apps that may fight Foxglove over its lights, from the catalog.
     pub conflicts: Vec<Conflict>,
@@ -576,8 +576,8 @@ mod tests {
         }
     }
 
-    /// #1610: the mouse's interfaces (a lamp-array one among them) make one row, listed only,
-    /// and "Add a device…" doesn't offer it.
+    /// #1610: the mouse's interfaces make one row, listed only, even with a lamp-array one among
+    /// them (made up here: the real mouse has shown none), and "Add a device…" doesn't offer it.
     #[test]
     fn the_mouse_is_one_row_not_yet_controllable_and_not_offered_to_add() {
         let catalog = Catalog::bundled();

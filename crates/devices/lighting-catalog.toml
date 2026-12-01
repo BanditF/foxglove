@@ -39,7 +39,7 @@
 # colours don't go back on that device when it arrives.
 # `unconfirmed = true`, optional: the entry comes from a vendor's software, not from the device
 # seen on real hardware.
-# `lighting_app` = "<name>", optional: the app that sets this device's own lights. On a device
+# `lighting_app` = "<name>", optional: the program that sets this device's own lights. On a device
 # Foxglove can't drive, the page names it as where to change them; unset, it says "the program
 # that came with it". Set it only when it is established.
 # [device.witmod], for protocol "witmod-lcd" only: the cap's HID protocol as data. `usage_page`
@@ -138,8 +138,8 @@ name = "Wireless mouse"
 vid = 0x3794
 pid = 0xA300
 # A wireless mouse seen on a real PC on 11/30 (#1610); its model name isn't established. Its HID
-# lighting protocol isn't known, so it is only listed: nothing is ever written to it. No
-# `lighting_app`: the app that came with it isn't established either.
+# lighting protocol isn't known, so it is only listed: the Lights page never writes to it. No
+# `lighting_app`: the program that came with it isn't established either.
 protocol = "none"
 kind = "peripheral"
 shape = "mouse"

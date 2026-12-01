@@ -89,7 +89,7 @@ pub struct Row {
     pub kind: foxglove_devices::pc_lighting::DeviceKind,
     /// How its thumbnail is drawn, when the catalog says (#803).
     pub shape: Option<foxglove_devices::pc_lighting::Shape>,
-    /// The app that sets its own lights, when the catalog says (#1610).
+    /// The program that sets its own lights, when the catalog says (#1610).
     pub lighting_app: Option<String>,
     /// A Dynamic Lighting device Foxglove drives: whether Windows lets it now (#691).
     pub lamp_access: Option<pcl::LampAccess>,
@@ -1591,7 +1591,8 @@ impl Worker {
                     ..*device
                 };
                 // Your own entry for a bundled board keeps what the bundled one knows of it:
-                // its kind, the apps that fight Foxglove over it and its calibration hint.
+                // its kind, the apps that fight Foxglove over it, its calibration hint and the
+                // program that sets its own lights.
                 if let Some(b) = self.bundled.find(device.vid, device.pid) {
                     if device.kind == pcl::DeviceKind::Other {
                         device.kind = b.kind;
@@ -4806,6 +4807,45 @@ zones = [{ id = 3, name = \"Logo\" }]
         );
         w.scan(&case_hid(), &mut studio(), false, true);
         assert_eq!(w.snapshot().conflicts.len(), 1, "still warned about");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1610: your own entry over a bundled one keeps its `lighting_app`, and the row has it.
+    #[test]
+    fn your_own_entry_keeps_the_bundled_lighting_app() {
+        let dir = crate::foxglove::store::test_config_dir().join("pc-lights-lighting-app");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("lighting-catalog.local.toml");
+        let (mut w, sent) = worker_at(Settings::default(), Some(local.clone()));
+        // No bundled model names a program yet: give this one a made-up one to keep.
+        w.bundled
+            .devices
+            .iter_mut()
+            .find(|d| (d.vid, d.pid) == (0x103c, 0x84fd))
+            .unwrap()
+            .lighting_app = Some("Glow".into());
+        let mine = CatalogDevice::new(
+            "My case".into(),
+            0x103c,
+            0x84fd,
+            Protocol::OmenTracer,
+            vec![ZoneSpec {
+                id: 1,
+                name: "Top".into(),
+                position: None,
+                role: Default::default(),
+            }],
+        );
+        assert_eq!(mine.lighting_app, None);
+        w.handle(Msg::SaveLocal(Box::new(mine)), false, &mut no_wait());
+        let saved = Catalog::parse(&std::fs::read_to_string(&local).unwrap()).unwrap();
+        assert_eq!(saved.devices[0].lighting_app.as_deref(), Some("Glow"));
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        let s = w.snapshot();
+        let row = s.devices.iter().find(|r| r.name == "My case").unwrap();
+        assert_eq!(row.lighting_app.as_deref(), Some("Glow"));
+        assert!(sent.lock().unwrap().is_empty(), "saving writes nothing");
         let _ = std::fs::remove_dir_all(dir);
     }
 

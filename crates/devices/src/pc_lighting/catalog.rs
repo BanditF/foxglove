@@ -209,7 +209,7 @@ pub struct CatalogDevice {
     /// How its thumbnail is drawn (`shape = "strip"`), when its kind doesn't say it well.
     #[serde(default)]
     pub shape: Option<Shape>,
-    /// The app that sets this device's own lights (`lighting_app = "Glow"`), named on the page
+    /// The program that sets this device's own lights (`lighting_app = "Glow"`), named on the page
     /// as where to change them while Foxglove can't (#1610). Unset unless established.
     #[serde(default)]
     pub lighting_app: Option<String>,

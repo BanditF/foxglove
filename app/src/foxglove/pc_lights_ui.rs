@@ -341,7 +341,7 @@ pub fn not_yet_text(effects: &[String], lighting_app: Option<&str>) -> String {
         .unwrap_or("the program that came with it");
     format!(
         "Foxglove can't set these lights. They keep {look}, also when the display is off: \
-         change it on the device or in {program}."
+         change that on the device or in {program}."
     )
 }
 
@@ -910,8 +910,8 @@ fn light_line(ui: &mut egui::Ui, row: &Row) {
 }
 
 /// The collapsed row's muted line (#795 O4, O14): how it's controlled, "· added by you",
-/// "· calibrated". A device Foxglove can't drive says on hover that its lights keep their own
-/// look and where to change it ([`not_yet_text`]).
+/// "· calibrated". A device Foxglove can't drive says on the hover of this line, and of the ⓘ
+/// after it, that its lights keep their own look and where to change it ([`not_yet_text`]).
 pub fn row_note(row: &Row) -> String {
     let mut note = control_text(row.control).to_string();
     if row.entry.is_some() {
@@ -990,11 +990,10 @@ fn device(
                     .truncate()
                     .selectable(false),
             );
+            // The only place that says what to do next (#1610): its ⓘ takes the keyboard.
             if matches!(row.control, Control::NotYet) {
-                note.on_hover_text(not_yet_text(
-                    &row.caps.effects,
-                    row.lighting_app.as_deref(),
-                ));
+                let why = not_yet_text(&row.caps.effects, row.lighting_app.as_deref());
+                theme::with_info(ui, note, &why);
             }
             if let Some(chip) = light_chip(row) {
                 theme::hint_chip(ui, &chip, Some(zones_tip(row)), None);
@@ -2167,12 +2166,12 @@ pub mod tests {
 
     /// #1610: the hover of a not-yet device with no known effect and no `lighting_app`.
     const NOT_YET: &str = "Foxglove can't set these lights. They keep their own look, also when \
-                           the display is off: change it on the device or in the program that \
+                           the display is off: change that on the device or in the program that \
                            came with it.";
 
     /// The same for one the catalog lists the rainbow effect on.
     const NOT_YET_RAINBOW: &str = "Foxglove can't set these lights. They keep their own effect \
-                                   (rainbow), also when the display is off: change it on the \
+                                   (rainbow), also when the display is off: change that on the \
                                    device or in the program that came with it.";
 
     /// #614, #1610: a device Foxglove can't drive keeps its own look, its effect named from the
@@ -2190,12 +2189,12 @@ pub mod tests {
         assert_eq!(
             not_yet_text(&[], Some("Glow")),
             "Foxglove can't set these lights. They keep their own look, also when the display \
-             is off: change it on the device or in Glow."
+             is off: change that on the device or in Glow."
         );
         assert_eq!(
             not_yet_text(&effects(&["rainbow"]), Some("Glow")),
             "Foxglove can't set these lights. They keep their own effect (rainbow), also when \
-             the display is off: change it on the device or in Glow."
+             the display is off: change that on the device or in Glow."
         );
         // From the data: the bundled cooler's entry says rainbow, the unconfirmed one nothing.
         use crate::foxglove::fixtures::users_desk;
@@ -2237,6 +2236,70 @@ pub mod tests {
         let named = NOT_YET.replace("the program that came with it", "Glow");
         assert!(text.contains(&named), "{text}");
         assert!(!text.contains(NOT_YET), "{text}");
+    }
+
+    /// #1610: the next step isn't mouse-only. Tab reaches the ⓘ after "Not controllable yet",
+    /// its accessible label is the hover word for word, and Enter or Space keeps the text shown.
+    /// Nothing here turns on egui's "everything is visible".
+    #[test]
+    fn tab_reaches_the_not_yet_info_dot_which_reads_and_shows_the_hover() {
+        use crate::foxglove::fixtures::users_desk;
+        use crate::foxglove::theme::headless::tap;
+        use egui::accesskit::Role;
+        let mut v = View::default();
+        v.pc.devices = vec![users_desk::catalog_row((0x3794, 0xa300))];
+        let note = control_text(Control::NotYet);
+        assert!(!theme::repeats_label(note, NOT_YET));
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let ctx = test_ctx();
+            ctx.enable_accesskit();
+            let mut draft = Draft::default();
+            let mut wizard = Wizard::default();
+            let mut time = 0.0;
+            // One frame: what has focus (its role and accessible name), and the text drawn.
+            let mut frame = |events: Vec<egui::Event>| {
+                time += 1.0;
+                let raw = egui::RawInput {
+                    time: Some(time),
+                    predicted_dt: 1.0,
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    draw(ui, &v, &mut draft, &mut wizard);
+                });
+                out.textures_delta.clear();
+                let tree = out.platform_output.accesskit_update.expect("a tree");
+                let focus = tree
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == tree.focus)
+                    .map(|(_, n)| (n.role(), n.label().unwrap_or_default().to_owned()));
+                let mut text = String::new();
+                for clipped in &out.shapes {
+                    collect_text(&clipped.shape, &mut text);
+                }
+                (focus, text)
+            };
+            frame(vec![]);
+            let dot = Some((Role::Button, NOT_YET.to_owned()));
+            let reached = (0..40).any(|_| {
+                frame(tap(egui::Key::Tab));
+                frame(vec![]).0 == dot
+            });
+            assert!(reached, "Tab reaches the ⓘ");
+            let waiting = frame(vec![]).1;
+            assert!(!waiting.contains(NOT_YET), "it waits for a key: {waiting}");
+            frame(tap(key));
+            // A new tooltip's first frame only measures it (egui).
+            frame(vec![]);
+            for _ in 0..2 {
+                let (focus, text) = frame(vec![]);
+                assert_eq!(focus, dot);
+                assert!(text.contains(NOT_YET), "{key:?} keeps it shown: {text}");
+            }
+        }
     }
 
     /// The own-effect picker: only on a device whose driver offers effects, its entries in the
