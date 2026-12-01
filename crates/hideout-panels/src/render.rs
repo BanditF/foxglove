@@ -1061,6 +1061,36 @@ mod tests {
     use hideout_contract::panel::Register;
     use serde_json::json;
 
+    /// A press made for the user (Space on a focused tile in the tray) presses an ordinary
+    /// button and never a `launch` one, whatever panel it draws.
+    #[test]
+    fn a_press_made_for_the_user_starts_nothing() {
+        let Some(fonts) = crate::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts);
+        for (props, calls) in [
+            (json!({"label": "Start", "launch": "web-ui"}), 0),
+            (json!({"label": "Toggle", "action": "toggle"}), 1),
+        ] {
+            let mut host = PanelHost::default();
+            let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+                {"id": "page", "slot": "page", "title": "T", "icon": "x",
+                 "tree": {"type": "button", "id": "go", "props": props}}]}))
+            .unwrap();
+            assert!(host.register("m", "Example", None, &params).is_empty());
+            let key = PanelKey::new("m", "page");
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    tile_body(&mut host, ui, &key, true);
+                });
+            });
+            assert_eq!(host.take_hub_calls().len(), calls, "{props}");
+        }
+    }
+
     #[test]
     fn a_panicking_panel_greys_itself_not_the_hub() {
         let Some(fonts) = crate::render::test_fonts() else {
