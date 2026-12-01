@@ -181,3 +181,50 @@ fn the_copy_gone_back_to_has_its_own_entrys_methods_only() {
     assert!(why.starts_with(NOT_INSTALLED), "{why}");
     assert_eq!(refused(&hub), ["extra.go"]);
 }
+
+/// Runs a start and reads the reason the app's card gets.
+fn card_reason(sup: &Supervisor, hub: &Hub) -> String {
+    sup.run(vec![Cmd::Launch { id: ID.into() }]);
+    let mut said = String::new();
+    hub.act(|r| {
+        let fact = r.fact(&format!("module.{ID}.reason"));
+        said = fact.and_then(Value::as_str).unwrap_or_default().to_string();
+        Vec::new()
+    });
+    said
+}
+
+#[test]
+fn a_refused_start_says_whether_the_source_could_be_asked() {
+    let fx = Fx::new("reason", "0.5.0", None, &["0.5.0"]);
+    let (sup, hub) = fx.start();
+    assert_eq!(card_reason(&sup, &hub), crate::words::NOT_CHECKED);
+    fx.accept(&[("0.4.2", BOTH)]);
+    assert_eq!(card_reason(&sup, &hub), crate::words::NOT_LISTED);
+}
+
+#[test]
+fn withdrawn_diagnostics_read_the_kept_version_as_it_is_now() {
+    let fx = Fx::new("diag", "0.5.0", Some("0.4.2"), &["0.4.2", "0.5.0"]);
+    let (sup, _hub) = fx.start();
+    let withdrawal = Withdrawal {
+        version: "0.5.0".into(),
+        reason: String::new(),
+        source: "mine".into(),
+        at: None,
+        leases_ended: 0,
+        last_check: None,
+    };
+    let mut all = sup.0.withdrawals.lock().unwrap();
+    all.insert(ID.into(), withdrawal);
+    drop(all);
+    let says = |what: &str| {
+        let text = sup.diagnostics(ID, "0.3");
+        assert!(text.contains(&format!("0.4.2 ({what}")), "{text}");
+    };
+    says("its source's list isn't loaded; not offered)");
+    fx.accept(&[("0.5.0", BOTH)]);
+    says("not listed by its source; not offered)");
+    fx.accept(&[("0.4.2", BOTH), ("0.5.0", BOTH)]);
+    says("not withdrawn; Go back offered)");
+}

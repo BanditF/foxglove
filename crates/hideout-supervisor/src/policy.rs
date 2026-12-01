@@ -3784,6 +3784,130 @@ mod withdrawn_tests {
         assert_ne!(fact(&cmds, "recovery"), Some(&json!("go-back")));
     }
 
+    /// A refusal because the source's list isn't loaded: nothing starts, its own fact, and Go
+    /// back returns once the version checks out.
+    #[test]
+    fn an_unchecked_kept_version_comes_back_when_it_checks_out() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, Some("0.4.2"));
+        p.handle(revoked(Some("0.4.2")), t);
+        p.handle(Ev::GoBack { id: ID.into() }, t);
+        let kept = |kept| Ev::Kept {
+            id: ID.into(),
+            kept: Some(kept),
+        };
+        p.handle(kept(Kept::Unchecked("0.4.2".into())), t);
+        let no = Ev::RolledBack {
+            id: ID.into(),
+            ok: false,
+        };
+        let cmds = p.handle(no, t);
+        assert_eq!(count(&cmds, |c| matches!(c, Cmd::Launch { .. })), 0);
+        assert_eq!(fact(&cmds, "previous"), Some(&Value::Null));
+        assert_eq!(fact(&cmds, "unlisted"), Some(&Value::Null));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&json!("0.4.2")));
+        let cmds = p.handle(kept(Kept::Usable("0.4.2".into())), t);
+        assert_eq!(fact(&cmds, "previous"), Some(&json!("0.4.2")));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&Value::Null));
+    }
+
+    /// A refused automatic rollback shows the last step with the line, then Go back once the
+    /// version checks out.
+    #[test]
+    fn an_unchecked_automatic_rollback_ends_at_the_last_step() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, None);
+        let updated = Ev::Updated {
+            id: ID.into(),
+            version: "0.5.0".into(),
+            previous: "0.4.2".into(),
+        };
+        p.handle(updated, t);
+        let mut cmds = Vec::new();
+        for _ in 0..CRASH_LIMIT {
+            p.crash(ID, t, &mut cmds);
+        }
+        let kept = |kept| Ev::Kept {
+            id: ID.into(),
+            kept: Some(kept),
+        };
+        p.handle(kept(Kept::Unchecked("0.4.2".into())), t);
+        let no = Ev::RolledBack {
+            id: ID.into(),
+            ok: false,
+        };
+        let cmds = p.handle(no, t);
+        assert_eq!(p.state(ID), Some(State::CrashStopped));
+        assert_eq!(fact(&cmds, "recovery"), Some(&json!("last")));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&json!("0.4.2")));
+        let cmds = p.handle(kept(Kept::Usable("0.4.2".into())), t);
+        assert_eq!(fact(&cmds, "recovery"), Some(&json!("go-back")));
+        assert_eq!(fact(&cmds, "previous"), Some(&json!("0.4.2")));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&Value::Null));
+    }
+
+    /// A first crash stop has no Go back to wait for: no line about one.
+    #[test]
+    fn an_early_stop_says_nothing_of_an_unchecked_version() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, Some("0.4.2"));
+        let mut cmds = Vec::new();
+        for _ in 0..CRASH_LIMIT {
+            p.crash(ID, t, &mut cmds);
+        }
+        let kept = Ev::Kept {
+            id: ID.into(),
+            kept: Some(Kept::Unchecked("0.4.2".into())),
+        };
+        let cmds = p.handle(kept, t);
+        assert_eq!(fact(&cmds, "recovery"), Some(&json!("start-again")));
+        assert_eq!(fact(&cmds, "unchecked"), Some(&Value::Null));
+    }
+
+    /// The search's Go back refused with no card up: the app says why, with its next step.
+    #[test]
+    fn a_refused_search_go_back_says_why_and_what_to_press() {
+        let cases = [
+            (
+                Kept::Unlisted("0.4.2".into()),
+                words::cant_go_back_try("0.4.2"),
+            ),
+            (
+                Kept::Unchecked("0.4.2".into()),
+                words::cant_check_back_try("0.4.2"),
+            ),
+        ];
+        for (kept, said) in cases {
+            let mut p = Policy::new();
+            let t = Instant::now();
+            let known = Ev::Known {
+                id: ID.into(),
+                name: "Art".into(),
+                enabled: true,
+                at_enable: true,
+                previous: Some("0.4.2".into()),
+            };
+            p.handle(known, t);
+            let kept = Ev::Kept {
+                id: ID.into(),
+                kept: Some(kept),
+            };
+            p.handle(kept, t);
+            let no = Ev::RolledBack {
+                id: ID.into(),
+                ok: false,
+            };
+            let cmds = p.handle(no, t);
+            assert_eq!(count(&cmds, |c| matches!(c, Cmd::Launch { .. })), 0);
+            assert_eq!(p.state(ID), Some(State::InstallFailed));
+            assert_eq!(fact(&cmds, "reason"), Some(&json!(said)));
+            assert_eq!(fact(&cmds, "failed"), Some(&json!("launch")));
+        }
+    }
+
     /// A restart that was waiting is called off, and the crash bar's fact goes.
     #[test]
     fn a_waiting_restart_is_called_off() {

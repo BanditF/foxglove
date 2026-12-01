@@ -240,3 +240,30 @@ fn hub_release_comes_from_the_own_entry() {
     assert_eq!(update_url(t.reg.hub_release(ID)), RELEASES_URL);
     let _ = std::fs::remove_dir_all(&t.home);
 }
+
+#[test]
+fn a_source_whose_list_isnt_loaded_is_unchecked_and_still_refused() {
+    let (mut reg, home, _) = updated("unchecked", true);
+    let own = json!({
+        "id": "own", "kind": "catalog", "visibility": "private",
+        "url": "https://catalog.example.invalid/c.json", "anchor": "anchor-a",
+    });
+    reg.hub
+        .config
+        .sources
+        .push(serde_json::from_value(own).unwrap());
+    let kept = |reg: &Registry| reg.kept_previous(ID);
+    assert_eq!(kept(&reg), Some(Kept::Usable("1.0.0".into())));
+    assert!(!reg.list_not_loaded(ID));
+    // Configured, with no list of it loaded: another source's entry doesn't count.
+    reg.trust.catalogs.retain(|c| c.source != "own");
+    assert!(reg.list_not_loaded(ID));
+    assert_eq!(kept(&reg), Some(Kept::Unchecked("1.0.0".into())));
+    assert_eq!(id(reg.pre_launch(ID)), "trust.unknown-archive");
+    assert_eq!(id(reg.roll_back(ID)), "trust.unknown-archive");
+    // Removed from hideout.toml: it no longer lists the version.
+    reg.hub.config.sources.clear();
+    assert!(!reg.list_not_loaded(ID));
+    assert_eq!(kept(&reg), Some(Kept::Unlisted("1.0.0".into())));
+    let _ = std::fs::remove_dir_all(&home);
+}
