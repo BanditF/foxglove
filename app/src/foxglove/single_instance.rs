@@ -39,25 +39,34 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 /// What a second start of a test copy with no tray icon says instead of "showing that one"
-/// (#1537), with the running copy's process id when its file gave one.
+/// (#1537), with the running copy's process id when it was confirmed; otherwise how to find and
+/// check one in the log, which also holds earlier runs' lines.
 #[cfg(any(windows, test))]
-fn second_start_line(lab: bool, tray: bool, pid: Option<u32>) -> Option<[String; 2]> {
+fn second_start_line(lab: bool, tray: bool, pid: Option<u32>) -> Option<Vec<String>> {
     if !lab || tray {
         return None;
     }
-    let stop = match pid {
-        Some(pid) => super::lab_run::stop_line(pid),
-        None => r"To stop it, run the Stop-Process line in this copy's log: logs\foxglove.log in its settings folder.".to_string(),
-    };
-    Some([
-        "Foxglove test copy is already running, unseen, for this settings folder.".to_string(),
-        stop,
-    ])
+    let mut lines =
+        vec!["Foxglove test copy is already running, unseen, for this settings folder.".to_string()];
+    match pid {
+        Some(pid) => lines.push(super::lab_run::stop_line(pid)),
+        None => lines.extend(
+            [
+                r"To stop it, open logs\foxglove.log in its settings folder.",
+                "Find the last line with Stop-Process -Id and a number.",
+                "Run Get-Process -Id with that number.",
+                "Run that Stop-Process line only if Get-Process shows foxglove.",
+                "The running copy may have written no such line (tray icon or older build).",
+            ]
+            .map(String::from),
+        ),
+    }
+    Some(lines)
 }
 
 /// [`second_start_line`] for this run; never in a test build.
 #[cfg(windows)]
-fn unseen_notice() -> Option<[String; 2]> {
+fn unseen_notice() -> Option<Vec<String>> {
     use super::lab_run;
     if cfg!(test) {
         return None;
@@ -236,7 +245,11 @@ mod tests {
             second_start_line(true, false, None).unwrap(),
             [
                 "Foxglove test copy is already running, unseen, for this settings folder.",
-                r"To stop it, run the Stop-Process line in this copy's log: logs\foxglove.log in its settings folder.",
+                r"To stop it, open logs\foxglove.log in its settings folder.",
+                "Find the last line with Stop-Process -Id and a number.",
+                "Run Get-Process -Id with that number.",
+                "Run that Stop-Process line only if Get-Process shows foxglove.",
+                "The running copy may have written no such line (tray icon or older build).",
             ]
         );
         // The second start still asks the first to show, then says the notice or the old line.

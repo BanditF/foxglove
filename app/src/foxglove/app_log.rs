@@ -441,8 +441,8 @@ pub fn early(text: &str) {
     }
 }
 
-/// Whether this process was handed a stderr of its own (a console run, or a launcher's).
-static HAD_STDERR: AtomicBool = AtomicBool::new(false);
+/// Whether this process was handed a launcher's stderr: a pipe or a disk file.
+static LAUNCHER_STDERR: AtomicBool = AtomicBool::new(false);
 
 /// A test copy's notice as the log has it: the first line marked as Foxglove's lines are.
 fn logged(lines: &[String]) -> Vec<String> {
@@ -454,13 +454,13 @@ fn logged(lines: &[String]) -> Vec<String> {
 }
 
 /// Says a test copy's notice (#1537): through stderr (the log, and a launcher's own stderr).
-/// A start with no stderr of its own also says it on the console it was started from, if any.
+/// A start with no launcher's stderr also says it on the console it was started from, if any.
 pub fn notice(lines: &[String]) {
     for line in logged(lines) {
         eprintln!("{line}");
     }
     #[cfg(windows)]
-    if !HAD_STDERR.load(Ordering::Relaxed) {
+    if !LAUNCHER_STDERR.load(Ordering::Relaxed) {
         imp::write_on_parent_console(lines);
     }
 }
@@ -473,7 +473,7 @@ pub fn notice_at_exit(lines: &[String]) {
     for text in &logged {
         line(text);
     }
-    if HAD_STDERR.load(Ordering::Relaxed) {
+    if LAUNCHER_STDERR.load(Ordering::Relaxed) {
         imp::write_real_stderr(&logged);
     } else {
         #[cfg(windows)]
@@ -533,8 +533,9 @@ pub fn start() {
         imp::since_boot_secs(),
         &args,
     ));
+    // Asked before `capture_stderr` makes handles of its own.
+    LAUNCHER_STDERR.store(imp::launcher_stderr(), Ordering::Relaxed);
     let console = imp::capture_stderr();
-    HAD_STDERR.store(console, Ordering::Relaxed);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -603,6 +604,7 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
     use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK, FILE_TYPE_PIPE};
     use windows::Win32::System::Console::{
         AttachConsole, FreeConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS,
         STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -621,6 +623,23 @@ mod imp {
     pub fn since_boot_secs() -> Option<u64> {
         // SAFETY: no arguments; reads the tick count.
         Some(unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000)
+    }
+
+    /// Whether `handle` is a pipe or a disk file, as a launcher hands over for stderr. A
+    /// console, `NUL` and a handle that names nothing are not.
+    pub fn pipe_or_file(handle: HANDLE) -> bool {
+        if handle.is_invalid() || handle.0.is_null() {
+            return false;
+        }
+        // SAFETY: asks the kind of a handle; one that names nothing answers "unknown".
+        let kind = unsafe { GetFileType(handle) };
+        kind == FILE_TYPE_PIPE || kind == FILE_TYPE_DISK
+    }
+
+    /// Whether the stderr the process has now is a launcher's ([`pipe_or_file`]).
+    pub fn launcher_stderr() -> bool {
+        // SAFETY: reads the process's stderr handle.
+        pipe_or_file(unsafe { GetStdHandle(STD_ERROR_HANDLE) }.unwrap_or_default())
     }
 
     /// Writes `lines` to the stderr the process was handed, past the log's pipe.
@@ -735,6 +754,9 @@ mod imp {
     }
     pub fn since_boot_secs() -> Option<u64> {
         None
+    }
+    pub fn launcher_stderr() -> bool {
+        true
     }
     pub fn write_real_stderr(lines: &[String]) {
         for line in lines {
@@ -907,6 +929,35 @@ mod tests {
             ["Foxglove: Foxglove test copy", "To stop it"]
         );
         assert!(logged(&[]).is_empty());
+    }
+
+    /// #1537: only a pipe or a disk file counts as a launcher's stderr. Its own handles only.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_pipe_or_a_file_is_a_launchers_stderr() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+        use windows::Win32::System::Pipes::CreatePipe;
+        let handle = |file: &File| HANDLE(file.as_raw_handle());
+        let path = crate::scratch::temp_dir()
+            .join(format!("foxglove-log-stderr-{}", std::process::id()));
+        let file = File::create(&path).unwrap();
+        assert!(imp::pipe_or_file(handle(&file)), "a disk file");
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        let (mut read, mut write) = (HANDLE::default(), HANDLE::default());
+        // SAFETY: two out-pointers to locals.
+        unsafe { CreatePipe(&mut read, &mut write, None, 0) }.unwrap();
+        assert!(imp::pipe_or_file(write), "a pipe");
+        // SAFETY: closes the two handles made above, once.
+        unsafe {
+            let _ = CloseHandle(read);
+            let _ = CloseHandle(write);
+        }
+        let nul = OpenOptions::new().write(true).open("NUL").unwrap();
+        assert!(!imp::pipe_or_file(handle(&nul)), "a character device");
+        assert!(!imp::pipe_or_file(HANDLE::default()));
+        assert!(!imp::pipe_or_file(INVALID_HANDLE_VALUE));
     }
 
     #[test]

@@ -185,8 +185,8 @@ fn own_pid_file() -> Option<PathBuf> {
     pid_file(lab_run(), super::store::path().as_deref())
 }
 
-/// Writes `pid` to `file`. An earlier copy's file goes first, so a write that fails leaves no
-/// other process's id behind.
+/// Writes `pid` to `file`, removing an earlier copy's file first. If the removal and the write
+/// both fail, the old id stays: a second start checks an id before it prints it ([`the_writer`]).
 fn write_pid(file: &Path, pid: u32) -> std::io::Result<()> {
     let _ = std::fs::remove_file(file);
     if let Some(dir) = file.parent() {
@@ -211,7 +211,9 @@ fn remove_pid(file: &Path, pid: u32) {
 /// Writes this lab run's process id. Without the file a second start points at the log instead.
 fn keep_pid() {
     if let Some(file) = own_pid_file() {
-        let _ = write_pid(&file, std::process::id());
+        if let Err(e) = write_pid(&file, std::process::id()) {
+            eprintln!("Foxglove: can't write {PID_FILE}: {e}");
+        }
     }
 }
 
@@ -222,10 +224,74 @@ pub fn forget_pid() {
     }
 }
 
-/// The process id of the copy running on this run's settings folder, as its file says.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// What Windows says about a live process: its program's path and when it was created (a file
+/// time).
+#[cfg(any(windows, test))]
+struct Process {
+    image: String,
+    created: u64,
+}
+
+/// `pid`, read from a file last written at the file time `written`, if it still names the copy
+/// that wrote it: a live process (`found`) of this program (`own_image`), created no later than
+/// that. A later one only reuses the id.
+#[cfg(any(windows, test))]
+fn the_writer(pid: u32, written: u64, found: Option<&Process>, own_image: &str) -> Option<u32> {
+    let found = found?;
+    (found.image.eq_ignore_ascii_case(own_image) && found.created <= written).then_some(pid)
+}
+
+/// The live process with id `pid`; none when it has exited or can't be asked about.
+#[cfg(windows)]
+fn process(pid: u32) -> Option<Process> {
+    use ::windows::core::PWSTR;
+    use ::windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+    use ::windows::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let mut code = 0u32;
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: queries into locals of the stated sizes; the handle is closed exactly once.
+    let (live, image, times) = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let live = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let image = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let times = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+        let _ = CloseHandle(handle);
+        (live, image, times)
+    };
+    if !live || image.is_err() || times.is_err() {
+        return None;
+    }
+    Some(Process {
+        image: String::from_utf16_lossy(&buf[..len as usize]),
+        created: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+    })
+}
+
+/// The id in `file`, once Windows confirms it is [`the_writer`]'s.
+#[cfg(windows)]
+fn confirmed_pid(file: &Path) -> Option<u32> {
+    use std::os::windows::fs::MetadataExt;
+    // The time before the id: a file replaced in between then fails the check.
+    let written = std::fs::metadata(file).ok()?.last_write_time();
+    let pid = read_pid(file)?;
+    let own = process(std::process::id())?;
+    the_writer(pid, written, process(pid).as_ref(), &own.image)
+}
+
+/// The process id of the copy running on this run's settings folder: its file's, if confirmed.
+#[cfg(windows)]
 pub fn running_pid() -> Option<u32> {
-    read_pid(&own_pid_file()?)
+    confirmed_pid(&own_pid_file()?)
 }
 
 /// The notice's line that stops the copy with process id `pid` (#1537).
@@ -705,6 +771,53 @@ mod tests {
         // The one quit path every clean exit takes removes it.
         let quit = include_str!("quit.rs");
         assert!(quit.contains("super::lab_run::forget_pid();"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1537: a test build writes no id and says no notice, so the source says `start` does.
+    #[test]
+    fn the_start_keeps_its_id_and_says_the_notice() {
+        let src = include_str!("lab_run.rs").replace("\r\n", "\n");
+        let body = &src[src.find("pub fn start() -> Reach {").expect("the start")..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        assert!(body.contains("\n    keep_pid();\n"));
+        assert!(body.contains("\n    say_hidden_notice();\n"));
+    }
+
+    /// #1537: an id is trusted only for a live process of this program that is old enough to
+    /// have written the file.
+    #[test]
+    fn only_the_writer_of_the_file_is_named() {
+        let own = r"C:\Apps\Foxglove\foxglove.exe";
+        let process = |image: &str, created| Process {
+            image: image.into(),
+            created,
+        };
+        assert_eq!(the_writer(7, 100, None, own), None, "dead");
+        let other = process(r"C:\Windows\notepad.exe", 50);
+        assert_eq!(the_writer(7, 100, Some(&other), own), None, "other image");
+        let newer = process(own, 101);
+        assert_eq!(the_writer(7, 100, Some(&newer), own), None, "newer process");
+        for good in [
+            process(own, 50),
+            process(own, 100),
+            process(&own.to_uppercase(), 50),
+        ] {
+            assert_eq!(the_writer(7, 100, Some(&good), own), Some(7));
+        }
+    }
+
+    /// #1537: Windows confirms an id this process wrote. It asks about this process only.
+    #[cfg(windows)]
+    #[test]
+    fn windows_confirms_this_process_as_the_writer() {
+        let base = crate::scratch::temp_dir()
+            .join(format!("foxglove-lab-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = base.join(PID_FILE);
+        assert_eq!(confirmed_pid(&file), None, "no file");
+        write_pid(&file, std::process::id()).unwrap();
+        assert_eq!(confirmed_pid(&file), Some(std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
     }
 
