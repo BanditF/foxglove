@@ -40,8 +40,8 @@ use crate::calibration::Calibration;
 use crate::{DeviceError, Result, Rgb};
 pub use caps::{Color, LampArrayInfo, LightCaps, Screen};
 pub use catalog::{
-    CalibrationHint, Catalog, CatalogDevice, Conflict, DeviceKind, Protocol, Shape, ZoneRole,
-    ZoneSpec,
+    CalibrationHint, Catalog, CatalogDevice, Conflict, DeviceAway, DeviceKind, Protocol, Shape,
+    ZoneAway, ZoneRole, ZoneSpec,
 };
 pub use lamp_array::{Lamp, LampAccess, LampArrayDesc, LampArrayDriver, LampHandle};
 pub use zones::{HealthLevel, Kind as ZoneKind, Zone, ZoneHealth, ZoneKey, ZoneSource, Zones};
@@ -106,6 +106,10 @@ pub struct Found {
     pub shape: Option<Shape>,
     /// The program that sets its own lights, when the catalog says (#1610).
     pub lighting_app: Option<String>,
+    /// What it does while the display is off, from the catalog (#1610).
+    pub away: DeviceAway,
+    /// What it does at sleep, from the catalog.
+    pub sleep: DeviceAway,
     /// Apps that may fight Foxglove over its lights, from the catalog.
     pub conflicts: Vec<Conflict>,
 }
@@ -226,6 +230,8 @@ pub fn discover(catalog: &Catalog, hid: &[HidEntry]) -> Vec<Found> {
                 kind: known.kind,
                 shape: known.shape,
                 lighting_app: known.lighting_app.clone(),
+                away: known.away,
+                sleep: known.at_sleep(),
                 conflicts: known.conflicts.clone(),
             });
         }
@@ -260,6 +266,8 @@ pub fn discover(catalog: &Catalog, hid: &[HidEntry]) -> Vec<Found> {
             kind: DeviceKind::Other,
             shape: None,
             lighting_app: None,
+            away: DeviceAway::Dark,
+            sleep: DeviceAway::Dark,
             conflicts: Vec::new(),
         });
     }
@@ -337,6 +345,25 @@ pub fn keyboard_lamp_arrays(hid: &[HidEntry]) -> Vec<KeyboardLampArray> {
 
 fn device_key(entry: &HidEntry) -> String {
     crate::calibration::device_key(entry.vid, entry.pid, entry.serial.as_deref())
+}
+
+/// What each of a device's `count` zones is set to while the computer is away: black, or
+/// white where the catalog's zone says so (`zones`, in the same order; a zone it doesn't
+/// list goes dark). `None` for a device its own firmware looks after ([`DeviceAway::Own`]),
+/// which gets no write at all.
+pub fn dark_colours(
+    away: DeviceAway,
+    zones: &[ZoneSpec],
+    count: usize,
+) -> Option<Vec<(usize, Rgb)>> {
+    if away == DeviceAway::Own {
+        return None;
+    }
+    let colour = |i: usize| match zones.get(i).map(|z| z.away) {
+        Some(ZoneAway::White) => WHITE,
+        Some(ZoneAway::Dark) | None => BLACK,
+    };
+    Some((0..count).map(|i| (i, colour(i))).collect())
 }
 
 /// Sends whole output reports to one device, opened for that call only.
@@ -494,6 +521,7 @@ pub fn test_zone(
         name: format!("zone {zone}"),
         position: None,
         role: Default::default(),
+        away: Default::default(),
     }];
     let mut d: Box<dyn LightingDevice> = match protocol {
         Protocol::OmenTracer => Box::new(omen_tracer::OmenTracer::new(

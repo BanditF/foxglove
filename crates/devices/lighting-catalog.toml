@@ -49,6 +49,10 @@
 # unknown. Zone ids: 1 is the ring, 2 the fans chained from the cap.
 # Entries the user adds on the Lights page go to lighting-catalog.local.toml next to the
 # settings, in this same format.
+# `away` = "own", optional: Foxglove leaves the device alone while the display is off or the PC
+# sleeps (its own firmware decides). Unset ("dark"), its zones go dark then. `sleep` = "own" or
+# "dark", optional: the same for sleep only; unset, as `away`. A zone's `away = "white"` keeps
+# that zone lit white while the rest are dark.
 # Windows Dynamic Lighting (HID LampArray) devices need no entry: they're found by their
 # usage page.
 
@@ -65,7 +69,7 @@ kind = "case"
 # the interior light behind them (an area light: ambient), the diamond display at the top.
 size = [205, 475]
 zones = [
-    { id = 1, name = "Diamond display", position = [102, 55] },
+    { id = 1, name = "Diamond display", position = [102, 55], away = "white" },
     { id = 2, name = "Interior light", position = [120, 250], role = "ambient" },
     { id = 5, name = "Front bottom fan", position = [102, 405] },
     { id = 6, name = "Front middle fan", position = [102, 285] },

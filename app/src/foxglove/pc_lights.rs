@@ -1591,8 +1591,9 @@ impl Worker {
                     ..*device
                 };
                 // Your own entry for a bundled board keeps what the bundled one knows of it:
-                // its kind, the apps that fight Foxglove over it, its calibration hint and the
-                // app that sets its own lights.
+                // its kind, the apps that fight Foxglove over it, its calibration hint, the
+                // app that sets its own lights and what it does while the PC is away (also
+                // zone by zone: one that stays white stays white).
                 if let Some(b) = self.bundled.find(device.vid, device.pid) {
                     if device.kind == pcl::DeviceKind::Other {
                         device.kind = b.kind;
@@ -1605,6 +1606,19 @@ impl Worker {
                     }
                     if device.lighting_app.is_none() {
                         device.lighting_app = b.lighting_app.clone();
+                    }
+                    if device.away == pcl::DeviceAway::default() {
+                        device.away = b.away;
+                    }
+                    if device.sleep.is_none() {
+                        device.sleep = b.sleep;
+                    }
+                    for zone in &mut device.zones {
+                        if let Some(known) = b.zones.iter().find(|z| z.id == zone.id) {
+                            if zone.away == pcl::ZoneAway::default() {
+                                zone.away = known.away;
+                            }
+                        }
                     }
                 }
                 self.local.put(device);
@@ -1919,6 +1933,8 @@ impl Worker {
                 kind: pcl::DeviceKind::default(),
                 shape: None,
                 lighting_app: None,
+                away: pcl::DeviceAway::default(),
+                sleep: pcl::DeviceAway::default(),
                 conflicts: Vec::new(),
             };
             let Some(handle) = (self.lamp_opener)(&found) else {
@@ -4787,6 +4803,7 @@ zones = [{ id = 3, name = \"Logo\" }]
                 name: "Top".into(),
                 position: None,
                 role: Default::default(),
+                away: Default::default(),
             }],
         );
         // No bundled model names a hint yet (#473): give this one a hint to keep.
@@ -4835,6 +4852,7 @@ zones = [{ id = 3, name = \"Logo\" }]
                 name: "Top".into(),
                 position: None,
                 role: Default::default(),
+                away: Default::default(),
             }],
         );
         assert_eq!(mine.lighting_app, None);
@@ -4914,6 +4932,7 @@ zones = [{ id = 3, name = \"Logo\" }]
                 name: "Shelf".into(),
                 position: None,
                 role: Default::default(),
+                away: Default::default(),
             }],
         );
         w.handle(Msg::SaveLocal(Box::new(entry)), false, &mut no_wait());

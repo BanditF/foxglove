@@ -29,7 +29,10 @@ pub use wire::Controller;
 
 use super::caps::{Color, LightCaps};
 use super::zones::{Zone, ZoneSource, Zones};
-use super::{calibrated, Control, DeviceKind, Found, LightingDevice, ZoneRole, ZoneSpec};
+use super::{
+    calibrated, Control, DeviceAway, DeviceKind, Found, LightingDevice, ZoneAway, ZoneRole,
+    ZoneSpec,
+};
 use crate::{DeviceError, Result, Rgb};
 
 /// How long a connect or an answer may take before it counts as failed. OpenRGB on the same
@@ -216,6 +219,8 @@ pub fn found(source: &Source) -> Found {
         kind: source.kind,
         shape: None,
         lighting_app: None,
+        away: DeviceAway::Dark,
+        sleep: DeviceAway::Dark,
         conflicts: Vec::new(),
     }
 }
@@ -237,6 +242,7 @@ pub fn zones(c: &Controller) -> Vec<ZoneSpec> {
         name,
         position: None,
         role: ZoneRole::Point,
+        away: ZoneAway::Dark,
     };
     if c.leds.len() <= MAX_LEDS {
         return c
