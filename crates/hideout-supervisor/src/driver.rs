@@ -27,7 +27,7 @@ use crate::contain::{Held, Open};
 use crate::instances::{
     self, Instances, Left, Listed, Match, Member, Record, RunMode, Seen, TakeBack,
 };
-use crate::policy::{Applied, Cmd, Ev, Policy, Staged};
+use crate::policy::{Applied, Cmd, Ev, Policy, Staged, State};
 use crate::sha256_file;
 use crate::win::{self, Caps, Job, Process, Watch};
 use crate::words;
@@ -524,6 +524,9 @@ struct Inner {
     /// Apps whose last Remove could not hold the list because it was being saved
     /// ([`Supervisor::take_list_busy`]).
     list_busy: Mutex<BTreeSet<String>>,
+    /// Apps whose last save as on found the settings file held
+    /// ([`Supervisor::take_on_busy`]).
+    on_busy: Mutex<BTreeSet<String>>,
     /// Apps whose standalone copy is being handed over: saved as on already, but not started by
     /// what the inventory watch reads from `hideout.toml` until the hand-over ends. `true`: the
     /// user turned the app off meanwhile, so the hand-over starts nothing.
@@ -845,6 +848,7 @@ impl Supervisor {
             removing: Mutex::new(BTreeMap::new()),
             added_again: Mutex::new(BTreeSet::new()),
             list_busy: Mutex::new(BTreeSet::new()),
+            on_busy: Mutex::new(BTreeSet::new()),
             handing: Mutex::new(BTreeMap::new()),
             remove_done: Mutex::new(None),
             early: Mutex::new(Vec::new()),
@@ -1209,6 +1213,11 @@ impl Supervisor {
             log::warn!("supervisor: {id} left the inventory but still runs; kept");
             return false;
         }
+        // Its unsaved Off goes with it (#1553).
+        self.feed(Ev::SavedBack {
+            id: id.into(),
+            failed: None,
+        });
         let known = self.0.policy.lock().unwrap().forget(id);
         // Its AppContainer profile, if it ever ran in one (§7.7); nothing when it didn't.
         if let Some(sid) = crate::sandbox::profile_sid(id) {
@@ -1614,24 +1623,49 @@ impl Supervisor {
     }
 
     /// "Turn off <Module>" (the ladder's last step): saved as off, like the Modules page's
-    /// switch, then stopped. `Err` when the save failed: the app is stopped all the same, and
-    /// may be on again after Hideout restarts. A hand-over under way for it then starts nothing.
+    /// switch, then stopped. `Err` when the save failed: the app is stopped all the same, may
+    /// be on again after Hideout restarts, and `module.<id>.off` says so (#1553). A hand-over
+    /// under way for it then starts nothing.
     pub fn turn_off(&self, id: &str) -> Result<(), String> {
         // Marked before anything is written, so the hand-over's start sees it
         // ([`Supervisor::start_after_hand_over`]).
         self.mark_turned_off(id, true);
         // From the environment, so a lab hub's lab modules are known and saved too (#1076).
-        let saved = Registry::open_from_env(&self.0.home)
-            .map_err(|e| format!("{e:?}"))
-            .and_then(|mut r| r.set_enabled(id, false).map_err(|e| format!("{e:?}")));
+        let saved =
+            Registry::open_from_env(&self.0.home).and_then(|mut r| r.set_enabled(id, false));
         if let Err(e) = &saved {
-            log::warn!("supervisor: {id}: off not saved: {e}");
+            log::warn!("supervisor: {id}: off not saved: {e:?}");
         }
-        self.feed(Ev::Disable { id: id.into() });
+        let unsaved = saved
+            .as_ref()
+            .err()
+            .filter(|_| self.file_says_on(id))
+            .map(words::OffUnsaved::of);
+        self.feed(match unsaved {
+            Some(why) => Ev::DisableUnsaved { id: id.into(), why },
+            None => Ev::Disable { id: id.into() },
+        });
         // An app whose manifest can't be used has nothing for the policy to stop, so what it
         // left is ended here too (#1588).
         self.end_retired(id);
-        saved
+        saved.map_err(|e| format!("{e:?}"))
+    }
+
+    /// Whether the saved settings say `id` is on; settings that can't be read count as on.
+    fn file_says_on(&self, id: &str) -> bool {
+        Registry::open_from_env(&self.0.home).map_or(true, |r| r.hub.enabled(id))
+    }
+
+    /// The inventory watch read `reg` (#1553): an app saved as off by now no longer has an
+    /// unsaved Off, unless a hand-over still holds it.
+    pub fn reread_off(&self, reg: &Registry) {
+        // Taken first: the policy's lock is not held while the hand-overs' is taken.
+        let unsaved = self.0.policy.lock().unwrap().off_unsaved();
+        for id in unsaved {
+            if !reg.hub.enabled(&id) && !self.hand_over_held(&id) {
+                self.feed(Ev::SavedBack { id, failed: None });
+            }
+        }
     }
 
     /// "Remove from Hideout…" (product slice 6): the module is stopped first if it runs, then
@@ -1712,6 +1746,25 @@ impl Supervisor {
     /// supervisor knows what runs), so the supervisor's `live` map is the guard: nothing is
     /// removed while an instance of the module is live.
     fn finish_remove(&self, id: &str, asked: Asked) -> Result<(), String> {
+        let done = self.remove_ended(id, asked);
+        // A Remove that stopped the app and then failed: while the file still says on, it
+        // isn't Off (#1553).
+        let stopped = self.0.policy.lock().unwrap().state(id) == Some(State::Off);
+        if done.is_err() && stopped && !self.hand_over_held(id) && self.file_says_on(id) {
+            let why = if self.0.list_busy.lock().unwrap().contains(id) {
+                words::OffUnsaved::Busy
+            } else {
+                words::OffUnsaved::Unsaved
+            };
+            self.feed(Ev::SavedBack {
+                id: id.into(),
+                failed: Some(why),
+            });
+        }
+        done
+    }
+
+    fn remove_ended(&self, id: &str, asked: Asked) -> Result<(), String> {
         if self.0.live.lock().unwrap().contains_key(id) {
             return Err(format!("{id} is still running"));
         }
@@ -2120,6 +2173,12 @@ impl Supervisor {
         Some(started)
     }
 
+    /// Whether the last [`Supervisor::turn_on`] of `id` was refused because the settings file
+    /// was held. Says so once.
+    pub fn take_on_busy(&self, id: &str) -> bool {
+        self.0.on_busy.lock().unwrap().remove(id)
+    }
+
     fn save_and_start(&self, id: &str) -> Result<(), String> {
         self.save_on(id)?;
         if self.safe_mode() {
@@ -2176,12 +2235,21 @@ impl Supervisor {
         if went {
             return self.0.handing.lock().unwrap().remove(id) != Some(true);
         }
-        let off = Registry::open_from_env(&self.0.home)
-            .map_err(|e| format!("{e:?}"))
-            .and_then(|mut r| r.set_enabled(id, false).map_err(|e| format!("{e:?}")));
-        if let Err(e) = off {
-            log::warn!("supervisor: {id}: not saved back as off after a failed hand-over: {e}");
+        let off =
+            Registry::open_from_env(&self.0.home).and_then(|mut r| r.set_enabled(id, false));
+        if let Err(e) = &off {
+            log::warn!("supervisor: {id}: not saved back as off after a failed hand-over: {e:?}");
         }
+        let failed = off
+            .as_ref()
+            .err()
+            .filter(|_| self.file_says_on(id))
+            .map(words::OffUnsaved::of);
+        // Said while the app is still held, so nothing reads it as settled in between.
+        self.feed(Ev::SavedBack {
+            id: id.into(),
+            failed,
+        });
         self.0.handing.lock().unwrap().remove(id) != Some(true)
     }
 
@@ -2189,6 +2257,7 @@ impl Supervisor {
     /// and nothing is started. A hand-over saves first, so a hub that restarts before the app
     /// has started brings it up at its own start.
     pub fn save_on(&self, id: &str) -> Result<(), String> {
+        self.0.on_busy.lock().unwrap().remove(id);
         // A withdrawn version is never turned on, however the ask came (#1026).
         let withdrawn = Registry::open_from_env(&self.0.home)
             .ok()
@@ -2217,7 +2286,17 @@ impl Supervisor {
                 if waits {
                     return Err("Hideout needs your OK first. Press Turn on… to review.".into());
                 }
-                r.set_enabled(id, true).map_err(|e| format!("{e:?}"))
+                // Already saved as on (an app stopped with its Off unsaved, #1553): nothing
+                // to write, so a held settings file can't refuse the start.
+                if r.hub.enabled(id) && r.inventory.modules.contains_key(id) {
+                    return Ok(());
+                }
+                r.set_enabled(id, true).map_err(|e| {
+                    if words::OffUnsaved::of(&e) == words::OffUnsaved::Busy {
+                        self.0.on_busy.lock().unwrap().insert(id.into());
+                    }
+                    format!("{e:?}")
+                })
             });
         if let Err(e) = saved {
             log::warn!("supervisor: {id}: not turned on: {e}");

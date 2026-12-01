@@ -968,6 +968,51 @@ pub const NOT_SAVED: &str = "Turned off for now, but the change couldn't be save
 /// before any restart.
 pub const NOT_SAVED_APP: &str = "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again.";
 
+/// Why a whole app's Off isn't saved (#1553): the fact `module.<id>.off`, null otherwise. While
+/// it is set the app is stopped, and no surface draws or words it as Off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffUnsaved {
+    /// Another writer held the settings file for the whole wait.
+    Busy,
+    /// Any other failure.
+    Unsaved,
+}
+
+impl OffUnsaved {
+    /// The fact's value.
+    pub fn id(self) -> &'static str {
+        match self {
+            OffUnsaved::Busy => "busy",
+            OffUnsaved::Unsaved => "unsaved",
+        }
+    }
+
+    /// By the error's kind, never its text.
+    pub fn of(e: &hideout_registry::Failure) -> OffUnsaved {
+        match e {
+            hideout_registry::Failure::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                OffUnsaved::Busy
+            }
+            _ => OffUnsaved::Unsaved,
+        }
+    }
+}
+
+/// The row, the tab and its card for an app whose Off isn't saved.
+pub const STOPPED_OFF_UNSAVED: &str = "Stopped, Off not saved";
+
+/// The line under that row and on the tab's card. `folder`: Hideout's own folder.
+pub fn off_unsaved_line(why: OffUnsaved, folder: &str) -> String {
+    match why {
+        OffUnsaved::Busy => "Hideout was busy and couldn't save Off, so this app may start again by itself, such as when Hideout restarts. Choose Turn off in a moment to save it.".into(),
+        OffUnsaved::Unsaved => format!("Hideout couldn't save Off, so this app may start again by itself, such as when Hideout restarts. Close any program that has hideout.toml in {folder} open. If that file is set to read-only, clear that setting. Then choose Turn off."),
+    }
+}
+
+/// Start again on that row, refused because the settings file was held.
+pub const START_AGAIN_BUSY: &str =
+    "Hideout was busy, so this app didn't start. Choose Start again in a moment.";
+
 /// A turn-off that couldn't be saved, and the running app was stopped so it doesn't keep
 /// running as it was allowed before.
 pub const NOT_SAVED_STOPPED: &str = "Turned off for now, but the change couldn't be saved. The app was stopped. Starting it again may allow it again, so turn it off again first.";
@@ -1722,6 +1767,19 @@ mod tests {
             not_saved_live_stream(false, Some("Foxglove")),
             "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. A live stream already coming from an app may stay open until that app stops."
         );
+        assert_eq!(STOPPED_OFF_UNSAVED, "Stopped, Off not saved");
+        assert_eq!(
+            off_unsaved_line(OffUnsaved::Busy, r"C:\Hideout"),
+            "Hideout was busy and couldn't save Off, so this app may start again by itself, such as when Hideout restarts. Choose Turn off in a moment to save it."
+        );
+        assert_eq!(
+            off_unsaved_line(OffUnsaved::Unsaved, r"C:\Hideout"),
+            r"Hideout couldn't save Off, so this app may start again by itself, such as when Hideout restarts. Close any program that has hideout.toml in C:\Hideout open. If that file is set to read-only, clear that setting. Then choose Turn off."
+        );
+        assert_eq!(
+            START_AGAIN_BUSY,
+            "Hideout was busy, so this app didn't start. Choose Start again in a moment."
+        );
         assert_eq!(
             NOT_SAVED_APP,
             "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again."
@@ -2149,6 +2207,10 @@ mod tests {
             NOT_SAVED_STOPPED.into(),
             NOT_SAVED.into(),
             NOT_SAVED_APP.into(),
+            STOPPED_OFF_UNSAVED.into(),
+            off_unsaved_line(OffUnsaved::Busy, r"C:\Hideout"),
+            off_unsaved_line(OffUnsaved::Unsaved, r"C:\Hideout"),
+            START_AGAIN_BUSY.into(),
             PIPE_SECRETS_LATER.into(),
             allowed_secrets_later(Some("Foxglove")),
             not_saved_keeps_read(Some("Foxglove")),
