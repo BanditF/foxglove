@@ -1091,6 +1091,55 @@ mod tests {
         }
     }
 
+    /// The renderer's own page check, behind the one at registration and at a patch: the same
+    /// click asks for a start on a page and for nothing on a panel in another slot.
+    #[test]
+    fn only_a_page_panel_takes_a_launch_click() {
+        let Some(fonts) = crate::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        for (slot, calls) in [(Slot::Page, 1), (Slot::Tile, 0)] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts.clone());
+            let mut host = PanelHost::default();
+            let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+                {"id": "page", "slot": "page", "title": "T", "icon": "x", "tree":
+                    {"type": "button", "id": "go",
+                     "props": {"label": "Start", "launch": "web-ui"}}}]}))
+            .unwrap();
+            assert!(host.register("m", "Example", None, &params).is_empty());
+            let key = PanelKey::new("m", "page");
+            host.parts(&key).unwrap().0.slot = slot;
+            let mut at = egui::Pos2::ZERO;
+            let mut frame = |events: Vec<egui::Event>, host: &mut PanelHost| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if let Some(r) = panel_ui(host, ui, &key).rects.get("go") {
+                            at = r.center();
+                        }
+                    });
+                });
+                at
+            };
+            frame(vec![], &mut host);
+            let on = frame(vec![], &mut host);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: on,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(on), button(true)], &mut host);
+            frame(vec![button(false)], &mut host);
+            assert_eq!(host.take_hub_calls().len(), calls, "{slot:?}");
+        }
+    }
+
     #[test]
     fn a_panicking_panel_greys_itself_not_the_hub() {
         let Some(fonts) = crate::render::test_fonts() else {
