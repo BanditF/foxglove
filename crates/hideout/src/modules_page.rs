@@ -56,6 +56,14 @@ pub trait Actions {
     fn saving(&self, _id: &str) -> bool {
         false
     }
+    /// Whether a Turn off of `id` is not settled yet: no follow-on start is tried then.
+    fn off_pending(&self, _id: &str) -> bool {
+        false
+    }
+    /// The number of the user's latest choice for `id`: an answer to an older one is stale.
+    fn latest_choice(&self, _id: &str) -> u64 {
+        0
+    }
     /// A hand-over begins: the row is saved as on without starting it and held, so a hub that
     /// restarts before the app started brings it up. Fakes may do nothing.
     fn begin_hand_over(&self, _id: &str) -> Result<(), String> {
@@ -261,6 +269,12 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn saving(&self, id: &str) -> bool {
         hideout_supervisor::driver::Supervisor::saving(self, id).is_some()
     }
+    fn off_pending(&self, id: &str) -> bool {
+        hideout_supervisor::driver::Supervisor::off_pending(self, id)
+    }
+    fn latest_choice(&self, id: &str) -> u64 {
+        hideout_supervisor::driver::Supervisor::latest_choice(self, id)
+    }
     fn begin_hand_over(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::begin_hand_over(self, id)
     }
@@ -273,9 +287,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn starter(&self) -> Option<crate::permission_actions::Starter> {
         let me = self.clone();
         Some(std::sync::Arc::new(move |id: &str| {
-            // `Ok` too when the user turned it off meanwhile: `end_hand_over` then says
-            // that nothing is to be shown as started.
-            hideout_supervisor::driver::Supervisor::start_after_hand_over(&me, id).unwrap_or(Ok(()))
+            // The user's Off won: the page is told so, and shows nothing as started.
+            hideout_supervisor::driver::Supervisor::start_after_hand_over(&me, id)
+                .unwrap_or_else(|| Err(hideout_supervisor::driver::OFF_PENDING.into()))
         }))
     }
     fn held(&self, id: &str) -> bool {
@@ -405,9 +419,31 @@ struct FreshInner {
     /// Answers to "is a secret saved for this app" the page has not taken yet.
     stored: Vec<(String, Option<bool>)>,
     /// Answers to a Turn on or Turn off that waited for the settings file (#1553).
-    turned: Vec<(String, hideout_shell::modules_list::Does, Turned)>,
+    turned: Vec<Answer>,
     /// Asks for a frame after an answer arrived from another thread.
     waker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// The answer to a waiting choice, until the page takes it.
+#[cfg(windows)]
+struct Answer {
+    id: String,
+    does: hideout_shell::modules_list::Does,
+    /// The choice's number.
+    nth: u64,
+    turned: Turned,
+    /// A newer list of apps came after it: the list says what is on.
+    listed: bool,
+}
+
+/// A choice's `done` that quitting waits for, until it is answered or dropped (#1553).
+#[cfg(windows)]
+fn counted(done: impl FnOnce(u64, Turned) + Send + 'static) -> TurnDone {
+    let unfinished = hideout_shell::settings_writer::Unfinished::process().begin();
+    Box::new(move |nth, turned| {
+        let _unfinished = unfinished;
+        done(nth, turned);
+    })
 }
 
 #[cfg(windows)]
@@ -421,6 +457,7 @@ impl Fresh {
         }
         f.last = Some(list);
         f.waiting = true;
+        f.turned.iter_mut().for_each(|a| a.listed = true);
         true
     }
 
@@ -467,10 +504,16 @@ impl Fresh {
     /// Where a waiting Turn on or Turn off puts its answer; wakes the page.
     fn turned_done(&self, id: &str, does: hideout_shell::modules_list::Does) -> TurnDone {
         let (fresh, id) = (self.clone(), id.to_string());
-        Box::new(move |turned| {
+        counted(move |nth, turned| {
             let wake = {
                 let mut f = fresh.0.lock().unwrap();
-                f.turned.push((id, does, turned));
+                f.turned.push(Answer {
+                    id,
+                    does,
+                    nth,
+                    turned,
+                    listed: false,
+                });
                 f.waker.clone()
             };
             if let Some(wake) = wake {
@@ -479,7 +522,7 @@ impl Fresh {
         })
     }
 
-    fn take_turned(&self) -> Vec<(String, hideout_shell::modules_list::Does, Turned)> {
+    fn take_turned(&self) -> Vec<Answer> {
         std::mem::take(&mut self.0.lock().unwrap().turned)
     }
 
@@ -655,7 +698,7 @@ impl ModulesPage {
                     self.ask.clear_turn_on_failed(&id);
                     let done: TurnDone = match &self.fresh {
                         Some(fresh) => fresh.turned_done(&id, does),
-                        None => Box::new(|_| {}),
+                        None => counted(|_, _| {}),
                     };
                     let asked = match does {
                         Does::TurnOff => a.ask_turn_off(&id, done),
@@ -674,7 +717,8 @@ impl ModulesPage {
     }
 
     /// The answer to a Turn on or Turn off of `id`; true: the app's page is to open. `late`:
-    /// it waited for the settings file, so a refusal stays on this page, under the row.
+    /// it waited for the settings file, so a refusal stays on this page, under the row, and no
+    /// dialog opens by itself.
     fn turned(
         &mut self,
         id: &str,
@@ -713,7 +757,7 @@ impl ModulesPage {
             Turned::Refused { why, busy } => (why, busy),
         };
         // Waiting for the user's OK: the dialog opens (Allow then turns it on).
-        if self.perm.as_ref().is_some_and(|p| p.needs_ok(id)) {
+        if !late && self.perm.as_ref().is_some_and(|p| p.needs_ok(id)) {
             if let Some(p) = self.perm.as_mut() {
                 p.open(id, crate::permission_actions::Opener::TurnOn);
             }
@@ -741,6 +785,40 @@ impl ModulesPage {
             self.ask.set_turn_on_failed(id, line);
         }
         !late
+    }
+
+    /// A waiting choice's answer. One that a later choice overtook says nothing; one older
+    /// than the list of apps leaves what that list says.
+    fn late_answer(&mut self, answer: Answer) {
+        let Answer {
+            id,
+            does,
+            nth,
+            turned,
+            listed,
+        } = answer;
+        if self
+            .actions
+            .as_deref()
+            .is_some_and(|a| a.latest_choice(&id) != nth)
+        {
+            return;
+        }
+        let kept = self
+            .installed
+            .iter()
+            .find(|m| m.id == id)
+            .filter(|_| listed)
+            .map(|m| m.enabled);
+        self.turned(&id, does, turned, true);
+        if let Some(on) = kept {
+            self.set_enabled(&id, on);
+        }
+    }
+
+    /// Whether a Turn off of `id` is not settled yet.
+    fn off_pending(&self, id: &str) -> bool {
+        self.actions.as_deref().is_some_and(|a| a.off_pending(id))
     }
 
     /// The confirm's Remove: only for the module that was asked about, and only with a
@@ -883,6 +961,13 @@ impl ModulesPage {
         if self.actions.is_none() {
             return;
         }
+        // A Turn off still being saved is the later choice (#1553): nothing is saved as on,
+        // closed or started. Its row says "Saving\u{2026}".
+        if matches!(done.then, Then::TurnOn) && self.off_pending(&done.id) {
+            log::info!("Modules page: {}: not started, its Turn off waits", done.id);
+            self.refresh_dialogs();
+            return;
+        }
         let starter = self.actions.as_deref().and_then(|a| a.starter());
         // Asked now, not when the dialog opened: this is what keeps a standalone copy open.
         let held = self.actions.as_deref().is_some_and(|a| a.held(&done.id));
@@ -920,10 +1005,11 @@ impl ModulesPage {
 
     /// The row is saved as on and held before the copy is asked to quit: its quit cannot be taken
     /// back, so a hub that exits before the app started still starts it at the next start. True:
-    /// nothing is to follow here. Either the worker runs and `settle_hand_over` ends the hold, or
-    /// the settings file was held (#1553): the row says so and the app is not started, as its
-    /// copy was never asked to quit. False: nothing runs (it could not be saved, or there is no
-    /// standalone support) and the plain start follows, which shows why.
+    /// nothing is to follow here. Either the worker runs and `settle_hand_over` ends the hold,
+    /// or a Turn off still waits (#1553), which wins, or the settings file was held: the row
+    /// says so and the app is not started, as its copy was never asked to quit. False: nothing
+    /// runs (it could not be saved, or there is no standalone support) and the plain start
+    /// follows, which shows why.
     fn begin_hand_over(
         &mut self,
         id: &str,
@@ -932,6 +1018,9 @@ impl ModulesPage {
         if let Some(a) = self.actions.as_deref() {
             if let Err(why) = a.begin_hand_over(id) {
                 log::warn!("Modules page: {id} not saved as on before the hand-over ({why})");
+                if why == hideout_supervisor::driver::OFF_PENDING {
+                    return true;
+                }
                 let busy = a.take_on_busy(id);
                 if busy {
                     let line = hideout_supervisor::words::TURN_ON_BUSY;
@@ -954,6 +1043,10 @@ impl ModulesPage {
 
     /// Starts the app now and shows the row and the Done card as on.
     fn turn_on_now(&mut self, id: &str) {
+        // A follow-on start never overtakes a Turn off that waits (#1553).
+        if self.off_pending(id) {
+            return;
+        }
         let Some(a) = self.actions.as_deref() else {
             return;
         };
@@ -1021,7 +1114,10 @@ impl ModulesPage {
                 .actions
                 .as_deref()
                 .is_none_or(|a| a.end_hand_over(&id, h.went));
-            if !wanted {
+            // The worker's start gave way to the user's Off.
+            let gave_way = matches!(&h.started, Some(Err(why))
+                if why == hideout_supervisor::driver::OFF_PENDING);
+            if !wanted || gave_way {
                 // Turned off while the copy was being closed: the row stays off, unless that
                 // Off isn't saved (#1553).
                 log::info!("Modules page: {id} turned off during the hand-over; not started");
@@ -1140,7 +1236,7 @@ impl ModulesPage {
         // fails leaves the usual failure line on the row and the note says it is off, or
         // stopped when the stop wasn't saved.
         let mut restarted = false;
-        if was_running && !waits {
+        if was_running && !waits && !self.off_pending(&updated) {
             if let Some(result) = self.actions.as_deref().map(|a| a.turn_on(&updated)) {
                 match result {
                     Ok(()) => {
@@ -1308,13 +1404,13 @@ impl ModulesPage {
         {
             self.ask.set_stored(&id, stored);
         }
-        for (id, does, turned) in self
+        for answer in self
             .fresh
             .as_ref()
             .map(Fresh::take_turned)
             .unwrap_or_default()
         {
-            self.turned(&id, does, turned, true);
+            self.late_answer(answer);
         }
         // A Remove that had to wait for the module to stop and then did not work.
         for id in self
@@ -1927,8 +2023,22 @@ mod tests {
         fn take_on_busy(&self, id: &str) -> bool {
             id == "m.nosave"
         }
+        // "m.pending" is a module whose Turn off still waits; "m.a" is at its second choice.
+        fn off_pending(&self, id: &str) -> bool {
+            id == "m.pending"
+        }
+        fn latest_choice(&self, id: &str) -> u64 {
+            if id == "m.a" {
+                2
+            } else {
+                0
+            }
+        }
         fn begin_hand_over(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("begin {id}"));
+            if id == "m.pending" {
+                return Err(hideout_supervisor::driver::OFF_PENDING.into());
+            }
             if id == "m.nosave" || id == "m.broken" {
                 return Err("inventory not written".into());
             }
@@ -1959,6 +2069,92 @@ mod tests {
                 _ => None,
             }
         }
+    }
+
+    fn one_row(log: Log, id: &str, enabled: bool) -> ModulesPage {
+        ModulesPage {
+            installed: vec![Installed {
+                adopted: true,
+                id: id.into(),
+                name: "Art".into(),
+                version: "1.0.0".into(),
+                enabled,
+                dev: false,
+                dev_folder: None,
+            }],
+            facts: None,
+            actions: Some(Box::new(log)),
+            safe_by_closes: false,
+            restarts: Default::default(),
+            done: Default::default(),
+            grant: None,
+            perm: None,
+            finder: None,
+            fresh: None,
+            ask: Default::default(),
+            told: Default::default(),
+            discover: None,
+        }
+    }
+
+    /// #1553: a Turn off that still waits wins over a dialog's follow-on start.
+    #[test]
+    fn nothing_follows_while_a_turn_off_waits() {
+        use crate::permission_actions::{Done, Then};
+        let log = Log::default();
+        let mut page = one_row(log.clone(), "m.pending", false);
+        for handover in [false, true] {
+            page.after_allow(Done {
+                id: "m.pending".into(),
+                code: String::new(),
+                chosen: Vec::new(),
+                declined: Vec::new(),
+                then: Then::TurnOn,
+                handover,
+            });
+        }
+        page.turn_on_now("m.pending");
+        assert!(log.0.borrow().is_empty());
+        // The Off arrived between the check and the hand-over: handled, no plain start.
+        assert!(page.begin_hand_over("m.pending", None));
+        assert_eq!(*log.0.borrow(), vec!["begin m.pending".to_string()]);
+        assert!(!page.installed[0].enabled);
+    }
+
+    /// #1553: an overtaken answer says nothing, a newer list of apps wins over an older
+    /// answer, and a lost save leaves a line under the row.
+    #[test]
+    fn a_waiting_answer_applies_only_while_it_is_current() {
+        use hideout_shell::modules_list::Does;
+        let answer = |does, nth, turned, listed| Answer {
+            id: "m.a".into(),
+            does,
+            nth,
+            turned,
+            listed,
+        };
+        let mut page = one_row(Log::default(), "m.a", true);
+        page.late_answer(answer(Does::TurnOff, 1, Turned::Saved, false));
+        assert!(page.installed[0].enabled, "overtaken");
+        page.late_answer(answer(Does::TurnOff, 2, Turned::Saved, true));
+        assert!(page.installed[0].enabled, "the newer list wins");
+        page.late_answer(answer(Does::TurnOff, 2, Turned::Saved, false));
+        assert!(!page.installed[0].enabled);
+        page.late_answer(answer(Does::TurnOn, 2, Turned::Lost, false));
+        assert!(!page.installed[0].enabled);
+        assert_eq!(
+            page.ask.turn_on_line("m.a"),
+            Some(hideout_shell::dev_settings::UNFINISHED)
+        );
+    }
+
+    /// #1553: quitting waits for a choice until it is answered.
+    #[test]
+    fn a_waiting_choice_counts_as_an_unfinished_save() {
+        let saves = hideout_shell::settings_writer::Unfinished::process();
+        let done = counted(|_, _| {});
+        assert!(saves.count() > 0);
+        done(1, Turned::Saved);
     }
 
     /// Slice 2: what follows an Allow. Turn on goes to the supervisor and the row reads on;

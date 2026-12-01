@@ -1758,6 +1758,32 @@ fn the_stopped_card_offers_one_step_and_its_button_has_the_focus() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #1553: while the Off is saving, the card's buttons do nothing.
+#[test]
+fn a_saving_off_card_takes_no_second_choice() {
+    use crate::modules_list::TURN_OFF;
+    use hideout_supervisor::words::{off_unsaved_line, OffUnsaved};
+    let ctx = ctx();
+    let dir = temp_dir("off-saving");
+    let (mut hub, rec) = supervised(
+        &dir,
+        &[
+            ("state", serde_json::json!("off")),
+            ("off", serde_json::json!(OffUnsaved::Saving.id())),
+        ],
+    );
+    let folder = hub.shared.paths.root.display().to_string();
+    let line = off_unsaved_line(OffUnsaved::Saving, &folder);
+    let t = drawn(&frames(&ctx, &mut hub, vec![]));
+    for s in [line.as_str(), TURN_OFF] {
+        assert!(t.iter().any(|d| d == s), "{s:?}: {t:?}");
+    }
+    // Enter would press the main button, were it enabled.
+    let _ = frames(&ctx, &mut hub, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(rec.0.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #1553: an app stopped with its Off not saved has its own card and is never drawn Off.
 /// **Turn off** (focused) saves it again; **Start again** turns it on, and a refusal shows its
 /// line, announced.

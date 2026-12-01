@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_router::{Out, Router, Settings};
-use hideout_supervisor::driver::{TurnAsk, TurnDone, Turned};
+use hideout_supervisor::driver::{Supervisor, TurnAsk, TurnDone, Turned, OFF_PENDING};
 
 const ID: &str = "example.side.unsaved";
 /// A second app, for a result that holds two.
@@ -429,7 +429,8 @@ const HUNG: Duration = Duration::from_secs(60);
 struct Contended {
     free: mpsc::Sender<()>,
     holder: std::thread::JoinHandle<()>,
-    queued: mpsc::Receiver<()>,
+    /// The name of the waiting writer's thread, once it waits.
+    queued: mpsc::Receiver<Option<String>>,
     go: mpsc::Sender<()>,
 }
 
@@ -452,7 +453,7 @@ impl Contended {
         let (go, gone) = mpsc::channel::<()>();
         let gone = std::sync::Mutex::new(gone);
         hideout_acl::hub_file_probes::on_queued(&file, move || {
-            let _ = queued_tx.send(());
+            let _ = queued_tx.send(std::thread::current().name().map(String::from));
             let _ = gone.lock().unwrap().recv_timeout(HUNG);
         });
         Contended {
@@ -474,7 +475,7 @@ impl Contended {
 /// A [`TurnDone`] and the receiver its answer comes to.
 fn answer() -> (TurnDone, mpsc::Receiver<Turned>) {
     let (tx, rx) = mpsc::channel();
-    (Box::new(move |t| tx.send(t).unwrap()), rx)
+    (Box::new(move |_nth, t| tx.send(t).unwrap()), rx)
 }
 
 fn on_in_file(home: &Path) -> bool {
@@ -494,7 +495,11 @@ fn a_held_turn_off_from_a_window_says_saving_until_it_is_saved() {
     assert_eq!(sup.ask_turn_off(ID, done), TurnAsk::Saving);
     assert_eq!(sup.saving(ID), Some(false));
     assert_eq!(fact(&hub).as_deref(), Some("saving"));
-    held.queued.recv_timeout(HUNG).unwrap();
+    // The saver waits for the file, not the window's call.
+    assert_eq!(
+        held.queued.recv_timeout(HUNG).unwrap().as_deref(),
+        Some("hideout-choices")
+    );
     assert!(on_in_file(&home));
     assert!(answers.try_recv().is_err());
     held.release();
@@ -521,7 +526,7 @@ fn a_turn_off_held_for_the_whole_wait_is_refused_and_stays_said() {
     drop(held.go);
     assert!(matches!(
         answers.recv_timeout(HUNG).unwrap(),
-        Turned::Refused { .. }
+        Turned::Refused { busy: true, .. }
     ));
     assert_eq!(sup.saving(ID), None);
     assert_eq!(fact(&hub).as_deref(), Some("busy"));
@@ -538,7 +543,12 @@ fn a_turn_off_after_a_waiting_turn_on_wins_and_nothing_starts() {
     let sup = common::start(&home, hub.clone());
 
     let held = Contended::take(&home);
-    let (done, first) = answer();
+    // What holds when the waiting Turn on is answered, before the Off behind it runs.
+    let (tx, first) = mpsc::channel();
+    let (seen, said) = (Supervisor::clone(&sup), hub.clone());
+    let done: TurnDone = Box::new(move |_nth, t| {
+        tx.send((t, seen.pid(ID).is_some(), fact(&said))).unwrap();
+    });
     assert_eq!(sup.ask_turn_on(ID, done), TurnAsk::Saving);
     assert_eq!(sup.saving(ID), Some(true));
     held.queued.recv_timeout(HUNG).unwrap();
@@ -547,11 +557,87 @@ fn a_turn_off_after_a_waiting_turn_on_wins_and_nothing_starts() {
     let (done, second) = answer();
     assert_eq!(sup.ask_turn_off(ID, done), TurnAsk::Saving);
     assert_eq!(fact(&hub).as_deref(), Some("saving"));
+    // No other route starts it either, and none of these waits behind the saver.
+    assert!(sup.off_pending(ID));
+    assert_eq!(sup.start_after_hand_over(ID), None);
+    assert_eq!(sup.begin_hand_over(ID), Err(OFF_PENDING.to_string()));
+    assert!(!sup.end_hand_over(ID, true));
+    assert!(sup.pid(ID).is_none());
     held.release();
 
-    assert_eq!(first.recv_timeout(HUNG).unwrap(), Turned::Saved);
+    assert_eq!(
+        first.recv_timeout(HUNG).unwrap(),
+        (Turned::Superseded, false, Some("saving".into()))
+    );
     assert_eq!(second.recv_timeout(HUNG).unwrap(), Turned::Saved);
     assert!(sup.pid(ID).is_none());
     assert_eq!(fact(&hub), None);
     assert!(!on_in_file(&home));
+    // The app can start: a plain Turn on does.
+    assert!(!sup.off_pending(ID));
+    sup.turn_on(ID).unwrap();
+    assert!(sup.pid(ID).is_some());
+}
+
+/// A pending Off, then a Turn on that is refused: the row stops saying "Saving…".
+fn off_left_unsaved(home: &Path, hub: &Hub, sup: &Supervisor) {
+    assert_eq!(sup.saving(ID), None);
+    assert!(!sup.off_pending(ID));
+    assert_eq!(fact(hub).as_deref(), Some("busy"));
+    assert!(sup.pid(ID).is_none());
+    assert!(on_in_file(home));
+}
+
+#[test]
+fn a_refused_waiting_turn_on_ends_the_saving_an_off_left() {
+    let home = home("ask-refused");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    save(&home, true);
+
+    let held = Contended::take(&home);
+    let (done, first) = answer();
+    assert_eq!(sup.ask_turn_off(ID, done), TurnAsk::Saving);
+    held.queued.recv_timeout(HUNG).unwrap();
+    let (done, second) = answer();
+    assert_eq!(sup.ask_turn_on(ID, done), TurnAsk::Saving);
+    // Both waits run out while the file stays held.
+    drop(held.go);
+    assert_eq!(first.recv_timeout(HUNG).unwrap(), Turned::Superseded);
+    assert!(matches!(
+        second.recv_timeout(HUNG).unwrap(),
+        Turned::Refused { busy: true, .. }
+    ));
+    off_left_unsaved(&home, &hub, &sup);
+    held.free.send(()).unwrap();
+    held.holder.join().unwrap();
+}
+
+#[test]
+fn a_refused_turn_on_ends_the_saving_an_off_left() {
+    let home = home("turn-refused");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    save(&home, true);
+
+    let held = Contended::take(&home);
+    let (done, first) = answer();
+    assert_eq!(sup.ask_turn_off(ID, done), TurnAsk::Saving);
+    held.queued.recv_timeout(HUNG).unwrap();
+    let on = Supervisor::clone(&sup);
+    let on = std::thread::spawn(move || on.turn_on(ID));
+    // It is the latest choice before the Off's wait goes on.
+    let end = Instant::now() + HUNG;
+    while sup.latest_choice(ID) < 2 {
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    drop(held.go);
+    assert_eq!(first.recv_timeout(HUNG).unwrap(), Turned::Superseded);
+    assert!(on.join().unwrap().is_err());
+    off_left_unsaved(&home, &hub, &sup);
+    held.free.send(()).unwrap();
+    held.holder.join().unwrap();
 }
