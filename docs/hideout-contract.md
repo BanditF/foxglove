@@ -2473,8 +2473,8 @@ Rules:
   the module. The hub needs no knowledge of the values.
 - **Automatic rollback:** a module that reaches `crash-stopped` within 10 minutes of an update goes
   back to the previous version by itself and says so, once that succeeded. It does neither when
-  that version can't be gone back to (§12.5): the `crash-stopped` card shows, without Go back, at
-  its Go back step or its last one. Going back needs the app's source to keep listing the earlier
+  that version can't be gone back to (§12.5): the `crash-stopped` card shows, without Go back.
+  Going back needs the app's source to keep listing the earlier
   version (§12.4).
 - **Root cause once:** a state caused by another module says "Waiting for <module>" and links
   there. The tray shows only the root.
