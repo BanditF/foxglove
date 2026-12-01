@@ -1306,6 +1306,34 @@ pub fn pipe_queued_list(name: &str) -> String {
     )
 }
 
+/// The refusal of a command that names an app Hideout doesn't have (#1570). `id`: the typed
+/// text, shown cleaned and cut. `revoke`: the command was a turn-off.
+pub fn pipe_no_app(id: &str, revoke: bool) -> String {
+    let id = typed(id, PIPE_ID_MAX);
+    let done = if revoke { "turned off" } else { "changed" };
+    format!(
+        "hideout: there is no app {id}, so nothing was {done}. To see your apps, check the Apps \
+         page."
+    )
+}
+
+/// The refusal of a command asking to allow an item that can't be (#1570). `item`: the typed
+/// text, shown cleaned.
+pub fn pipe_cant_be_allowed_grant(item: &str) -> String {
+    let item = typed(item, usize::MAX);
+    format!(
+        "hideout: {item} can't be allowed, so nothing was queued. Run the command again without it."
+    )
+}
+
+/// The most characters of a typed app id a line shows.
+const PIPE_ID_MAX: usize = 64;
+
+/// Typed text as one plain line of at most `max` characters; "…" when nothing of it shows.
+fn typed(raw: &str, max: usize) -> String {
+    hideout_contract::module::clean_line(raw, max).unwrap_or_else(|| "\u{2026}".into())
+}
+
 /// A rebuild is carried but waits for the end of a game.
 pub const NEW_BUILD_HELD_FOR_GAME: &str = "New build ready. Restarts after your game.";
 /// A rebuild is carried, and the "Restart apps after a rebuild" switch is off.
@@ -1998,6 +2026,50 @@ mod tests {
                 "contain",
                 "either way",
             ] {
+                assert!(!s.contains(bad), "{bad:?} in {s:?}");
+            }
+        }
+    }
+
+    /// #1570: the command pipe's lines for an unknown app and for an item that can't be queued.
+    #[test]
+    fn the_unknown_app_and_cant_be_queued_lines_read_as_the_plan_words_them() {
+        assert_eq!(
+            pipe_no_app("typo", true),
+            "hideout: there is no app typo, so nothing was turned off. To see your apps, check \
+             the Apps page."
+        );
+        assert_eq!(
+            pipe_no_app("typo", false),
+            "hideout: there is no app typo, so nothing was changed. To see your apps, check the \
+             Apps page."
+        );
+        assert_eq!(
+            pipe_cant_be_allowed_grant("key.events"),
+            "hideout: key.events can't be allowed, so nothing was queued. Run the command again \
+             without it."
+        );
+        // Typed text: control and hidden characters go, and a long id is cut at 64.
+        assert_eq!(
+            pipe_no_app("ty\u{1b}p\u{202e}o", true),
+            pipe_no_app("typo", true)
+        );
+        assert_eq!(
+            pipe_cant_be_allowed_grant("key\u{7}.events"),
+            pipe_cant_be_allowed_grant("key.events")
+        );
+        let whole = "a".repeat(64);
+        assert!(pipe_no_app(&whole, true).contains(&format!("app {whole},")));
+        let cut = format!("app {}\u{2026},", "a".repeat(63));
+        assert!(pipe_no_app(&"a".repeat(65), true).contains(&cut));
+        assert!(pipe_no_app("\u{1b}", false).contains("app \u{2026},"));
+        for s in [
+            pipe_no_app("x", true),
+            pipe_no_app("x", false),
+            pipe_cant_be_allowed_grant("x"),
+        ] {
+            let s = s.to_lowercase();
+            for bad in ["module", "hash", "grant"] {
                 assert!(!s.contains(bad), "{bad:?} in {s:?}");
             }
         }

@@ -2115,7 +2115,9 @@ code. A permission with no switch is not queued by `grant`; a lab hub records a 
 reference as declined, and refuses, changing nothing, a `grant` that names only secret
 references. (#1586) `revoke` refuses, changing nothing, a request that names an item that has no
 switch, can't be allowed or isn't allowed; `revoke --all` skips the items with no switch, and
-`permissions` also names the allowed ones. `grant`, `deny` and `revoke` are requests to the
+`permissions` also names the allowed ones. (#1570) `grant`, `deny` and `revoke` of an app id
+Hideout doesn't have exit 1, say there is no such app and change nothing.
+`grant`, `deny` and `revoke` are requests to the
 **running hub** (its control pipe): without
 a hub they exit 5 and change nothing. There is no `--yes` and no `--all` for grant; a missing code
 prints the full list and exits 3; a stale code prints "Not allowed: the list changed since you

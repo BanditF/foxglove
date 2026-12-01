@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use hideout_contract::capability::{has_switch, SecretsAccess};
 use hideout_registry::permission::{secret_ref, ItemState, Listing};
-use hideout_registry::Registry;
+use hideout_registry::{Failure, Registry};
 use hideout_supervisor::contain::{Held, Open};
 use hideout_supervisor::instances::running_as;
 use hideout_supervisor::policy::Staged;
@@ -203,6 +203,14 @@ fn saved(home: &Path, id: &str) -> Option<Saved> {
         no_switch,
         cant,
     })
+}
+
+/// Whether the app list can be read and has no app `id`, and the running hub holds nothing under
+/// that name, so there is nothing a turn-off could reach (#1570). A list that can't be read, or
+/// anything still held, leaves the turn-off to run.
+fn no_app(home: &Path, hub: &hideout_router::server::Hub, id: &str) -> bool {
+    Registry::open_from_env(home).is_ok_and(|r| !r.inventory.modules.contains_key(id))
+        && hub.read(|r| r.module_grants(id).is_empty() && !r.holds_keyboard(id))
 }
 
 /// The refusal of a revoke whose named `items` can't all be turned off (#1586): a line for each
@@ -405,6 +413,9 @@ pub fn handle(
             if !all_items && items.is_empty() && !keyboard {
                 return usage("revoke needs items, --all or --keyboard");
             }
+            if no_app(home, hub, id) {
+                return (REFUSED, format!("{}\n", words::pipe_no_app(id, true)));
+            }
             // What can't be turned off is refused before anything changes (#1534, #1586), and
             // --all leaves items with no switch as saved.
             let saved = saved(home, id);
@@ -493,7 +504,7 @@ pub fn handle(
                 }
             }
             if keyboard_on {
-                out.push_str("keyboard grant turned off\n");
+                out.push_str("keyboard permission turned off\n");
             }
             (DONE, out)
         }
@@ -504,6 +515,9 @@ pub fn handle(
             };
             let list = match reg.permission_list(id) {
                 Ok(l) => l,
+                Err(Failure::NotInstalled(_)) => {
+                    return (REFUSED, format!("{}\n", words::pipe_no_app(id, false)));
+                }
                 Err(e) => return (REFUSED, format!("hideout: {id}: {e:?}\n")),
             };
             let Some(code) = code else {
@@ -587,8 +601,10 @@ pub fn handle(
                         match crate::keyboard_actions::dialog_path(home, id)
                             .and_then(|p| crate::keyboard_actions::allow(home, hub, id, &p))
                         {
-                            Ok(()) => s.push_str("allowed   keyboard grant\n"),
-                            Err(e) => s.push_str(&format!("refused   keyboard grant ({e})\n")),
+                            Ok(()) => s.push_str("allowed   keyboard permission\n"),
+                            Err(e) => {
+                                s.push_str(&format!("refused   keyboard permission ({e})\n"))
+                            }
                         }
                     }
                     // A copy that connected before this grant is still refused them (#1561).
@@ -648,10 +664,7 @@ fn queue_grant(
     if let Some(bad) = named.iter().find(|n| !grantable.contains(&n.as_str())) {
         return (
             REFUSED,
-            format!(
-                "hideout: {bad} can't be allowed
-"
-            ),
+            format!("{}\n", words::pipe_cant_be_allowed_grant(bad)),
         );
     }
     let mut named = named;
@@ -2064,6 +2077,90 @@ mod tests {
         assert_eq!(all(&never), (DONE, nothing.to_string()));
     }
 
+    /// #1570: a request that names an app Hideout doesn't have says so, and changes nothing.
+    #[test]
+    fn the_pipe_says_there_is_no_such_app_and_changes_nothing() {
+        let f = fx("noapp", &own());
+        grant_all(&f);
+        let before = (saved_bytes(&f), routed(&f));
+        let refused = |line: &str, revoke| {
+            let said = format!("{}\n", words::pipe_no_app("typo", revoke));
+            assert_eq!(ask(&f.pipe, line), (REFUSED, said), "{line}");
+            assert_eq!((saved_bytes(&f), routed(&f)), before, "{line}");
+        };
+        for line in [
+            "revoke typo hub.notify",
+            "revoke typo --all",
+            "revoke typo --keyboard",
+            "revoke typo hub.notify --keyboard",
+        ] {
+            refused(line, true);
+        }
+        for line in [
+            "grant typo --listed x",
+            "grant typo",
+            "deny typo hub.notify --listed x",
+        ] {
+            refused(line, false);
+        }
+        assert!(f.queue.for_home(&f.paths.root).is_empty());
+    }
+
+    /// #1570: the `--keyboard` lines name the keyboard permission.
+    #[test]
+    fn the_pipe_names_the_keyboard_permission() {
+        let f = fx_asking("keyboardwords", &own(), true, &["hub.notify"]);
+        // Only the legacy app has that permission: any other is refused it.
+        let line = format!(
+            "grant {} --all-listed --listed {} --keyboard",
+            f.id,
+            code(&f)
+        );
+        let (_, t) = ask(&f.pipe, &line);
+        assert!(
+            t.lines()
+                .any(|l| l.starts_with("refused   keyboard permission (")),
+            "{t}"
+        );
+        // The legacy app, with a program file of its own (never started).
+        let folder = f.base.join("legacy");
+        std::fs::create_dir_all(&folder).unwrap();
+        let exe = f.base.join("foxglove.exe");
+        std::fs::write(&exe, "placeholder, not a program").unwrap();
+        let run = exe.display().to_string().replace('\\', "/");
+        std::fs::write(
+            folder.join("module.toml"),
+            format!(
+                "id = \"foxglove\"\nname = \"Foxglove\"\nversion = \"0.1.0\"\n\
+                 kind = \"adopted\"\nfamily = \"foxglove\"\nhub = \"1.0\"\nrun = ['{run}']\n\
+                 api = {{ foxglove = \"1.0\" }}\npermissions = [\"hub.notify\"]\n"
+            ),
+        )
+        .unwrap();
+        Registry::open(&f.paths.root, true)
+            .unwrap()
+            .register_adopted(&folder, NOW, &|_, _| Ok(()))
+            .unwrap();
+        let listed = Registry::open_from_env(&f.paths.root)
+            .unwrap()
+            .permission_list("foxglove")
+            .unwrap()
+            .code()
+            .to_string();
+        let line = format!("grant foxglove --all-listed --listed {listed} --keyboard");
+        let (c, t) = ask(&f.pipe, &line);
+        assert_eq!(c, DONE, "{t}");
+        assert!(
+            t.lines().any(|l| l == "allowed   keyboard permission"),
+            "{t}"
+        );
+        let (c, t) = ask(&f.pipe, "revoke foxglove --keyboard");
+        assert_eq!(
+            (c, t.as_str()),
+            (DONE, "keyboard permission turned off\n")
+        );
+    }
+
     /// #1586: `--keyboard` counts only where that permission is on.
     #[test]
     fn the_pipe_says_nothing_of_a_keyboard_permission_that_is_off() {
@@ -2131,7 +2228,9 @@ mod tests {
             &format!("grant {} ui.window net --listed {good}", f.id),
         );
         assert_eq!(c, REFUSED, "{t}");
-        assert!(t.contains("net can't be allowed"), "{t}");
+        let said = words::pipe_cant_be_allowed_grant("net");
+        assert_eq!(t, format!("{said}\n"));
+        assert!(f.queue.for_home(&f.paths.root).is_empty());
 
         let (c, t) = ask(
             &f.pipe,
