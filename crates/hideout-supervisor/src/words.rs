@@ -19,6 +19,11 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const OK: &str = "OK";
 /// `module.<id>.reason` after a launch failure (the card's title already says "Couldn't start").
 pub const DIDNT_START: &str = "It didn't start. Open log to see why.";
+/// `module.<id>.reason` when the app's own source no longer lists the installed version
+/// (§12.5).
+pub const NOT_LISTED: &str = "Its source no longer lists this version, so Hideout won't start \
+it. If you changed Hideout's sources, undo that and press Try again. Otherwise remove it from \
+Hideout on the Apps page.";
 /// `module.<id>.reason` when the launch was refused only because the user's OK is missing (the
 /// app file is new or moved since it was allowed). Never the crash wording (UX cut 2).
 pub const WAITS_FOR_OK: &str = "Waits for your OK";
@@ -291,6 +296,12 @@ pub fn stopped_body(module: &str) -> String {
 /// The ladder's third step line.
 pub fn worked_before(module: &str, version: &str) -> String {
     format!("{module} {version} worked before.")
+}
+
+/// The line where Go back isn't offered: the app's own source no longer lists the kept
+/// version (`module.<id>.unlisted`).
+pub fn cant_go_back(version: &str) -> String {
+    format!("{version} can't be used again: its source no longer lists it.")
 }
 
 /// "Go back to <previous>".
@@ -605,6 +616,7 @@ pub fn every_string() -> Vec<String> {
         stopped_body("Art"),
         worked_before("Art", "0.4.2"),
         go_back("0.4.2"),
+        cant_go_back("0.4.2"),
         crash_bar("Art", 0, 4).0,
         restarting_row(0, 4),
         crash_announcement("Art"),
@@ -678,6 +690,7 @@ pub fn every_string() -> Vec<String> {
         DIDNT_HELP,
         OK,
         DIDNT_START,
+        NOT_LISTED,
         WAITS_FOR_OK,
         CANT_READ_APP_FILE,
         REVIEW_OK,

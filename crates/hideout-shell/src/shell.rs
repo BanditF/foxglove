@@ -1881,6 +1881,8 @@ impl Hub {
         let previous = fact("previous");
         let main = step.button(name, previous.as_deref());
         let line = step.line(name, previous.as_deref());
+        // #1640: in place of the Go back line when the kept version can't be offered.
+        let unlisted = fact("unlisted");
         // Copied, never drawn: the ids belong here (Never shown).
         let diagnostics = format!(
             "Module: {module}\nState: {}\nRecovery: {}",
@@ -1910,6 +1912,9 @@ impl Hub {
             ui.label(egui::RichText::new(words::stopped_body(name)).color(c(t.text)));
             if let Some(l) = &line {
                 ui.label(egui::RichText::new(l).color(c(t.text_muted)));
+            }
+            if let Some(v) = &unlisted {
+                cant_go_back_ui(ui, t, v);
             }
             if let Some(l) = held {
                 held_line_ui(ui, t, l);
@@ -2108,7 +2113,14 @@ impl Hub {
             .fact(&format!("module.{module}.previous"))
             .and_then(|v| v.as_str())
             .map(String::from);
-        let focus = self.card_takes_focus(ui, key, "withdrawn");
+        let unlisted = self.module_str(module, "unlisted");
+        // A Go back that goes away (#1640) hands the focus to the main button again.
+        let card = if unlisted.is_some() {
+            "withdrawn-unlisted"
+        } else {
+            "withdrawn"
+        };
+        let focus = self.card_takes_focus(ui, key, card);
         let refocus = self.check_ended(key, self.checking(module));
         // Held (#1517): Go back would do nothing, so a line says why where it would be.
         let held =
@@ -2130,6 +2142,9 @@ impl Hub {
                 });
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(words::WITHDRAWN_LINE).color(c(t.text)));
+                if let Some(v) = &unlisted {
+                    cant_go_back_ui(ui, t, v);
+                }
                 if !note.is_empty() {
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new(words::PUBLISHERS_NOTE).color(c(t.text_muted)));
@@ -4448,6 +4463,11 @@ fn greyed_starting(state: &PanelState) -> bool {
 fn held_line_ui(ui: &mut egui::Ui, t: &Tokens, line: &str) {
     ui.add_space(8.0);
     ui.label(egui::RichText::new(line).color(c(t.text_muted)));
+}
+
+/// The kept version a card can't go back to (#1640): a plain muted line.
+fn cant_go_back_ui(ui: &mut egui::Ui, t: &Tokens, version: &str) {
+    ui.label(egui::RichText::new(words::cant_go_back(version)).color(c(t.text_muted)));
 }
 
 /// A card's main button: the accent fill; takes the focus when `focus`.

@@ -54,6 +54,7 @@ impl Sim {
 
     fn take(&mut self, cmds: Vec<Cmd>) {
         let mut launched = Vec::new();
+        let mut rolled = Vec::new();
         for c in cmds {
             if let Cmd::Publish { key, value } = &c {
                 self.facts.insert(key.clone(), value.clone());
@@ -61,7 +62,15 @@ impl Sim {
             if let Cmd::Launch { id } = &c {
                 launched.push(id.clone());
             }
+            if let Cmd::RollBack { id } = &c {
+                rolled.push(id.clone());
+            }
             self.cmds.push((self.ms(), c));
+        }
+        // The driver answers a rollback with its result.
+        for id in rolled {
+            let more = self.p.handle(Ev::RolledBack { id, ok: true }, self.now);
+            self.take(more);
         }
         // The driver answers a launch with the instance it started.
         for id in launched {

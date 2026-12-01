@@ -2381,6 +2381,41 @@ fn renders_the_supervisor_states_for_review() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Review renders (#1640): the cards of a copy its source no longer lists.
+#[test]
+fn renders_the_unlisted_copy_states_for_review() {
+    let dir = temp_dir("png-unlisted");
+    let unlisted = |(mut hub, _): (Hub, Asked)| {
+        hub.panels.set_fact(
+            &format!("module.{SUP}.unlisted"),
+            serde_json::json!("0.4.2"),
+        );
+        hub
+    };
+    let shots = [
+        (
+            "ux-1640-proposed-crash-stopped.png",
+            unlisted(stopped(&dir, "last", None)),
+        ),
+        (
+            "ux-1640-proposed-withdrawn.png",
+            unlisted(withdrawn(&dir, &long_note(), None, None)),
+        ),
+        (
+            "ux-1640-proposed-launch-refusal.png",
+            launch_failed(&dir, words::NOT_LISTED).0,
+        ),
+    ];
+    for (name, mut hub) in shots {
+        let Some(rgba) = render(&mut hub, 1100, 520, |_| {}) else {
+            eprintln!("no system font; unlisted copy review skipped");
+            return;
+        };
+        save_png(name, 1100, 520, rgba);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Esc belongs to the palette (and the close dialog) when one is open over a stopped card: it
 /// closes the palette, the card's button doesn't take the focus, and Enter presses nothing.
 #[test]
