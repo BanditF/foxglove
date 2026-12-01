@@ -720,18 +720,26 @@ pub fn every_string() -> Vec<String> {
         turned_off_unreached("Art"),
         turned_off_still_can("Art"),
         turned_off_still_devices("Art"),
-        turned_off_keeps_read("Art"),
-        turned_off_live_stream(None),
-        turned_off_live_stream(Some("Art")),
+        turned_off_keeps_read(Some("Art")),
+        turned_off_keeps_read(None),
+        turned_off_live_stream(false, Some("Art")),
+        turned_off_live_stream(true, Some("Art")),
         PIPE_LIVE_STREAM.into(),
         NOT_SAVED_STOPPED.into(),
         NOT_SAVED.into(),
         NOT_SAVED_APP.into(),
-        not_saved_keeps_read("Art"),
-        not_saved_live_stream(None),
-        not_saved_live_stream(Some("Art")),
+        not_saved_keeps_read(Some("Art")),
+        not_saved_keeps_read(None),
+        not_saved_live_stream(false, Some("Art")),
+        not_saved_live_stream(true, Some("Art")),
         PIPE_SECRETS_LATER.into(),
-        allowed_secrets_later("Art"),
+        PIPE_SECRETS_WITH_UPDATE.into(),
+        allowed_secrets_later(Some("Art")),
+        allowed_secrets_later(None),
+        allowed_secrets_with_update(Some("Art")),
+        allowed_secrets_with_update(None),
+        permissions_unread(Some("Art")),
+        permissions_unread(None),
         STOPPED_UNSAVED.into(),
         stopped_unsaved_row(),
         stopped_unsaved_said("Art"),
@@ -905,13 +913,39 @@ pub const PIPE_KEEPS_READ: &str = "the running app keeps what it already read un
 /// still refused its saved secrets (#1561).
 pub const PIPE_SECRETS_LATER: &str =
     "the running app gets its saved secrets after you quit Hideout and open it again";
+/// [`PIPE_SECRETS_LATER`] when a waiting update restarts the app by itself.
+pub const PIPE_SECRETS_WITH_UPDATE: &str =
+    "the running app gets its saved secrets when it restarts for its update, or, if you choose \
+     Not now on the update, after you quit Hideout and open it again";
 
 /// The line after an Allow in the same case (the Apps page, an app's page).
-pub fn allowed_secrets_later(name: &str) -> String {
+pub fn allowed_secrets_later(name: Option<&str>) -> String {
+    let name = name.unwrap_or("This app");
     format!(
         "Allowed. {name} is running, so it gets its saved secrets when it starts again, such as \
          after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop \
          while it's closed."
+    )
+}
+
+/// [`allowed_secrets_later`] when a waiting update restarts the app (#1561).
+pub fn allowed_secrets_with_update(name: Option<&str>) -> String {
+    let name = name.unwrap_or("This app");
+    format!("Allowed. {name} gets its saved secrets when it restarts for its update.")
+}
+
+/// The name a line may use for the app `id` (#1561): the one given, unless it is empty or only
+/// the id (the app list falls back to it). A line never shows the id.
+pub fn app_name<'a>(id: &str, name: &'a str) -> Option<&'a str> {
+    Some(name).filter(|n| !n.trim().is_empty() && *n != id)
+}
+
+/// The note when the Allow dialog can't open because the app's permissions can't be read.
+pub fn permissions_unread(name: Option<&str>) -> String {
+    let whose = name.map_or_else(|| "this app's".into(), |n| format!("{n}'s"));
+    format!(
+        "Hideout couldn't read {whose} permissions. Try again in a moment. If it keeps \
+         happening, choose Quit Hideout in the tray menu, then open Hideout again."
     )
 }
 
@@ -1027,31 +1061,40 @@ pub fn turned_off_still_devices(name: &str) -> String {
 
 /// The status after turning off saved secrets while the app runs (#1534): no further read is
 /// answered, and what it read before stays with it.
-pub fn turned_off_keeps_read(name: &str) -> String {
+pub fn turned_off_keeps_read(name: Option<&str>) -> String {
     format!("Turned off. {}", still_has_read(name))
 }
 
 /// [`turned_off_keeps_read`] for a turn-off that couldn't be saved (#1561).
-pub fn not_saved_keeps_read(name: &str) -> String {
+pub fn not_saved_keeps_read(name: Option<&str>) -> String {
     format!("{NOT_SAVED} {}", still_has_read(name))
 }
 
-fn still_has_read(name: &str) -> String {
+fn still_has_read(name: Option<&str>) -> String {
+    let name = name.unwrap_or("The app");
     format!("{name} keeps anything it already read until it stops.")
 }
 
 /// The status after turning off a permission to open or offer a live stream (#1534). A provider
-/// older than contract 1.24 is not told to end one, so it may stay open. `keeps_read` names the
-/// app when [`turned_off_keeps_read`] applies too.
-pub fn turned_off_live_stream(keeps_read: Option<&str>) -> String {
-    let first = keeps_read.map_or_else(|| "Turned off.".into(), turned_off_keeps_read);
+/// older than contract 1.24 is not told to end one, so it may stay open. `keeps_read`:
+/// [`turned_off_keeps_read`] applies too, and its line names the app.
+pub fn turned_off_live_stream(keeps_read: bool, name: Option<&str>) -> String {
+    let first = if keeps_read {
+        turned_off_keeps_read(name)
+    } else {
+        "Turned off.".into()
+    };
     format!("{first} {LIVE_STREAM_MAY_STAY}")
 }
 
 /// [`NOT_SAVED`] after a turn-off of a permission to open or offer a live stream (#1534).
-/// `keeps_read` names the app when [`not_saved_keeps_read`] applies too.
-pub fn not_saved_live_stream(keeps_read: Option<&str>) -> String {
-    let first = keeps_read.map_or_else(|| NOT_SAVED.into(), not_saved_keeps_read);
+/// `keeps_read`: [`not_saved_keeps_read`] applies too, and its line names the app.
+pub fn not_saved_live_stream(keeps_read: bool, name: Option<&str>) -> String {
+    let first = if keeps_read {
+        not_saved_keeps_read(name)
+    } else {
+        NOT_SAVED.into()
+    };
     format!("{first} {LIVE_STREAM_MAY_STAY}")
 }
 
@@ -1593,6 +1636,65 @@ mod tests {
         assert_eq!(PIPE_NOT_RUNNING, "not running; applies at the next start");
     }
 
+    /// #1561: a name that is empty or only the id is no name. No line shows the id; with no
+    /// name a line says "this app" or "the app", and with one it names the app.
+    #[test]
+    fn a_line_for_an_app_with_no_name_never_shows_its_id() {
+        let id = "com.example.idonly";
+        for none in [id, "", "  "] {
+            assert_eq!(app_name(id, none), None, "{none:?}");
+        }
+        assert_eq!(app_name(id, "Art"), Some("Art"));
+        let no = app_name(id, id);
+        let keeps = "The app keeps anything it already read until it stops.";
+        let stays = "A live stream already coming from an app may stay open until that app stops.";
+        for (line, want) in [
+            (
+                allowed_secrets_later(no),
+                "Allowed. This app is running, so it gets its saved secrets when it starts again, such as after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop while it's closed.".to_string(),
+            ),
+            (
+                allowed_secrets_with_update(no),
+                "Allowed. This app gets its saved secrets when it restarts for its update.".into(),
+            ),
+            (
+                permissions_unread(no),
+                "Hideout couldn't read this app's permissions. Try again in a moment. If it keeps happening, choose Quit Hideout in the tray menu, then open Hideout again.".into(),
+            ),
+            (turned_off_keeps_read(no), format!("Turned off. {keeps}")),
+            (not_saved_keeps_read(no), format!("{NOT_SAVED} {keeps}")),
+            (
+                turned_off_live_stream(true, no),
+                format!("Turned off. {keeps} {stays}"),
+            ),
+            (turned_off_live_stream(false, no), format!("Turned off. {stays}")),
+            (
+                not_saved_live_stream(true, no),
+                format!("{NOT_SAVED} {keeps} {stays}"),
+            ),
+            (not_saved_live_stream(false, no), format!("{NOT_SAVED} {stays}")),
+        ] {
+            assert!(!line.contains(id), "{line}");
+            assert_eq!(line, want);
+        }
+        assert_eq!(
+            allowed_secrets_later(Some("Art")),
+            "Allowed. Art is running, so it gets its saved secrets when it starts again, such as after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop while it's closed."
+        );
+        assert_eq!(
+            allowed_secrets_with_update(Some("Art")),
+            "Allowed. Art gets its saved secrets when it restarts for its update."
+        );
+        assert_eq!(
+            permissions_unread(Some("Art")),
+            "Hideout couldn't read Art's permissions. Try again in a moment. If it keeps happening, choose Quit Hideout in the tray menu, then open Hideout again."
+        );
+        assert_eq!(
+            PIPE_SECRETS_WITH_UPDATE,
+            "the running app gets its saved secrets when it restarts for its update, or, if you choose Not now on the update, after you quit Hideout and open it again"
+        );
+    }
+
     /// #1529: what a switch does not limit, as the UX plan and its review word it.
     #[test]
     fn the_not_limited_lines_read_as_the_plan_words_them() {
@@ -1605,19 +1707,19 @@ mod tests {
             "Turned off. Foxglove can still do this while any device permission is allowed: Windows treats them as one."
         );
         assert_eq!(
-            turned_off_keeps_read("Foxglove"),
+            turned_off_keeps_read(Some("Foxglove")),
             "Turned off. Foxglove keeps anything it already read until it stops."
         );
         assert_eq!(
-            turned_off_live_stream(None),
+            turned_off_live_stream(false, Some("Foxglove")),
             "Turned off. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
-            turned_off_live_stream(Some("Foxglove")),
+            turned_off_live_stream(true, Some("Foxglove")),
             "Turned off. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
-            not_saved_live_stream(None),
+            not_saved_live_stream(false, Some("Foxglove")),
             "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
@@ -1625,11 +1727,11 @@ mod tests {
             "Turned off for now, but the change couldn't be saved, so it may turn on again by itself, such as when Hideout restarts. If it does, turn it off again."
         );
         assert_eq!(
-            not_saved_keeps_read("Foxglove"),
+            not_saved_keeps_read(Some("Foxglove")),
             "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. Foxglove keeps anything it already read until it stops."
         );
         assert_eq!(
-            not_saved_live_stream(Some("Foxglove")),
+            not_saved_live_stream(true, Some("Foxglove")),
             "Turned off for now, but the change couldn't be saved. It may be on again after Hideout restarts. Turn it off again. Foxglove keeps anything it already read until it stops. A live stream already coming from an app may stay open until that app stops."
         );
         assert_eq!(
@@ -1651,10 +1753,10 @@ mod tests {
         let mut all = vec![
             turned_off_still_can("Foxglove"),
             turned_off_still_devices("Foxglove"),
-            turned_off_keeps_read("Foxglove"),
-            turned_off_live_stream(Some("Foxglove")),
-            not_saved_keeps_read("Foxglove"),
-            not_saved_live_stream(Some("Foxglove")),
+            turned_off_keeps_read(Some("Foxglove")),
+            turned_off_live_stream(true, Some("Foxglove")),
+            not_saved_keeps_read(Some("Foxglove")),
+            not_saved_live_stream(true, Some("Foxglove")),
             PIPE_KEEPS_READ.to_string(),
             PIPE_LIVE_STREAM.to_string(),
         ];
@@ -2048,9 +2150,9 @@ mod tests {
             NOT_SAVED.into(),
             NOT_SAVED_APP.into(),
             PIPE_SECRETS_LATER.into(),
-            allowed_secrets_later("Foxglove"),
-            not_saved_keeps_read("Foxglove"),
-            not_saved_live_stream(Some("Foxglove")),
+            allowed_secrets_later(Some("Foxglove")),
+            not_saved_keeps_read(Some("Foxglove")),
+            not_saved_live_stream(true, Some("Foxglove")),
             PIPE_NOT_SAVED.into(),
             stopped_unsaved_row(),
             stopped_unsaved_said("Foxglove"),

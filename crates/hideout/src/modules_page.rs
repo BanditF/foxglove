@@ -33,7 +33,9 @@ pub trait Actions {
         Ok(())
     }
     /// The hand-over ended; `went` false saves the row back as off.
-    fn end_hand_over(&self, _id: &str, _went: bool) {}
+    fn end_hand_over(&self, _id: &str, _went: bool) -> bool {
+        true
+    }
     /// Whether safe mode holds the app (#1517): it can't be started, so an Allow only saves it
     /// as on, and its own copy is left alone.
     fn held(&self, _id: &str) -> bool {
@@ -169,7 +171,7 @@ fn secrets_note(
     before: Option<Option<String>>,
     declared: bool,
     id: &str,
-    name: &str,
+    name: Option<&str>,
 ) -> Option<String> {
     use crate::discover::words;
     let after = hideout_registry::secrets_addition(home, id).ok()?;
@@ -217,13 +219,15 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn begin_hand_over(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::begin_hand_over(self, id)
     }
-    fn end_hand_over(&self, id: &str, went: bool) {
+    fn end_hand_over(&self, id: &str, went: bool) -> bool {
         hideout_supervisor::driver::Supervisor::end_hand_over(self, id, went)
     }
     fn starter(&self) -> Option<crate::permission_actions::Starter> {
         let me = self.clone();
         Some(std::sync::Arc::new(move |id: &str| {
-            hideout_supervisor::driver::Supervisor::turn_on(&me, id)
+            // `Ok` too when the user turned it off meanwhile: `end_hand_over` then says
+            // that nothing is to be shown as started.
+            hideout_supervisor::driver::Supervisor::start_after_hand_over(&me, id).unwrap_or(Ok(()))
         }))
     }
     fn held(&self, id: &str) -> bool {
@@ -853,18 +857,23 @@ impl ModulesPage {
             }
             Err(why) => {
                 log::warn!("Modules page: {id} not turned on ({why})");
-                let name = self
-                    .installed
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map_or(id, |m| m.name.as_str());
-                let line = hideout_shell::modules_list::turn_on_failed(name, &why);
+                let name = self.name_of(id);
+                let line = hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why);
                 self.ask.set_turn_on_failed(id, line);
             }
         }
         if let Some(p) = self.perm.as_mut() {
             p.refresh();
         }
+    }
+
+    /// The name a line uses for `id` (#1561): the row's, else the app file's. `None`: neither
+    /// has one, and a line never shows the id.
+    fn name_of(&self, id: &str) -> Option<String> {
+        let row = self.installed.iter().find(|m| m.id == id);
+        row.and_then(|m| hideout_supervisor::words::app_name(id, &m.name))
+            .map(str::to_owned)
+            .or_else(|| self.perm.as_ref()?.name_of(id))
     }
 
     /// A finished hand-over: the app starts once its copy has gone (looked at once per frame;
@@ -876,10 +885,20 @@ impl ModulesPage {
         while let Some((id, h)) = self.perm.as_mut().and_then(|p| p.finished_hand_over(wait)) {
             // A late check holds nothing (its end is a no-op); a hand-over that failed is saved
             // back as off before the note, so nothing starts beside the copy that stayed.
-            if let Some(a) = self.actions.as_deref() {
-                a.end_hand_over(&id, h.went);
-            }
-            if h.went {
+            let wanted = self
+                .actions
+                .as_deref()
+                .is_none_or(|a| a.end_hand_over(&id, h.went));
+            if !wanted {
+                // Turned off while the copy was being closed: the row stays off.
+                log::info!("Modules page: {id} turned off during the hand-over; not started");
+                self.set_enabled(&id, false);
+                // Nor a "Start again" note, when its copy stayed.
+                if let Some(p) = self.perm.as_mut() {
+                    p.handover_notes.retain(|n| n.id != id);
+                }
+                self.refresh_dialogs();
+            } else if h.went {
                 match h.started {
                     Some(r) => self.after_turn_on(&id, r),
                     None => self.turn_on_now(&id),
@@ -973,11 +992,8 @@ impl ModulesPage {
                 p.open(&updated, crate::permission_actions::Opener::TurnOn);
             }
         }
-        let name = self
-            .installed
-            .iter()
-            .find(|m| m.id == updated)
-            .map_or_else(|| updated.clone(), |m| m.name.clone());
+        let name = self.name_of(&updated);
+        let name = name.as_deref();
         // It ran and nothing needs a choice: it runs again now, as the new version. A start that
         // fails leaves the usual failure line on the row and the note says it is off.
         let mut restarted = false;
@@ -995,10 +1011,10 @@ impl ModulesPage {
         }
         let secrets = home
             .as_deref()
-            .and_then(|h| secrets_note(h, before, declared, &updated, &name));
+            .and_then(|h| secrets_note(h, before, declared, &updated, name));
         if let Some(d) = self.discover.as_mut() {
             let mut said =
-                crate::discover::words::updated_after(&name, was_running && !restarted, waits);
+                crate::discover::words::updated_after(name, was_running && !restarted, waits);
             said.push_str(secrets.as_deref().unwrap_or_default());
             d.state.note = Some(crate::discover::Note::about(&updated, said));
         }
@@ -1245,6 +1261,14 @@ impl ModulesPage {
         for r in &mut rows {
             r.removal = self.ask.state(&r.id);
             r.turn_on_note = self.ask.turn_on_line(&r.id).map(String::from);
+        }
+        // While an app's standalone copy is being closed, a Turn on would start it beside that
+        // copy: the button comes back when the hand-over is done (#1561).
+        for r in &mut rows {
+            if self.perm.as_ref().is_some_and(|p| p.handing_over(&r.id)) {
+                r.primary
+                    .take_if(|p| p.does == hideout_shell::modules_list::Does::TurnOn);
+            }
         }
         hideout_shell::modules_list::order(&mut rows);
         (rows, counting)
@@ -1720,8 +1744,9 @@ mod tests {
             }
             Ok(())
         }
-        fn end_hand_over(&self, id: &str, went: bool) {
+        fn end_hand_over(&self, id: &str, went: bool) -> bool {
             self.0.borrow_mut().push(format!("end {id} {went}"));
+            true
         }
         fn check_for_updates(&self, id: &str) {
             self.0.borrow_mut().push(format!("check {id}"));
@@ -3623,7 +3648,7 @@ mod tests {
             assert!(said.starts_with("Updated Gadget"), "{case}: {said}");
             let expected = match case {
                 "page" => Some(words::SECRETS_BEFORE_PAGE.to_string()),
-                "nopanel" | "tile" => Some(words::secrets_before_no_page("Gadget")),
+                "nopanel" | "tile" => Some(words::secrets_before_no_page(Some("Gadget"))),
                 "dropped" => Some(words::SECRETS_BEFORE_NONE.to_string()),
                 _ => None,
             };

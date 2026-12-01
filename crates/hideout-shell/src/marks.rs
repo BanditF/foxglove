@@ -146,15 +146,25 @@ impl Marks {
     }
 
     /// The name in a line, cut with an ellipsis past [`NAME_MAX`] characters so the tooltip
-    /// stays inside Windows' 127.
-    fn module_name(&self, id: &str) -> String {
-        let name = self.names.get(id).map_or(id, String::as_str);
-        if name.chars().count() <= NAME_MAX {
+    /// stays inside Windows' 127. `None` when none is known: a line never shows the id (#1561).
+    fn module_name(&self, id: &str) -> Option<String> {
+        let name = hideout_supervisor::words::app_name(id, self.names.get(id)?)?;
+        Some(if name.chars().count() <= NAME_MAX {
             name.to_string()
         } else {
             let head: String = name.chars().take(NAME_MAX - 1).collect();
             format!("{}\u{2026}", head.trim_end())
-        }
+        })
+    }
+
+    /// What a line about `id` starts with.
+    fn subject(&self, id: &str) -> String {
+        self.module_name(id).unwrap_or_else(|| "An app".into())
+    }
+
+    /// What names `id` further into a line.
+    fn object(&self, id: &str) -> String {
+        self.module_name(id).unwrap_or_else(|| "the app".into())
     }
 
     /// The note a module's state gives (a member of [`NOTES`]), `None` for a quiet one.
@@ -179,7 +189,7 @@ impl Marks {
 
     /// The plain line for a module and a note: names the module, never an id.
     fn note_line(&self, id: &str, note: &str) -> String {
-        let name = self.module_name(id);
+        let name = self.subject(id);
         match note {
             "needs-ok" => format!("{name} needs your OK"),
             "couldnt-start" => format!("{name} couldn't start"),
@@ -379,19 +389,22 @@ impl Marks {
             );
         }
         if let Some((id, need)) = self.needs.first() {
-            let name = self.module_name(id);
+            let name = self.subject(id);
+            let object = self.object(id);
             let line = match need {
                 // Held by safe mode, opening the app cannot start it (#1517).
                 Need::Stopped if self.held_apps.contains(id) => {
                     hideout_supervisor::words::held_tray_line(&name)
                 }
                 Need::Stopped => {
-                    let (a, b) = hideout_supervisor::words::tray_lines(&name);
+                    let (a, _) = hideout_supervisor::words::tray_lines(&name);
+                    let (_, b) = hideout_supervisor::words::tray_lines(&object);
                     format!("{a} \u{b7} {b}")
                 }
                 Need::NeedsHub => format!("{name} needs a newer Hideout"),
                 Need::Withdrawn => {
-                    let (a, b) = hideout_supervisor::words::withdrawn_tray_lines(&name);
+                    let (a, _) = hideout_supervisor::words::withdrawn_tray_lines(&name);
+                    let (_, b) = hideout_supervisor::words::withdrawn_tray_lines(&object);
                     format!("{a} \u{b7} {b}")
                 }
             };
@@ -973,6 +986,103 @@ mod tests {
         let (_, line, tip) = m.look();
         for s in [line, tip] {
             assert!(!s.contains("x.y") && !s.contains("crash-stopped"), "{s}");
+        }
+    }
+
+    /// #1561: an app with no name of its own (none known, empty, or only its id) is "an app"
+    /// in the tray, never its id; with a name each line names it.
+    #[test]
+    fn tray_lines_for_an_app_with_no_name_say_an_app() {
+        let id = "com.example.idonly";
+        let look = |name: Option<&str>, state: &str, failed: Option<&str>, held: bool| {
+            let mut m = Marks::default();
+            if let Some(n) = name {
+                m.name(id, n);
+            }
+            if let Some(f) = failed {
+                m.fact(&format!("module.{id}.failed"), &json!(f));
+            }
+            m.fact(&format!("module.{id}.held"), &json!(held));
+            m.fact(&format!("module.{id}.state"), &json!(state));
+            let (_, line, tip) = m.look();
+            assert!(!line.contains(id) && !tip.contains(id), "{line} / {tip}");
+            line
+        };
+        for (state, failed, held, none, art) in [
+            (
+                "install-failed",
+                Some("ok"),
+                false,
+                "An app needs your OK",
+                "Art needs your OK",
+            ),
+            (
+                "install-failed",
+                None,
+                false,
+                "An app couldn't start",
+                "Art couldn't start",
+            ),
+            (
+                "restarting",
+                None,
+                false,
+                "An app is restarting",
+                "Art is restarting",
+            ),
+            (
+                "starting",
+                None,
+                false,
+                "An app is starting",
+                "Art is starting",
+            ),
+            (
+                "waiting",
+                None,
+                false,
+                "An app is waiting for another app",
+                "Art is waiting for another app",
+            ),
+            (
+                "needs-hub",
+                None,
+                false,
+                "An app needs a newer Hideout",
+                "Art needs a newer Hideout",
+            ),
+            (
+                "crash-stopped",
+                None,
+                false,
+                "An app stopped \u{b7} Open the app to start it again",
+                "Art stopped \u{b7} Open Art to start it again",
+            ),
+            (
+                "crash-stopped",
+                None,
+                true,
+                "An app stopped \u{b7} Safe mode is on",
+                "Art stopped \u{b7} Safe mode is on",
+            ),
+            (
+                "revoked",
+                None,
+                false,
+                "An app was withdrawn \u{b7} Open the app to check for updates",
+                "Art was withdrawn \u{b7} Open Art to check for updates",
+            ),
+        ] {
+            for unnamed in [None, Some(id), Some("")] {
+                assert_eq!(look(unnamed, state, failed, held), none, "{unnamed:?}");
+            }
+            assert_eq!(look(Some("Art"), state, failed, held), art);
+        }
+        for state in ["quarantined", "update-waiting", "update-busy", "updating"] {
+            let none = look(None, state, None, false);
+            assert!(none.starts_with("An app"), "{state}: {none}");
+            let art = look(Some("Art"), state, None, false);
+            assert_eq!(none, art.replacen("Art", "An app", 1), "{state}");
         }
     }
 

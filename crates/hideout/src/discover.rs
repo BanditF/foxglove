@@ -86,7 +86,8 @@ pub mod words {
     }
     /// The note after **Update in Hideout**: what happened, and whether the app is off and why.
     /// `waits` is true when something needs the user's choice (the Allow dialog opens for it).
-    pub fn updated_after(name: &str, was_running: bool, waits: bool) -> String {
+    pub fn updated_after(name: Option<&str>, was_running: bool, waits: bool) -> String {
+        let name = name.unwrap_or("the app");
         match (was_running, waits) {
             (true, true) => {
                 format!("Updated {name}. It stays off until you choose what it may do.")
@@ -103,7 +104,8 @@ pub mod words {
         you saved any: once it's on, choose Open on its row, then enter them again under \
         Settings. If you go back to the earlier one, you'll need to enter them again.";
     /// The same for an app with no page of its own in Hideout.
-    pub fn secrets_before_no_page(name: &str) -> String {
+    pub fn secrets_before_no_page(name: Option<&str>) -> String {
+        let name = name.unwrap_or("the app");
         format!(
             " Hideout can't be sure it's the same app (for example, an update put it in a new \
              folder), so it won't use secrets saved before. If you saved any, set them up again \

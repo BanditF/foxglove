@@ -197,6 +197,8 @@ struct Asked(
     std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     /// Safe mode holds every app (#1517).
     std::rc::Rc<std::cell::Cell<bool>>,
+    /// Turned off since the hand-over began (#1561): the supervisor's mark.
+    std::rc::Rc<std::cell::Cell<bool>>,
 );
 
 impl Actions for Asked {
@@ -207,6 +209,7 @@ impl Actions for Asked {
     fn start_with_defaults(&self, _id: &str) {}
     fn go_back(&self, _id: &str) {}
     fn turn_off(&self, _id: &str) -> Result<(), String> {
+        self.3.set(true);
         Ok(())
     }
     fn turn_on(&self, id: &str) -> Result<(), String> {
@@ -215,10 +218,12 @@ impl Actions for Asked {
     }
     fn begin_hand_over(&self, id: &str) -> Result<(), String> {
         self.1.borrow_mut().push(format!("begin {id}"));
+        self.3.set(false);
         Ok(())
     }
-    fn end_hand_over(&self, id: &str, went: bool) {
+    fn end_hand_over(&self, id: &str, went: bool) -> bool {
         self.1.borrow_mut().push(format!("end {id} {went}"));
+        !self.3.get()
     }
     fn check_for_updates(&self, _id: &str) {}
     fn force_update(&self, _id: &str) {}
@@ -1064,4 +1069,46 @@ fn a_failed_hand_over_ends_the_hold_with_no_page_draw() {
     assert_eq!(fx.page.perm.as_ref().unwrap().handover_notes.len(), 1);
     fx.page.background();
     assert_eq!(fx.asked.1.borrow().len(), 2, "the hold ends once");
+}
+
+/// #1561: a Turn off while the copy is being closed (a command, or a card) wins: nothing starts,
+/// the row stays off, and a copy that stayed leaves no "Start again" note. The row offers no Turn
+/// on until the hand-over is done.
+#[test]
+fn a_turn_off_during_a_hand_over_starts_nothing() {
+    use hideout_shell::modules_list::Does;
+    for (tag, quits) in [("fr5-off-gone", true), ("fr5-off-stays", false)] {
+        let mut fx = Fx::new(tag, "gizmo-keys", gizmo_manifest);
+        let c = Copy::new(true, quits);
+        with_copy(&mut fx, &c);
+        let mut clicks = Clicks::default();
+        fx.look();
+        fx.add(&mut clicks);
+        fx.tick_sensitive(&mut clicks);
+        let perm = fx.page.perm.as_mut().unwrap();
+        let a = perm.dialog.as_ref().unwrap().allowed();
+        let done = perm.answer(PermAnswer::Allow(a)).unwrap();
+        fx.page.after_allow(done);
+        let turn_on = |fx: &mut Fx| {
+            let (rows, _) = fx.page.rows();
+            let row = rows.into_iter().find(|r| r.id == fx.id).unwrap();
+            row.primary.is_some_and(|p| p.does == Does::TurnOn)
+        };
+        assert!(!turn_on(&mut fx), "{tag}: held");
+        let actions = fx.page.actions.as_deref().unwrap();
+        actions.turn_off(&fx.id).unwrap();
+        fx.page.settle_hand_over(true);
+        assert_eq!(
+            fx.asked.1.borrow().as_slice(),
+            [
+                "begin gizmo-keys".to_string(),
+                format!("end gizmo-keys {quits}")
+            ]
+        );
+        assert!(fx.asked.0.borrow().is_empty(), "{tag}: nothing started");
+        assert!(!fx.page.installed.iter().any(|m| m.enabled), "{tag}");
+        let perm = fx.page.perm.as_ref().unwrap();
+        assert!(perm.handover_notes.is_empty(), "{tag}");
+        assert!(turn_on(&mut fx), "{tag}: offered again");
+    }
 }

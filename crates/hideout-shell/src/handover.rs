@@ -8,7 +8,8 @@
 //! Modules page says the copy is still open and offers **Start again**. A Hideout running as
 //! administrator cannot close a copy that is known not to run that way: both lines then say so
 //! and name the step that works (quit the app from its tray icon). The app's name always comes
-//! from the app's own manifest, never from here, and the one noun is "app".
+//! from the app's own manifest, never from here, and the one noun is "app". A line shown on the
+//! page takes no name when none is known and then says "this app", never the id (#1561).
 
 /// The allow dialog's line, shown only when a standalone copy is open right now.
 pub fn dialog_line(app: &str) -> String {
@@ -28,13 +29,15 @@ pub fn admin_dialog_line(app: &str) -> String {
 }
 
 /// The note when the copy stayed open.
-pub fn refusal_line(app: &str) -> String {
+pub fn refusal_line(app: Option<&str>) -> String {
+    let app = app.unwrap_or("This app");
     format!("{app} is still open on its own. Quit it from its tray icon, then press Start again.")
 }
 
 /// The note when the copy stayed open, this Hideout runs as administrator and the copy is known
 /// not to.
-pub fn admin_refusal_line(app: &str) -> String {
+pub fn admin_refusal_line(app: Option<&str>) -> String {
+    let app = app.unwrap_or("This app");
     format!(
         "{app} is still open on its own. Hideout can't close it while running as administrator. \
          Quit it from its tray icon, then press Start again."
@@ -42,7 +45,8 @@ pub fn admin_refusal_line(app: &str) -> String {
 }
 
 /// The quiet line while the copy is being asked to close.
-pub fn closing_line(app: &str) -> String {
+pub fn closing_line(app: Option<&str>) -> String {
+    let app = app.unwrap_or("this app");
     format!("Closing the other copy of {app}…")
 }
 
@@ -50,7 +54,8 @@ pub fn closing_line(app: &str) -> String {
 pub const START_AGAIN: &str = "Start again";
 
 /// What a screen reader says for the button: two notes can show at once, so the app is named.
-pub fn start_again_label(app: &str) -> String {
+pub fn start_again_label(app: Option<&str>) -> String {
+    let app = app.unwrap_or("this app");
     format!("Start {app} again")
 }
 
@@ -59,8 +64,8 @@ pub fn start_again_label(app: &str) -> String {
 pub struct Note {
     /// The app's id (what Start again starts).
     pub id: String,
-    /// The app's name, from its manifest.
-    pub name: String,
+    /// The app's name, from its manifest; `None` when none is known.
+    pub name: Option<String>,
     /// This Hideout runs as administrator and the copy is known not to: it cannot close the
     /// copy, and the line says so. Words only.
     pub cannot_close: bool,
@@ -69,9 +74,9 @@ pub struct Note {
 impl Note {
     pub fn line(&self) -> String {
         if self.cannot_close {
-            admin_refusal_line(&self.name)
+            admin_refusal_line(self.name.as_deref())
         } else {
-            refusal_line(&self.name)
+            refusal_line(self.name.as_deref())
         }
     }
 }
@@ -90,7 +95,7 @@ mod ui {
     }
 
     /// The quiet line while a hand-over is under way (read out politely, no button).
-    pub fn closing_ui(ui: &mut egui::Ui, t: &Tokens, app: &str) {
+    pub fn closing_ui(ui: &mut egui::Ui, t: &Tokens, app: Option<&str>) {
         let line = ui.label(RichText::new(super::closing_line(app)).color(c(t.text_muted)));
         ui.ctx().accesskit_node_builder(line.id, |n| {
             n.set_live(egui::accesskit::Live::Polite);
@@ -117,7 +122,7 @@ mod ui {
                     egui::Button::new(RichText::new(START_AGAIN).color(c(t.on_accent)))
                         .fill(c(t.accent)),
                 );
-                let name = super::start_again_label(&note.name);
+                let name = super::start_again_label(note.name.as_deref());
                 button.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
                 });
@@ -142,7 +147,7 @@ mod tests {
              starts Foxglove inside Hideout. Your settings stay."
         );
         assert_eq!(
-            refusal_line("Gizmo"),
+            refusal_line(Some("Gizmo")),
             "Gizmo is still open on its own. Quit it from its tray icon, then press Start again."
         );
         assert_eq!(
@@ -151,7 +156,7 @@ mod tests {
              administrator. Quit it from its tray icon before you allow. Your settings stay."
         );
         assert_eq!(
-            admin_refusal_line("Gizmo"),
+            admin_refusal_line(Some("Gizmo")),
             "Gizmo is still open on its own. Hideout can't close it while running as \
              administrator. Quit it from its tray icon, then press Start again."
         );
@@ -161,24 +166,58 @@ mod tests {
     fn the_note_says_administrator_only_when_it_is_told_to() {
         let mut note = Note {
             id: "gizmo".into(),
-            name: "Gizmo".into(),
+            name: Some("Gizmo".into()),
             cannot_close: false,
         };
-        assert_eq!(note.line(), refusal_line("Gizmo"));
+        assert_eq!(note.line(), refusal_line(Some("Gizmo")));
         note.cannot_close = true;
-        assert_eq!(note.line(), admin_refusal_line("Gizmo"));
+        assert_eq!(note.line(), admin_refusal_line(Some("Gizmo")));
+    }
+
+    /// #1561: with no name, each line says "this app" and never the id.
+    #[test]
+    fn an_app_with_no_name_is_this_app() {
+        let id = "com.example.idonly";
+        let name = hideout_supervisor::words::app_name(id, id);
+        let mut note = Note {
+            id: id.into(),
+            name: name.map(str::to_owned),
+            cannot_close: false,
+        };
+        let refused =
+            "This app is still open on its own. Quit it from its tray icon, then press Start again.";
+        assert_eq!(note.line(), refused);
+        note.cannot_close = true;
+        assert_eq!(
+            note.line(),
+            "This app is still open on its own. Hideout can't close it while running as \
+             administrator. Quit it from its tray icon, then press Start again."
+        );
+        assert_eq!(
+            closing_line(name),
+            "Closing the other copy of this app\u{2026}"
+        );
+        assert_eq!(start_again_label(name), "Start this app again");
+        assert_eq!(
+            closing_line(Some("Gizmo")),
+            "Closing the other copy of Gizmo\u{2026}"
+        );
+        assert_eq!(start_again_label(Some("Gizmo")), "Start Gizmo again");
+        for line in [note.line(), closing_line(name), start_again_label(name)] {
+            assert!(!line.contains(id), "{line}");
+        }
     }
 
     #[test]
     fn no_banned_word_and_no_product_name_of_its_own() {
         let words = [
             dialog_line("Gizmo"),
-            refusal_line("Gizmo"),
+            refusal_line(Some("Gizmo")),
             admin_dialog_line("Gizmo"),
-            admin_refusal_line("Gizmo"),
-            closing_line("Gizmo"),
+            admin_refusal_line(Some("Gizmo")),
+            closing_line(Some("Gizmo")),
             START_AGAIN.to_string(),
-            start_again_label("Gizmo"),
+            start_again_label(Some("Gizmo")),
             // The dialog's line in safe mode (#1517).
             hideout_supervisor::words::held_copy_open("Gizmo"),
         ];

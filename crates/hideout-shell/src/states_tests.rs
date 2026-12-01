@@ -1068,6 +1068,81 @@ fn renders_the_running_rows_menu_for_review() {
     save_png("built-modules-row-menu.png", w, h, px);
 }
 
+/// The rows that offer Turn off while an app is not running yet, or not now, and the two that
+/// don't (a planned restart, an update), then each row's menu, open.
+#[test]
+fn renders_the_turn_off_rows_for_review() {
+    let all = installed();
+    let cases = [
+        ("starting", None, "Starting: Turn off in the menu"),
+        ("waiting", None, "Waiting: Turn off in the menu"),
+        (
+            "restarting",
+            Some((5, 1)),
+            "Restarting after a crash: Turn off in the menu",
+        ),
+        ("idle", None, "Idle: Turn off in the menu"),
+        ("restarting", None, "Planned restart: no Turn off"),
+        ("updating", None, "Updating: no Turn off"),
+    ];
+    let rows: Vec<Row> = cases
+        .iter()
+        .zip(&all)
+        .map(|((state, restart, _), m)| {
+            let fact = |k: &str| {
+                let said = if k == format!("module.{}.state", m.id) {
+                    Some(*state)
+                } else {
+                    (k == format!("module.{}.waiting", m.id)).then_some("m.fern")
+                };
+                said.map(serde_json::Value::from)
+            };
+            row_in(m, &all, &fact, *restart)
+        })
+        .collect();
+    let draw = |rows: &[Row], c: &egui::Context| {
+        let t = theme::tokens(true);
+        egui::CentralPanel::default().show(c, |ui| {
+            let top = Top {
+                can_remove: true,
+                ..Top::default()
+            };
+            let _ = page_ui_with(ui, &t, rows, top);
+        });
+    };
+    let (w, h) = (1000u32, 220u32);
+    let Some(px) = rasterise(w, 660, |c| draw(&rows, c)) else {
+        eprintln!("no system font; state review skipped");
+        return;
+    };
+    save_png("built-modules-turn-off-rows.png", w, 660, px);
+    let mut parts = Vec::new();
+    for (one, (.., label)) in rows.chunks(1).zip(cases) {
+        // The menu button's node, from a context of its own: ids don't differ between contexts.
+        let probe = egui::Context::default();
+        probe.enable_accesskit();
+        let out = probe.run(input(w as f32, h as f32, vec![]), |c| draw(one, c));
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let more = format!("More actions for {}", one[0].name);
+        let (more, _) = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(more.as_str()))
+            .expect("the row's menu button");
+        let click = Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target: *more,
+            data: None,
+        });
+        let mut events = vec![vec![], vec![click]];
+        events.resize(14, vec![]);
+        parts.push(caption(label, w).unwrap());
+        let px = rasterise_events(w, h, events, |c| draw(one, c)).unwrap();
+        parts.push((w, h, px));
+    }
+    let (w, h, img) = stack(parts);
+    save_png("built-modules-turn-off-menus.png", w, h, img);
+}
+
 /// The tray sheet: for each state the icon (4x) and the menu's status line and tooltip.
 #[test]
 fn renders_the_state_tray_for_review() {

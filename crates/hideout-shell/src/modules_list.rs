@@ -78,7 +78,8 @@ pub enum Does {
 
 /// The row menu's button (its accessible name is "More actions for <module>").
 pub const MORE: &str = "More actions";
-/// The menu's first item on the row of a running app ([`Row::can_turn_off`], #1561).
+/// The menu's first item on the row of an app that can be turned off there
+/// ([`Row::can_turn_off`], #1561).
 pub const TURN_OFF: &str = "Turn off";
 /// The menu's item on every row, set apart below [`TURN_OFF`].
 pub const REMOVE_MENU: &str = "Remove from Hideout\u{2026}";
@@ -172,7 +173,8 @@ pub fn leftover_line(l: &Leftover) -> String {
 }
 /// The line under a row whose Turn on did not work after the user's Allow, for `name`. `why` is
 /// the supervisor's raw error: it only picks the plain reason and is never shown.
-pub fn turn_on_failed(name: &str, why: &str) -> String {
+pub fn turn_on_failed(name: Option<&str>, why: &str) -> String {
+    let name = name.unwrap_or("this app");
     if why.contains("trust.revoked") || why.contains("withdrawn") {
         format!(
             "Couldn't turn on {name}: its maker withdrew this version. Press {} to look for a new one.",
@@ -534,8 +536,9 @@ pub struct Row {
     /// Safe mode holds the app (`module.<id>.held`) and its button would start nothing: no
     /// `primary`, this line under the row instead (#1517).
     pub held: Option<Held>,
-    /// The app is on and nothing says it stopped (no state, or running): the row's menu offers
-    /// **Turn off** (#1561). A stopped row has the ladder's button instead.
+    /// The app is on and running, starting, waiting, not running yet or restarting after a
+    /// crash: the row's menu offers **Turn off** (#1561). Not during an update or a planned
+    /// restart; a stopped row has its own button instead.
     pub can_turn_off: bool,
 }
 
@@ -946,6 +949,14 @@ pub fn row_changed(
         .and_then(|p| Held::of(p.does));
     let main = main.filter(|_| held.is_none());
     let on = m.enabled && state.as_deref().is_none_or(|s| s == "running");
+    // Turn off is also in the menu of an app that is on but not running yet. Not while a swap
+    // or a planned restart (no restart fact) is under way.
+    let can_turn_off = m.enabled
+        && match state.as_deref() {
+            None | Some("running" | "starting" | "waiting" | "idle") => true,
+            Some("restarting") => restart.is_some(),
+            _ => false,
+        };
     let check_note = checks
         .then(|| match check.as_deref() {
             Some("checking") => Some(words::checking_source(&m.name)),
@@ -957,7 +968,7 @@ pub fn row_changed(
     Row {
         removal: None,
         turn_on_note: None,
-        can_turn_off: on,
+        can_turn_off,
         check_note,
         checking: (checks && checking) || (not_started && looking),
         attention: not_started || earlier_off || relaunch_shown,
@@ -1525,12 +1536,12 @@ pub fn page_ui_with_head(
 mod tests {
     #[test]
     fn a_failed_turn_on_has_one_plain_line_and_never_the_raw_error() {
-        let line = turn_on_failed("Art", "trust.revoked: a@1 was withdrawn");
+        let line = turn_on_failed(Some("Art"), "trust.revoked: a@1 was withdrawn");
         assert_eq!(
             line,
             "Couldn't turn on Art: its maker withdrew this version. Press Check for updates to look for a new one."
         );
-        let other = turn_on_failed("Art", "Io(Os { code: 5 })");
+        let other = turn_on_failed(Some("Art"), "Io(Os { code: 5 })");
         assert_eq!(
             other,
             "Couldn't turn on Art: the app didn't start. Try Turn on again."
@@ -1539,13 +1550,16 @@ mod tests {
         // A button named in a sentence has no ellipsis.
         assert_eq!(
             turn_on_failed(
-                "Art",
+                Some("Art"),
                 "Hideout needs your OK first. Press Turn on\u{2026} to review."
             ),
             "Couldn't turn on Art: it still needs your OK. Press Review to give it."
         );
         assert_eq!(
-            turn_on_failed("Art", "app-file-unreadable: the app file could not be read"),
+            turn_on_failed(
+                Some("Art"),
+                "app-file-unreadable: the app file could not be read"
+            ),
             "Couldn't turn on Art: Hideout couldn't read its app file. Try Turn on again."
         );
         let mut a = RemoveAsk::default();
@@ -1560,6 +1574,33 @@ mod tests {
         );
         a.retain_listed(|_| false);
         assert_eq!(a.turn_on_line("m"), None);
+    }
+
+    /// #1561: with no name each reason says "this app", whatever the raw error names.
+    #[test]
+    fn a_failed_turn_on_of_an_app_with_no_name_says_this_app() {
+        let id = "com.example.idonly";
+        for (why, want) in [
+            (
+                "trust.revoked: com.example.idonly@1 was withdrawn",
+                "Couldn't turn on this app: its maker withdrew this version. Press Check for updates to look for a new one.",
+            ),
+            (
+                "Hideout needs your OK first for com.example.idonly.",
+                "Couldn't turn on this app: it still needs your OK. Press Review to give it.",
+            ),
+            (
+                "app-file-unreadable: com.example.idonly",
+                "Couldn't turn on this app: Hideout couldn't read its app file. Try Turn on again.",
+            ),
+            (
+                "com.example.idonly: Io(Os { code: 5 })",
+                "Couldn't turn on this app: the app didn't start. Try Turn on again.",
+            ),
+        ] {
+            let line = turn_on_failed(hideout_supervisor::words::app_name(id, id), why);
+            assert_eq!(line, want);
+        }
     }
 
     use super::*;
@@ -2938,10 +2979,11 @@ mod tests {
         assert_eq!(click, None);
     }
 
-    /// Only a row that is on and not stopped offers Turn off: an Off row has Turn on, and the
-    /// ladder's button on a stopped row is as it was.
+    /// An app that is on has Turn off in its row menu while it runs, starts, waits, restarts
+    /// after a crash or isn't running; the click is the row's turn-off, and a search locks it.
+    /// A row that is off, stopped, changing over or being removed has none.
     #[test]
-    fn an_off_or_stopped_row_has_no_turn_off_in_its_menu() {
+    fn the_row_menu_offers_turn_off_only_while_there_is_something_to_turn_off() {
         let app = |enabled| Installed {
             id: "m.one".into(),
             name: "One".into(),
@@ -2951,27 +2993,65 @@ mod tests {
             dev: false,
             dev_folder: None,
         };
-        let with = |enabled, state: &str| {
-            let fact = |k: &str| (k == "module.m.one.state").then(|| Value::from(state));
-            row(&app(enabled), &fact, None)
+        let with = |enabled, state: Option<&str>, restart| {
+            let fact = |k: &str| {
+                let said = state.filter(|_| k == "module.m.one.state");
+                said.map(Value::from)
+            };
+            row(&app(enabled), &fact, restart)
         };
-        let off = row(&app(false), &|_| None, None);
-        let (l, _) = pressed(&[off], false, &["More actions for One"]);
+        let more = "More actions for One";
+        // A restart after a crash is counted; a planned one isn't.
+        let crash = Some((5, 1));
+        for (state, restart) in [
+            (None, None),
+            (Some("running"), None),
+            (Some("starting"), None),
+            (Some("waiting"), None),
+            (Some("restarting"), crash),
+            (Some("idle"), None),
+        ] {
+            let rows = [with(true, state, restart)];
+            let (menu, _) = pressed(&rows, false, &[more]);
+            assert_eq!(named(&menu, TURN_OFF), Some(false), "{state:?}: {menu:?}");
+            assert_eq!(named(&menu, REMOVE_MENU), Some(false), "{state:?}");
+            let (_, click) = pressed(&rows, false, &[more, TURN_OFF]);
+            let off = Click::Primary("m.one".into(), Does::TurnOff);
+            assert_eq!(click, Some(off), "{state:?}");
+            let (menu, _) = pressed(&rows, true, &[more]);
+            assert_eq!(named(&menu, TURN_OFF), Some(true), "{state:?}: {menu:?}");
+            assert!(!with(false, state, restart).can_turn_off, "{state:?}");
+        }
+
+        let off = with(false, None, None);
+        let (l, _) = pressed(&[off], false, &[more]);
         assert_eq!(named(&l, words::TURN_ON), Some(false), "{l:?}");
         assert_eq!(named(&l, REMOVE_MENU), Some(false), "{l:?}");
         assert_eq!(named(&l, TURN_OFF), None, "{l:?}");
-
-        assert!(with(true, "running").can_turn_off);
         for state in [
+            "restarting",
+            "updating",
+            "update-busy",
+            "update-waiting",
             "off",
-            "starting",
-            "waiting",
             "crash-stopped",
+            "crash-looped",
             "install-failed",
+            "revoked",
+            "quarantined",
+            "needs-hub",
         ] {
-            assert!(!with(true, state).can_turn_off, "{state}");
+            let rows = [with(true, Some(state), None)];
+            assert!(!rows[0].can_turn_off, "{state}");
+            let (menu, _) = pressed(&rows, false, &[more]);
+            assert_eq!(named(&menu, REMOVE_MENU), Some(false), "{state}: {menu:?}");
+            assert_eq!(named(&menu, TURN_OFF), None, "{state}: {menu:?}");
         }
-        assert!(!with(false, "running").can_turn_off);
+        let mut removing = with(true, Some("running"), None);
+        removing.removal = Some(Removal::Removing);
+        let (l, _) = pressed(&[removing], false, &[]);
+        assert_eq!(named(&l, more), None, "{l:?}");
+        assert_eq!(named(&l, TURN_OFF), None, "{l:?}");
     }
 
     /// Each line that names a way back: the control is there, by that exact name, where the line
@@ -2991,6 +3071,26 @@ mod tests {
         ] {
             assert!(line.contains(control), "{line}");
             assert_eq!(named(there, control), Some(false), "{line}: {there:?}");
+        }
+        // Where that line shows, the app may not be running yet: the same menu item is there.
+        for (state, restart) in [
+            ("starting", None),
+            ("waiting", None),
+            ("restarting", Some((5, 1))),
+        ] {
+            let app = Installed {
+                id: "m.one".into(),
+                name: "One".into(),
+                version: "1.0.0".into(),
+                enabled: true,
+                dev: false,
+                dev_folder: None,
+                adopted: false,
+            };
+            let fact = |k: &str| (k == "module.m.one.state").then(|| Value::from(state));
+            let rows = [row(&app, &fact, restart)];
+            let (menu, _) = pressed(&rows, false, &["More actions for One"]);
+            assert_eq!(named(&menu, TURN_OFF), Some(false), "{state}: {menu:?}");
         }
         // Off and on again: Turn off in the running row's menu, then Turn on in the off row.
         let off = Installed {
@@ -3023,8 +3123,8 @@ mod tests {
         // it was (permission_actions.rs).
         for line in [
             words::NOT_SAVED_APP.to_string(),
-            words::not_saved_keeps_read("One"),
-            words::not_saved_live_stream(Some("One")),
+            words::not_saved_keeps_read(Some("One")),
+            words::not_saved_live_stream(true, Some("One")),
         ] {
             assert!(line.to_lowercase().contains("turn it off again"), "{line}");
         }
@@ -3035,7 +3135,7 @@ mod tests {
         assert_eq!(named(&menu, TURN_OFF), Some(false), "{menu:?}");
         // Saved secrets under a running app: quit from the tray, by the tray's label.
         for line in [
-            words::allowed_secrets_later("One"),
+            words::allowed_secrets_later(Some("One")),
             words::PIPE_SECRETS_LATER.to_string(),
             hideout_router::SECRETS_OLDER_CONNECTION.to_string(),
         ] {
@@ -3106,7 +3206,7 @@ mod tests {
             leftover_line(&busy_card("Art", LeftoverState::Shown)),
             leftover_line(&busy_card("Art", LeftoverState::Again)),
             FINISH_REMOVING.to_string(),
-            turn_on_failed("Art", "x"),
+            turn_on_failed(Some("Art"), "x"),
             EMPTY_HEADING.to_string(),
             EMPTY_BODY.to_string(),
             MORE.to_string(),
