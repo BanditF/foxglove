@@ -103,10 +103,6 @@ struct Withdrawal {
     version: String,
     reason: String,
     source: String,
-    previous: Option<String>,
-    go_back: Option<String>,
-    /// The kept version is not one its source lists.
-    unlisted: bool,
     at: Option<SystemTime>,
     leases_ended: usize,
     /// The last Check for updates: when, and what came of it.
@@ -823,6 +819,8 @@ fn rejudge_versions(hub: &Hub, reg: &Registry) {
 const NEEDS_OK: &str = "needs-ok";
 /// The app's own source no longer lists the installed version (§12.5).
 const NOT_LISTED: &str = "trust.unknown-archive";
+/// Internal: refused as [`NOT_LISTED`], but because the source's list isn't loaded.
+const NOT_CHECKED: &str = "list-not-loaded";
 /// The app file is there but could not be read at the launch: refused, nothing voided.
 const UNREADABLE: &str = "app-file-unreadable";
 /// Internal: new bytes met a follow-folder grant after the keep step; run the step once more.
@@ -1337,9 +1335,6 @@ impl Supervisor {
                 version: r.version.clone(),
                 reason: r.reason.clone(),
                 source: m.map(|m| m.source.clone()).unwrap_or_default(),
-                previous: m.and_then(|m| m.previous.clone()),
-                go_back: go_back.clone(),
-                unlisted: matches!(reg.kept_previous(id), Some(Kept::Unlisted(_))),
                 at: Some(SystemTime::now()),
                 leases_ended: ended,
                 last_check: None,
@@ -3067,7 +3062,12 @@ impl Supervisor {
         };
         i.recovery = fact("recovery");
         i.previous = fact("previous");
+        // The kept version as it reads now: the lists may have changed since a withdrawal.
+        let mut kept = None;
         if let Ok(reg) = Registry::open_from_env(&self.0.home) {
+            if self.0.withdrawals.lock().unwrap().contains_key(id) {
+                kept = Some(reg.kept_previous(id));
+            }
             i.version = reg.inventory.modules.get(id).map(|m| m.version.clone());
             i.catalog = catalog_line(&reg, id);
             if let Some(m) = reg.manifest(id) {
@@ -3100,7 +3100,7 @@ impl Supervisor {
         }
         i.windows = win::windows_version();
         if let Some(w) = self.0.withdrawals.lock().unwrap().get(id) {
-            i.withdrawn = withdrawn_lines(w);
+            i.withdrawn = withdrawn_lines(w, kept);
         }
         report(&i)
     }
@@ -3160,6 +3160,15 @@ impl Supervisor {
                             self.feed(Ev::LaunchFailed {
                                 id,
                                 reason: words::NOT_LISTED.into(),
+                            });
+                        }
+                        Err(r) if r == NOT_CHECKED => {
+                            log::warn!(
+                                "supervisor: {id} not started: its source's list isn't loaded"
+                            );
+                            self.feed(Ev::LaunchFailed {
+                                id,
+                                reason: words::NOT_CHECKED.into(),
                             });
                         }
                         Err(r) if r == NEEDS_OK => {
@@ -3280,6 +3289,10 @@ impl Supervisor {
                                 Some(Kept::Unlisted(prev)) => log::warn!(
                                     "supervisor: {id} rollback refused: its source no longer \
                                      lists {prev}"
+                                ),
+                                Some(Kept::Unchecked(_)) => log::warn!(
+                                    "supervisor: {id} rollback refused: its source's list isn't \
+                                     loaded"
                                 ),
                                 _ => log::warn!("supervisor: {id} rollback failed: {e}"),
                             }
@@ -3500,6 +3513,7 @@ impl Supervisor {
             {
                 NEEDS_OK.to_string()
             }
+            Some(NOT_LISTED) if reg.list_not_loaded(id) => NOT_CHECKED.to_string(),
             Some(NOT_LISTED) => NOT_LISTED.to_string(),
             _ => format!("{e:?}"),
         })?;
@@ -4031,8 +4045,9 @@ fn catalog_line(reg: &Registry, id: &str) -> Option<String> {
     })
 }
 
-/// Copy diagnostics' withdrawn lines (#1026): ids and the note as written, escaped.
-fn withdrawn_lines(w: &Withdrawal) -> Vec<(String, String)> {
+/// Copy diagnostics' withdrawn lines (#1026): ids and the note as written, escaped. `kept`:
+/// [`Registry::kept_previous`] read now, `None` when the registry couldn't be read.
+fn withdrawn_lines(w: &Withdrawal, kept: Option<Option<Kept>>) -> Vec<(String, String)> {
     let at = |t: SystemTime| {
         t.duration_since(UNIX_EPOCH)
             .map(|d| format!("{} (unix s)", d.as_secs()))
@@ -4043,13 +4058,19 @@ fn withdrawn_lines(w: &Withdrawal) -> Vec<(String, String)> {
         ("withdrawn version".into(), w.version.clone()),
         (
             "previous version".into(),
-            match (&w.previous, &w.go_back) {
-                (None, _) => "none kept".into(),
-                (Some(p), Some(_)) => format!("{p} (not withdrawn; Go back offered)"),
-                (Some(p), None) if w.unlisted => {
+            match kept {
+                None => "not read".into(),
+                Some(None) => "none kept".into(),
+                Some(Some(Kept::Usable(p))) => format!("{p} (not withdrawn; Go back offered)"),
+                Some(Some(Kept::Unlisted(p))) => {
                     format!("{p} (not listed by its source; not offered)")
                 }
-                (Some(p), None) => format!("{p} (withdrawn or its folder is gone; not offered)"),
+                Some(Some(Kept::Unchecked(p))) => {
+                    format!("{p} (its source's list isn't loaded; not offered)")
+                }
+                Some(Some(Kept::Unusable(p))) => {
+                    format!("{p} (withdrawn or its folder is gone; not offered)")
+                }
             },
         ),
         ("source".into(), w.source.clone()),

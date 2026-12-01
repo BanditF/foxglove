@@ -217,8 +217,11 @@ pub enum Own<'a> {
 pub enum Kept {
     /// Can be gone back to.
     Usable(String),
-    /// The app's own source no longer lists it.
+    /// The app's own source no longer lists it, or was removed from `hideout.toml`.
     Unlisted(String),
+    /// Its source is configured but no list of it is loaded
+    /// ([`Registry::list_not_loaded`]): nothing can be said about the version now.
+    Unchecked(String),
     /// Not offered for another reason: not a catalog app, revoked, or its folder is gone.
     Unusable(String),
 }
@@ -1691,11 +1694,12 @@ impl Registry {
         // files are recorded with it, so that entry vouches for it from here on.
         let files = hash_files(&self.home.join("modules").join(id).join(&prev))?;
         if self.vouching(id, m, &prev, &files).is_none() {
-            return Err(Error::new(
-                ErrorId::TrustUnknownArchive,
-                format!("{id}: its source no longer lists {prev}"),
-            )
-            .into());
+            let why = if self.list_not_loaded(id) {
+                format!("{id}: its source's list isn't loaded to check {prev}")
+            } else {
+                format!("{id}: its source no longer lists {prev}")
+            };
+            return Err(Error::new(ErrorId::TrustUnknownArchive, why).into());
         }
         self.change_inventory(|inv| {
             let m = inv.modules.get_mut(id);
@@ -1868,6 +1872,27 @@ impl Registry {
         let anchor = m.anchor.as_deref()?;
         self.trust
             .installed_entry(&m.source, anchor, id, version, files)
+    }
+
+    /// Whether the catalog app `id` can't be judged now: its source is still in
+    /// `hideout.toml`, but no verified catalog of that source under the app's anchor is loaded
+    /// (expired, not verified or not fetched yet). `false` once one is loaded, and when the
+    /// source was removed. Such an app is refused all the same; only what is said differs.
+    pub fn list_not_loaded(&self, id: &str) -> bool {
+        let Some(m) = self.inventory.modules.get(id) else {
+            return false;
+        };
+        if m.source == ADOPTED || m.source == SIDELOAD || m.source == LAB {
+            return false;
+        }
+        let Some(anchor) = m.anchor.as_deref() else {
+            return false;
+        };
+        let loaded = self.trust.catalogs.iter();
+        let loaded = loaded
+            .filter(|a| a.source == m.source)
+            .any(|a| a.anchor == anchor);
+        self.source(&m.source).is_some() && !loaded
     }
 
     /// The catalog entry the installed copy of `id` is judged by: its own, or none. Every
@@ -2129,6 +2154,7 @@ impl Registry {
         };
         Some(match self.vouching(id, m, &prev, &files) {
             Some(_) => Kept::Usable(prev),
+            None if self.list_not_loaded(id) => Kept::Unchecked(prev),
             None => Kept::Unlisted(prev),
         })
     }

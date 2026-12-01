@@ -157,11 +157,13 @@ impl Hub {
         let held = (previous.is_some() && self.held(&key.module))
             .then(|| words::held_back(self.search_stop));
         let unlisted = self.module_str(&key.module, "unlisted");
-        let card = if unlisted.is_some() {
-            "needs-hub-unlisted"
-        } else {
-            "needs-hub"
+        let unchecked = self.module_str(&key.module, "unchecked");
+        let card = match (&unlisted, &unchecked) {
+            (Some(_), _) => "needs-hub-unlisted",
+            (None, Some(_)) => "needs-hub-unchecked",
+            (None, None) => "needs-hub",
         };
+        let note = kept_note(unlisted.as_deref(), unchecked.as_deref(), false);
         let focus = self.card_takes_focus(ui, key, card);
         let (mut update, mut back) = (false, false);
         ui.push_id(("hideout.needs-hub-card", &key.module), |ui| {
@@ -172,8 +174,8 @@ impl Hub {
                         .strong()
                         .color(c(t.danger)),
                 );
-                if let Some(v) = &unlisted {
-                    cant_go_back_ui(ui, t, v);
+                if let Some(l) = &note {
+                    kept_note_ui(ui, t, l);
                 }
                 if let Some(l) = held {
                     held_line_ui(ui, t, l);
@@ -212,11 +214,13 @@ impl Hub {
             .held(module)
             .then(|| words::held_start(self.search_stop));
         let unlisted = self.module_str(module, "unlisted");
-        let card = if unlisted.is_some() {
-            "quarantined-unlisted"
-        } else {
-            "quarantined"
+        let unchecked = self.module_str(module, "unchecked");
+        let card = match (&unlisted, &unchecked) {
+            (Some(_), _) => "quarantined-unlisted",
+            (None, Some(_)) => "quarantined-unchecked",
+            (None, None) => "quarantined",
         };
+        let note = kept_note(unlisted.as_deref(), unchecked.as_deref(), false);
         let focus = held.is_none() && self.card_takes_focus(ui, key, card);
         let (mut again, mut back) = (false, false);
         ui.push_id(("hideout.quarantined-card", module), |ui| {
@@ -229,8 +233,8 @@ impl Hub {
                 );
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(&reason).color(c(t.text)));
-                if let Some(v) = &unlisted {
-                    cant_go_back_ui(ui, t, v);
+                if let Some(l) = &note {
+                    kept_note_ui(ui, t, l);
                 }
                 if let Some(l) = held {
                     held_line_ui(ui, t, l);

@@ -519,6 +519,8 @@ struct Slot {
     updated_to: String,
     /// Crash stops this sign-in, for the recovery ladder.
     stops: u32,
+    /// The last automatic rollback was refused; ends with the next start.
+    back_refused: bool,
     /// The launch to run once the current instance is gone.
     then_launch: bool,
     /// Rename the settings folder before the next launch (Start with default settings).
@@ -553,9 +555,29 @@ enum Rolling {
 impl Slot {
     /// The kept version Go back may name: not one the last read found unusable.
     fn offered(&self) -> Option<String> {
-        self.previous.clone().filter(
-            |p| !matches!(&self.kept, Some(Kept::Unlisted(v) | Kept::Unusable(v)) if v == p),
-        )
+        self.previous.clone().filter(|p| {
+            !matches!(&self.kept,
+                Some(Kept::Unlisted(v) | Kept::Unchecked(v) | Kept::Unusable(v)) if v == p)
+        })
+    }
+
+    /// The kept version that can't be checked now: its source's list isn't loaded.
+    fn unchecked(&self) -> Option<String> {
+        match &self.kept {
+            Some(Kept::Unchecked(v)) if self.previous.as_ref() == Some(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    /// The recovery ladder's step. After a refused automatic rollback it is at least the Go
+    /// back step: the last step without a version to offer, Go back once there is one.
+    fn step(&self, has_previous: bool) -> words::Recovery {
+        let stops = if self.back_refused {
+            self.stops.max(3)
+        } else {
+            self.stops
+        };
+        words::Recovery::for_stops(stops, has_previous)
     }
 
     /// The kept version the app's own source no longer lists.
@@ -1109,9 +1131,19 @@ impl Policy {
             // A planned swap keeps "Updating…" until the new instance is ready (§7.6).
             self.set_state(id, State::Starting, None, out);
         }
+        if let Some(s) = self.slots.get_mut(id) {
+            s.back_refused = false;
+        }
         // The stopped card's and the launch failure's facts end with the stop.
         // And a crash restart's countdown, so a later planned restart doesn't read as one.
-        for k in ["restart", "recovery", "previous", "unlisted", "failed"] {
+        for k in [
+            "restart",
+            "recovery",
+            "previous",
+            "unlisted",
+            "unchecked",
+            "failed",
+        ] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
         if reset {
@@ -1139,7 +1171,7 @@ impl Policy {
         }
         let line = words::CHECKING_EARLIER.to_string();
         self.set_state(id, State::InstallFailed, Some(line), out);
-        for k in ["restart", "recovery", "previous", "unlisted"] {
+        for k in ["restart", "recovery", "previous", "unlisted", "unchecked"] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
         publish(out, format!("module.{id}.earlier"), json!("checking"));
@@ -1158,7 +1190,7 @@ impl Policy {
         s.checking = None;
         let line = words::earlier_row(why);
         self.set_state(id, State::InstallFailed, Some(line), out);
-        for k in ["restart", "recovery", "previous", "unlisted"] {
+        for k in ["restart", "recovery", "previous", "unlisted", "unchecked"] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
         publish(out, format!("module.{id}.earlier"), json!(why.id()));
@@ -1294,6 +1326,7 @@ impl Policy {
                     rolling: None,
                     updated_to: String::new(),
                     stops: 0,
+                    back_refused: false,
                     then_launch: false,
                     reset_first: false,
                     withdrawn: None,
@@ -1766,6 +1799,7 @@ impl Policy {
                 if was == State::Revoked {
                     publish(&mut out, format!("module.{id}.previous"), Value::Null);
                     publish(&mut out, format!("module.{id}.unlisted"), Value::Null);
+                    publish(&mut out, format!("module.{id}.unchecked"), Value::Null);
                     if start {
                         self.launch(&id, &mut out);
                     } else {
@@ -1875,8 +1909,9 @@ impl Policy {
     }
 
     /// What a card says of going back: `module.<id>.previous` (the version Go back names),
-    /// `module.<id>.unlisted` (the kept one its source no longer lists) and, on a stopped
-    /// card, the recovery step.
+    /// `module.<id>.unlisted` (the kept one its source no longer lists),
+    /// `module.<id>.unchecked` (the kept one that can't be checked now; on a stopped card
+    /// only from the Go back step) and, on a stopped card, the recovery step.
     fn publish_back(&self, id: &str, out: &mut Vec<Cmd>) {
         let Some(s) = self.slots.get(id) else {
             return;
@@ -1887,11 +1922,20 @@ impl Policy {
             s.offered()
         };
         let unlisted = s.unlisted().filter(|u| previous.as_ref() != Some(u));
+        let mut unchecked = s.unchecked().filter(|u| previous.as_ref() != Some(u));
         if s.state == State::CrashStopped {
-            let step = words::Recovery::for_stops(s.stops, previous.is_some());
+            let step = s.step(previous.is_some());
             publish(out, format!("module.{id}.recovery"), json!(step.id()));
+            // An earlier step has no Go back to wait for.
+            if s.step(true) != words::Recovery::GoBack {
+                unchecked = None;
+            }
         }
-        for (k, v) in [("previous", previous), ("unlisted", unlisted)] {
+        for (k, v) in [
+            ("previous", previous),
+            ("unlisted", unlisted),
+            ("unchecked", unchecked),
+        ] {
             let v = v.map_or(Value::Null, Value::String);
             publish(out, format!("module.{id}.{k}"), v);
         }
@@ -1987,9 +2031,10 @@ impl Policy {
             return;
         };
         let rolling = s.rolling.take();
-        // A version its source no longer lists stays known, so the card can say so; one
-        // refused for another reason is not offered again.
-        if s.unlisted().is_none() {
+        // A version its source no longer lists, or that can't be checked now, stays known:
+        // the card says so, and a later check can offer it. One refused for another reason is
+        // not offered again.
+        if s.unlisted().is_none() && s.unchecked().is_none() {
             s.previous = None;
         }
         s.go_back = None;
@@ -1998,7 +2043,10 @@ impl Policy {
         }
         match (rolling, s.state) {
             // The normal stopped card, with no notification.
-            (Some(Rolling::Auto(_)), _) => self.show_stopped(id, out),
+            (Some(Rolling::Auto(_)), _) => {
+                s.back_refused = true;
+                self.show_stopped(id, out)
+            }
             (_, State::CrashStopped | State::NeedsHub | State::Quarantined | State::Revoked) => {
                 self.publish_back(id, out)
             }
@@ -2006,11 +2054,13 @@ impl Policy {
             (Some(_), _) => {}
             // The search's Go back: the app says why, so Start normally leaves it.
             (None, _) => {
-                let reason = s
-                    .unlisted()
-                    .map_or_else(|| words::DIDNT_START.into(), |v| words::cant_go_back(&v));
+                let reason = match (s.unlisted(), s.unchecked()) {
+                    (Some(v), _) => words::cant_go_back_try(&v),
+                    (None, Some(v)) => words::cant_check_back_try(&v),
+                    (None, None) => words::DIDNT_START.into(),
+                };
                 self.set_state(id, State::InstallFailed, Some(reason), out);
-                for k in ["restart", "recovery", "previous", "unlisted"] {
+                for k in ["restart", "recovery", "previous", "unlisted", "unchecked"] {
                     publish(out, format!("module.{id}.{k}"), Value::Null);
                 }
                 publish(out, format!("module.{id}.failed"), json!("launch"));

@@ -316,7 +316,7 @@ pub enum Recovery {
 
 /// Checks a value of a fact the hub's supervisor publishes (`module.<id>.restart`,
 /// `module.<id>.recovery`, `module.<id>.previous`, `module.<id>.failed`; spec v1.4;
-/// `module.<id>.revoked`, v1.6, `module.<id>.check`, v1.9, and `module.<id>.unlisted`). Other keys
+/// `module.<id>.revoked`, v1.6, `module.<id>.check`, v1.9, and `module.<id>.unlisted` and `.unchecked`). Other keys
 /// are not this check's: `Ok`. Also the app watch's facts (§4.6): `apps.seen.<name>` is `true`
 /// or `null`, `apps.running.<name>` (v1.7) is `true`, `false` or `null`, and `<name>` is one
 /// app label.
@@ -386,6 +386,16 @@ pub fn check_hub_fact(key: &str, value: &serde_json::Value) -> Result<(), String
             serde_json::Value::Null => Ok(()),
             serde_json::Value::String(v) if !v.is_empty() => Ok(()),
             _ => Err("module.<id>.unlisted is a version or null".into()),
+        };
+    }
+    if let Some(id) = rest.strip_suffix(".unchecked") {
+        if id.is_empty() {
+            return Err("module.<id>.unchecked needs an id".into());
+        }
+        return match value {
+            serde_json::Value::Null => Ok(()),
+            serde_json::Value::String(v) if !v.is_empty() => Ok(()),
+            _ => Err("module.<id>.unchecked is a version or null".into()),
         };
     }
     if let Some(id) = rest.strip_suffix(".check") {

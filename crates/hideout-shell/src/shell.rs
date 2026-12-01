@@ -1883,6 +1883,13 @@ impl Hub {
         let line = step.line(name, previous.as_deref());
         // #1640: in place of the Go back line when the kept version can't be offered.
         let unlisted = fact("unlisted");
+        let unchecked = fact("unchecked");
+        // A line that comes or goes within one step hands the focus over too.
+        let card = match (step, unchecked.is_some()) {
+            (Recovery::Last, true) => "last-unchecked",
+            _ => step.id(),
+        };
+        let note = kept_note(unlisted.as_deref(), unchecked.as_deref(), false);
         // Copied, never drawn: the ids belong here (Never shown).
         let diagnostics = format!(
             "Module: {module}\nState: {}\nRecovery: {}",
@@ -1899,7 +1906,7 @@ impl Hub {
             (Recovery::GoBack, true) => Some(words::held_back(self.search_stop)),
             (Recovery::GoBack, false) | (Recovery::Last, _) => None,
         };
-        let focus = held.is_none() && self.card_takes_focus(ui, key, step.id());
+        let focus = held.is_none() && self.card_takes_focus(ui, key, card);
         let (mut pressed, mut copy) = (false, false);
         region_card(ui, t, words::STOPPED, |ui| {
             ui.label(
@@ -1913,8 +1920,8 @@ impl Hub {
             if let Some(l) = &line {
                 ui.label(egui::RichText::new(l).color(c(t.text_muted)));
             }
-            if let Some(v) = &unlisted {
-                cant_go_back_ui(ui, t, v);
+            if let Some(l) = &note {
+                kept_note_ui(ui, t, l);
             }
             if let Some(l) = held {
                 held_line_ui(ui, t, l);
@@ -2114,12 +2121,14 @@ impl Hub {
             .and_then(|v| v.as_str())
             .map(String::from);
         let unlisted = self.module_str(module, "unlisted");
+        let unchecked = self.module_str(module, "unchecked");
         // A Go back that goes away (#1640) hands the focus to the main button again.
-        let card = if unlisted.is_some() {
-            "withdrawn-unlisted"
-        } else {
-            "withdrawn"
+        let card = match (&unlisted, &unchecked) {
+            (Some(_), _) => "withdrawn-unlisted",
+            (None, Some(_)) => "withdrawn-unchecked",
+            (None, None) => "withdrawn",
         };
+        let back_line = kept_note(unlisted.as_deref(), unchecked.as_deref(), true);
         let focus = self.card_takes_focus(ui, key, card);
         let refocus = self.check_ended(key, self.checking(module));
         // Held (#1517): Go back would do nothing, so a line says why where it would be.
@@ -2142,8 +2151,8 @@ impl Hub {
                 });
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(words::WITHDRAWN_LINE).color(c(t.text)));
-                if let Some(v) = &unlisted {
-                    cant_go_back_ui(ui, t, v);
+                if let Some(l) = &back_line {
+                    kept_note_ui(ui, t, l);
                 }
                 if !note.is_empty() {
                     ui.add_space(6.0);
@@ -4465,9 +4474,25 @@ fn held_line_ui(ui: &mut egui::Ui, t: &Tokens, line: &str) {
     ui.label(egui::RichText::new(line).color(c(t.text_muted)));
 }
 
-/// The kept version a card can't go back to (#1640): a plain muted line.
-fn cant_go_back_ui(ui: &mut egui::Ui, t: &Tokens, version: &str) {
-    ui.label(egui::RichText::new(words::cant_go_back(version)).color(c(t.text_muted)));
+/// Why a card offers no Go back to the kept version (#1640): its source no longer lists it
+/// (`unlisted`), or can't be asked now (`unchecked`; the withdrawn card words that one for its
+/// Check for updates).
+pub(crate) fn kept_note(
+    unlisted: Option<&str>,
+    unchecked: Option<&str>,
+    withdrawn: bool,
+) -> Option<String> {
+    match (unlisted, unchecked) {
+        (Some(v), _) => Some(words::cant_go_back(v)),
+        (None, Some(v)) if withdrawn => Some(words::cant_check_back_withdrawn(v)),
+        (None, Some(v)) => Some(words::cant_check_back(v)),
+        (None, None) => None,
+    }
+}
+
+/// [`kept_note`] as a plain muted line.
+pub(crate) fn kept_note_ui(ui: &mut egui::Ui, t: &Tokens, line: &str) {
+    ui.label(egui::RichText::new(line).color(c(t.text_muted)));
 }
 
 /// A card's main button: the accent fill; takes the focus when `focus`.
