@@ -140,24 +140,55 @@ class KeyCheck(unittest.TestCase):
         self.assertEqual(self.run_key(['paused']), (False, ['BLOCKED'], []))
 
 
+class UnreadableTimer(unittest.TestCase):
+    def test_a_timer_that_cannot_be_read_before_the_key_is_blocked_without_a_tap(self):
+        said, tapped = [], []
+
+        def check(name, ok, detail='', blocked=False):
+            said.append(blocked)
+            return ok and not blocked
+        key = _load('key_check', check=check, wait=None)
+        self.assertFalse(key('F13', tapped.append, 1, dict, lambda f: False, lambda f: 'focus.paused' in f))
+        self.assertEqual((said, tapped), ([True], []))
+
+
 class CrashChecks(unittest.TestCase):
     """Nothing after the crash passes unless the plugin crashed and came back."""
 
-    def run_crash(self, *pid_readings):
+    def run_crash(self, *pid_readings, timer_readings=(1400, 1398, 1397), paused='false'):
         said, killed = [], []
         readings = iter(pid_readings)
+        process = []
+
+        def pids():
+            process[:] = [next(readings, process[0] if process else [])]
+            return process[0]
 
         def check(name, ok, detail='', blocked=False):
             said.append(('BLOCKED' if blocked else 'PASS' if ok else 'FAIL', str(detail)))
             return ok and not blocked
 
-        def wait(read, want, seconds):
+        timer = iter(timer_readings)
+        last = []
+
+        def facts():
+            last[:] = [next(timer, last[0] if last else None)]
+            return {} if last[0] is None else {'focus.remaining': last[0], 'focus.paused': paused}
+
+        def poll(read, want, seconds):
             v = read()
+            for _ in range(3):
+                if want(v):
+                    break
+                v = read()
             return want(v), v
-        crash = _load('crash_checks', check=check, wait=wait, kill=killed.append,
-                      hue_is=lambda hue: lambda s: s == hue, RIGHT_LAG=1)
-        left = iter([100])  # before the crash; the restarted plugin reads 90 from then on
-        crash(lambda: next(readings), lambda: {}, lambda f=None: next(left, 90), lambda: 0)
+
+        clock = _Clock()
+        crash = _load('crash_checks', check=check, wait=poll, kill=killed.append, time=clock, FRESH=1500, SETTLE=15,
+                      carried_on=_load('carried_on', wait=poll, time=clock, FRESH=1500), RIGHT_LAG=1,
+                      leased_colour=lambda check, name, *a: check(name, True))
+        crash(pids, facts, lambda f: f.get('focus.remaining'), lambda: 0, [])
+        self.slept = clock.now
         return [s for s, _ in said], [d for _, d in said], killed
 
     def test_a_restart_is_judged(self):
@@ -170,6 +201,26 @@ class CrashChecks(unittest.TestCase):
 
     def test_a_plugin_that_did_not_come_back_fails_all_three(self):
         self.assertEqual(self.run_crash(['1'], [])[0], ['FAIL'] * 3)
+
+    def countdown(self, *timer_readings, paused='false'):
+        return self.run_crash(['1'], ['2'], timer_readings=timer_readings, paused=paused)[0][1]
+
+    def test_a_reset_fails_even_when_it_reads_below_the_old_time(self):
+        self.assertEqual(self.countdown(1485, 1500, 1499, 1498), 'FAIL')
+        self.assertEqual(self.countdown(1400, 1500, 1499, 1498), 'FAIL')
+
+    def test_a_reading_that_never_ticks_or_is_missing_fails(self):
+        self.assertEqual(self.countdown(1400, 1399), 'FAIL')
+        self.assertEqual(self.countdown(1400, None), 'FAIL')
+
+    def test_a_period_just_begun_is_waited_out_before_the_kill(self):
+        self.assertEqual(self.countdown(1499, 1485, 1483, 1482), 'PASS')
+        self.assertEqual(self.slept, 14)
+
+    def test_a_countdown_that_cannot_be_told_from_a_reset_is_blocked(self):
+        self.assertEqual(self.countdown(1499, 1499), 'BLOCKED')  # it did not run on
+        self.assertEqual(self.countdown(1400, 1398, 1397, paused='true'), 'BLOCKED')
+        self.assertEqual(self.countdown(None), 'BLOCKED')
 
     def test_no_plugin_to_kill_is_blocked(self):
         said, details, killed = self.run_crash([])

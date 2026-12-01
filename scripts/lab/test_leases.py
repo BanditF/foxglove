@@ -156,6 +156,17 @@ class Leases(unittest.TestCase):
         self.assertEqual((code, board.issued, board.restored, board.left), (2, [], [], []))
         self.assertIn('BLOCKED the underglow is read before the run changes it: RGB_STATE []', out)
 
+    def test_an_underglow_already_red_cannot_prove_the_red_lease(self):
+        red = [{'on': True, 'hue': 0, 'sat': 100, 'brt': 100, 'effect': 0}] * 2
+        with m.patch.object(sys.modules[__name__], 'BEFORE', red):
+            _, code, out = run_leases()
+        self.assertEqual(code, 2)
+        self.assertNotIn('FAIL', out)
+        self.assertIn('BLOCKED A high red shows over B normal:', out)
+        for name in ('B low yellow does not take over from red', 'A releases red: B normal blue is back',
+                     'last lease ends: the lights are as before'):
+            self.assertIn(f'BLOCKED {name}:', out)
+
     def test_a_broken_board_fails(self):
         _, code, out = run_leases('latest-wins')
         self.assertTrue(code == 1 and 'RESULT FAIL' in out and 'FAIL B low yellow does not take over from red:' in out)

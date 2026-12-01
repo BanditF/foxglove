@@ -155,7 +155,9 @@ try:
               f'{out}; {f}' + ('; the keyboard accepted the tap but nothing acted on it: the key may be dropped '
                                '(F13-F24 need the firmware of #1564)' if sent and not paused else ''))
         ok, ab = counting()
-        check(KEY_CHECKS[1], not ok and ab[0] is not None and ab[0] == ab[1], f'focus.remaining {ab}')
+        check(KEY_CHECKS[1], paused and not ok and ab[0] is not None and ab[0] == ab[1],
+              f'focus.remaining {ab}' + ('' if paused else '; the timer was not seen to pause, so nothing to hold'),
+              blocked=not paused)
         ok, out = tap_f13()
         ok2, f = wait_facts(lambda f: f.get('focus.paused') == 'false', 3)
         resumed = check(KEY_CHECKS[2], paused and ok and ok2, f)

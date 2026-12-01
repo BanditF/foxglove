@@ -101,5 +101,23 @@ class Start(unittest.TestCase):
         self.assertEqual(self.started(False), [])
 
 
+class Undone(unittest.TestCase):
+    """What unmuting takes away is judged only after muting was seen to bring it."""
+
+    def judged(self, seen):
+        said, read = [], []
+
+        def check(name, ok, detail='', blocked=False):
+            said.append('BLOCKED' if blocked else 'PASS' if ok else 'FAIL')
+        _function('undone', check=check)('lights', seen, lambda: (read.append(1) or True, 'as before'))
+        return said, read
+
+    def test_after_a_seen_mute_it_is_judged(self):
+        self.assertEqual(self.judged(True), (['PASS'], [1]))
+
+    def test_without_one_it_is_blocked_unread(self):
+        self.assertEqual(self.judged(False), (['BLOCKED'], []))
+
+
 if __name__ == '__main__':
     unittest.main()
