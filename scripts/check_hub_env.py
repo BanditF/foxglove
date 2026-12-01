@@ -44,6 +44,10 @@ OPEN = {
         'capture::enabled needs an overridden folder, which the installed build never has',
     ('crates/hideout-supervisor/src/sandbox.rs', 'env_block'):
         "hands a contained module a short fixed list of the hub's variables; reads no switch",
+    ('crates/hideout-supervisor/src/launch_button.rs', 'spawn_apart'):
+        'the program an app declares gets the variables of the hub but those for a module; no switch',
+    ('crates/hideout-supervisor/src/bin/ac_probe.rs', 'report'):
+        'a test probe writing the names of its own variables to the file it was told; acts on none',
     ('crates/hideout/src/find_installed.rs', 'env'):
         'system folder variables for finding installed programs; no switch',
 }
