@@ -27,9 +27,10 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 **Changelog.**
 - **1.28, clarification** (#1640, an app's own entry): an installed app uses its own source's
   entry (§12.5), at a launch, for what it provides and when going back. A kept previous version
-  its source no longer lists is not offered; new hub fact `module.<id>.unlisted` (§7.8). The app starts
-  after going back, and "Went back" is said, only once going back succeeded. No message, no
-  manifest key, no new version.
+  its source no longer lists, or can't be asked about now, is not offered; new hub facts
+  `module.<id>.unlisted` and `module.<id>.unchecked` (§7.8). So going back needs the app's source
+  to keep listing the earlier version (§12.4). The app starts after going back, and "Went back" is
+  said, only once going back succeeded. No message, no manifest key, no new version.
 - **1.28, clarification** (#1575, a withdrawal follows the version that runs), hub-side only: a
   withdrawal ends once an accepted catalog no longer revokes the withdrawn version, whichever
   version is installed; an instance taken back after a hub restart gets no channel until the
@@ -2386,7 +2387,14 @@ supervisor beside the state:
 - **`module.<id>.unlisted`:** while a card shows Go back's place (`crash-stopped`, `needs-hub`,
   `quarantined`, `revoked`), the kept previous version that is not offered because the app's own
   source no longer lists it, or `null`. The card says "<version> can't be used again: its source
-  no longer lists it." in place of the button. `null` once the module starts again.
+  no longer lists it." in place of the button. `null` once the module starts again. A source
+  removed from `hideout.toml` counts as no longer listing it.
+- **`module.<id>.unchecked`:** like `unlisted`, but nothing is known about the kept version: the
+  app's source is still in `hideout.toml` and no verified list of it under the app's anchor is
+  loaded (expired, not verified or not fetched yet). On `crash-stopped` it is set only from the
+  step where Go back would be. The card says Hideout couldn't check that version just now, never
+  to remove the app, and offers Go back once the check succeeds. A launch refused for the same
+  reason says so too (`module.<id>.reason`). Both still refuse (§12.5).
 - **`module.<id>.waiting` (v1.10):** while the module is `waiting`, the id of the root module
   its Waiting for <module> names and its **Go to <module>** opens (§4.4). `null` once it isn't
   waiting.
@@ -2465,7 +2473,9 @@ Rules:
   the module. The hub needs no knowledge of the values.
 - **Automatic rollback:** a module that reaches `crash-stopped` within 10 minutes of an update goes
   back to the previous version by itself and says so, once that succeeded. It does neither when
-  that version can't be gone back to (§12.5): the `crash-stopped` card shows, without Go back.
+  that version can't be gone back to (§12.5): the `crash-stopped` card shows, without Go back, at
+  its Go back step or its last one. Going back needs the app's source to keep listing the earlier
+  version (§12.4).
 - **Root cause once:** a state caused by another module says "Waiting for <module>" and links
   there. The tray shows only the root.
 - (v1.10) The tray draws no status line for a `waiting` module: the root's own line (its
@@ -3524,6 +3534,8 @@ Entries:
   fields in an entry are ignored, so an older reader skips it.
 - `plugins` and `kits` are read as aliases of `modules`.
 - yank: no new installs; revoke: also stops running.
+- Keep an entry for a version while installs may still go back to it (§7.8); a version dropped
+  from the catalog can't be gone back to.
 
 After accepting, the reader stores the new `seen` before using the catalog; if it can't, it MUST
 NOT go on.
@@ -3537,7 +3549,8 @@ NOT go on.
   catalog of the source (and anchor) it was installed from. Another source's entry says nothing
   about it. That entry decides what it may launch from and what it provides; without it, a
   catalog app doesn't start (`trust.unknown-archive`), provides nothing and can't be gone back
-  to. An adopted, sideloaded or lab app has no catalog entry.
+  to. The same holds while that catalog isn't loaded, with no fallback to another source; only
+  what the user is told differs (§7.8). An adopted, sideloaded or lab app has no catalog entry.
 - None of this grants a permission (§6.5).
 
 ### 12.6 Developer mode (unsigned sideload)
