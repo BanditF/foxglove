@@ -5,6 +5,7 @@ inside one TemporaryDirectory: no app, no window, no device.
 """
 import io
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -117,6 +118,86 @@ class TempEvidence(unittest.TestCase):
 
         with mock.patch.object(os, 'scandir', denied):
             said = self.remove()
+        self.assertTrue(self.whole())
+        self.assertIn(str(self.folder), said)
+
+    def test_a_report_folder_without_its_report_keeps_the_captures(self):
+        (self.folder / 'config/rb-1/report.json').unlink()
+        (self.folder / 'config/rb-1/junit.xml').unlink()
+        captures = ('config/rb-9/case-0.actual.png', 'lab-7/case-1.diff.PNG')
+        for name in captures + ('config/plugins/com.example.broadcast/icon.png',
+                                'wallpaper_engine/projects/myprojects/a/keyboard/left.png'):
+            self.write(name, name)
+        self.remove()
+        self.assertEqual(self.copied(), sorted(set(EVIDENCE + captures)
+                                               - {'config/rb-1/report.json', 'config/rb-1/junit.xml'}))
+
+    def link(self, name, to):
+        """A folder link inside the temp folder: a junction on Windows, which needs no rights."""
+        path = self.folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(to), str(path))
+        else:
+            os.symlink(to, path, target_is_directory=True)
+
+    def outside(self):
+        out = self.repo.parent / 'outside'
+        out.mkdir()
+        (out / 'users.log').write_text('not this run\n', encoding='utf-8')
+        (out / 'report.json').write_text('{}', encoding='utf-8')
+        return out
+
+    def test_nothing_is_copied_through_a_link(self):
+        out = self.outside()
+        for name in ('config/logs/linked', 'config/rb-1/linked', 'linked'):
+            self.link(name, out)
+        said = self.remove()
+        self.assertEqual(self.copied(), sorted(EVIDENCE))
+        self.assertIn('config/logs/linked', said)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(sorted(f.name for f in out.iterdir()), ['report.json', 'users.log'],
+                         'what a link leads to stays')
+
+    def test_a_linked_logs_folder_is_not_read(self):
+        shutil.rmtree(self.folder / 'config/logs')
+        self.link('config/logs', self.outside())
+        self.remove()
+        self.assertEqual(self.copied(), sorted(f for f in EVIDENCE if not f.startswith('config/logs/')))
+
+    def test_a_temp_folder_that_became_a_link_is_not_read(self):
+        out = self.outside()
+        shutil.rmtree(self.folder)
+        self.link('.', out)  # '.' is the temp folder itself
+        said = self.remove()
+        self.assertFalse(self.kept.exists())
+        self.assertIn('temp folder kept', said)
+        self.assertTrue((out / 'users.log').is_file())
+
+    def test_a_hard_link_keeps_the_whole_folder(self):
+        log = self.folder / 'config/logs/other.log'
+        os.link(self.outside() / 'users.log', log)
+        said = self.remove()
+        self.assertNotIn('config/logs/other.log', self.copied())
+        self.assertTrue(self.whole())
+        self.assertIn('hard link', said)
+
+    def test_settings_that_cannot_be_listed_leave_nothing_copied(self):
+        # The settings' folder holds the only name of the value that a log repeats.
+        self.write('zz-locked/store.toml', f'token = "{TOKEN}"\n')
+        (self.folder / 'config/foxglove.toml').write_text('', encoding='utf-8')
+        self.write('config/logs/foxglove.log', f'asked with {TOKEN}\n')
+        scandir = os.scandir
+
+        def denied(path='.'):
+            if Path(path).name == 'zz-locked':
+                raise PermissionError(13, 'Access is denied', str(path))
+            return scandir(path)
+
+        with mock.patch.object(os, 'scandir', denied):
+            said = self.remove()
+        self.assertFalse(self.kept.exists(), 'nothing goes unchecked')
         self.assertTrue(self.whole())
         self.assertIn(str(self.folder), said)
 

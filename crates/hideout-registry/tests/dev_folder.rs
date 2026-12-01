@@ -345,6 +345,7 @@ fn a_shared_or_system_folder_is_refused_when_added() {
     let mut f = fx("shared");
     for dir in [
         std::env::var("USERPROFILE").unwrap(),
+        // The real %TEMP%: a folder to be refused, nothing made.
         std::env::var("TEMP").unwrap(),
         std::env::var("SystemRoot").unwrap(),
         std::env::var("ProgramFiles").unwrap(),

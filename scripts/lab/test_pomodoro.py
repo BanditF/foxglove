@@ -78,6 +78,7 @@ class Frames(unittest.TestCase):
         return path
 
     def test_a_missing_dump_is_no_frames(self):
+        # The real %TEMP%: only a name in it, for a file that is not there.
         missing = Path(tempfile.gettempdir()) / 'no-such-pomodoro-dump.pbm'
         frames = _load('frames', time=_Clock(), dump=missing)
         self.assertEqual(frames(2.0), 0)
