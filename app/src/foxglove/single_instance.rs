@@ -46,8 +46,9 @@ fn second_start_line(lab: bool, tray: bool, pid: Option<u32>) -> Option<Vec<Stri
     if !lab || tray {
         return None;
     }
-    let mut lines =
-        vec!["Foxglove test copy is already running, unseen, for this settings folder.".to_string()];
+    let mut lines = vec![
+        "Foxglove test copy is already running, unseen, for this settings folder.".to_string(),
+    ];
     match pid {
         Some(pid) => lines.push(super::lab_run::stop_line(pid)),
         None => lines.extend(

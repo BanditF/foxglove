@@ -811,8 +811,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_confirms_this_process_as_the_writer() {
-        let base = crate::scratch::temp_dir()
-            .join(format!("foxglove-lab-writer-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("foxglove-lab-writer-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let file = base.join(PID_FILE);
         assert_eq!(confirmed_pid(&file), None, "no file");

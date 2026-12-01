@@ -939,8 +939,8 @@ mod tests {
         use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
         use windows::Win32::System::Pipes::CreatePipe;
         let handle = |file: &File| HANDLE(file.as_raw_handle());
-        let path = crate::scratch::temp_dir()
-            .join(format!("foxglove-log-stderr-{}", std::process::id()));
+        let path =
+            crate::scratch::temp_dir().join(format!("foxglove-log-stderr-{}", std::process::id()));
         let file = File::create(&path).unwrap();
         assert!(imp::pipe_or_file(handle(&file)), "a disk file");
         drop(file);
