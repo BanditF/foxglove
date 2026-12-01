@@ -3664,6 +3664,11 @@ mod tests {
             );
         };
         frame(&mut page);
+        // The first frame sent a worker to look for the program files; its answer adds a "file
+        // isn't here" line to every row. Take it now: left to arrive on its own it lands on a
+        // loaded machine in the middle of the scroll and moves the button off screen.
+        page.perm.as_mut().unwrap().files_looked_for(true);
+        frame(&mut page);
         // Forget on the last row (the oldest; the newest is first): the focus goes to the row
         // above it, which is the page's last row now, far below a 700 point window.
         page.perm.as_mut().unwrap().forget_tool(&path(0));
