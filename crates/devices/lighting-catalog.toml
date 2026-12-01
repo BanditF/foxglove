@@ -39,6 +39,9 @@
 # colours don't go back on that device when it arrives.
 # `unconfirmed = true`, optional: the entry comes from a vendor's software, not from the device
 # seen on real hardware.
+# `lighting_app` = "<name>", optional: the app that sets this device's own lights. On a device
+# Foxglove can't drive, the page names it as where to change them; unset, it says "the app
+# that came with it". Set it only when it is established.
 # [device.witmod], for protocol "witmod-lcd" only: the cap's HID protocol as data. `usage_page`
 # and `usage` (its vendor interface), `report_ids`, `input_len` and `output_len` (bytes),
 # `claim_op` and `claim_every_ms` (how often the vendor's helper re-claims the cap), `ring_leds`,
@@ -129,6 +132,17 @@ pid = 0x02BE
 protocol = "none"
 kind = "cooler"
 unconfirmed = true
+
+[[device]]
+name = "Wireless mouse"
+vid = 0x3794
+pid = 0xA300
+# A wireless mouse seen on a real PC on 11/30 (#1610); its model name isn't established. Its HID
+# lighting protocol isn't known, so it is only listed: the Lights page never writes to it. No
+# `lighting_app`: the app that came with it isn't established either.
+protocol = "none"
+kind = "peripheral"
+shape = "mouse"
 
 # Starting white balances for the match calibrator (#473). `gain` is each channel's gain in
 # linear light (red, green, blue; 1 = unchanged, 0 to 2), as in [device.calibration]. `kinds`,

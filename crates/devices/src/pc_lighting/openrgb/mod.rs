@@ -215,6 +215,7 @@ pub fn found(source: &Source) -> Found {
         size: None,
         kind: source.kind,
         shape: None,
+        lighting_app: None,
         conflicts: Vec::new(),
     }
 }

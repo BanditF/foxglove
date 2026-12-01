@@ -209,6 +209,10 @@ pub struct CatalogDevice {
     /// How its thumbnail is drawn (`shape = "strip"`), when its kind doesn't say it well.
     #[serde(default)]
     pub shape: Option<Shape>,
+    /// The program that sets this device's own lights (`lighting_app = "Glow"`), named on the page
+    /// as where to change them while Foxglove can't (#1610). Unset unless established.
+    #[serde(default)]
+    pub lighting_app: Option<String>,
     /// Apps that may fight Foxglove over its lights (`[[device.conflict]]`).
     #[serde(default, rename = "conflict")]
     pub conflicts: Vec<Conflict>,
@@ -271,6 +275,7 @@ impl CatalogDevice {
             protocol,
             kind: DeviceKind::Other,
             shape: None,
+            lighting_app: None,
             conflicts: Vec::new(),
             zones,
             color: None,
@@ -355,6 +360,9 @@ impl CatalogDevice {
         }
         if let Some(shape) = self.shape {
             out.push_str(&format!("shape = \"{}\"\n", shape.id()));
+        }
+        if let Some(app) = &self.lighting_app {
+            out.push_str(&format!("lighting_app = {}\n", quote(app)));
         }
         if let Some(hint) = &self.calibration_hint {
             out.push_str(&format!("calibration_hint = {}\n", quote(hint)));
@@ -790,6 +798,35 @@ mod tests {
         assert!(!none.devices[0].to_toml().contains("shape"));
         // A class, never a product.
         assert!(Catalog::parse(&entry("shape = \"proteus\"\n")).is_err());
+    }
+
+    #[test]
+    fn lighting_app_is_read_written_and_optional() {
+        let entry = |extra: &str| {
+            format!("[[device]]\nname = \"Thing\"\nvid = 1\npid = 2\nprotocol = \"none\"\n{extra}")
+        };
+        let c = Catalog::parse(&entry("lighting_app = \"Glow \\\"Pro\\\"\"\n")).unwrap();
+        assert_eq!(c.devices[0].lighting_app.as_deref(), Some("Glow \"Pro\""));
+        let back = Catalog::parse(&c.devices[0].to_toml()).expect("written back");
+        assert_eq!(back.devices[0].lighting_app, c.devices[0].lighting_app);
+        let none = Catalog::parse(&entry("")).unwrap();
+        assert_eq!(none.devices[0].lighting_app, None);
+        assert!(!none.devices[0].to_toml().contains("lighting_app"));
+    }
+
+    /// #1610: the mouse is data only, listed and not controllable.
+    #[test]
+    fn the_bundled_mouse_is_listed_only() {
+        let c = Catalog::bundled();
+        let mouse = c.find(0x3794, 0xA300).expect("the mouse");
+        assert_eq!(mouse.name, "Wireless mouse");
+        assert_eq!(mouse.protocol, Protocol::None);
+        assert_eq!(mouse.kind, DeviceKind::Peripheral);
+        assert_eq!(mouse.shape, Some(Shape::Mouse));
+        assert!(!mouse.controllable() && !mouse.unconfirmed);
+        assert!(mouse.zones.is_empty() && mouse.effects.is_empty());
+        assert!(mouse.conflicts.is_empty() && mouse.lighting_app.is_none());
+        assert!(c.hint(mouse).is_none());
     }
 
     #[test]

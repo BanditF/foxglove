@@ -1759,6 +1759,21 @@ mod widget_tests {
                     pc_lights_ui::MATCH_TIP.into(),
                 )],
             ),
+            (
+                "foxglove/pc_lights_ui.rs",
+                "&why".into(),
+                None,
+                [
+                    pc_lights_ui::not_yet_text(&[], None),
+                    pc_lights_ui::not_yet_text(&["rainbow".into()], Some("Glow")),
+                ]
+                .map(|hover| {
+                    let note =
+                        pc_lights_ui::control_text(foxglove_devices::pc_lighting::Control::NotYet);
+                    pair(note, hover)
+                })
+                .into(),
+            ),
             // The tests' own calls: this module and the disclosure preview sheet.
             (
                 "foxglove/theme.rs",
