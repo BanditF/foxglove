@@ -4,6 +4,17 @@
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// A console child with no console window of its own (CREATE_NO_WINDOW).
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// This PC's halves: the defaults when neither the environment nor `tools/local.toml` names
 /// others (`scripts/local_config.py` has the same keys and order).
 pub const LEFT_SERIAL: &str = "1E89EF085AA8A635";
@@ -59,9 +70,10 @@ fn local_toml() -> Option<String> {
         paths.push(p.into());
     }
     let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .args(args)
-            .output()
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(args);
+        no_window(&mut cmd);
+        cmd.output()
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -207,10 +219,10 @@ pub fn right_on_usb_with(entries: &[UsbEntry], serials: &Serials) -> bool {
 
 fn powershell(script: &str) -> Result<String> {
     ensure!(cfg!(windows), "host checks need Windows");
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .context("could not start PowerShell")?;
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    no_window(&mut cmd);
+    let out = cmd.output().context("could not start PowerShell")?;
     ensure!(
         out.status.success(),
         "PowerShell failed: {}",

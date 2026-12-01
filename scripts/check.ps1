@@ -68,6 +68,9 @@ try {
     # Source lint, runs first and needs no build: no test may create a window, take focus or start a visible
     # console unless it is #[ignore]d or vetted in scripts/window_tests_allowlist.txt.
     Step 'lint: no window-creating tests' { python scripts/check_window_tests.py --self-test; if (!$LASTEXITCODE) { python scripts/check_window_tests.py } }
+    # Source lint: every Command::new in crates/ and app/ sets CREATE_NO_WINDOW (or is vetted in the script's
+    # allow list), so a run without a console never pops a window per console child and steals focus.
+    Step 'lint: no console window from child processes' { python scripts/check_no_console.py --self-test; if (!$LASTEXITCODE) { python scripts/check_no_console.py } }
     # Source lint (#1526): a volume or mute write is named only in the guarded files (a lab or test run
     # never changes the PC's real audio); every .rs file, recursively.
     Step 'lint: audio writes only behind the guard' { python scripts/check_audio_writes.py --self-test; if (!$LASTEXITCODE) { python scripts/check_audio_writes.py } }

@@ -213,6 +213,10 @@ fn is_reparse(m: &std::fs::Metadata) -> bool {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use std::os::windows::process::CommandExt as _;
+
+    /// CREATE_NO_WINDOW: a test child of a console-less run opens no window of its own.
+    const NO_WINDOW: u32 = 0x0800_0000;
 
     fn temp(name: &str) -> std::path::PathBuf {
         let d = crate::scratch::temp_dir()
@@ -330,6 +334,7 @@ mod tests {
         assert!(std::fs::write(&exe, b"evil").is_err());
         assert!(std::fs::rename(&exe, d.join("other.exe")).is_err());
         let out = std::process::Command::new(&exe)
+            .creation_flags(NO_WINDOW)
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -352,6 +357,7 @@ mod tests {
         let link = d.join("link");
         let mk = |t: &Path| {
             std::process::Command::new("cmd")
+                .creation_flags(NO_WINDOW)
                 .args(["/c", "mklink", "/J"])
                 .arg(&link)
                 .arg(t)
@@ -402,6 +408,7 @@ mod tests {
         std::fs::write(real.join("foxglove.exe"), b"x").unwrap();
         let junction = d.join("junction");
         let ok = std::process::Command::new("cmd")
+            .creation_flags(NO_WINDOW)
             .args(["/c", "mklink", "/J"])
             .arg(&junction)
             .arg(&real)
@@ -430,6 +437,7 @@ mod tests {
     /// The 8.3 name of `p` through `cmd /c for %I in (..) do @echo %~sI`; `None` when it has none.
     fn short_name(p: &Path) -> Option<std::path::PathBuf> {
         let out = std::process::Command::new("cmd")
+            .creation_flags(NO_WINDOW)
             .arg("/c")
             .arg(format!("for %I in (\"{}\") do @echo %~sI", p.display()))
             .output()
@@ -457,6 +465,7 @@ mod tests {
         // caller passed (a wrong one, as after a swap) is not consulted at all.
         let junction = d.join("junction");
         let ok = std::process::Command::new("cmd")
+            .creation_flags(NO_WINDOW)
             .args(["/c", "mklink", "/J"])
             .arg(&junction)
             .arg(&real)

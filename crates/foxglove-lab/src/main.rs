@@ -254,9 +254,10 @@ fn send_frame(link: &Link, rgb: &[[u8; 3]]) -> Result<[u8; foxglove_link::protoc
     }
 }
 fn sha() -> String {
-    std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["rev-parse", "--short", "HEAD"]);
+    foxglove_lab::host::no_window(&mut cmd);
+    cmd.output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
