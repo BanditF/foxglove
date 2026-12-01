@@ -875,6 +875,7 @@ fn a_recorded_job_without_the_recorded_process_is_not_ended() {
         job,
         image: None,
         earlier: None,
+        version: None,
     };
     let mut records = Instances::default();
     records.modules.insert(id.clone(), record);
@@ -920,6 +921,7 @@ fn a_job_taken_back_is_handed_again_to_what_runs_in_it() {
         job: name.clone(),
         image: None,
         earlier: None,
+        version: None,
     };
     let mut records = Instances::default();
     records.modules.insert(id.clone(), record);
@@ -962,6 +964,7 @@ fn a_restarted_hub_gives_a_process_no_second_handle() {
         job: name.clone(),
         image: None,
         earlier: None,
+        version: None,
     };
     let mut records = Instances::default();
     records.modules.insert(id.clone(), record);
@@ -1007,6 +1010,7 @@ fn a_job_of_another_apps_name_is_not_used() {
         job: name.clone(),
         image: None,
         earlier: None,
+        version: None,
     };
     let listed = Listed {
         id: id.clone(),

@@ -1350,3 +1350,20 @@ fn a_provider_that_only_registers_again_without_a_method_keeps_its_lease() {
     );
     assert!(unknown(&t.names(a, "example.lessor.update", "LA").1));
 }
+
+#[test]
+fn a_withdrawn_version_gets_no_new_lease() {
+    let mut t = Rig::new();
+    let (a, p) = (t.a, t.p);
+    // One asked for before the withdrawal and answered after it, one asked for afterwards.
+    let before = t.call(a, "example.lessor.lease", json!({}));
+    t.r.revoke(A, "0.1.0", "placeholder reason");
+    let out = t.answer(p, &before, json!({"lease": "LA"}));
+    assert_eq!(closes(&out, p), [("LA".into(), "revoked".into())]);
+    assert!(sends(&out, a)[0].get("error").is_some(), "{out:?}");
+    let answer = t.lease(a, json!("LA2"));
+    assert!(answer.get("error").is_some(), "{answer}");
+    let (reached, err) = t.names(a, "example.lessor.update", "LA2");
+    assert!(!reached && unknown(&err), "{err:?}");
+    assert_eq!(t.lease(t.b, json!("LB"))["result"]["lease"], "LB");
+}

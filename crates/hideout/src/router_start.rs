@@ -640,7 +640,7 @@ fn watch_inventory(
             hub.act(|r| {
                 let mut out = r.adopt_keyboard_moves(&moves);
                 // The file can only narrow a grant; widening is the user's Allow or the hub's start.
-                out.extend(r.narrow_keyboard_grants(&grants));
+                out.extend(r.narrow_keyboard_grants_read_at(&grants, allow_seq));
                 out
             });
             // Every other grant the same way: effective = in memory ∩ file (#1178).

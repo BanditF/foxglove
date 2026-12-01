@@ -25,6 +25,12 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.28, clarification** (#1575, a withdrawal follows the version that runs), hub-side only: a
+  withdrawal ends once an accepted catalog no longer revokes the withdrawn version, whichever
+  version is installed; an instance taken back after a hub restart gets no channel until the
+  version it runs is known not to be withdrawn; a withdrawn version gets no new lease; and a
+  process of such a version stays refused while another version starts (§7.9, §8.4, §8.5).
+  No new message, field or manifest key.
 - **1.28, clarification** (#1570, refusals in words), hub-side only: the `data.reason` a module
   gets from a refused `net.open`, `audio.inputs.set_mute`, `apps.watch`, `lighting.lease` or
   `facts.set` says what it wanted to do and shows no permission's id; a refused `facts.set` now
@@ -2466,7 +2472,12 @@ Rules:
   was kept is compared by its file path. Only a positively identified process is ever taken back
   or ended, through a handle to that very process; the hub never ends a process by name or by
   likeness. It is taken back when its module may run, it can reconnect and the file at its path
-  still has the recorded hash. Otherwise it is ended: a module no longer enabled or installed, a
+  still has the recorded hash. (v1.28 clarification, #1575) The record also keeps the version
+  the instance runs (a record that names none is judged by the version folder its program is
+  in). A taken-back instance whose version is withdrawn gets no channel (§8.4), and one whose
+  version can't be judged (none is known, or the registry or its source's catalog can't be
+  read) gets none, as consumer or as provider, until a catalog the hub accepts shows it isn't
+  withdrawn. Otherwise it is ended: a module no longer enabled or installed, a
   stdio module (its pipes went with the hub), a changed file, or any failure while taking it
   back. Its record goes only once it is seen to end, after one bounded wait. A module that
   should run and was ended this way starts as usual and `module.<id>.relaunched` says so. While
@@ -2749,9 +2760,11 @@ Rules:
   `channel.closed` for the pipe it just made. (v1.25) While an app's running version is revoked
   (§12.4), none of its connections gets a new channel, as consumer or as provider: neither one
   it had at that moment nor (v1.26, clarification) one it makes afterwards. This ends, for
-  connections made from then on, when an accepted catalog no longer revokes the installed
-  version, or when the hub starts a version that isn't revoked. The hub keeps track of a
-  bounded number of handed-out channels: 16 for one app or one program file and 256 in all (the
+  connections made from then on, when an accepted catalog no longer revokes the withdrawn
+  version, whichever version is installed (v1.28 clarification, #1575), or when the hub starts
+  a version that isn't revoked. In the second case a process of the withdrawn version that
+  hasn't ended stays refused, and its launch token opens no new connection. The hub keeps
+  track of a bounded number of handed-out channels: 16 for one app or one program file and 256 in all (the
   panel host counts toward the total only). Past 16, that consumer's oldest is ended the same
   way. Past 256, the oldest of whoever holds the most is ended, the panel host counted
   separately for each app that provides to it. When a provider's connection ends, the hub
@@ -2947,6 +2960,10 @@ Rules:
   link dropping ends every routed lease, so a dead caller never leaves the wallpaper paused.
   The `wallpaper-engine` service module (H6.2) later serves the same methods with no change
   for callers.
+- **No new lease for a withdrawn version (v1.28 clarification, #1575).** A lease a provider
+  returns to a connection of a withdrawn version, whenever the call was made, is not that
+  connection's: the provider hears `lease.closed {reason: "revoked"}` for it and the caller
+  gets error 5.
 - **Revoked holders (v1.6).** When an accepted catalog revokes the running version of a module
   that holds leases, the hub ends each of them with `reason: "revoked"` before it stops the
   module; the disconnect that follows sends nothing more for them. (v1.28, #1584) From then on
