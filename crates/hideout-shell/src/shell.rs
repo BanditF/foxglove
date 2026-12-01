@@ -384,26 +384,6 @@ fn finish_saves_of(saves: &Unfinished, file_wait: std::time::Duration) -> usize 
     left
 }
 
-#[cfg(test)]
-mod quit_tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn quitting_waits_for_a_save_and_gives_up_after_its_bound() {
-        let saves: Arc<Unfinished> = Arc::default();
-        let save = saves.begin();
-        assert_eq!(finish_saves_of(&saves, Duration::from_millis(10)), 1);
-        // Ends well after the next wait has begun, so a quit that doesn't wait leaves it.
-        let saver = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            drop(save);
-        });
-        assert_eq!(finish_saves_of(&saves, Duration::from_secs(30)), 0);
-        saver.join().unwrap();
-    }
-}
-
 /// Starts the hub and returns when it exits. A second hub on the same folder only brings the
 /// first one's window up and returns `Ok`.
 pub fn run(opts: ShellOptions) -> Result<(), String> {

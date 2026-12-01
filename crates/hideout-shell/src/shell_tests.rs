@@ -7188,3 +7188,24 @@ fn close_to_tray_leaves_a_held_save_to_the_writer_thread() {
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(saved.contains("a.b/toggle"), "{saved}");
 }
+
+/// #1553: quitting waits for a pending save, for a bounded time.
+#[test]
+fn quitting_waits_for_a_save_and_gives_up_after_its_bound() {
+    let saves: std::sync::Arc<crate::settings_writer::Unfinished> = Arc::default();
+    let save = saves.begin();
+    assert_eq!(
+        finish_saves_of(&saves, std::time::Duration::from_millis(10)),
+        1
+    );
+    // Ends well after the next wait has begun, so a quit that doesn't wait leaves it.
+    let saver = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(save);
+    });
+    assert_eq!(
+        finish_saves_of(&saves, std::time::Duration::from_secs(30)),
+        0
+    );
+    saver.join().unwrap();
+}
