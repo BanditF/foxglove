@@ -16,11 +16,17 @@ function Start-OpsJob {
     $script:OpsName = $Name
     try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
     if ($TimeLimitSec -gt 0) {
-        # A separate hidden process ends this one if it overruns, even inside a native call.
-        $cmd = "Wait-Process -Id $PID -Timeout $TimeLimitSec -ErrorAction SilentlyContinue; " +
-               "if (Get-Process -Id $PID -ErrorAction SilentlyContinue) { Stop-Process -Id $PID -Force }"
+        # A separate hidden process ends this one if it overruns, even inside a native call, and
+        # says so in summary.log (the killed job cannot). No double quotes inside $cmd.
+        $log = (Join-Path (Get-OpsDir) 'summary.log') -replace "'", "''"
+        $cmd = "`$p = Get-Process -Id $PID -ErrorAction SilentlyContinue; if (-not `$p) { exit }; " +
+               "Wait-Process -InputObject `$p -Timeout $TimeLimitSec -ErrorAction SilentlyContinue; " +
+               "if (`$p.HasExited) { exit }; `$ran = [int]((Get-Date) - `$p.StartTime).TotalSeconds; " +
+               "try { Stop-Process -InputObject `$p -Force -ErrorAction Stop } catch { exit }; " +
+               "`$line = '{0} $($Name -replace "'", "''") killed: over the $TimeLimitSec s time limit, stopped after {1} s' -f (Get-Date -Format s), `$ran; " +
+               "Add-Content -Encoding UTF8 -LiteralPath '$log' -Value `$line"
         $script:OpsWatchdog = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList `
-            '-NoProfile', '-NonInteractive', '-Command', $cmd
+            '-NoProfile', '-NonInteractive', '-Command', ('"' + $cmd + '"')
     }
     if (-not $SkipGameCheck) {
         & (Join-Path $PSScriptRoot 'game-check.ps1') -Quiet

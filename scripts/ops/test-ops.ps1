@@ -292,6 +292,86 @@ try {
     $wi = & $ps -NoProfile -File (Join-Path $here 'register-stall-check.ps1') -WhatIf
     Check 'register-stall-check: -WhatIf registers nothing' ($LASTEXITCODE -eq 0 -and "$wi" -match 'would write' -and -not (Test-Path (Join-Path $here 'stall-check-hidden.vbs')))
 
+    # The bounded head and tail reader against Get-Content, with cuts through lines and characters.
+    $rd = Join-Path $tmp 'read'; New-Item -ItemType Directory $rd | Out-Null
+    $multi = "$([char]0xE9)$([char]0x20AC)$([char]::ConvertFromUtf32(0x1F98A))"
+    $body = @(1..60 | ForEach-Object { "line $_ $($multi * ($_ % 7))" }) + '' + 'after an empty line'
+    $utf8 = New-Object Text.UTF8Encoding $false
+    $shapes = [ordered]@{
+        'lf' = ($body -join "`n") + "`n"; 'no final newline' = $body -join "`n"; 'crlf' = ($body -join "`r`n") + "`r`n"
+        'bom' = "$([char]0xFEFF)" + ($body -join "`n") + "`n"; 'short' = "one`ntwo$multi`n"; 'short bom' = "$([char]0xFEFF)one`n"
+        'one line' = "only $multi"; 'blank' = "`n"; 'empty' = ''
+    }
+    foreach ($name in $shapes.Keys) {
+        $f = Join-Path $rd 's.jsonl'; [IO.File]::WriteAllText($f, $shapes[$name], $utf8)
+        $same = $true
+        foreach ($chunk in 1, 2, 3, 7, 64, 65536) {
+            foreach ($count in 1, 5, 40) {
+                $wantT = @(Get-Content $f -Tail $count -Encoding UTF8) -join '|'
+                $wantH = @(Get-Content $f -TotalCount $count -Encoding UTF8) -join '|'
+                $gotT = @((Read-TranscriptLines $f $count -Tail -ChunkBytes $chunk).lines) -join '|'
+                $gotH = @((Read-TranscriptLines $f $count -ChunkBytes $chunk).lines) -join '|'
+                if ($gotT -cne $wantT -or $gotH -cne $wantH) { $same = $false; Write-Host "  differs: $name chunk $chunk count $count" }
+            }
+        }
+        Check "read: head and tail match Get-Content ($name)" $same
+    }
+    $f = Join-Path $rd 'long.jsonl'
+    $longLim = $limRec -replace '"parentUuid":"x"', ('"parentUuid":"' + ($multi * 800000) + '"')   # over 3 MB of text
+    [IO.File]::WriteAllText($f, "{`"x`":1}`n$longLim`n{`"type`":`"system`"}`n", $utf8)
+    $r = Read-TranscriptLines $f 40 -Tail
+    Check 'read: a line of several MB is read whole and its limit seen' (-not $r.capped -and $r.lines.Count -eq 3 -and (Get-LimitStop $r.lines) -eq 'hit your weekly limit, resets 4am')
+    [IO.File]::WriteAllText($f, "{`"x`":`"$('y' * 200000)`"}`nFoxglove stall check`n", $utf8)
+    Check 'read: head finds the marker after a long line' (@((Read-TranscriptLines $f 5).lines) -match 'Foxglove stall check')
+    [IO.File]::WriteAllText($f, "$('a' * 500)`nbb`ncc`n", $utf8)
+    $r = Read-TranscriptLines $f 40 -Tail -ChunkBytes 16 -MaxBytes 100
+    Check 'read: past the read limit a tail keeps whole lines and says so' ($r.capped -and ($r.lines -join '|') -eq 'bb|cc')
+    $r = Read-TranscriptLines $f 5 -ChunkBytes 16 -MaxBytes 100
+    Check 'read: past the read limit a head says so' ($r.capped -and $r.lines.Count -eq 1 -and $r.lines[0].Length -eq 100)
+    [IO.File]::WriteAllText($f, "done`n{`"type`":`"assist", $utf8)
+    Check 'read: a half-written last line is returned as it stands' (@((Read-TranscriptLines $f 40 -Tail).lines)[-1] -eq '{"type":"assist')
+    $held = New-Object IO.FileStream $f, ([IO.FileMode]::Open), ([IO.FileAccess]::Write), ([IO.FileShare]::ReadWrite)
+    try { Check 'read: a file open for writing is read' (@((Read-TranscriptLines $f 40 -Tail).lines).Count -eq 2) } finally { $held.Dispose() }
+    Check 'read: a missing file is empty' (@((Read-TranscriptLines (Join-Path $rd 'none') 5).lines).Count -eq 0)
+
+    # The script: a limit in a very long line, and work older than the 12 h that are opened.
+    $sr2 = Join-Path $tmp 'stall2'; $st2 = Join-Path $sr2 'tools'; $sp2 = Join-Path $sr2 'proj'
+    New-Item -ItemType Directory $st2, $sp2 | Out-Null
+    Set-Content (Join-Path $sp2 'old11111.jsonl') '{"x":1}'
+    $f = Get-Item (Join-Path $sp2 'old11111.jsonl'); $f.LastWriteTime = (Get-Date).AddHours(-30); $f.CreationTime = $f.LastWriteTime
+    $sa2 = @('-NoProfile', '-File', (Join-Path $here 'stall-check.ps1'), '-Root', $sr2, '-ToolsDir', $st2, '-ProjectDir', $sp2, '-GitDir', (Join-Path $sr2 'nogit'), '-JobsJson', '[]', '-FreeGB', '400', '-NoGh')
+    $null = & $ps @sa2
+    $j8 = Get-Content -Raw (Join-Path $st2 'stall-status.json') | ConvertFrom-Json
+    Check 'stall script: only old transcripts still give the progress age' ($j8.progress.session_min -ge 1790 -and $j8.progress.session_min -le 1810 -and @($j8.limits).Count -eq 0)
+    [IO.File]::WriteAllText((Join-Path $sp2 'long2222.jsonl'), "$longLim`n", $utf8)
+    $null = & $ps @sa2
+    $j9 = Get-Content -Raw (Join-Path $st2 'stall-status.json') | ConvertFrom-Json
+    Check 'stall script: a limit in a line of several MB alarms' ($j9.action -eq 'alarm' -and ($j9.alarm.lines -join ' ') -match 'session long2222' -and $j9.cut_tails -eq 0)
+
+    # --- the watchdog: a killed job leaves a summary line; a finished one does not ---
+    $wdOps = Join-Path $tmp "wd o'ps"; $env:FOXGLOVE_OPS_DIR = $wdOps
+    $job = Join-Path $tmp 'job.ps1'
+    Set-Content $job @"
+param([int]`$Sleep)
+. '$(Join-Path $here 'ops-common.ps1')'
+Start-OpsJob -Name 'wd-test' -TimeLimitSec 4 -SkipGameCheck
+Start-Sleep -Seconds `$Sleep
+Stop-OpsJob -Text 'done'
+"@
+    $log = Join-Path $wdOps 'summary.log'
+    $p = Start-Process $ps -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$job`"", '-Sleep', '60'
+    $ended = $p.WaitForExit(30000); if (-not $ended) { $p.Kill() }
+    $until = (Get-Date).AddSeconds(15)   # the watchdog writes just after the kill
+    while ((Get-Date) -lt $until -and -not ((Test-Path $log) -and (Get-Content -Raw $log) -match 'killed')) { Start-Sleep -Milliseconds 200 }
+    $text = if (Test-Path $log) { Get-Content -Raw $log } else { '' }
+    Check 'watchdog: a job over its limit is ended' $ended
+    Check 'watchdog: the kill leaves one summary line with the time' ($text -match '(?m)^\S+ wd-test killed: over the 4 s time limit, stopped after \d+ s\s*$' -and @($text.Trim() -split "`n").Count -eq 1)
+    Remove-Item $log -ErrorAction SilentlyContinue
+    & $ps -NoProfile -ExecutionPolicy Bypass -File $job -Sleep 0 | Out-Null
+    Start-Sleep -Seconds 6
+    Check 'watchdog: a job that finishes leaves no killed line' ((Get-Content -Raw $log) -match 'wd-test ok: done' -and (Get-Content -Raw $log) -notmatch 'killed')
+    $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
+
     # --- the local-compute queue (#1128), on stubs ---
     & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'test-local-queue.ps1')
     Check 'local-queue tests' ($LASTEXITCODE -eq 0)
