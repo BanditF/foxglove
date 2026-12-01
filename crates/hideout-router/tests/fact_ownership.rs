@@ -366,7 +366,7 @@ fn a_grant_never_writes_a_fact_another_app_registered() {
     // It is told why: this is not a withdrawn grant.
     assert_eq!(
         no["error"]["data"]["reason"],
-        "Another app sets this status."
+        "Another app sets this status, so there is nothing to allow."
     );
     assert!(r.fact("notes.shared.title").is_none());
     assert!(set(&mut r, w, "notes.own", now)["result"].is_object());
@@ -377,6 +377,38 @@ fn a_grant_never_writes_a_fact_another_app_registered() {
     // The owner registers nothing any more: the area is free again for a holder of the grant.
     assert_eq!(register(&mut r, again, &[], now), json!([]));
     assert!(set(&mut r, w, "notes.shared.title", now)["result"].is_object());
+}
+
+/// What must hold (#1570): a refused write says in words what the app wanted to share. It
+/// points at the permissions only where allowing something could help.
+#[test]
+fn an_app_refused_a_fact_write_reads_what_it_wanted_to_share() {
+    let now = Instant::now();
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    let mut e = adopted("example.writer", &[]);
+    e.name = "Example Writer".into();
+    r.add_module(e);
+    let w = module(&mut r, "example.writer", now);
+    for (key, reason) in [
+        (
+            "notes.title",
+            "Example Writer needs permission to share the status called \u{201c}notes.title\u{201d}. Allow it in Hideout's permissions for Example Writer.",
+        ),
+        (
+            "hub.example",
+            "Example Writer can't share the status called \u{201c}hub.example\u{201d}. Hideout sets this itself, so there is nothing to allow.",
+        ),
+        (
+            "device.example.x",
+            "Example Writer can't share the status called \u{201c}device.example.x\u{201d}. Only the app that runs your devices sets this, so there is nothing to allow.",
+        ),
+    ] {
+        let no = set(&mut r, w, key, now);
+        assert_eq!(code(&no), 5, "{no}");
+        assert_eq!(no["error"]["message"], "denied", "{no}");
+        assert_eq!(no["error"]["data"]["reason"], reason, "{key}");
+        assert!(r.fact(key).is_none());
+    }
 }
 
 /// What must hold (#1466): what the user allowed an app to write is never shut out by another

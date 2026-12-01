@@ -663,6 +663,11 @@ fn an_app_that_asks_for_the_lighting_lease_takes_it_only_while_allowed() {
     let (got, code) = try_call(&mut r, c, f, LEASE, now);
     assert!(got.is_empty(), "{got:?}");
     assert_eq!(code, Some(5));
+    let out = call(&mut r, c, 9300, LEASE, now);
+    assert_eq!(
+        sends(&out, c)[0]["error"]["data"]["reason"],
+        "Tool needs permission to take over lighting. Allow it in Hideout's permissions for Tool."
+    );
     assert_eq!(try_call(&mut r, c, f, "devices.list", now).0.len(), 1);
     // Allowed: the lease is handed out.
     let mut held = r.module_grants(CALLER);

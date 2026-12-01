@@ -167,7 +167,12 @@ fn the_sdk_hears_a_stand_in_app_open_and_close() {
     match other.watch_app(&exe) {
         Err(PluginError::Api(e)) => {
             assert_eq!(e.code, 5, "{e:?}");
-            assert_eq!(e.data.unwrap()["id"], "apps.denied");
+            let data = e.data.unwrap();
+            assert_eq!(data["id"], "apps.denied");
+            assert_eq!(
+                data["reason"],
+                format!("Example Other needs permission to know when {exe} opens. Allow it in Hideout's permissions for Example Other.")
+            );
         }
         r => panic!("{r:?}"),
     }

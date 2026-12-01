@@ -53,6 +53,9 @@ pub const MAX_LEASES_PER_CALLER: usize = hideout_contract::lease::MAX_PER_CALLER
 /// The consumer name of the hub's own panel host in `channel.create` (§5.4).
 pub const HOST_CONSUMER: &str = "hub.panel-host";
 
+/// Methods whose name tells a user nothing, so an app's refusal says what it wanted to do.
+const METHOD_WORDS: &[(&str, &str)] = &[("lighting.lease", "take over lighting")];
+
 mod activation;
 pub use activation::Triggers;
 
@@ -3534,8 +3537,9 @@ impl Router {
         self.lease_off(id, caps, method).map(Some)
     }
 
-    /// The refusal text for a call the caller has no permission for: names the module the call
-    /// goes to and says where to allow it.
+    /// The refusal text for a call the caller has no permission for: says what the caller
+    /// wanted to do ([`METHOD_WORDS`], else the method and the app it goes to) and where to
+    /// allow it.
     fn needs_permission(
         &self,
         conn: ConnId,
@@ -3551,6 +3555,11 @@ impl Router {
                 .map_or_else(|| id.clone(), |m| m.name.clone()),
             Who::New => String::new(),
         };
+        if let Some((_, does)) = METHOD_WORDS.iter().find(|(m, _)| *m == method) {
+            return format!(
+                "{caller} needs permission to {does}. Allow it in Hideout's permissions for {caller}."
+            );
+        }
         let target = self
             .routes
             .iter()
@@ -5097,10 +5106,11 @@ impl Router {
     }
 
     /// The answer to a fact call the caller may not make. A program outside Hideout gets the
-    /// tool refusal words (R2 to R5) for the key or pattern it asked for; a Hideout app gets
-    /// the bare refusal, as before. `set_by`: who sets the fact, for a write no permission
-    /// covers (Hideout's own facts, and the ones a program outside reads without asking), so
-    /// the words don't send the user to allow it.
+    /// tool refusal words (R2 to R5) for the key or pattern it asked for. A Hideout app is
+    /// told what it wanted to share when a write is refused; a refused read stays bare.
+    /// `set_by`: who sets the fact, for a write no permission covers (Hideout's own facts, and
+    /// the ones a program outside reads without asking), so the words don't send the user to
+    /// allow it.
     fn fact_denied(
         &self,
         conn: ConnId,
@@ -5111,8 +5121,22 @@ impl Router {
     ) -> Value {
         use hideout_contract::capability::{tool_class, ToolClass};
         use hideout_contract::permission::Permission;
-        let Some(Who::Tool { name, .. }) = self.conns.get(&conn).map(|c| &c.who) else {
-            return denied(id, None);
+        let name = match self.conns.get(&conn).map(|c| &c.who) {
+            Some(Who::Tool { name, .. }) => name,
+            Some(who @ Who::Module { .. }) if !read => {
+                let caller = self.shown_name(who);
+                let does = hideout_contract::permission::fact_words(false, pattern);
+                let reason = match set_by {
+                    Some(by) => {
+                        format!("{caller} can't {does}. {by}, so there is nothing to allow.")
+                    }
+                    None => format!(
+                        "{caller} needs permission to {does}. Allow it in Hideout's permissions for {caller}."
+                    ),
+                };
+                return denied(id, Some(&reason));
+            }
+            _ => return denied(id, None),
         };
         let cap = Capability::Kept(if read {
             Permission::FactsRead(pattern.into())
@@ -5271,7 +5295,10 @@ impl Router {
                     };
                     if foreign && !hub_fact && !outside {
                         // An app with the grant: not a withdrawn grant, so it is told why.
-                        return denied(id, Some("Another app sets this status."));
+                        return denied(
+                            id,
+                            Some("Another app sets this status, so there is nothing to allow."),
+                        );
                     }
                     return self.fact_denied(conn, id, false, &key, set_by);
                 }

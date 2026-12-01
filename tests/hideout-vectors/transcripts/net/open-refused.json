@@ -33,7 +33,7 @@
           "message": "denied",
           "data": {
             "id": "net.denied",
-            "reason": "Example Art needs permission net.connect:127.0.0.1:4456 to open 127.0.0.1:4456. Allow it in Hideout's permissions for Example Art."
+            "reason": "Example Art needs permission to connect to “127.0.0.1” on port 4456. Allow it in Hideout's permissions for Example Art."
           }
         }
       }
@@ -63,7 +63,7 @@
           "message": "denied",
           "data": {
             "id": "net.denied",
-            "reason": "Example Art needs permission net.connect:localhost:4455 to open localhost:4455. Allow it in Hideout's permissions for Example Art."
+            "reason": "Example Art needs permission to connect to “localhost” on port 4455. Allow it in Hideout's permissions for Example Art."
           }
         }
       }
@@ -93,7 +93,7 @@
           "message": "denied",
           "data": {
             "id": "net.denied",
-            "reason": "Example Art needs permission net.connect:example.test:443 to open example.test:443. Allow it in Hideout's permissions for Example Art."
+            "reason": "Example Art needs permission to connect to “example.test” on port 443. Allow it in Hideout's permissions for Example Art."
           }
         }
       }
@@ -123,7 +123,7 @@
           "message": "denied",
           "data": {
             "id": "net.denied",
-            "reason": "Example Art needs permission net.listen:udp:127.0.0.1:5569 to open 127.0.0.1:5569. Allow it in Hideout's permissions for Example Art."
+            "reason": "Example Art needs permission to receive network messages from this PC on port 5569. Allow it in Hideout's permissions for Example Art."
           }
         }
       }
@@ -153,7 +153,7 @@
           "message": "denied",
           "data": {
             "id": "net.denied",
-            "reason": "Example Art needs permission net.listen:tcp:127.0.0.1:47911 to open 127.0.0.1:47911. Allow it in Hideout's permissions for Example Art."
+            "reason": "Example Art needs permission to accept connections from this PC on port 47911. Allow it in Hideout's permissions for Example Art."
           }
         }
       }

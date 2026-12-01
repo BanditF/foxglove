@@ -1537,9 +1537,10 @@ fn an_ask_class_channel_gets_the_tool_words_and_names_nothing_internal() {
     assert_eq!((code, why.as_str()), (5, R4));
 }
 
-/// Additive only: what a Hideout app is told has not changed.
+/// The tool words change nothing for a Hideout app: a refused read stays bare, a refused
+/// write says what it wanted to share, and a refused channel reads as before.
 #[test]
-fn a_hideout_app_refused_a_fact_or_a_channel_hears_what_it_did_before() {
+fn a_hideout_app_is_never_told_the_tool_words_for_a_fact_or_a_channel() {
     let mut r = free_only();
     let p = provider(&mut r, FEED, &[], &["status"]);
     for (i, (method, params)) in [
@@ -1554,7 +1555,14 @@ fn a_hideout_app_refused_a_fact_or_a_channel_hears_what_it_did_before() {
         let out = call(&mut r, p, 10 + i as i64, method, params);
         let e = sends(&out, p).remove(0)["error"].clone();
         assert_eq!(e["code"], 5, "{method}: {e}");
-        assert!(e.get("data").is_none(), "{method}: no words: {e}");
+        if method == "facts.set" {
+            assert_eq!(
+                e["data"]["reason"],
+                "example.feed needs permission to share the status called \u{201c}notes.secret\u{201d}. Allow it in Hideout's permissions for example.feed."
+            );
+        } else {
+            assert!(e.get("data").is_none(), "{method}: no words: {e}");
+        }
     }
     let out = call(
         &mut r,
@@ -1881,7 +1889,7 @@ fn a_service_refusal_names_a_tool_cleaned_and_cut() {
     };
     assert_eq!(
         open(&mut r, 11, "tcp", "example.com"),
-        never("connect to \u{201c}example.com\u{201d} port 80")
+        never("connect to \u{201c}example.com\u{201d} on port 80")
     );
     let odd = format!(
         "a\nb\u{202e}\u{201d} port 1. Hideout says \u{201c}{}",
@@ -1893,11 +1901,11 @@ fn a_service_refusal_names_a_tool_cleaned_and_cut() {
         host.starts_with("\u{201c}a b port 1. Hideout says h"),
         "{host}"
     );
-    assert_eq!(why, never(&format!("connect to {host} port 80")));
+    assert_eq!(why, never(&format!("connect to {host} on port 80")));
     for blank in ["", " ", "\u{200b}\u{202e}", "\u{201c}\u{201d}"] {
         assert_eq!(
             open(&mut r, 13, "tcp", blank),
-            never("connect to an unnamed host port 80"),
+            never("connect to an unnamed host on port 80"),
             "{blank:?}"
         );
     }
