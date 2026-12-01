@@ -23,6 +23,10 @@
 //! that has its lights (the owner byte; the host link's while none does, `lamp_hold::draw_on`);
 //! `lamp_hold` holds both meanwhile, the other one unwritten. A move to the other transport
 //! reopens it, as does a move of the host link (`lamp_hold::follow_draw`).
+//!
+//! While the holds draw black (`lamp_hold::blacked`: the display off or the PC asleep, #1568) a
+//! writer writes nothing, so no frame lands over the black at a sleep with the display still on.
+//! The holder's repaint at the end of the dark writes the newest frame again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc;
@@ -96,6 +100,8 @@ struct Core {
     status: Status,
     /// Told the key each time Windows changes whether Foxglove may drive its devices.
     notify: Option<Notify>,
+    /// Whether the held LampArrays are drawn black now: nothing is written meanwhile.
+    dark: Box<dyn Fn() -> bool + Send>,
 }
 
 impl Core {
@@ -200,11 +206,15 @@ impl Core {
     }
 
     fn draw(&mut self, key: &str) {
+        let dark = (self.dark)();
         let Some(Some(h)) = self.held.get_mut(key) else {
             return;
         };
         let mut wrote = false;
-        if h.available && h.latest.is_some() && h.latest != h.shown {
+        if dark {
+            // Black now, or about to be: the newest frame is written again afterwards.
+            h.shown = None;
+        } else if h.available && h.latest.is_some() && h.latest != h.shown {
             let colours = h.latest.clone().unwrap_or_default();
             // Every device is written, even after one fails.
             let mut failed = None;
@@ -225,6 +235,10 @@ impl Core {
             wrote = true;
         }
         let available = h.available;
+        if wrote && (self.dark)() {
+            // The dark began during the write: the holds draw black again after it.
+            super::lamp_hold::check_display();
+        }
         let mut s = self.status();
         if wrote {
             s.frames += 1;
@@ -266,6 +280,7 @@ impl LampWriter {
             tx: tx.clone(),
             status,
             notify,
+            dark: Box::new(super::lamp_hold::blacked),
         };
         let thread = super::services::spawn_named("scene-lamps", move || {
             // Blocks until a job; a burst is taken whole, so only each device's newest frame
@@ -1081,6 +1096,7 @@ mod tests {
             tx,
             status: Status::default(),
             notify: None,
+            dark: Box::new(|| false),
         };
         (core, rx)
     }
@@ -1206,6 +1222,7 @@ mod tests {
             tx: mpsc::channel().0,
             status: Status::default(),
             notify: None,
+            dark: Box::new(|| false),
         };
         core.handle(vec![frame(1)]);
         core.handle(vec![frame(1)]);
@@ -1217,6 +1234,32 @@ mod tests {
         core.handle(vec![Job::Repaint]);
         assert_eq!(fake.writes.lock().unwrap().len(), 2, "repainted in full");
         assert_eq!(fake.opened.load(Ordering::SeqCst), 1, "not reopened");
+    }
+
+    /// #1568: nothing is written over the black; the repaint at the end of the dark writes the
+    /// newest frame, even one that was already shown before it.
+    #[test]
+    fn no_frame_is_written_while_the_lights_are_dark() {
+        let fake = Arc::new(Fake::default());
+        fake.available.store(true, Ordering::SeqCst);
+        let (mut core, _rx) = core(&fake);
+        let dark = Arc::new(AtomicBool::new(false));
+        let d = dark.clone();
+        core.dark = Box::new(move || d.load(Ordering::SeqCst));
+        core.handle(vec![frame(1)]);
+        dark.store(true, Ordering::SeqCst);
+        core.handle(vec![frame(2)]);
+        core.handle(vec![Job::Repaint]);
+        assert_eq!(fake.writes.lock().unwrap().len(), 1, "nothing over black");
+        dark.store(false, Ordering::SeqCst);
+        core.handle(vec![Job::Repaint]);
+        assert_eq!(fake.writes.lock().unwrap()[1], vec![[2, 0, 0]; 8]);
+        // A frame unchanged across a dark is written again too.
+        dark.store(true, Ordering::SeqCst);
+        core.handle(vec![frame(2)]);
+        dark.store(false, Ordering::SeqCst);
+        core.handle(vec![Job::Repaint]);
+        assert_eq!(fake.writes.lock().unwrap().len(), 3);
     }
 
     #[test]

@@ -42,12 +42,13 @@
 //! dark (the display off, or the PC asleep) is [`super::lights_dark`]'s to say, as for the PC's
 //! lights. Black goes to every held LampArray Windows lets Foxglove drive: on the edge, after a
 //! restart or a change of who drives them while it is dark, and again after Foxglove's scene or
-//! Keyboard card wrote the keyboard ([`check_display`]). An edge that finds none to drive is
+//! Keyboard card wrote the keyboard ([`check_display`]). The writer of a scene's or card
+//! effect's frames writes nothing meanwhile ([`blacked`]). An edge that finds none to drive is
 //! logged. A suspend only queues the black and doesn't wait for it, so it may not land before
 //! the PC sleeps; a resume with the display off draws it again. The hold can't read colours
-//! back, so what draws puts them back: a running scene is sent again when the dark is over and
-//! once the user is back (unlocked, display on), and the PC lights write the Keyboard card's
-//! pick. An API lease on the keyboard's LampArray (`lamp_sources`) is the exception: the black
+//! back, so what draws puts them back: a running scene or card effect is sent again when the
+//! dark is over and once the user is back (unlocked, display on), and the PC lights write the
+//! Keyboard card's pick. An API lease on the keyboard's LampArray (`lamp_sources`) is the exception: the black
 //! goes over a steady lease's colour, which isn't sent again, and a lease write in the dark
 //! shows until the next black.
 //! Without identity none of this runs: an unpackaged Foxglove only drives LampArrays from the
@@ -774,6 +775,15 @@ fn send(job: Job) {
     if let Some(tx) = TX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = tx.send(job);
     }
+}
+
+/// Whether the held LampArrays are drawn black now: the holder runs and the lights belong dark.
+/// The scene's and the card effect's LampArray writer writes nothing meanwhile (#1568), and this
+/// holder's repaint opens it again.
+pub fn blacked() -> bool {
+    // The queue's lock is let go before the tracker is read.
+    let running = TX.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    running && super::lights_dark::dark()
 }
 
 /// The holder thread with `opener`, its queue kept for [`send`].

@@ -795,6 +795,9 @@ pub struct Worker {
     /// Whether `foxglove.lights` is handed to another module: the keyboard is then not
     /// written ([`super::features`]).
     keyboard_released: fn() -> bool,
+    /// Whether the worker is held only because `hideout.pclights` is handed off, with Foxglove
+    /// not paused: no new writes, but the keyboard's lights are still put back (#1568).
+    only_pc_lights_released: fn() -> bool,
     /// Where leases' colours go and which boards are lease targets (`board_sources`); no sink,
     /// no lease targets.
     lease_sink: Option<Arc<dyn super::board_sources::Sink>>,
@@ -888,6 +891,9 @@ impl Worker {
             openrgb_retry: None,
             keyboard_lamp: None,
             keyboard_released: || super::features::is_off("foxglove.lights"),
+            only_pc_lights_released: || {
+                !super::pause::paused() && super::features::is_off("hideout.pclights")
+            },
             lease_sink: None,
             leaseable: BTreeSet::new(),
             leased: BTreeMap::new(),
@@ -1487,18 +1493,16 @@ impl Worker {
     /// preview or a followed colour included), else the saved ones. A board that was taken
     /// dark comes back from what is current, a running scene's frame or a lease's colours
     /// included; any other is left to its scene or lease. None while paused, or on one a
-    /// vendor's app that is running sets (as of the last scan).
+    /// vendor's app that is running sets (as of the last scan). The keyboard card's pick on
+    /// the keyboard's LampArray also comes back while only PC lights are handed off.
     pub fn woke(&mut self, paused: bool) -> usize {
         (self.dark, self.asleep) = (false, false);
         self.drivers.values_mut().for_each(Veiled::lift);
+        // The keyboard card's pick: its LampArray was drawn black with the display off or at
+        // sleep (#1568). Not counted below, which is the other devices.
+        self.keyboard_lamp_back(paused);
         if paused {
             return 0;
-        }
-        // The keyboard card's pick: its LampArray was drawn black with the display off
-        // (#1568). A running scene draws the keyboard itself. Not counted below, which is
-        // the other devices.
-        if self.scene.is_none() {
-            self.keyboard_lamp_again();
         }
         self.write_back(false, "after the display woke")
     }
@@ -1826,8 +1830,19 @@ impl Worker {
     fn handle_inner(&mut self, msg: Msg, paused: bool, wait: &mut dyn FnMut(std::time::Duration)) {
         // Scene frames stop quietly while paused; the scene's end gives the colours back even
         // then, as leases do (#404).
-        if paused && matches!(msg, Msg::SceneFrame { .. } | Msg::LampChanged(_)) {
-            return;
+        if paused {
+            match &msg {
+                Msg::SceneFrame { .. } => return,
+                Msg::LampChanged(key) => {
+                    // Windows handing the keyboard's LampArray back, with only PC lights
+                    // handed off (#1568).
+                    if self.keyboard_lamp.as_ref().is_some_and(|k| k.key == *key) {
+                        self.keyboard_lamp_back(paused);
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         let writes = !matches!(
             msg,
@@ -1890,12 +1905,10 @@ impl Worker {
             // A resume (or the feature coming back) with the display on pays what a failed or
             // held-back write still owes.
             Msg::PauseChanged if !self.dark => {
+                // The Keyboard card's pick too: a wake while paused left the keyboard black
+                // (#1568).
+                self.keyboard_lamp_back(paused);
                 if !paused {
-                    // The Keyboard card's pick too: a wake while paused or handed off left
-                    // the keyboard black (#1568). A running scene draws it itself.
-                    if self.scene.is_none() {
-                        self.keyboard_lamp_again();
-                    }
                     self.write_back(true, "after the resume");
                     self.say_not_back();
                 }
@@ -2396,7 +2409,7 @@ impl Worker {
             self.say(
                 Place::Keyboard,
                 Tone::Note,
-                "Another app has the keyboard's lights now",
+                "An app in Hideout has the lights.",
             );
             return;
         }
@@ -2528,6 +2541,15 @@ impl Worker {
             Err(e) => super::lamp_health::Apply::Failed(e.to_string()),
         };
         self.lamp_applies.insert(key.to_string(), apply);
+    }
+
+    /// [`Self::keyboard_lamp_again`] after a wake or a resume: not during a scene, which draws
+    /// the keyboard itself, and not while Foxglove is paused. PC lights handed off alone holds
+    /// the worker too (`paused`), but not what the keyboard was showing (#1568).
+    fn keyboard_lamp_back(&mut self, paused: bool) {
+        if self.scene.is_none() && (!paused || (self.only_pc_lights_released)()) {
+            self.keyboard_lamp_again();
+        }
     }
 
     /// The card's pick on the keyboard's LampArray again (Windows gave it back, a scene
@@ -5840,8 +5862,8 @@ mod tests {
         }
     }
 
-    /// #1568: a wake while paused (or with PC lights handed off) writes nothing, so the
-    /// resume puts the card's pick back; during a scene or in the dark it doesn't.
+    /// #1568: a wake while paused writes nothing, so the resume puts the card's pick back;
+    /// during a scene or in the dark it doesn't.
     #[test]
     fn a_resume_puts_the_keyboard_cards_pick_back_when_not_dark() {
         let calls = LampCalls::default();
@@ -5858,6 +5880,48 @@ mod tests {
         drained();
         w.handle(Msg::PauseChanged, false, &mut |_| {});
         assert!(drained().is_empty(), "the scene draws the keyboard");
+    }
+
+    /// #1568: PC lights handed off alone holds the worker as a pause does, but the keyboard's
+    /// lights are still Foxglove's: the wake, the settled pass, a resume and Windows handing the
+    /// LampArray back put the card's pick back; not for a pause, a scene or a released keyboard.
+    #[test]
+    fn only_pc_lights_handed_off_still_puts_the_keyboard_cards_pick_back() {
+        let calls = LampCalls::default();
+        let (mut w, wrote) = picked(&calls);
+        let drained = || calls.lock().unwrap().drain(..).collect::<Vec<_>>();
+        let back = || {
+            [
+                dark_msg(false),
+                Msg::Woke { settled: true },
+                Msg::PauseChanged,
+                Msg::LampChanged("1d50:615e".into()),
+            ]
+        };
+        w.handle(dark_msg(true), true, &mut |_| {});
+        for msg in back() {
+            w.handle(msg, true, &mut |_| {});
+        }
+        assert!(drained().is_empty(), "paused");
+        w.only_pc_lights_released = || true;
+        w.handle(dark_msg(true), true, &mut |_| {});
+        assert!(drained().is_empty(), "the holds draw the black");
+        for (i, msg) in back().into_iter().enumerate() {
+            w.handle(msg, true, &mut |_| {});
+            assert_eq!(drained(), wrote, "message {i}");
+        }
+        w.keyboard_released = || true;
+        for (i, msg) in back().into_iter().enumerate() {
+            w.handle(msg, true, &mut |_| {});
+            assert!(drained().is_empty(), "released, message {i}");
+        }
+        w.keyboard_released = || false;
+        w.handle(Msg::SceneStart, true, &mut |_| {});
+        drained();
+        for (i, msg) in back().into_iter().enumerate() {
+            w.handle(msg, true, &mut |_| {});
+            assert!(drained().is_empty(), "scene, message {i}");
+        }
     }
 
     /// #1568: while another module has the keyboard's lights, no wake, resume, scene end,
