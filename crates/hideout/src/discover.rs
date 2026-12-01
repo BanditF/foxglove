@@ -99,14 +99,16 @@ pub mod words {
     }
     /// The note after **Update in Hideout** when the stop before it couldn't be saved and the
     /// app did not start again (#1553): it is stopped, never said to be off. `waits` as for
-    /// [`updated_after`].
+    /// [`updated_after`]. With nothing waiting, the Off may be saved by the time the row is
+    /// drawn again, so both ways to run it are named (#1561).
     pub fn updated_stopped(name: Option<&str>, waits: bool) -> String {
         let name = name.unwrap_or("the app");
         if waits {
             format!("Updated {name}. It's stopped until you choose what it may do.")
         } else {
             format!(
-                "Updated {name}. It's stopped. To run it, choose Start again in its row's menu."
+                "Updated {name}. It's stopped. To run it, choose Start again in its row's menu, \
+                 or Turn on if the row reads Off."
             )
         }
     }

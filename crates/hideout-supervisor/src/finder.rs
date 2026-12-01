@@ -19,9 +19,10 @@ use std::time::Duration;
 
 use hideout_registry::Registry;
 
-use crate::bisect::{self, Act, Candidate, Entry, Exit, Phase, Search, View};
+use crate::bisect::{self, Act, Candidate, Entry, Exit, Kind, Phase, Search, View};
 use crate::closes;
 use crate::driver::Supervisor;
+use crate::words::OffUnsaved;
 
 /// Runs after every change of the search (any thread): the window's waker, the tray.
 pub type Observer = Box<dyn Fn(&Finder) + Send + Sync>;
@@ -81,6 +82,8 @@ struct St {
     /// The awake clock when the running round started.
     since: Option<u64>,
     stopped: bool,
+    /// The apps (id, name) a result's Turn off couldn't save as off (#1561).
+    held: Vec<(String, String)>,
 }
 
 struct Inner {
@@ -143,6 +146,7 @@ impl Finder {
                 seq: 1,
                 since: None,
                 stopped: false,
+                held: Vec::new(),
             }),
             links,
             previous,
@@ -220,10 +224,14 @@ impl Finder {
         })
     }
 
-    /// The bar's view, `None` without a search.
+    /// The bar's view, `None` without a search or a result to show.
     pub fn view(&self) -> Option<View> {
         let st = self.0.st.lock().unwrap();
-        let s = st.search.as_ref()?;
+        let Some(s) = st.search.as_ref() else {
+            let (held, seq) = (st.held.clone(), st.seq);
+            drop(st);
+            return self.held_view(held, seq);
+        };
         let previous = match s.phase {
             Phase::Found { entry } => match s.entries[entry].ids.as_slice() {
                 [id] => self.0.previous.get(id).map(String::as_str),
@@ -234,6 +242,83 @@ impl Finder {
         let mut v = bisect::view(s, left(&st), previous);
         v.seq = st.seq;
         Some(v)
+    }
+
+    /// The result of a Turn off that couldn't be saved, while any of `held` still isn't:
+    /// an app saved from its row, its tab or by a change of the app list leaves it, and the
+    /// result goes with the last one.
+    fn held_view(&self, held: Vec<(String, String)>, mut seq: u64) -> Option<View> {
+        let was = held.len();
+        let mut left = Entry {
+            ids: Vec::new(),
+            names: Vec::new(),
+        };
+        let mut why = OffUnsaved::Busy;
+        for (id, name) in held {
+            if let Some(w) = self.0.sup.off_unsaved(&id) {
+                // The line that names what to fix wins over the busy one.
+                if w == OffUnsaved::Unsaved {
+                    why = w;
+                }
+                left.ids.push(id);
+                left.names.push(name);
+            }
+        }
+        if left.ids.len() < was {
+            // Over for good: a later unsaved Off of a saved one is not this result's. The
+            // shorter result counts as a change, so it is said again.
+            let mut st = self.0.st.lock().unwrap();
+            if st.seq == seq {
+                st.held.retain(|(id, _)| left.ids.contains(id));
+                st.seq += 1;
+                seq = st.seq;
+            }
+        }
+        if left.ids.is_empty() {
+            return None;
+        }
+        let title = bisect::words::held_title(&left.label());
+        let folder = self.0.home.display().to_string();
+        let line = if left.ids.len() > 1 {
+            crate::words::off_unsaved_line_many(why, &folder)
+        } else {
+            crate::words::off_unsaved_line(why, &folder)
+        };
+        Some(View {
+            kind: Kind::Held,
+            said: format!("{title} {line}"),
+            title,
+            lines: vec![line],
+            buttons: vec![
+                (Act::TurnOff, bisect::words::SAVE_OFF.into()),
+                (Act::Close, bisect::words::CLOSE.into()),
+            ],
+            seq,
+            takes_focus: true,
+            ends_in: None,
+            off_now: Vec::new(),
+        })
+    }
+
+    /// A button of that result.
+    fn act_held(&self, a: Act) {
+        let held = self.0.st.lock().unwrap().held.clone();
+        if a == Act::TurnOff {
+            for (id, _) in &held {
+                if self.0.sup.off_unsaved(id).is_some() {
+                    // An unsaved off is logged by the supervisor.
+                    let _ = self.0.sup.turn_off(id);
+                }
+            }
+        }
+        {
+            let mut st = self.0.st.lock().unwrap();
+            if a == Act::Close {
+                st.held.clear();
+            }
+            st.seq += 1;
+        }
+        self.changed();
     }
 
     /// The tray's status line and menu items, `None` for the safe-mode look.
@@ -286,6 +371,15 @@ impl Finder {
 
     /// A button of the bar, a card, the result or the tray.
     pub fn act(&self, a: Act) {
+        // With no search, Turn off is the held result's.
+        let held = a == Act::TurnOff && {
+            let st = self.0.st.lock().unwrap();
+            st.search.is_none() && !st.held.is_empty()
+        };
+        if held || a == Act::Close {
+            self.act_held(a);
+            return;
+        }
         let mut st = self.0.st.lock().unwrap();
         let Some(mut s) = st.search.clone() else {
             drop(st);
@@ -312,29 +406,43 @@ impl Finder {
                 self.begin();
                 return;
             }
+            Act::Close => false,
             Act::TurnOff | Act::GoBack | Act::StartNormally => {
                 let found = match s.phase {
-                    Phase::Found { entry } => Some(s.entries[entry].ids.clone()),
+                    Phase::Found { entry } => Some(s.entries[entry].clone()),
                     _ => None,
                 };
                 st.stopped = false;
                 drop(st);
                 self.set(None, false);
+                let mut held = Vec::new();
                 match (a, found) {
-                    (Act::TurnOff, Some(ids)) => {
-                        for id in &ids {
+                    (Act::TurnOff, Some(e)) => {
+                        for (id, name) in e.ids.iter().zip(&e.names) {
                             log::info!("finder: result: Turn off {id}");
                             // An unsaved off is logged by the supervisor.
                             let _ = self.0.sup.turn_off(id);
+                            if self.0.sup.off_unsaved(id).is_some() {
+                                held.push((id.clone(), name.clone()));
+                            }
                         }
                     }
-                    (Act::GoBack, Some(ids)) if ids.len() == 1 => {
-                        log::info!("finder: result: Go back {}", ids[0]);
-                        self.0.sup.roll_back(&ids[0]);
+                    (Act::GoBack, Some(e)) if e.ids.len() == 1 => {
+                        log::info!("finder: result: Go back {}", e.ids[0]);
+                        self.0.sup.roll_back(&e.ids[0]);
                     }
                     _ => log::info!("finder: result: Start normally"),
                 }
                 self.0.sup.start_normally();
+                if !held.is_empty() {
+                    // The bar stays, with what became of the Turn off (#1561).
+                    {
+                        let mut st = self.0.st.lock().unwrap();
+                        st.held = held;
+                        st.seq += 1;
+                    }
+                    self.changed();
+                }
                 return;
             }
         };
@@ -389,6 +497,7 @@ impl Finder {
                 _ => st.since = None,
             }
             st.stopped = stopped;
+            st.held.clear();
             st.seq += 1;
             let on = search.as_ref().map(Search::on_ids);
             st.search = search;

@@ -546,7 +546,7 @@ pub struct Policy {
     relaunched: BTreeSet<String>,
     /// Apps whose `module.<id>.off` is set (#1553): held off whatever a list read says. Apart
     /// from the slots, as an app may have none.
-    off_unsaved: BTreeSet<String>,
+    off_unsaved: BTreeMap<String, words::OffUnsaved>,
 }
 
 fn publish(out: &mut Vec<Cmd>, key: String, value: Value) {
@@ -644,22 +644,27 @@ impl Policy {
 
     /// The apps whose Off isn't saved (#1553).
     pub fn off_unsaved(&self) -> Vec<String> {
-        self.off_unsaved.iter().cloned().collect()
+        self.off_unsaved.keys().cloned().collect()
     }
 
     /// Whether `id`'s Off isn't saved, so a file that still says on doesn't turn it on
     /// (#1553).
     pub fn off_is_unsaved(&self, id: &str) -> bool {
-        self.off_unsaved.contains(id)
+        self.off_unsaved.contains_key(id)
+    }
+
+    /// Why `id`'s Off isn't saved, while it isn't.
+    pub fn off_unsaved_why(&self, id: &str) -> Option<words::OffUnsaved> {
+        self.off_unsaved.get(id).copied()
     }
 
     fn say_off_unsaved(&mut self, id: &str, why: words::OffUnsaved, out: &mut Vec<Cmd>) {
-        self.off_unsaved.insert(id.into());
+        self.off_unsaved.insert(id.into(), why);
         publish(out, format!("module.{id}.off"), json!(why.id()));
     }
 
     fn clear_off_unsaved(&mut self, id: &str, out: &mut Vec<Cmd>) {
-        if self.off_unsaved.remove(id) {
+        if self.off_unsaved.remove(id).is_some() {
             publish(out, format!("module.{id}.off"), Value::Null);
         }
     }
@@ -1302,6 +1307,24 @@ impl Policy {
                     self.applied(&id, Applied::Restarted, &mut out);
                 }
             }
+            // What a launch asked for earlier says late doesn't end an unsaved Off: the app
+            // stays stopped and said so (#1561).
+            Ev::LaunchFailed { ref id, .. }
+            | Ev::NeedsOk { ref id }
+            | Ev::NotInstalled { ref id, .. }
+            | Ev::VersionMismatch { ref id, .. }
+                if self.off_is_unsaved(id) => {}
+            Ev::Refused { ref id } if self.off_is_unsaved(id) => {
+                // The refused instance ends all the same.
+                if let Some(s) = self.slots.get_mut(id) {
+                    s.ended = true;
+                    s.ready_by = None;
+                    s.adopt_by = None;
+                    s.exit_by = None;
+                    let (id, instance) = (id.clone(), s.instance);
+                    out.push(Cmd::KillInstance { id, instance });
+                }
+            }
             Ev::LaunchFailed { id, reason } => {
                 let mut applying = false;
                 if let Some(s) = self.slots.get_mut(&id) {
@@ -1550,7 +1573,10 @@ impl Policy {
                     s.ready_by = None;
                     s.then_launch = false;
                     s.update = None;
-                    self.show_blocked(&id, &mut out);
+                    // Said by Start again instead, while the Off isn't saved.
+                    if !self.off_unsaved.contains_key(&id) {
+                        self.show_blocked(&id, &mut out);
+                    }
                 }
             }
             Ev::Quarantine { id } => {
@@ -2532,6 +2558,56 @@ mod earlier_copy_tests {
 
     fn earlier(why: Option<Left>) -> Ev {
         Ev::Earlier { id: ID.into(), why }
+    }
+
+    /// #1561: what a launch asked for earlier says late neither ends an unsaved Off nor
+    /// starts the app; a refused instance is still ended.
+    #[test]
+    fn a_late_launch_result_keeps_an_unsaved_off() {
+        let t = Instant::now();
+        let mut p = Policy::new();
+        p.handle(known(true, true), t);
+        p.handle(
+            Ev::DisableUnsaved {
+                id: ID.into(),
+                why: crate::words::OffUnsaved::Unsaved,
+            },
+            t,
+        );
+        let id = || ID.to_string();
+        for ev in [
+            Ev::LaunchFailed {
+                id: id(),
+                reason: "no".into(),
+            },
+            Ev::NeedsOk { id: id() },
+            Ev::NotInstalled {
+                id: id(),
+                path: "x".into(),
+            },
+            Ev::VersionMismatch {
+                id: id(),
+                said: None,
+                registered: "1".into(),
+            },
+            Ev::Refused { id: id() },
+            Ev::NeedsHub { id: id() },
+        ] {
+            let refused = matches!(ev, Ev::Refused { .. });
+            let cmds = p.handle(ev, t);
+            let ended = cmds
+                .iter()
+                .any(|c| matches!(c, Cmd::KillInstance { id, .. } if id == ID));
+            assert_eq!(ended, refused, "{cmds:?}");
+            assert_eq!(p.state(ID), Some(State::Off));
+            assert!(p.off_is_unsaved(ID));
+            assert!(!cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
+        }
+        // Start again then says what blocks it, and starts nothing.
+        let cmds = p.handle(Ev::Enable { id: id() }, t);
+        assert_eq!(p.state(ID), Some(State::NeedsHub));
+        assert!(!p.off_is_unsaved(ID));
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
     }
 
     /// #1553: an Off that couldn't be saved is said before the state reads off, goes with every

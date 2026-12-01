@@ -1695,12 +1695,25 @@ impl Registry {
     }
 
     /// Saves `[modules.<id>] enabled` in `hideout.toml`, a lab module's too (in a registry
-    /// opened in lab mode, [`Registry::open_from_env`]).
+    /// opened in lab mode, [`Registry::open_from_env`]). Whether `id` is still listed is read
+    /// again with the settings file held, so a [`Registry::remove`] meanwhile leaves no entry
+    /// behind (#1561).
     pub fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), Failure> {
-        if !self.inventory.modules.contains_key(id) {
+        let Some(held) = self.inventory.modules.get(id) else {
             return Err(Failure::NotInstalled(id.into()));
-        }
-        self.change_hub(|h| h.set_enabled(id, on))
+        };
+        // A lab module is listed in memory only.
+        let lab = held.source == LAB;
+        let list = self.home.join("inventory.json");
+        self.change_hub_file(|disk| {
+            if !lab && !Inventory::load(&list)?.modules.contains_key(id) {
+                return Err(Failure::NotInstalled(id.into()));
+            }
+            disk.set_enabled(id, on);
+            Ok((true, ()))
+        })?;
+        self.hub.set_enabled(id, on);
+        Ok(())
     }
 
     /// Removes a module that isn't running: its inventory entry and hub table, and the hub's own
