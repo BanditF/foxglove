@@ -103,7 +103,9 @@ On this PC the display going off starts Modern Standby, so nothing turns it off:
 test hook (`FOXGLOVE_AWAY_OVERRIDE`, away.rs) stands in for Windows' display notification, and
 everything after the edge is the app's real path. The hook arms only with `FOXGLOVE_APP_OK=1` (a
 lab launch), so a stray variable in a user's run is ignored. Needs both halves on #651's firmware (HELLO bit
-26) and the left on USB. `pc_away.py` runs PA1–PA4 in one go.
+26) and the left on USB. `pc_away.py` runs PA1–PA4 in one go. A dark or lit step it cannot test
+(a LampArray has the lights, or the halves were never proved dark) is BLOCKED, not PASS or FAIL; a
+half stuck dark or lit on the keyboard's own effect is a FAIL ([pc_away](../scripts/pc_away.md)).
 
 - `PA1` `pc_away.py` (a test app with the hook): on connect the app says "awake (keyboard connected)"; `foxglove-lab status`: `PC_STATE` held, reason 0 (the lease). With both halves' underglow off by the user's choice, the run turns it on for the run and puts it back.
 - `PA2` (old P1–P3) the hook says "display off": "PC state to the keyboard: away (display off)" and `foxglove-lab rgb-watch` sees both halves dark within 2 s; then "display on": "awake, wake (display on)", both lit within 2 s, and the right's readback changes within 5 s (its art moves). Then "locked" alone tells the keyboard nothing and both stay lit (#609 decision 1), and "unlocked" sends "awake, wake (session unlocked)".
