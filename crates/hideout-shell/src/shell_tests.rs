@@ -1796,7 +1796,7 @@ fn an_unsaved_off_card_offers_turn_off_and_start_again() {
     let line = off_unsaved_line(OffUnsaved::Busy, &folder);
     let out = frames(&ctx, &mut hub, vec![]);
     let t = drawn(&out);
-    for s in ["Art isn't running", &line, TURN_OFF, START_AGAIN_ON] {
+    for s in ["Art isn't running", line.as_str(), TURN_OFF, START_AGAIN_ON] {
         assert!(t.iter().any(|d| d == s), "{s:?}: {t:?}");
     }
     assert!(said(&out).contains(&line), "{:?}", said(&out));
