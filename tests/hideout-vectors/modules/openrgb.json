@@ -359,7 +359,7 @@
               {
                 "id": "sub",
                 "props": {
-                  "text": "Another app uses it"
+                  "text": "Another program uses it. Close it, then choose Try again."
                 },
                 "type": "label"
               },
@@ -395,7 +395,7 @@
                   {
                     "id": "now-sub",
                     "props": {
-                      "text": "Another app uses it"
+                      "text": "Another program uses it. Close it, then choose Try again."
                     },
                     "type": "label"
                   },

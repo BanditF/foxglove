@@ -4,7 +4,7 @@
 //! goes to `on_press` (the router's `action.invoke {source: "key"}`), so a key works while the
 //! hub's window is in the tray. A new set of keys arrives as a posted message; nothing wakes the
 //! thread on a timer. A key that another app has registered is reported back, to show on its
-//! Keys row ("Another app uses Ctrl+Alt+M.").
+//! Keys row ("Another program uses Ctrl+Alt+M.").
 
 use std::sync::{Arc, Mutex};
 

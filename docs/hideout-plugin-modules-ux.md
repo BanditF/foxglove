@@ -158,12 +158,12 @@ themselves." No setup, so no empty state: it works on first start. No microphone
 | Needs password | "Needs password" (attention) | "OBS asks for one" | **Enter password** (opens Settings) |
 | Not allowed (#1534) | "Can't read the password" (attention) | "Allow “Keep its own secrets” for OBS in Hideout" | **How to allow** (opens How to allow it) |
 | Connecting (#1534) | "Connecting…" (neutral) | none | none |
-| Can't connect (#1534) | "Can't connect to OBS" (attention) | "Allow “Connect to 127.0.0.1 port 4455” in Hideout" | **How to allow** (opens How to allow it) |
+| Can't connect (#1534) | "Can't connect to OBS" (attention) | "Allow “Connect to 127.0.0.1 on port 4455” in Hideout" | **How to allow** (opens How to allow it) |
 
 - It only listens: no Start, Stop or scene buttons anywhere. About says: "Hideout only listens to
   OBS. It never starts, stops or switches anything."
 - How to connect: 1. "In OBS, open Tools > WebSocket Server Settings." 2. "Tick Enable WebSocket
-  server." 3. "Leave Server Port at 4455." 4. "If Enable Authentication is ticked, copy the
+  server." 3. "Set Server Port to 4455." 4. "If Enable Authentication is ticked, copy the
   password, then enter it in Settings below." Then, while OBS can't be reached, "Hideout connects
   by itself." (it reconnects on the `apps.watch` event, no polling). While a password is needed,
   step 5 "Come back to this page and press Try again." and the **Try again** button instead.
@@ -180,7 +180,7 @@ themselves." No setup, so no empty state: it works on first start. No microphone
 - Can't connect (#1534): Hideout doesn't let the app connect, at start or after Hideout closed
   the connection. The page's section "How to allow it": "If you already allowed it, start at step
   6." 1. "In Hideout, open Apps." 2. "Under “OBS · Permissions”, press Change…." 3. "Tick
-  “Connect to 127.0.0.1 port 4455”." 4. "Tick “I understand” under it." 5. "Press the Allow
+  “Connect to 127.0.0.1 on port 4455”." 4. "Tick “I understand” under it." 5. "Press the Allow
   button at the bottom." 6. "In the tray menu, choose Quit Hideout. Hideout's apps stop until you
   open it again. This doesn't close OBS or stop a stream or recording." 7. "Open Hideout again."
   No **Try again**: an Allow reaches the running app only at its next start. The app asks again
@@ -220,7 +220,7 @@ themselves." No setup, so no empty state: it works on first start. No microphone
 | Following | "Following" (active) | "OpenRGB on this PC" | none |
 | First run (nothing received yet) | "Waiting for OpenRGB" (attention) | "Add Foxglove in OpenRGB" | **How to connect** |
 | Quiet (received before) | "Waiting for OpenRGB" (off) | "Last colours <age> ago" | none |
-| Port busy | "Port 5568 is busy" (attention) | "Another app uses it" | **Try again** |
+| Port busy | "Port 5568 is busy" (attention) | "Another program uses it. Close it, then choose Try again." | **Try again** |
 | Can't listen (#1534) | "Can't listen for OpenRGB" (attention) | "Allow it to receive on port 5568 in Hideout" | **How to allow** (opens How to allow it) |
 
 - How to connect: 1. "In OpenRGB, open Settings > E1.31 Devices." 2. "Click Add." 3. "Set IP to

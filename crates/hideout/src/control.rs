@@ -363,6 +363,12 @@ fn not_turned_off_text(e: &hideout_supervisor::driver::NotTurnedOff) -> String {
     format!("{out}\nhideout: {e}\n")
 }
 
+/// Whether `id` runs inside Windows' limits and was just allowed what only a start outside
+/// them gives.
+fn waits_for_restart(home: &Path, id: &str, granted: &[String]) -> bool {
+    crate::permission_actions::waits_for_restart(running_as(home, id), granted)
+}
+
 /// What a grant says of saved secrets a running copy doesn't get yet (#1561). A grant here
 /// is no **Review**, so only an update that swaps by itself restarts the app for it.
 fn secrets_reply(staged: Option<Staged>) -> &'static str {
@@ -623,8 +629,15 @@ pub fn handle(
                             }
                         }
                     }
+                    // A contained copy gets any network or your files at its next start, which
+                    // brings saved secrets too (#1570).
+                    let restart = *step == "grant" && waits_for_restart(home, id, &o.granted);
+                    if restart {
+                        s.push_str(&format!("{}\n", words::PIPE_ACCESS_LATER));
+                    }
                     // A copy that connected before this grant is still refused them (#1561).
                     if *step == "grant"
+                        && !restart
                         && hub.read(|r| r.secrets_access(id)) == Some(SecretsAccess::NotYet)
                     {
                         let staged = sup.and_then(|s| s.staged_update(id));

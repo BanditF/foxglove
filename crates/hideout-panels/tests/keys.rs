@@ -160,7 +160,7 @@ fn a_typed_chord_is_refused_and_another_apps_key_note_outlives_a_capture() {
     host.set_key_note(
         "m.a",
         "toggle",
-        Some("Another app uses Ctrl+Alt+F12.".into()),
+        Some("Another program uses Ctrl+Alt+F12.".into()),
     );
     host.start_capture("m.a", "toggle");
     host.capture_press(Press::Typed("On this keyboard, Ctrl+Alt+Q types @.".into()));
@@ -172,6 +172,6 @@ fn a_typed_chord_is_refused_and_another_apps_key_note_outlives_a_capture() {
     host.capture_press(Press::Cancel);
     assert_eq!(
         host.key_note("m.a", "toggle"),
-        Some("Another app uses Ctrl+Alt+F12.")
+        Some("Another program uses Ctrl+Alt+F12.")
     );
 }

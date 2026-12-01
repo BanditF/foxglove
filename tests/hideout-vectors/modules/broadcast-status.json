@@ -737,7 +737,7 @@
                   {
                     "id": "connect-steps",
                     "props": {
-                      "text": "1. In OBS, open Tools > WebSocket Server Settings.\n2. Tick Enable WebSocket server.\n3. Leave Server Port at 4455.\n4. If Enable Authentication is ticked, copy the password, then enter it in Settings below.\n\nHideout connects by itself."
+                      "text": "1. In OBS, open Tools > WebSocket Server Settings.\n2. Tick Enable WebSocket server.\n3. Set Server Port to 4455.\n4. If Enable Authentication is ticked, copy the password, then enter it in Settings below.\n\nHideout connects by itself."
                     },
                     "type": "markdown"
                   }
@@ -877,7 +877,7 @@
                   {
                     "id": "connect-steps",
                     "props": {
-                      "text": "1. In OBS, open Tools > WebSocket Server Settings.\n2. Tick Enable WebSocket server.\n3. Leave Server Port at 4455.\n4. If Enable Authentication is ticked, copy the password, then enter it in Settings below.\n5. Come back to this page and press Try again."
+                      "text": "1. In OBS, open Tools > WebSocket Server Settings.\n2. Tick Enable WebSocket server.\n3. Set Server Port to 4455.\n4. If Enable Authentication is ticked, copy the password, then enter it in Settings below.\n5. Come back to this page and press Try again."
                     },
                     "type": "markdown"
                   },
@@ -1103,7 +1103,7 @@
               {
                 "id": "sub",
                 "props": {
-                  "text": "Allow “Connect to 127.0.0.1 port 4455” in Hideout"
+                  "text": "Allow “Connect to 127.0.0.1 on port 4455” in Hideout"
                 },
                 "type": "label"
               },
@@ -1141,7 +1141,7 @@
                   {
                     "id": "now-sub",
                     "props": {
-                      "text": "Allow “Connect to 127.0.0.1 port 4455” in Hideout"
+                      "text": "Allow “Connect to 127.0.0.1 on port 4455” in Hideout"
                     },
                     "type": "label"
                   },
@@ -1165,7 +1165,7 @@
                   {
                     "id": "allow-steps",
                     "props": {
-                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OBS · Permissions”, press Change….\n3. Tick “Connect to 127.0.0.1 port 4455”.\n4. Tick “I understand” under it.\n5. Press the Allow button at the bottom.\n6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This doesn't close OBS or stop a stream or recording.\n7. Open Hideout again."
+                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OBS · Permissions”, press Change….\n3. Tick “Connect to 127.0.0.1 on port 4455”.\n4. Tick “I understand” under it.\n5. Press the Allow button at the bottom.\n6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This doesn't close OBS or stop a stream or recording.\n7. Open Hideout again."
                     },
                     "type": "markdown"
                   }

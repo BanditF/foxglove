@@ -57,9 +57,9 @@ pub fn taken_here(chord: &str, action: &str, module: &str) -> String {
     format!("{chord} already runs {action} in {module}.")
 }
 
-/// "Another app uses <Key>. Pick another with Change.": the system refused to register it.
+/// "Another program uses <Key>. Pick another with Change.": the system refused to register it.
 pub fn taken_elsewhere(chord: &str) -> String {
-    format!("Another app uses {chord}. Pick another with Change.")
+    format!("Another program uses {chord}. Pick another with Change.")
 }
 
 /// Cancel's accessible name while a row waits: "Stop setting a key for <Action>".

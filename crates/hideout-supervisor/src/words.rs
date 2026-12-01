@@ -738,6 +738,9 @@ pub fn every_string() -> Vec<String> {
         not_saved_live_stream(true, Some("Art")),
         PIPE_SECRETS_LATER.into(),
         PIPE_SECRETS_WITH_UPDATE.into(),
+        PIPE_ACCESS_LATER.into(),
+        allowed_access_later(Some("Art")),
+        allowed_access_later(None),
         allowed_secrets_later(Some("Art")),
         allowed_secrets_later(None),
         allowed_secrets_with_update(Some("Art")),
@@ -922,6 +925,11 @@ pub const PIPE_SECRETS_WITH_UPDATE: &str =
     "the running app gets its saved secrets when it restarts for its update, or, if you choose \
      Not now on the update, after you quit Hideout and open it again";
 
+/// The control pipe's line for [`allowed_access_later`]'s case (#1570).
+pub const PIPE_ACCESS_LATER: &str =
+    "the running app gets this when it starts again: to start it again now, turn it off and then \
+     turn it on again on the Apps page";
+
 /// The line after an Allow in the same case (the Apps page, an app's page).
 pub fn allowed_secrets_later(name: Option<&str>) -> String {
     let name = name.unwrap_or("This app");
@@ -936,6 +944,16 @@ pub fn allowed_secrets_later(name: Option<&str>) -> String {
 pub fn allowed_secrets_with_update(name: Option<&str>) -> String {
     let name = name.unwrap_or("This app");
     format!("Allowed. {name} gets its saved secrets when it restarts for its update.")
+}
+
+/// The line after an Allow of any network or your files while the app runs inside Windows'
+/// limits (#1570): the running copy keeps them until it starts again.
+pub fn allowed_access_later(name: Option<&str>) -> String {
+    let name = name.unwrap_or("This app");
+    format!(
+        "Allowed. {name} is running, so it gets this when it starts again. To start it again \
+         now, choose Turn off, then Turn on, on the Apps page."
+    )
 }
 
 /// The name a line may use for the app `id` (#1561): the one given, unless it is empty or only
@@ -1782,6 +1800,10 @@ mod tests {
                 "Allowed. This app is running, so it gets its saved secrets when it starts again, such as after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop while it's closed.".to_string(),
             ),
             (
+                allowed_access_later(no),
+                "Allowed. This app is running, so it gets this when it starts again. To start it again now, choose Turn off, then Turn on, on the Apps page.".into(),
+            ),
+            (
                 allowed_secrets_with_update(no),
                 "Allowed. This app gets its saved secrets when it restarts for its update.".into(),
             ),
@@ -1808,6 +1830,14 @@ mod tests {
         assert_eq!(
             allowed_secrets_later(Some("Art")),
             "Allowed. Art is running, so it gets its saved secrets when it starts again, such as after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop while it's closed."
+        );
+        assert_eq!(
+            allowed_access_later(Some("Art")),
+            "Allowed. Art is running, so it gets this when it starts again. To start it again now, choose Turn off, then Turn on, on the Apps page."
+        );
+        assert_eq!(
+            PIPE_ACCESS_LATER,
+            "the running app gets this when it starts again: to start it again now, turn it off and then turn it on again on the Apps page"
         );
         assert_eq!(
             allowed_secrets_with_update(Some("Art")),
@@ -2350,6 +2380,8 @@ mod tests {
             TURN_ON_BUSY.into(),
             PIPE_SECRETS_LATER.into(),
             allowed_secrets_later(Some("Foxglove")),
+            PIPE_ACCESS_LATER.into(),
+            allowed_access_later(Some("Foxglove")),
             not_saved_keeps_read(Some("Foxglove")),
             not_saved_live_stream(true, Some("Foxglove")),
             PIPE_NOT_SAVED.into(),

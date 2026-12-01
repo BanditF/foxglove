@@ -77,7 +77,7 @@ pub fn tile(f: &Feed) -> Tile {
         Feed::PortBusy { port } => Tile {
             value: format!("Port {port} is busy"),
             tone: "attention",
-            sub: Some("Another app uses it".into()),
+            sub: Some("Another program uses it. Close it, then choose Try again.".into()),
             button: Some(Button::new("Try again", Press::Event("retry"))),
             ..Tile::default()
         },
@@ -257,6 +257,21 @@ mod tests {
             cant_listen_log(5568),
             "not allowed to receive on 127.0.0.1:5568: allow \"Receive network messages from this \
              PC on port 5568\" for OpenRGB in Hideout, then quit Hideout and open it again"
+        );
+    }
+
+    #[test]
+    fn a_busy_port_says_what_to_do() {
+        let busy = Feed::PortBusy { port: 5568 };
+        // Whole on the tile.
+        let sub = "Another program uses it. Close it, then choose Try again.";
+        assert_eq!(
+            panels(&busy)[0]["tree"]["children"][1]["props"]["text"],
+            sub
+        );
+        assert_eq!(
+            tile(&busy).button,
+            Some(Button::new("Try again", Press::Event("retry")))
         );
     }
 
