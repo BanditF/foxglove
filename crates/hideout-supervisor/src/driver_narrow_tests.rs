@@ -17,6 +17,16 @@ const WRITE: &str = "facts.write:weather.*";
 /// The launch seam is process-wide, and every launch and Allow here passes it.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+/// Sets the seam for this test's own thread: other tests launch at the same time.
+fn hook_here(f: impl Fn(&str) + Send + Sync + 'static) {
+    let here = std::thread::current().id();
+    set_launch_hook(Some(Box::new(move |at| {
+        if std::thread::current().id() == here {
+            f(at);
+        }
+    })));
+}
+
 /// An adopted app that provides `weather.*`, in a hub folder of its own in temp.
 struct App {
     base: PathBuf,
@@ -136,7 +146,7 @@ fn allow(app: &App, hub: &Hub, chosen: &str) {
 /// router takes that newer read, as from the file watch.
 fn update_at(stage: &'static str, app: &Arc<App>, hub: &Hub, then: fn(&App)) {
     let (app, hub) = (app.clone(), hub.clone());
-    set_launch_hook(Some(Box::new(move |at| {
+    hook_here(move |at| {
         if at == stage {
             let seq = hub.read(|r| r.asked_seq());
             let asked = Asked::read(&app.asks(&[NOTIFY, WRITE]));
@@ -146,7 +156,7 @@ fn update_at(stage: &'static str, app: &Arc<App>, hub: &Hub, then: fn(&App)) {
             });
             then(&app);
         }
-    })));
+    });
 }
 
 #[test]
@@ -177,11 +187,11 @@ fn a_launchs_read_does_not_narrow_a_later_allow() {
 
     // The user allows the item after the launch read the file, which held no grant.
     let later = hub.clone();
-    set_launch_hook(Some(Box::new(move |at| {
+    hook_here(move |at| {
         if at == "asked-read" {
             holds(&later, &[NOTIFY]);
         }
-    })));
+    });
     app.remove_program();
     let started = sup.launch_checked(ID, None, true);
     set_launch_hook(None);
