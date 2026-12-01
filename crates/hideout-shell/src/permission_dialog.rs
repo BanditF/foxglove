@@ -835,14 +835,22 @@ impl PermDialog {
             if never > 0 {
                 s.push_str(&format!(" {never} can't be allowed."));
             }
-            match earlier {
-                0 => {}
-                1 => s.push_str(" 1 more is off from an earlier version; you can still allow it."),
-                k => s.push_str(&format!(
+            match (n, earlier) {
+                (_, 0) => {}
+                (0, 1) => {
+                    s.push_str(" 1 thing from an earlier version is off; you can still allow it.")
+                }
+                (0, k) => s.push_str(&format!(
+                    " {k} things from an earlier version are off; you can still allow them."
+                )),
+                (_, 1) => {
+                    s.push_str(" 1 more is off from an earlier version; you can still allow it.")
+                }
+                (_, k) => s.push_str(&format!(
                     " {k} more are off from an earlier version; you can still allow them."
                 )),
             }
-            let used = if n > 0 { n } else { earlier };
+            let used = n + earlier;
             s.push_str(if used == 1 {
                 " Each app that uses it still needs its own permission."
             } else {
@@ -1375,7 +1383,7 @@ impl PermDialog {
         // Only a contained app is held to its list (#1529), and allowing `files` ends that.
         let listed_only = !hw && !any && self.held().contained() && !asks(&|r| r == "files");
         let limit = if listed_only {
-            "Hideout lets it reach only the addresses and ports listed."
+            "Hideout lets it reach only the addresses and ports you allow."
         } else {
             "Hideout can't limit what it does with them."
         };
@@ -2986,9 +2994,30 @@ mod tests {
         assert_eq!(d.intro(), format!("{listed}{two}{each}"));
         // A version that lists nothing.
         d.items.retain(|i| i.kept && i.allowable);
+        let none = "Foxglove doesn't ask for anything.";
         assert_eq!(
             d.intro(),
-            format!("Foxglove doesn't ask for anything.{two}{each}")
+            format!(
+                "{none} 2 things from an earlier version are off; you can still allow them.{each}"
+            )
+        );
+        d.items.truncate(1);
+        assert_eq!(
+            d.intro(),
+            format!(
+                "{none} 1 thing from an earlier version is off; you can still allow it. Each app \
+                 that uses it still needs its own permission."
+            )
+        );
+        // One listed and one earlier are two things.
+        d.items
+            .push(item("facts.read:d.*", Group::ShareStatus, false, false));
+        assert_eq!(
+            d.intro(),
+            format!(
+                "Foxglove asks for 1 thing. 1 more is off from an earlier version; you can still \
+                 allow it.{each}"
+            )
         );
     }
 
@@ -3002,7 +3031,7 @@ mod tests {
             d.reach.held = held;
             d.sensitive_note()
         };
-        let only = "Hideout lets it reach only the addresses and ports listed.";
+        let only = "Hideout lets it reach only the addresses and ports you allow.";
         let open = "Hideout can't limit what it does with them.";
         let local: &[&str] = &[
             "net.connect:localhost:80",

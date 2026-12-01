@@ -610,6 +610,7 @@ fn a_no_that_not_asking_would_undo_outlasts_an_update_that_stops_asking() {
         assert_eq!(m.declined_permissions, KEPT, "{name}");
         assert!(m.pending_permissions.is_empty(), "{name}");
         let list = f.reg.permission_list(ID).unwrap();
+        assert_eq!(list.items.len(), KEPT.len(), "{name}");
         assert!(list.items.iter().all(|i| !i.kept), "{name}");
     }
 }
