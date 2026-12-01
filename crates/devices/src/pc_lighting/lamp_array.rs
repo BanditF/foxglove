@@ -80,6 +80,7 @@ pub fn lamp_zones(lamps: &[Lamp]) -> Vec<ZoneSpec> {
             } else {
                 ZoneRole::Point
             },
+            away: None,
         })
         .collect()
 }

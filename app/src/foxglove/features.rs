@@ -344,11 +344,16 @@ pub fn apply_with(want: &[&'static str], release: &mut dyn FnMut(&HandOff)) -> A
 
 /// [`apply_with`] stopping the devices of a released feature.
 pub fn apply(want: &[&'static str]) -> Applied {
-    apply_with(want, &mut |h| {
+    let applied = apply_with(want, &mut |h| {
         if let How::Release(stop) = h.how {
             stop();
         }
-    })
+    });
+    // The PC lights are Foxglove's again: it writes what it still owes them (#1610).
+    if applied.back.contains(&"hideout.pclights") {
+        super::pc_lights::pause_changed();
+    }
+    applied
 }
 
 /// Forgets every hand-off (tests; a process starts with none).

@@ -880,6 +880,7 @@ mod tests {
             name: format!("zone {id}"),
             position: None,
             role: Default::default(),
+            away: Default::default(),
         }
     }
 

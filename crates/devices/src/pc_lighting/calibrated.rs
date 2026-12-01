@@ -248,6 +248,7 @@ mod tests {
                 name: "Diamond".into(),
                 position: None,
                 role: Default::default(),
+                away: Default::default(),
             }],
             Box::new(rec.clone()),
         )
@@ -265,6 +266,7 @@ mod tests {
                 name: "Diamond".into(),
                 position: None,
                 role: Default::default(),
+                away: Default::default(),
             }],
             Some(model.clone()),
         );

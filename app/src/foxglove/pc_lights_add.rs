@@ -80,6 +80,7 @@ impl Wizard {
                 name: name.to_string(),
                 position: None,
                 role: Default::default(),
+                away: Default::default(),
             })
             .collect()
     }
@@ -388,12 +389,14 @@ pub mod tests {
                     name: "Shelf left".into(),
                     position: None,
                     role: Default::default(),
+                    away: Default::default(),
                 },
                 ZoneSpec {
                     id: 3,
                     name: "Shelf right".into(),
                     position: None,
                     role: Default::default(),
+                    away: Default::default(),
                 },
             ]
         );

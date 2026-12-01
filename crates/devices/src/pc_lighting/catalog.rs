@@ -66,6 +66,36 @@ pub enum ZoneRole {
     Ambient,
 }
 
+/// What a zone shows while the computer is away: the display off, or asleep (#1610).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ZoneAway {
+    Dark,
+    /// Stays lit white: a part that should still be seen with the rest dark.
+    White,
+}
+
+/// What Foxglove does with a device while the computer is away (#1610).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeviceAway {
+    /// Its zones go dark (each as its [`ZoneAway`] says).
+    #[default]
+    Dark,
+    /// Left alone: its own firmware decides.
+    Own,
+}
+
+impl DeviceAway {
+    /// The catalog's name for it.
+    pub fn id(self) -> &'static str {
+        match self {
+            DeviceAway::Dark => "dark",
+            DeviceAway::Own => "own",
+        }
+    }
+}
+
 /// What kind of device a catalog entry is, for scenes' room map and the page: the catalog says
 /// it, not the driver (one protocol can drive a case and a strip).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -193,6 +223,11 @@ pub struct ZoneSpec {
     /// `role = "ambient"` for an area light; a point light when unset.
     #[serde(default)]
     pub role: ZoneRole,
+    /// `away = "white"` for a zone that stays lit white while the computer is away; dark
+    /// when unset. A local entry's unset zone takes the bundled zone's value
+    /// ([`Catalog::with_local`]).
+    #[serde(default)]
+    pub away: Option<ZoneAway>,
 }
 
 /// One known board.
@@ -209,10 +244,18 @@ pub struct CatalogDevice {
     /// How its thumbnail is drawn (`shape = "strip"`), when its kind doesn't say it well.
     #[serde(default)]
     pub shape: Option<Shape>,
-    /// The program that sets this device's own lights (`lighting_app = "Glow"`), named on the page
+    /// The app that sets this device's own lights (`lighting_app = "Glow"`), named on the page
     /// as where to change them while Foxglove can't (#1610). Unset unless established.
     #[serde(default)]
     pub lighting_app: Option<String>,
+    /// `away = "own"` for a device left alone while the display is off or the computer
+    /// sleeps; it goes dark when unset (#1610).
+    /// Unset is [`Self::at_away`]'s default, and takes a replaced bundled entry's value.
+    #[serde(default)]
+    pub away: Option<DeviceAway>,
+    /// What it does at sleep, where that differs from [`Self::away`] ([`Self::at_sleep`]).
+    #[serde(default)]
+    pub sleep: Option<DeviceAway>,
     /// Apps that may fight Foxglove over its lights (`[[device.conflict]]`).
     #[serde(default, rename = "conflict")]
     pub conflicts: Vec<Conflict>,
@@ -276,6 +319,8 @@ impl CatalogDevice {
             kind: DeviceKind::Other,
             shape: None,
             lighting_app: None,
+            away: None,
+            sleep: None,
             conflicts: Vec::new(),
             zones,
             color: None,
@@ -299,6 +344,16 @@ impl CatalogDevice {
             Protocol::WitmodLcd => self.witmod.as_ref().is_some_and(|w| w.ring_known()),
             Protocol::None => false,
         }
+    }
+
+    /// What it does while the display is off: [`Self::away`], else dark.
+    pub fn at_away(&self) -> DeviceAway {
+        self.away.unwrap_or_default()
+    }
+
+    /// What it does at sleep: [`Self::sleep`], else the same as [`Self::at_away`].
+    pub fn at_sleep(&self) -> DeviceAway {
+        self.sleep.unwrap_or(self.at_away())
     }
 
     /// What the board can do, as the catalog says.
@@ -364,6 +419,12 @@ impl CatalogDevice {
         if let Some(app) = &self.lighting_app {
             out.push_str(&format!("lighting_app = {}\n", quote(app)));
         }
+        if let Some(away) = self.away {
+            out.push_str(&format!("away = \"{}\"\n", away.id()));
+        }
+        if let Some(sleep) = self.sleep {
+            out.push_str(&format!("sleep = \"{}\"\n", sleep.id()));
+        }
         if let Some(hint) = &self.calibration_hint {
             out.push_str(&format!("calibration_hint = {}\n", quote(hint)));
         }
@@ -384,8 +445,13 @@ impl CatalogDevice {
                     ZoneRole::Point => "",
                     ZoneRole::Ambient => ", role = \"ambient\"",
                 };
+                let away = match z.away {
+                    None => "",
+                    Some(ZoneAway::Dark) => ", away = \"dark\"",
+                    Some(ZoneAway::White) => ", away = \"white\"",
+                };
                 out.push_str(&format!(
-                    "    {{ id = {}, name = {}{at}{role} }},\n",
+                    "    {{ id = {}, name = {}{at}{role}{away} }},\n",
                     z.id,
                     quote(&z.name)
                 ));
@@ -493,7 +559,10 @@ impl Catalog {
     }
 
     /// The user's own entries over this catalog: a local entry replaces a bundled one for the
-    /// same VID/PID, and a local hint a bundled one with the same id.
+    /// same VID/PID, and a local hint a bundled one with the same id. A local entry, or one
+    /// of its zones, that doesn't say what it does while away (or at sleep) takes that from
+    /// the replaced entry (the same zone), so an entry saved before the keys existed keeps
+    /// its white zone (#1610).
     pub fn with_local(mut self, local: &Catalog) -> Self {
         for h in &local.hints {
             self.hints.retain(|b| b.id != h.id);
@@ -502,6 +571,16 @@ impl Catalog {
         for d in &local.devices {
             let mut d = d.clone();
             d.local = true;
+            if let Some(known) = self.find(d.vid, d.pid) {
+                d.away = d.away.or(known.away);
+                d.sleep = d.sleep.or(known.sleep);
+                for zone in &mut d.zones {
+                    zone.away = zone.away.or_else(|| {
+                        let same = known.zones.iter().find(|k| k.id == zone.id);
+                        same.and_then(|k| k.away)
+                    });
+                }
+            }
             self.devices.retain(|b| (b.vid, b.pid) != (d.vid, d.pid));
             self.devices.push(d);
         }
@@ -816,6 +895,131 @@ mod tests {
 
     /// #1610: the mouse is data only, listed and not controllable.
     #[test]
+    fn away_and_sleep_are_read_written_and_optional() {
+        let entry = |keys: &str, zone: &str| {
+            format!(
+                "[[device]]\nname = \"Thing\"\nvid = 1\npid = 2\nprotocol = \"none\"\n{keys}\
+                 zones = [ {{ id = 1, name = \"a\"{zone} }} ]\n"
+            )
+        };
+        // Without the new keys an entry reads and is written as before: dark.
+        let plain = Catalog::parse(&entry("", "")).unwrap();
+        let d = &plain.devices[0];
+        assert_eq!(
+            (d.at_away(), d.at_sleep()),
+            (DeviceAway::Dark, DeviceAway::Dark)
+        );
+        assert_eq!(d.zones[0].away, None);
+        assert!(!d.to_toml().contains("away"), "{}", d.to_toml());
+        assert!(!d.to_toml().contains("sleep"), "{}", d.to_toml());
+        // `sleep` follows `away` unless it says otherwise.
+        let own = Catalog::parse(&entry("away = \"own\"\n", ", away = \"white\"")).unwrap();
+        let d = &own.devices[0];
+        assert_eq!(
+            (d.at_away(), d.at_sleep()),
+            (DeviceAway::Own, DeviceAway::Own)
+        );
+        assert_eq!(d.zones[0].away, Some(ZoneAway::White));
+        let back = Catalog::parse(&d.to_toml()).expect("written back");
+        assert_eq!(&back.devices[0], &{
+            let mut d = d.clone();
+            d.local = false;
+            d.color = None;
+            d
+        });
+        let split = Catalog::parse(&entry("sleep = \"own\"\n", "")).unwrap();
+        let d = &split.devices[0];
+        assert_eq!(
+            (d.at_away(), d.at_sleep()),
+            (DeviceAway::Dark, DeviceAway::Own)
+        );
+        let back = Catalog::parse(&d.to_toml()).expect("written back");
+        assert_eq!(back.devices[0].sleep, Some(DeviceAway::Own));
+        assert!(Catalog::parse(&entry("away = \"white\"\n", "")).is_err());
+        assert!(Catalog::parse(&entry("", ", away = \"own\"")).is_err());
+    }
+
+    /// #1610: a 45L entry saved before the `away` key keeps its diamond white; a zone that
+    /// says `dark` itself stays dark.
+    #[test]
+    fn a_local_entry_takes_the_bundled_away_value_where_it_sets_none() {
+        use super::super::{dark_colours, BLACK, WHITE};
+        let local = |diamond: &str| {
+            Catalog::parse(&format!(
+                "[[device]]\nname = \"Mine\"\nvid = 0x103C\npid = 0x84FD\n\
+                 protocol = \"omen-tracer\"\nzones = [ {{ id = 2, name = \"in\" }}, \
+                 {{ id = 1, name = \"top\"{diamond} }} ]\n"
+            ))
+            .unwrap()
+        };
+        let dark = |local: &Catalog| {
+            let merged = Catalog::bundled().with_local(local);
+            let case = merged.find(0x103c, 0x84fd).unwrap();
+            assert!(case.local);
+            dark_colours(case.at_away(), &case.zones, case.zones.len())
+        };
+        let old = local("");
+        assert_eq!(dark(&old), Some(vec![(0, BLACK), (1, WHITE)]), "by zone id");
+        assert!(
+            !old.to_toml().contains("away"),
+            "the user's file is as it was"
+        );
+        let own = local(", away = \"dark\"");
+        assert_eq!(dark(&own), Some(vec![(0, BLACK), (1, BLACK)]));
+        let back = Catalog::parse(&own.to_toml()).expect("written back");
+        assert_eq!(
+            dark(&back),
+            Some(vec![(0, BLACK), (1, BLACK)]),
+            "still its own"
+        );
+        // The device's own keys merge the same way; an explicit `dark` stays.
+        let entry = |keys: &str| {
+            Catalog::parse(&format!(
+                "[[device]]\nname = \"Mine\"\nvid = 1\npid = 2\nprotocol = \"none\"\n{keys}"
+            ))
+            .unwrap()
+        };
+        let merged = |keys: &str| {
+            let bundled = entry("away = \"own\"\nsleep = \"own\"\n");
+            let merged = bundled.with_local(&entry(keys));
+            let d = merged.find(1, 2).unwrap();
+            (d.at_away(), d.at_sleep())
+        };
+        assert_eq!(merged(""), (DeviceAway::Own, DeviceAway::Own));
+        assert_eq!(
+            merged("away = \"dark\"\n"),
+            (DeviceAway::Dark, DeviceAway::Own)
+        );
+        let kept = entry("away = \"dark\"\n");
+        assert!(kept.devices[0].to_toml().contains("away = \"dark\""));
+    }
+
+    #[test]
+    fn dark_colours_follow_the_catalog() {
+        use super::super::{dark_colours, BLACK, WHITE};
+        let c = Catalog::bundled();
+        let case = c.find(0x103c, 0x84fd).expect("the 45L");
+        let ids: Vec<u8> = case.zones.iter().map(|z| z.id).collect();
+        assert_eq!(ids, vec![1, 2, 5, 6, 7]);
+        assert_eq!(
+            dark_colours(case.at_away(), &case.zones, case.zones.len()),
+            Some(vec![
+                (0, WHITE),
+                (1, BLACK),
+                (2, BLACK),
+                (3, BLACK),
+                (4, BLACK)
+            ])
+        );
+        // A device that lists no zones (a Dynamic Lighting one) goes dark on every one.
+        assert_eq!(
+            dark_colours(DeviceAway::Dark, &[], 2),
+            Some(vec![(0, BLACK), (1, BLACK)])
+        );
+        assert_eq!(dark_colours(DeviceAway::Own, &case.zones, 5), None);
+    }
+
+    #[test]
     fn the_bundled_mouse_is_listed_only() {
         let c = Catalog::bundled();
         let mouse = c.find(0x3794, 0xA300).expect("the mouse");
@@ -879,6 +1083,7 @@ mod tests {
             name: "Logo".into(),
             position: None,
             role: ZoneRole::Point,
+            away: Default::default(),
         }];
         local.put(zoned.clone());
         let again = Catalog::parse(&local.to_toml()).unwrap();
@@ -927,6 +1132,7 @@ mod tests {
                 name: "Logo".into(),
                 position: Some([40, 12]),
                 role: ZoneRole::Ambient,
+                away: Default::default(),
             }],
         );
         let mut local = Catalog::default();

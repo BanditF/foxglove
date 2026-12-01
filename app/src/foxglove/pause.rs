@@ -35,6 +35,7 @@ pub fn set(paused: bool) {
     super::scene_run::pause_changed(paused);
     // With identity, the keyboard's LampArrays go back to Windows' order, or are held again.
     super::lamp_hold::pause_changed(paused);
+    super::pc_lights::pause_changed();
     // "Find my LEDs" ends: it may not drive the lights while paused.
     super::led_map_ui::pause_changed(paused);
     // The live wallpaper feed goes quiet, or live again (#499).
