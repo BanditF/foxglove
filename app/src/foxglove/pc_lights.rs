@@ -4013,7 +4013,7 @@ mod tests {
         assert_eq!(take(&sent), case_saved_reports());
     }
 
-    /// #1610 A16: both reasons must clear. A resume with the display off stays dark; a
+    /// #1610 A15: both reasons must clear. A resume with the display off stays dark; a
     /// display edge while asleep waits for the resume.
     #[test]
     fn the_lights_come_back_only_when_neither_reason_holds() {
@@ -4120,7 +4120,7 @@ mod tests {
         }
     }
 
-    /// #1610: a board that blocks holds sleep back no longer than the wait; it and the
+    /// #1610 A16: a board that blocks holds sleep back no longer than the wait; it and the
     /// devices after it are named as not reached, and nothing more is written for that
     /// suspend.
     #[test]
