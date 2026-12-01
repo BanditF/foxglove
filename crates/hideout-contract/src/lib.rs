@@ -50,7 +50,8 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// The contract version this crate reads (`hub` in a manifest, §8.7). 1.1 since spec v1.4 (a
 /// `file` setting kind and its `filter` key); 1.2 since spec v1.10 (`[limits]`); 1.3 since spec
 /// v1.12 (the host services' messages, §8.10, §8.11).
-/// 1.4 since spec v1.19 (`hub.show`, section 8.8); 1.5 since spec v1.20 (`facts.demand`).
+/// 1.4 since spec v1.19 (`hub.show`, section 8.8); 1.5 since spec v1.20 (`facts.demand`);
+/// 1.6 since spec v1.29 (`[[launch]]` and the button prop `launch`, section 4.11).
 pub const HUB_VERSION: Version = Version { major: 1, minor: 6 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test

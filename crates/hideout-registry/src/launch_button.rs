@@ -3,11 +3,10 @@
 //! start. It must pass the same identity and file check as the app's own `run[0]`, and is refused
 //! when that can't be done. Starts nothing.
 //!
-//! - An added app (`adopted`) has no file list; the only recorded program is the one the user
-//!   allowed. So its entry starts that very file, with a live Allow that holds its hash. An app
-//!   whose OK is for one run (#1452) starts nothing this way.
-//! - Any other app is checked as for a start (its whole folder against its file list), and the
-//!   program must be a listed file inside that folder.
+//! Only an added app (`adopted`) may declare one. It has no file list; the only recorded program
+//! is the one the user allowed. So its entry starts that very file, with a live Allow that holds
+//! its hash. An app whose OK is for one run (#1452) starts nothing this way. Any other app
+//! (catalog, sideload, lab) starts nothing, whatever its manifest says.
 
 use std::path::PathBuf;
 
@@ -32,8 +31,8 @@ pub enum LaunchRefused {
     NeedsReview,
     /// An app whose OK is for one run: only its own start is covered.
     OneRun,
-    /// The app's files are not the ones that were checked.
-    FilesChanged,
+    /// Not an added app: only those may start a program from their page.
+    NotAdded,
     /// A file couldn't be read.
     Unreadable,
 }
@@ -46,10 +45,8 @@ pub struct DeclaredLaunch {
     pub program: PathBuf,
     /// The entry's fixed arguments.
     pub args: Vec<String>,
-    /// For an added app: its own program and arguments (`run`).
-    own: Option<(PathBuf, Vec<String>)>,
-    /// The installed version's folder.
-    dir: PathBuf,
+    /// The app's own program and arguments (`run`).
+    own: (PathBuf, Vec<String>),
 }
 
 impl Registry {
@@ -63,15 +60,17 @@ impl Registry {
         if self.revocation_of(id).is_some() {
             return Err(LaunchRefused::Withdrawn);
         }
-        let adopted = m.source == ADOPTED;
-        if adopted && (m.one_run.is_some() || self.one_run(id).is_some()) {
+        // Only an added app: a program of any other app is never started this way.
+        if m.source != ADOPTED {
+            return Err(LaunchRefused::NotAdded);
+        }
+        if m.one_run.is_some() || self.one_run(id).is_some() {
             return Err(LaunchRefused::OneRun);
         }
-        if adopted
-            && !m
-                .bound
-                .as_ref()
-                .is_some_and(|b| !b.void && !b.exe_sha256.is_empty())
+        if !m
+            .bound
+            .as_ref()
+            .is_some_and(|b| !b.void && !b.exe_sha256.is_empty())
         {
             return Err(LaunchRefused::NeedsReview);
         }
@@ -79,8 +78,7 @@ impl Registry {
             Failure::Io(_) => LaunchRefused::Unreadable,
             _ if self.app_file_unreadable(id) => LaunchRefused::Unreadable,
             Failure::Check(e) if e.id == ErrorId::TrustRevoked => LaunchRefused::Withdrawn,
-            _ if adopted => LaunchRefused::NeedsReview,
-            _ => LaunchRefused::FilesChanged,
+            _ => LaunchRefused::NeedsReview,
         })?;
         let manifest = self.manifest(id).ok_or(LaunchRefused::Unreadable)?;
         let entry = manifest
@@ -98,19 +96,13 @@ impl Registry {
                 l.dir.join(p)
             }
         };
-        let own = if adopted {
-            let run = l.run.as_deref().unwrap_or_default();
-            let (own0, own_args) = run.split_first().ok_or(LaunchRefused::NeedsReview)?;
-            Some((under(own0), own_args.to_vec()))
-        } else {
-            None
-        };
+        let run = l.run.as_deref().unwrap_or_default();
+        let (own0, own_args) = run.split_first().ok_or(LaunchRefused::NeedsReview)?;
         Ok(DeclaredLaunch {
             id: id.into(),
             program: under(run0),
             args: args.to_vec(),
-            own,
-            dir: l.dir.clone(),
+            own: (under(own0), own_args.to_vec()),
         })
     }
 
@@ -122,20 +114,7 @@ impl Registry {
         path: &str,
         sha256: &str,
     ) -> Result<(), LaunchRefused> {
-        let Some((own, own_args)) = &d.own else {
-            // `pinned_files_void` leaves a file outside the folder alone, so that is refused
-            // here.
-            let dir = canonical_path(&d.dir).map_err(|_| LaunchRefused::Unreadable)?;
-            let norm = |p: &str| p.replace('/', "\\").to_lowercase();
-            let inside = format!("{}\\", norm(&dir).trim_end_matches('\\'));
-            return if norm(path).starts_with(&inside)
-                && self.pinned_files_void(&d.id, path, sha256).is_none()
-            {
-                Ok(())
-            } else {
-                Err(LaunchRefused::FilesChanged)
-            };
-        };
+        let (own, own_args) = &d.own;
         let own = canonical_path(own).map_err(|_| LaunchRefused::NeedsReview)?;
         // The app's own program, with the bytes and the app's arguments as allowed.
         if same_path(path, &own)

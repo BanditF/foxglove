@@ -4878,18 +4878,6 @@
         }
       }
     },
-    "manifests/valid/launch-service.toml": {
-      "spec": [
-        "4.2",
-        "4.11"
-      ],
-      "result": "valid",
-      "note": "[[launch]] (v1.29, hub 1.6): a program inside the app's folder with fixed arguments, started only on the user's press.",
-      "normalized": {
-        "id": "foxglove.example-art",
-        "hub": "1.6"
-      }
-    },
     "manifests/valid/launch-adopted.toml": {
       "spec": [
         "4.2",
@@ -4920,6 +4908,15 @@
       "id": "manifest.launch",
       "note": "An adopted app's [[launch]] starts its own run[0] and no other program. (v1.29)"
     },
+    "manifests/invalid/launch-service.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "invalid",
+      "id": "manifest.launch",
+      "note": "[[launch]] is for adopted apps only: a service app's launch is refused. (v1.29)"
+    },
     "manifests/invalid/launch-outside-folder.toml": {
       "spec": [
         "4.2",
@@ -4927,7 +4924,7 @@
       ],
       "result": "invalid",
       "id": "manifest.launch",
-      "note": "A service app's [[launch]] program stays inside its folder. (v1.29)"
+      "note": "A service app's [[launch]] with a program outside its folder is refused. (v1.29)"
     },
     "manifests/invalid/limits-hub-1-1.toml": {
       "spec": [

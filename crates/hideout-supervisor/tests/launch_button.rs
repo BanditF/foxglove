@@ -140,6 +140,45 @@ fn an_app_the_user_has_not_allowed_starts_nothing() {
     let _ = std::fs::remove_dir_all(&b);
 }
 
+#[test]
+fn an_app_that_was_not_added_starts_nothing() {
+    // A sideloaded app (developer mode) that is installed, on and unchanged, whatever its
+    // manifest says about a launch.
+    std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
+    let b = base("sideload");
+    let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let folder = b.join("src");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(
+        Path::new(&windir).join("System32").join("PING.EXE"),
+        folder.join("app.exe"),
+    )
+    .unwrap();
+    let manifest = [
+        format!("id = \"{ID}\""),
+        "name = \"An app\"".to_string(),
+        "version = \"0.1.0\"".to_string(),
+        "kind = \"service\"".to_string(),
+        "family = \"third-party\"".to_string(),
+        "hub = \"1.0\"".to_string(),
+        "visibility = \"private\"".to_string(),
+        "run = [\"app.exe\", \"-n\", \"60\", \"127.0.0.1\"]".to_string(),
+    ]
+    .join("\n");
+    std::fs::write(folder.join("module.toml"), manifest).unwrap();
+    let home = b.join("home");
+    let mut reg = Registry::open(&home, true).unwrap();
+    reg.install(&folder, NOW, &|_, _| Ok(())).unwrap();
+    reg.set_enabled(ID, true).unwrap();
+    let (answer, asked) = press(&home, "web-ui", false);
+    assert_eq!(
+        answer,
+        Err("Hideout can't start this one. Start it yourself.".to_string())
+    );
+    assert!(asked.is_empty());
+    let _ = std::fs::remove_dir_all(&b);
+}
+
 /// This process in a job of its own that lets a child leave it, once. Returns the job.
 fn own_job() -> HANDLE {
     // SAFETY: an unnamed job, kept for the life of this test process; the limit struct is

@@ -863,8 +863,8 @@ fn same_program(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(&b.replace('/', "\\"))
 }
 
-/// The `[[launch]]` rules (§4.11): a program app only, unique ids, an `.exe`; a service app's
-/// stays inside its folder, an adopted app's is its own `run[0]`.
+/// The `[[launch]]` rules (§4.11): an adopted app only, unique ids, an `.exe` that is the app's
+/// own `run[0]`.
 fn check_launches(
     kind: Kind,
     run: Option<&[String]>,
@@ -874,8 +874,8 @@ fn check_launches(
     if launches.is_empty() {
         return Ok(());
     }
-    if !matches!(kind, Kind::Service | Kind::Adopted) {
-        return fail(ManifestLaunch, "[[launch]] is for service and adopted apps");
+    if kind != Kind::Adopted {
+        return fail(ManifestLaunch, "[[launch]] is for adopted apps only");
     }
     unique_ids(
         launches.iter().map(|l| l.id.as_str()),
@@ -892,16 +892,15 @@ fn check_launches(
                 format!("launch {}: run[0] is an .exe file", l.id),
             );
         }
-        let (ok, rule) = match kind {
-            Kind::Adopted => (
-                run.and_then(|r| r.first())
-                    .is_some_and(|own| same_program(own, program)),
-                "an adopted app's launch starts its own run[0]",
-            ),
-            _ => (stays_inside(program), "run[0] must stay inside the folder"),
-        };
-        if !ok {
-            return fail(ManifestLaunch, format!("launch {}: {rule}", l.id));
+        let own = run.and_then(|r| r.first());
+        if !own.is_some_and(|own| same_program(own, program)) {
+            return fail(
+                ManifestLaunch,
+                format!(
+                    "launch {}: an adopted app's launch starts its own run[0]",
+                    l.id
+                ),
+            );
         }
     }
     Ok(())

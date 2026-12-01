@@ -574,8 +574,12 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, false, &name)
                     });
                 }
-                // A declared accessible name beats the visible words ("Reconnect Bandit HUD").
-                if let (Some(name), true) = (s(&p, "name"), bound.is_none() && !off) {
+                // A declared accessible name beats the visible words ("Reconnect Bandit HUD"),
+                // except on a `launch` button, which is announced as drawn: what it starts is
+                // what the person reads.
+                if let (Some(name), true) =
+                    (s(&p, "name"), bound.is_none() && !off && launch.is_none())
+                {
                     let (enabled, name) = (ui.is_enabled(), name.to_string());
                     button.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &name)

@@ -838,7 +838,7 @@ plug-ins** (no dylibs, no scripts in the hub).
 | `[[ui.panels]]`, `[[ui.windows]]` | arrays of tables | no | UI contributions (§4.7). |
 | `[[settings]]`, `[[actions]]`, `[[secrets]]` | arrays of tables | no | As plugin.toml, plus `when` (§4.7); (v1.4, hub 1.1) settings also take `kind = "file"` and `filter`. |
 | `[[mcp.tools]]` | array of tables | no | Tools for the MCP bridge (§9). |
-| `[[launch]]` | array of tables | no | (v1.29, hub 1.6) Programs the user starts from the app's page (§4.11). |
+| `[[launch]]` | array of tables | no | (v1.29, hub 1.6) Programs an adopted app lets the user start from its page (§4.11). |
 | `[[pin]]` | array of tables | `runtime` only | Upstream archives (§4.8). |
 | `[edition]` | table | edition content only | §4.9. |
 
@@ -1146,9 +1146,15 @@ file:
 A program the app declares, which the user starts with a button on the app's page. Keys: `id`
 (`a-z`, `0-9`, `-`, unique in the list) and `run` (the program, then its fixed arguments).
 
-- For `service` and `adopted` apps only. `run[0]` ends in `.exe`. A `service` app's stays
-  inside its folder (as `run[0]` of a start); an `adopted` app's is its own `run[0]`. Anything
-  else is `manifest.launch`.
+- For `adopted` apps only (any other kind is `manifest.launch`). `run[0]` ends in `.exe` and is
+  the app's own `run[0]`; the entry's other arguments are fixed. Anything else is
+  `manifest.launch`. A hub refuses a press for an app that is not adopted.
+- What starts is not sandboxed: it is an ordinary program of the user, outside the app's
+  AppContainer even when the app itself runs contained. That is why only the user's own
+  press in the hub's UI, the one verified `run[0]` of an adopted app and fixed arguments
+  qualify.
+- What starts has no window: the program is started hidden, so it suits a program that serves
+  or works in the background.
 - The hub starts it only on the user's own press of a `launch` button (§5.2) in the hub's own
   UI: never on a request or method call of an app, a registration, patch or redraw, a timer,
   a tray or key action, the palette, or an outside program. A hub that serves lab control
@@ -3137,6 +3143,8 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   doesn't hold (§8.5); no message and no manifest key. (v1.15) Spec 1.15 stays `hub` 1.3: one
   more refusal, `lease.limit` (§8.5). (v1.16) Spec 1.16 stays `hub` 1.3: the `action` slot and
   the `tray` source were in the vocabulary since 1.0; it adds hub behaviour only (§4.6, §5.1).
+  (v1.19 to v1.29) Spec 1.19 is `hub` 1.4 and 1.20 is `hub` 1.5 (above); spec 1.29 is `hub` 1.6
+  (`[[launch]]`, the button prop `launch`, §4.11).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).

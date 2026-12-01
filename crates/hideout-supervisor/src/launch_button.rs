@@ -31,7 +31,6 @@ const WITHDRAWN: &str = "This version was withdrawn. Update the app, then try ag
 const NO_ENTRY: &str = "Update the app, then try again.";
 const NEEDS_REVIEW: &str = "Review the app in Hideout's Apps page, then try again.";
 const ONE_RUN: &str = "Hideout can't start this one. Start it yourself.";
-const FILES_CHANGED: &str = "Its files changed. Update the app, then try again.";
 const UNREADABLE: &str = "Its program couldn't be read. Try again.";
 const MISSING: &str = "Its program is missing. Install the app again.";
 const HELD: &str = "Windows won't let it run on its own. Start it yourself.";
@@ -52,8 +51,7 @@ fn line(e: LaunchRefused) -> &'static str {
         LaunchRefused::Withdrawn => WITHDRAWN,
         LaunchRefused::NoEntry => NO_ENTRY,
         LaunchRefused::NeedsReview => NEEDS_REVIEW,
-        LaunchRefused::OneRun => ONE_RUN,
-        LaunchRefused::FilesChanged => FILES_CHANGED,
+        LaunchRefused::OneRun | LaunchRefused::NotAdded => ONE_RUN,
         LaunchRefused::Unreadable => UNREADABLE,
     }
 }
@@ -217,7 +215,6 @@ mod tests {
             NO_ENTRY,
             NEEDS_REVIEW,
             ONE_RUN,
-            FILES_CHANGED,
             UNREADABLE,
             MISSING,
             HELD,
