@@ -687,6 +687,10 @@ struct Inner {
     /// Held for the whole of [`Supervisor::catalog_accepted`], from its registry read on: an
     /// older read never undoes what a newer one judged (#1575). Taken before every other lock.
     judging: Mutex<()>,
+    /// Held from a registry read to the router taking what that read says of the apps' catalog
+    /// entries ([`Supervisor::follow_catalog`]): an older read never replaces a newer one.
+    /// Taken after `judging`, before the router's lock.
+    catalog_view: Mutex<()>,
 }
 
 // The lab hub's update and quarantine verbs (#1096).
@@ -1088,6 +1092,7 @@ impl Supervisor {
             applying: Mutex::new(BTreeMap::new()),
             lab: lab::LabState::default(),
             judging: Mutex::new(()),
+            catalog_view: Mutex::new(()),
         }));
         {
             // A turn-off finds the supervisor of its hub folder here ([`revoke_items_in`]).
@@ -1263,6 +1268,7 @@ impl Supervisor {
             }
         };
         rejudge_versions(&self.0.hub, &reg);
+        self.follow_catalog(None);
         let known = self.0.policy.lock().unwrap().known();
         for id in known {
             self.feed_kept(&reg, &id);
@@ -3366,6 +3372,34 @@ impl Supervisor {
         }
     }
 
+    /// Gives the router what the installed copy's own catalog entry says now, for `only` one
+    /// app or for every installed one: before each start, once its check passed, and after
+    /// each accepted source list (#1640).
+    fn follow_catalog(&self, only: Option<&str>) {
+        let _one = self
+            .0
+            .catalog_view
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let reg = match Registry::open_from_env(&self.0.home) {
+            Ok(r) => r,
+            Err(e) => {
+                log::warn!("supervisor: registry not read for the apps' catalog entries ({e:?})");
+                return;
+            }
+        };
+        let entries: Vec<ModuleEntry> = reg
+            .inventory
+            .modules
+            .keys()
+            .filter(|id| only.is_none_or(|o| o == id.as_str()))
+            .filter_map(|id| ModuleEntry::from_registry(&reg, id))
+            .collect();
+        self.0
+            .hub
+            .act(|r| entries.iter().flat_map(|e| r.set_catalog(e)).collect());
+    }
+
     /// Narrows the router's in-memory grants to what the file holds, for every module, and in
     /// the same step tells it what each app asks for (#1534): a start is never judged by an
     /// older list than the file's.
@@ -3469,6 +3503,9 @@ impl Supervisor {
             Some(NOT_LISTED) => NOT_LISTED.to_string(),
             _ => format!("{e:?}"),
         })?;
+        // The copy passed its check: the router holds what its own entry lists, whatever it
+        // held before (a list not usable at the hub's start, or the copy gone back from).
+        self.follow_catalog(Some(id));
         let run = l.run.clone().ok_or("no run in the manifest")?;
         let exe = program_of(&l.dir, &run[0]);
         // An adopted module (absolute run[0]) runs from its own install folder, not the hub's
@@ -5149,6 +5186,10 @@ mod narrow_tests;
 #[cfg(test)]
 #[path = "driver_withdrawn_tests.rs"]
 mod withdrawn_tests;
+
+#[cfg(test)]
+#[path = "driver_own_entry_tests.rs"]
+mod own_entry_tests;
 
 #[cfg(test)]
 mod prepared_tests {

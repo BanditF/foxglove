@@ -829,6 +829,108 @@ impl Router {
         self.modules.insert(m.id.clone(), m);
     }
 
+    /// Takes what a known module's own catalog entry decides, `provide` and the channel
+    /// classes, from `m` (a new [`ModuleEntry::from_registry`]); its name, grants and manifest
+    /// data stay. The caller sends it before each launch and after each accepted source list
+    /// (#1640). What the new entry no longer lists goes at once: routes, leases, handed-out
+    /// channels, waiting calls and facts held through an ownership that ended. What it lists
+    /// again comes back without a second registration.
+    pub fn set_catalog(&mut self, m: &ModuleEntry) -> Vec<Out> {
+        let mut out = Vec::new();
+        let id = m.id.as_str();
+        let Some(e) = self.modules.get_mut(id) else {
+            return out;
+        };
+        if e.catalog_provide == m.catalog_provide && e.channel_risk == m.channel_risk {
+            return out;
+        }
+        e.catalog_provide = m.catalog_provide.clone();
+        let old = std::mem::replace(&mut e.channel_risk, m.channel_risk.clone());
+        let before = self.route_set();
+        let owners: Vec<(String, String)> = self
+            .fact_owners
+            .iter()
+            .map(|r| (r.module.clone(), r.pattern.clone()))
+            .collect();
+        self.drop_disallowed_routes();
+        for (module, pattern) in before.difference(&self.route_set()) {
+            let wanted = self.wanted.entry(module.clone()).or_default();
+            if !wanted.contains(pattern) {
+                wanted.push(pattern.clone());
+            }
+        }
+        // A program outside Hideout was let in under the old class: it asks again.
+        self.end_channels(
+            |_, h| {
+                h.module == id
+                    && matches!(h.consumer, Consumer::Tool(_))
+                    && old.get(&h.channel) != m.channel_risk.get(&h.channel)
+            },
+            &mut out,
+        );
+        self.end_lost_channels(&mut out);
+        self.clear_unowned_facts(&owners, &mut out);
+        self.refuse_unlisted_queued(id, &mut out);
+        self.restore_wanted();
+        self.publish_changed_provides(&before, &mut out);
+        self.end_unrouted_leases(|_, _| false, &mut out);
+        self.sync_lease_holders(&mut out);
+        out
+    }
+
+    /// Clears the facts a module wrote through an ownership in `before` that it no longer
+    /// holds, unless another ownership or a `facts.write` still covers the key.
+    fn clear_unowned_facts(&mut self, before: &[(String, String)], out: &mut Vec<Out>) {
+        let owns = |m: &str, p: &str| {
+            self.fact_owners
+                .iter()
+                .any(|r| r.module == m && r.pattern == p)
+        };
+        let mut gone: Vec<String> = self
+            .fact_writers
+            .iter()
+            .filter(|(key, m)| {
+                before
+                    .iter()
+                    .any(|(o, p)| o == *m && !owns(o, p) && key_matches(p, key))
+                    && !self
+                        .fact_owners
+                        .iter()
+                        .any(|r| &r.module == *m && key_matches(&r.pattern, key))
+                    && !self.held(m).kept().can_write_fact(key)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        gone.sort();
+        for key in gone {
+            self.fact_writers.remove(&key);
+            self.set_fact(&key, Value::Null, out);
+        }
+    }
+
+    /// Answers the calls waiting for `module` that its catalog entry no longer lists.
+    fn refuse_unlisted_queued(&mut self, module: &str, out: &mut Vec<Out>) {
+        let Some(listed) = self
+            .modules
+            .get(module)
+            .and_then(|m| m.catalog_provide.clone())
+        else {
+            return;
+        };
+        let mut keep = VecDeque::new();
+        while let Some(q) = self.queue.pop_front() {
+            if q.module == module && !listed.iter().any(|c| covers(c, &q.method)) {
+                out.push(Out::Send(
+                    q.caller,
+                    error(&q.id, code::DISCONNECTED, "disconnected", None),
+                ));
+            } else {
+                keep.push_back(q);
+            }
+        }
+        self.queue = keep;
+    }
+
     /// The module's `[[actions]]` ids (from its manifest), so `ui.register` refuses a button
     /// whose `action` names none of them (`ui.action`, spec v1.4).
     pub fn set_actions(&mut self, module: &str, actions: Vec<String>) {
@@ -4193,6 +4295,20 @@ impl Router {
         out.push(Out::Send(conn, denied(id, Some(NOT_ALLOWED_YET))));
     }
 
+    /// Whether the module's catalog entry not listing `pattern` is what keeps it out: the
+    /// grant `provide:` holds, so a later list that has it brings the route back (#1640).
+    fn rejected_by_catalog_alone(&self, module: &str, caps: &Caps, pattern: &str) -> bool {
+        self.modules.get(module).is_some_and(|e| {
+            e.catalog_provide
+                .as_ref()
+                .is_some_and(|c| !c.iter().any(|c| covers(c, pattern)))
+                && caps.provides(pattern)
+                && !HUB_OWNED.iter().any(|a| overlap(a, pattern))
+                && (matches!(e.holder, Holder::FirstParty | Holder::ModulesModule)
+                    || !FIRST_PARTY_AREAS.iter().any(|a| overlap(a, pattern)))
+        })
+    }
+
     /// The one authority check for providing a method pattern (§6.3), used by `module.register`,
     /// by the routing fallback and when the registry reloads: the grant `provide:`, never a
     /// hub-owned name; a module with a catalog entry only what it lists, and a third-party one
@@ -4464,7 +4580,8 @@ impl Router {
                 || (!taken
                     && ((module == LEGACY_FOXGLOVE_ID
                         && (allowed || self.rejected_by_grant_alone(module, &p)))
-                        || self.rejected_by_provide_alone(module, &p)))
+                        || self.rejected_by_provide_alone(module, &p)
+                        || self.rejected_by_catalog_alone(module, caps, &p)))
             {
                 wanted.push(p.clone());
             }
@@ -4504,7 +4621,10 @@ impl Router {
             }
             // Kept also while its permission is off: every use asks again
             // ([`Router::still_offers`]), so an Allow needs no second registration.
-            if allowed || self.could_offer(module, &ch) {
+            // Kept also while only the catalog entry leaves it out (#1640).
+            let unlisted = !self.catalog_allows(module, &ch)
+                && (caps.offers(&ch) || self.declares_channel(module, &ch));
+            if allowed || unlisted || self.could_offer(module, &ch) {
                 channels.push(ch);
             }
         }
