@@ -10,7 +10,8 @@ use hideout_router::{Router, Settings};
 #[test]
 fn every_hub_verb_is_refused_outside_a_lab_hub() {
     // No HIDEOUT_LAB in this test binary: the registry reads lab mode off.
-    let home = std::env::temp_dir().join(format!("hideout-lab-verbs-off-{}", std::process::id()));
+    let home =
+        crate::scratch::temp_dir().join(format!("hideout-lab-verbs-off-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));

@@ -920,9 +920,7 @@ fn assert_sandboxed(path: &Path) {
 pub fn test_config_dir() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir()
-            .join(format!("foxglove-tests-{}", std::process::id()))
-            .join("config");
+        let dir = crate::scratch::process_dir("foxglove-tests").join("config");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temp settings folder");
         std::env::set_var("FOXGLOVE_CONFIG_DIR", &dir);
@@ -971,7 +969,7 @@ mod tests {
 
     #[test]
     fn store_stays_inside_the_config_dir() {
-        let tmp = std::env::temp_dir().join("foxglove-run-1");
+        let tmp = crate::scratch::temp_dir().join("foxglove-run-1");
         assert_eq!(
             path_for(Some(tmp.clone()), Some(tmp.join("settings.ini"))),
             Some(tmp.join("foxglove.toml"))
@@ -1259,7 +1257,7 @@ keep = true
     #[test]
     fn a_save_with_no_setup_lands_in_the_test_folder() {
         let sandbox = test_sandbox().expect("a test build always has its sandbox");
-        let root = std::env::temp_dir().join(format!("foxglove-tests-{}", std::process::id()));
+        let root = crate::scratch::process_dir("foxglove-tests");
         assert!(sandbox.starts_with(&root), "{}", sandbox.display());
         let path = path().unwrap();
         assert_eq!(path, sandbox.join("foxglove.toml"));

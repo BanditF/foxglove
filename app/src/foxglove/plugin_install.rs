@@ -471,7 +471,11 @@ fn zip_dir(dir: &Path) -> Result<PathBuf, String> {
         }
         Ok(())
     }
-    let out = std::env::temp_dir().join(format!("foxglove-autoinstall-{}.zip", std::process::id()));
+    #[cfg(not(test))]
+    let base = std::env::temp_dir();
+    #[cfg(test)]
+    let base = crate::scratch::temp_dir();
+    let out = base.join(format!("foxglove-autoinstall-{}.zip", std::process::id()));
     let mut z = zip::ZipWriter::new(std::fs::File::create(&out).map_err(|e| e.to_string())?);
     add(&mut z, dir, dir)?;
     z.finish().map_err(|e| e.to_string())?;
@@ -551,8 +555,8 @@ mod tests {
     fn zip_with(entries: &[(&str, &[u8])]) -> PathBuf {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("foxglove-plugin-{}-{n}.zip", std::process::id()));
+        let path = crate::scratch::temp_dir()
+            .join(format!("foxglove-plugin-{}-{n}.zip", std::process::id()));
         let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         for (name, bytes) in entries {
             z.start_file(*name, zip::write::SimpleFileOptions::default())
@@ -573,7 +577,7 @@ mod tests {
         });
         let real = roaming.join("Foxglove").join("config");
         let real = real.as_path();
-        let test = std::env::temp_dir().join("foxglove-lab-1");
+        let test = crate::scratch::temp_dir().join("foxglove-lab-1");
         assert!(autoinstall_allowed(true, Some(&test), Some(real)).is_ok());
         assert!(
             autoinstall_allowed(false, Some(&test), Some(real)).is_err(),
@@ -609,7 +613,8 @@ mod tests {
 
     #[test]
     fn a_folder_zips_with_its_files_at_the_top() {
-        let dir = std::env::temp_dir().join(format!("foxglove-zipdir-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-zipdir-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("plugin.toml"), "id").unwrap();
         std::fs::write(dir.join("bin/run.exe"), "not a program").unwrap();
@@ -624,8 +629,8 @@ mod tests {
 
     #[test]
     fn unpacks_safely() {
-        let dir =
-            std::env::temp_dir().join(format!("foxglove-plugin-unpack-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir()
+            .join(format!("foxglove-plugin-unpack-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let good = zip_with(&[("plugin.toml", b"id = 1"), ("bin/run.exe", b"x")]);
         unpack(&good, &dir).unwrap();
@@ -866,7 +871,8 @@ permissions = [\"facts.write:mine.*\"]
         let release = MIC_BUILD
             .replace("Mic mute (my build)", "Mic mute")
             .replace("0.0.1", "1.0.0");
-        let files = std::env::temp_dir().join(format!("foxglove-signed-{}", std::process::id()));
+        let files =
+            crate::scratch::temp_dir().join(format!("foxglove-signed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&files);
         std::fs::create_dir_all(&files).unwrap();
         std::fs::write(files.join("plugin.toml"), &release).unwrap();

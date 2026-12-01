@@ -24,6 +24,10 @@ mod names;
 #[cfg(windows)]
 mod win;
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 pub use names::{clean_program_name, pick_program_name, program_name};
 
 /// The file in the hub's home that keeps the apps seen (`apps.seen.<name>`), one label a line.
@@ -334,7 +338,8 @@ mod tests {
             parse_seen("example-app\n\nTool64\ntool64\nbad label\n"),
             names(&["example-app", "tool64"])
         );
-        let dir = std::env::temp_dir().join(format!("hideout-appwatch-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-appwatch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join(SEEN_FILE);
         write_seen(&f, &names(&["b", "a"]));
@@ -355,7 +360,8 @@ mod tests {
 
     #[test]
     fn forgetting_with_no_watch_removes_the_file() {
-        let dir = std::env::temp_dir().join(format!("hideout-appwatch-f{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-appwatch-f{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(SEEN_FILE),

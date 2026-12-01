@@ -797,7 +797,8 @@ pub(crate) mod tests {
     /// found, a folder without one is skipped, and the folder on screen is matched.
     #[test]
     fn manifests_are_found_in_wallpaper_engine_folders() {
-        let base = std::env::temp_dir().join(format!("foxglove-manifests-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("foxglove-manifests-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let we = base.join("steamapps/common/wallpaper_engine");
         let reef = we.join("projects/myprojects/reef");

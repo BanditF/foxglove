@@ -3,6 +3,9 @@
 //! verifies, a field that can't be read leaves the catalog accepted, and the registry names the
 //! release of an installed module from its own source only. Window-free; keys made per run.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use foxglove_plugin_trust::sign;
 use hideout_contract::module::Visibility;
 use hideout_contract::release::{update_url, RELEASES_URL};
@@ -93,7 +96,7 @@ fn a_catalog_with_the_field_verifies_and_a_bad_one_is_ignored() {
 
 #[test]
 fn the_registry_names_the_release_from_the_modules_own_source_and_version() {
-    let home = std::env::temp_dir()
+    let home = crate::scratch::temp_dir()
         .join("hideout-registry-hub-release")
         .join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&home);

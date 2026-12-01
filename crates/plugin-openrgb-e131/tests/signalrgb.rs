@@ -3,6 +3,9 @@
 //! Foxglove runs it, and drive the keyboard's lease: a low lease on the first colour, the same
 //! lease changed on the next, and given back when SignalRGB closes.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::sync::Arc;

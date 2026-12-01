@@ -1,6 +1,9 @@
 //! The countdown screen at the size Foxglove gives (#560): the runner starts the focus timer as
 //! Foxglove does, against a mock keyboard whose info screen isn't the Corne's 64x52.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,7 +43,7 @@ impl Devices for Mock {
 #[test]
 fn the_countdown_is_drawn_at_the_screens_size() {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_focus-timer"));
-    let dir = std::env::temp_dir().join(format!("focus-timer-screen-{}", std::process::id()));
+    let dir = crate::scratch::temp_dir().join(format!("focus-timer-screen-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&exe, dir.join(exe.file_name().unwrap())).unwrap();
     let spec = PluginSpec {

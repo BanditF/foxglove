@@ -707,7 +707,7 @@ pub mod tests {
 
     #[test]
     fn trust_and_verdicts() {
-        let dir = std::env::temp_dir().join(format!("foxglove-trust-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("foxglove-trust-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("plugin.toml"), "x").unwrap();
@@ -781,8 +781,8 @@ pub mod tests {
 
     #[test]
     fn cache_is_swapped_in_whole() {
-        let dir =
-            std::env::temp_dir().join(format!("foxglove-catalog-cache-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir()
+            .join(format!("foxglove-catalog-cache-{}", std::process::id()));
         let set = |n: u8| Signed::from_files([vec![n], vec![n], vec![n], vec![n]]);
         write_all(&dir, &set(1)).unwrap();
         write_all(&dir, &set(2)).unwrap();

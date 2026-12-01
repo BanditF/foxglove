@@ -29,6 +29,10 @@ pub mod sandbox;
 pub mod win;
 pub mod words;
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::io::{self, Read};
 use std::path::Path;
 

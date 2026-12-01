@@ -13,6 +13,9 @@
 // build with `lab-switches` reads: the installed build (no feature) has no such test.
 #![cfg(feature = "lab-switches")]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -49,7 +52,8 @@ struct Lab {
 /// the probe, approved and enabled, the AppContainer setting on, and the hub started.
 fn lab(name: &str, modules: &[Spec]) -> Lab {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-acch-{name}-{}", std::process::id()));
+    let base =
+        crate::scratch::temp_dir().join(format!("hideout-acch-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let home = base.join("home");
     let mut reg = Registry::open(&home, true).unwrap();
@@ -255,7 +259,8 @@ fn a_contained_consumer_reads_a_channel_from_outside_a_container() {
 fn a_stdio_module_runs_contained() {
     let id = format!("example.lab.acch-stdio-{}", std::process::id());
     let id = id.as_str();
-    let outside = std::env::temp_dir().join(format!("hideout-acch-outside-{}", std::process::id()));
+    let outside =
+        crate::scratch::temp_dir().join(format!("hideout-acch-outside-{}", std::process::id()));
     std::fs::write(&outside, "the user's").unwrap();
     let lab = lab(
         "stdio",

@@ -22,8 +22,16 @@ import labkit  # noqa: E402
 import wallpaper_check  # noqa: E402
 
 
+# Everything this module makes; it is removed after the tests, or at exit if the import fails.
+TMP = tempfile.TemporaryDirectory(prefix='wallpaper-follow-test-', ignore_cleanup_errors=True)
+
+
+def tearDownModule():
+    TMP.cleanup()
+
+
 def _import_follow():
-    we = Path(tempfile.mkdtemp(prefix='wallpaper-follow-test-'))
+    we = Path(TMP.name) / 'wallpaper_engine'
     for wid, accent in (('w-a', '#c89664'), ('w-b', '#f0b678'), ('w-c', None)):
         d = we / 'projects' / 'myprojects' / wid
         d.mkdir(parents=True)
@@ -56,7 +64,7 @@ def _import_follow():
     lab = str(Path(labkit.__file__).resolve())
     sys.argv = ['wallpaper_follow.py', '--app', lab, '--lab', lab,
                 '--we', str(we), '--walls', 'w-a', 'w-b', 'w-c']
-    with mock.patch.object(labkit, 'require_app_ok', lambda: None), mock.patch.object(labkit, 'require_real_keyboard', lambda: None),             mock.patch.object(labkit, 'Checks', Checks),             mock.patch.object(labkit, 'users_keyboard', lambda: ''),             mock.patch.object(labkit, 'temp_config', lambda prefix, store='': Path(tempfile.mkdtemp(prefix=prefix))),             mock.patch.object(labkit, 'rgb', lambda lab, env: state),             mock.patch.object(labkit, 'App', App), \
+    with mock.patch.object(labkit, 'require_app_ok', lambda: None), mock.patch.object(labkit, 'require_real_keyboard', lambda: None),             mock.patch.object(labkit, 'Checks', Checks),             mock.patch.object(labkit, 'users_keyboard', lambda: ''),             mock.patch.object(labkit, 'temp_config', lambda prefix, store='': Path(tempfile.mkdtemp(prefix=prefix, dir=TMP.name))),             mock.patch.object(labkit, 'rgb', lambda lab, env: state),             mock.patch.object(labkit, 'App', App), \
             mock.patch.object(labkit, 'we_stand_in', lambda we: Path(we)),             mock.patch.object(labkit, 'lights_changing', lambda way: lights.append(('changing', way))),             mock.patch.object(labkit, 'put_lights_back', put_back),             mock.patch.object(wallpaper_check, 'windows_accent', lambda: ((250, 191, 123), 'the test stub')),             mock.patch.object(wallpaper_check, 'picked_accent', lambda: (211, 159, 63)):
         import wallpaper_follow
     sys.argv = argv

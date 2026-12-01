@@ -4,6 +4,9 @@
 //! `profiles.*` and `focus.*` only while the user's grant (path and SHA-256 of the program) matches
 //! the image the supervisor verified for that connection. Window-free.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -438,7 +441,7 @@ fn a_changed_identity_on_a_second_instance_closes_the_areas() {
 #[test]
 fn the_registry_carries_an_existing_grant_over_and_never_adds_one() {
     use hideout_registry::Registry;
-    let tmp = std::env::temp_dir().join(format!("hideout-router-kb-{}", std::process::id()));
+    let tmp = crate::scratch::temp_dir().join(format!("hideout-router-kb-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
     let install = tmp.join("install");

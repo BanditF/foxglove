@@ -11,6 +11,9 @@
 // build with `lab-switches` reads: the installed build (no feature) has no such test.
 #![cfg(feature = "lab-switches")]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -37,7 +40,7 @@ const SCRIPT: &str = "@echo off\r\n\
 ping -n 30 127.0.0.1 >nul) > \"%HIDEOUT_PIPE%\"\r\n";
 
 fn lab_home() -> PathBuf {
-    let home = std::env::temp_dir()
+    let home = crate::scratch::temp_dir()
         .join(format!("hideout-lab-verbs-{}", std::process::id()))
         .join("home");
     let _ = std::fs::remove_dir_all(&home);

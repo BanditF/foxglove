@@ -361,7 +361,8 @@ mod tests {
     const NOW: &str = "2026-11-12T10:00:00Z";
 
     fn setup(tag: &str) -> (std::path::PathBuf, Hub) {
-        let base = std::env::temp_dir().join(format!("hideout-kact-{}-{tag}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-kact-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let install = base.join("install");
         std::fs::create_dir_all(&install).unwrap();

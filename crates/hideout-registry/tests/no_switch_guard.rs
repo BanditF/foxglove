@@ -3,6 +3,9 @@
 //! switch may carry a saved answer nobody could act on; the build that gives it a switch has to
 //! ask again, once.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 
 use hideout_contract::capability::has_switch;
@@ -29,7 +32,7 @@ enum Saved {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-no-switch-guard")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -415,6 +415,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_real_probe_reads_a_bus_for_the_temp_drive() {
+        // The real %TEMP%: only reads the drive it is on.
         let here = crate::keyboard::canonical_path(&std::env::temp_dir()).unwrap();
         let root = format!("{}\\", &here[..2]);
         assert!(SystemDrives.is_fixed(&root));

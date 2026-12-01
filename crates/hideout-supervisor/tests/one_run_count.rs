@@ -5,6 +5,9 @@
 //! file name, registered as an adopted app).
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -22,7 +25,8 @@ const NOW: &str = "2026-11-25T00:00:00Z";
 fn adopted_home(name: &str) -> (PathBuf, String) {
     let id = format!("example.lab.onerun{name}-{}", std::process::id());
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-onerun-{}-{name}", std::process::id()));
+    let base =
+        crate::scratch::temp_dir().join(format!("hideout-onerun-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let install = base.join("install");
     let folder = base.join("manifest");

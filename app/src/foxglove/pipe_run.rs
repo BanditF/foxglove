@@ -539,7 +539,7 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir()
+            let dir = crate::scratch::temp_dir()
                 .join(format!("foxglove-pipe-run-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("a temp folder");
@@ -686,6 +686,7 @@ mod tests {
         for dir in [r"C:\Temp\lab", r"\\?\C:\Temp\lab", "relative/lab"] {
             assert!(!on_network(Path::new(dir)), "{dir:?}");
         }
+        // The real %TEMP%: a path to look at, nothing made.
         assert!(!on_network(&std::env::temp_dir()));
     }
 

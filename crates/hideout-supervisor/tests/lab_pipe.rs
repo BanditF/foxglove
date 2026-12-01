@@ -9,6 +9,9 @@
 // build with `lab-switches` reads: the installed build (no feature) has no such test.
 #![cfg(feature = "lab-switches")]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -34,7 +37,7 @@ ping -n 30 127.0.0.1 >nul) > \"%HIDEOUT_PIPE%\"\r\n";
 /// A lab hub folder with the module installed (developer mode) and enabled.
 fn lab_home() -> PathBuf {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-labpipe-{}", std::process::id()));
+    let base = crate::scratch::temp_dir().join(format!("hideout-labpipe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let folder = base.join("src");
     std::fs::create_dir_all(&folder).unwrap();

@@ -2,8 +2,11 @@
 //! Review images of the stream states (H2.9), window-free: the panel host draws each state of a
 //! canvas, image and text stream, and the sample room map page, into egui meshes; the test
 //! rasterises them itself (no window, no GPU) and writes PNGs to `HIDEOUT_REVIEW_DIR` (default:
-//! the temp dir). Also checks that a frame of another size does not move the page.
+//! `<target>\tmp\review`). Also checks that a frame of another size does not move the page.
 #![cfg(windows)]
+
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -175,7 +178,7 @@ fn rasterise_with(
 fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) -> PathBuf {
     let dir = std::env::var_os("HIDEOUT_REVIEW_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("hideout-review"));
+        .unwrap_or_else(crate::scratch::review_dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     image::RgbaImage::from_raw(w, h, rgba)

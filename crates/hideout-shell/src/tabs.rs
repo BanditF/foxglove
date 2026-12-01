@@ -701,7 +701,7 @@ mod tests {
         t.move_tab(4, 0);
         t.pop_out(2);
         t.activate(3);
-        let dir = std::env::temp_dir().join(format!("hideout-tabs-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("hideout-tabs-{}", std::process::id()));
         let f = dir.join("tabs.toml");
         assert_eq!(Tabs::load(&f, |_| true), Ok(None), "first start");
         t.save(&f).unwrap();

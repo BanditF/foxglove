@@ -4,6 +4,9 @@
 //! checks, which no by-name check can see.
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::os::windows::process::CommandExt as _;
@@ -64,7 +67,7 @@ fn home_for(base: &Path, run0: &Path) -> PathBuf {
 }
 
 fn base(tag: &str) -> PathBuf {
-    let b = std::env::temp_dir().join(format!("hideout-pin-{}-{tag}", std::process::id()));
+    let b = crate::scratch::temp_dir().join(format!("hideout-pin-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&b);
     std::fs::create_dir_all(&b).unwrap();
     b

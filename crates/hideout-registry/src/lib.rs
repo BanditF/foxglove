@@ -30,6 +30,10 @@ pub mod sync_root;
 pub mod tools;
 pub mod trust;
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;

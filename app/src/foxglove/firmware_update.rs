@@ -1177,8 +1177,8 @@ pub mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("foxglove-fw-update-{name}-{}", std::process::id()));
+        let d = crate::scratch::temp_dir()
+            .join(format!("foxglove-fw-update-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

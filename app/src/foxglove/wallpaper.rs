@@ -903,7 +903,8 @@ mod tests {
     /// Engine's) or the first; Windows' copy stands in last for the desktop wallpaper only.
     #[test]
     fn the_picture_on_screen_is_its_file_or_its_preview() {
-        let dir = std::env::temp_dir().join(format!("foxglove-wp-pictures-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-wp-pictures-{}", std::process::id()));
         let reef = dir.join("reef");
         std::fs::create_dir_all(&reef).unwrap();
         std::fs::write(reef.join("project.json"), r#"{"preview":"preview.jpg"}"#).unwrap();
@@ -990,7 +991,8 @@ mod tests {
     /// watched file, or Wallpaper Engine starting or quitting, is worth a look.
     #[test]
     fn only_a_change_to_what_is_read_counts() {
-        let dir = std::env::temp_dir().join(format!("foxglove-wp-stamp-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-wp-stamp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.json");
         std::fs::write(&config, "{}").unwrap();
@@ -1014,7 +1016,8 @@ mod tests {
     /// service's stamp sees it, so wallpaper sync sends it its properties (the theme) again.
     #[test]
     fn a_wallpaper_folder_copied_anew_has_a_new_version() {
-        let root = std::env::temp_dir().join(format!("foxglove-wp-version-{}", std::process::id()));
+        let root =
+            crate::scratch::temp_dir().join(format!("foxglove-wp-version-{}", std::process::id()));
         let src = root.join("dist");
         let dest = root.join("myprojects").join("bandit-live-board");
         let _ = std::fs::remove_dir_all(&root);

@@ -34,6 +34,10 @@ pub mod publish;
 #[cfg(feature = "sign")]
 pub mod sign;
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Root {
     pub format: String,
@@ -700,7 +704,7 @@ mod tests {
 
     #[test]
     fn files_must_match_exactly() {
-        let dir = std::env::temp_dir().join(format!("plugin-trust-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("plugin-trust-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("plugin.toml"), b"id").unwrap();

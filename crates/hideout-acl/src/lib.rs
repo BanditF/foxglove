@@ -16,6 +16,11 @@
 pub mod signin_event;
 #[cfg(windows)]
 mod win;
+
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 #[cfg(windows)]
 pub use win::*;
 

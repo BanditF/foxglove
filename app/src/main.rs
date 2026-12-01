@@ -21,6 +21,10 @@ mod ui_wake;
 mod ui_widgets;
 mod zmk_keycode_labels;
 
+#[cfg(test)]
+#[path = "../../tests/support/scratch.rs"]
+mod scratch;
+
 use device_discovery::discover_devices;
 use settings::Settings;
 

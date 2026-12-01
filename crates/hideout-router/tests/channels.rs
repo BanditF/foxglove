@@ -11,6 +11,9 @@
 //! once the channel may no longer be held (`channel.closed`, #1534).
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::PathBuf;
@@ -588,7 +591,8 @@ struct Adopted(PathBuf);
 
 impl Adopted {
     fn new(tag: &str) -> Adopted {
-        let tmp = std::env::temp_dir().join(format!("hideout-router-{tag}-{}", std::process::id()));
+        let tmp =
+            crate::scratch::temp_dir().join(format!("hideout-router-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         for d in ["home", "install", "manifest"] {
             std::fs::create_dir_all(tmp.join(d)).unwrap();

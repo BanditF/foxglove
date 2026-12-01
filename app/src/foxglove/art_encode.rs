@@ -996,7 +996,8 @@ mod target_tests {
 
     /// A folder of one frame: a white canvas with a black square at upright (5..15, 10..20).
     fn folder(name: &str, w: u32, h: u32) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("foxglove-art-{name}-{}", std::process::id()));
+        let d =
+            crate::scratch::temp_dir().join(format!("foxglove-art-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("meta.txt"), "Frame rate: 4\nFrames order: 0 0\n").unwrap();

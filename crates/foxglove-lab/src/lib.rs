@@ -20,3 +20,7 @@ pub mod screen;
 pub mod slot_safe;
 pub mod spec;
 pub mod studio;
+
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;

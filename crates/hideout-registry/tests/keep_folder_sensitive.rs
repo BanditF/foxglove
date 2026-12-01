@@ -3,6 +3,9 @@
 //! keyboard to an app file whose bytes changed, unless the updater or installer vouched for it.
 //! Window-free; temp folders only.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -18,7 +21,7 @@ const ID: &str = "foxglove";
 const ALL: [&str; 3] = ["hub.notify", "net", "ui.window"];
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-keep-sensitive-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

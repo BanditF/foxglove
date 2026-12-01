@@ -446,7 +446,7 @@ mod tests {
         let token = subscribe_changes(move |c| {
             let _ = tx.send(c);
         });
-        let dir = std::env::temp_dir().join(format!("foxglove-away-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("foxglove-away-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("away.txt");
         std::fs::write(&file, "display off\n").unwrap();

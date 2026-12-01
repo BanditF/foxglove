@@ -35,6 +35,10 @@ pub mod permission;
 pub mod release;
 pub mod services;
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 pub use error::{Error, ErrorId};
 
 /// The exit code of a planned exit (§7.7, #1143 P7): a module that ends itself to be started

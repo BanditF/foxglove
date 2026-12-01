@@ -1049,8 +1049,11 @@ mod ui {
 
         fn staging(&self) -> PathBuf {
             // One folder per hub folder, so two hubs (or two tests) do not share a staging area.
-            std::env::temp_dir()
-                .join("hideout-adopt")
+            #[cfg(not(test))]
+            let base = std::env::temp_dir();
+            #[cfg(test)]
+            let base = crate::scratch::temp_dir();
+            base.join("hideout-adopt")
                 .join(self.home.file_name().unwrap_or_default())
         }
 
@@ -1506,8 +1509,8 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn temp(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("hideout-discover-{}-{name}", std::process::id()));
+        let d = crate::scratch::temp_dir()
+            .join(format!("hideout-discover-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

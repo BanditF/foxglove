@@ -2,8 +2,11 @@
 //! Review images for the PC sensors page (OMEN sensors slice 3b): each state of the module's
 //! own vectors (`tests/hideout-vectors/modules/sensors.json`, written by the sensors tests)
 //! through the real renderer, window-free. Writes PNGs to `HIDEOUT_REVIEW_DIR`; without it they
-//! go to the temp folder. Skipped without a system font.
+//! go to `<target>\tmp\review`. Skipped without a system font.
 #![cfg(windows)]
+
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -174,7 +177,7 @@ fn rasterise_with(
 fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) -> PathBuf {
     let dir = std::env::var_os("HIDEOUT_REVIEW_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("hideout-review"));
+        .unwrap_or_else(crate::scratch::review_dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     image::RgbaImage::from_raw(w, h, rgba)

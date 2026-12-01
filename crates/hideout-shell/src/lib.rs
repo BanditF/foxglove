@@ -72,6 +72,11 @@ pub mod strip;
 mod tray;
 #[cfg(windows)]
 mod wake;
+
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 #[cfg(windows)]
 pub use wake::wake_for_background;
 

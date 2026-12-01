@@ -1,7 +1,7 @@
 // Checks Foxglove.js's E1.31 packets against the receiver's parser rules (crates/plugin-openrgb-e131
 // e131::parse), and the plugin's send-on-change behaviour, with SignalRGB's globals stubbed.
 // Run: node integrations/signalrgb/test.mjs
-import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,9 +17,15 @@ globalThis.__udp = { createSocket: () => ({ write: (data, host, port) => sent.pu
 let colour = [255, 0, 0];
 globalThis.device = { setName() {}, setSize() {}, setControllableLeds() {}, color: () => colour };
 globalThis.controller = { name: "Foxglove keyboard" };
-const file = join(mkdtempSync(join(tmpdir(), "foxglove-srgb-")), "plugin.mjs");
-writeFileSync(file, source);
-const p = await import(pathToFileURL(file));
+const dir = mkdtempSync(join(tmpdir(), "foxglove-srgb-"));
+let p;
+try {
+	const file = join(dir, "plugin.mjs");
+	writeFileSync(file, source);
+	p = await import(pathToFileURL(file));
+} finally {
+	rmSync(dir, { recursive: true, force: true }); // loaded: nothing reads the file again
+}
 
 // The receiver's checks.
 function parse(b) {

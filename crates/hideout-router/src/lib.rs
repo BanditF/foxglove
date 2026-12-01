@@ -21,6 +21,11 @@ mod tool_queue;
 pub use tool_queue::{AskItem, ToolAsk, ITEMS_MAX, QUEUE_MAX};
 
 pub mod secrets;
+
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 pub use router::{
     fresh_secret, host_methods, start_new_list, Approver, Asked, ConnId, EarlierNames,
     IdentityLookup, LaunchCheck, ModuleEntry, NetLost, Origin, Out, Router, ServiceCall,

@@ -6,6 +6,9 @@
 //! `ping.exe` that is never started (it is off, or its program file is gone before a start).
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::collections::HashMap;
@@ -39,7 +42,7 @@ fn hub_on(home: &Path) -> (Hub, common::Reaped) {
 fn running_hub(name: &str) -> (PathBuf, PathBuf, Hub, common::Reaped) {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
     let base =
-        std::env::temp_dir().join(format!("hideout-take-back-{}-{name}", std::process::id()));
+        crate::scratch::temp_dir().join(format!("hideout-take-back-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let folder = base.join("sensors");
     std::fs::create_dir_all(&folder).unwrap();

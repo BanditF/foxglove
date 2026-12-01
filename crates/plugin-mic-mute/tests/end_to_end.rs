@@ -1,6 +1,9 @@
 //! Mic mute end to end: the runner starts it sandboxed as Foxglove does, against a mock keyboard
 //! and mock audio. `mic.state` facts drive it; a key asks to unmute.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -65,7 +68,7 @@ impl Mock {
 #[test]
 fn muted_is_red_and_held_and_a_key_unmutes() {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_mic-mute"));
-    let dir = std::env::temp_dir().join(format!("mic-mute-test-{}", std::process::id()));
+    let dir = crate::scratch::temp_dir().join(format!("mic-mute-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&exe, dir.join(exe.file_name().unwrap())).unwrap();
     let id = "test.mic-mute";

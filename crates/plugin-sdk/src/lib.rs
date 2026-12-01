@@ -36,6 +36,10 @@ pub use net::{NetEvent, TcpListener, TcpStream};
 pub mod ui;
 pub mod ws;
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 /// A watched app's window opening or closing (`Plugin::watch_app`): the program's file name,
 /// and how many of its windows are open after it. `Closed { open: 0, .. }`: it has probably quit.
 #[derive(Clone, Debug, PartialEq, Eq)]

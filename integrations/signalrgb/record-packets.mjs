@@ -4,7 +4,7 @@
 // The file is each packet as a big-endian u16 length and its bytes.
 //   node integrations/signalrgb/record-packets.mjs           writes the fixture
 //   node integrations/signalrgb/record-packets.mjs --check   fails if Foxglove.js no longer matches it
-import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,9 +20,15 @@ globalThis.__udp = { createSocket: () => ({ write: (data) => sent.push(data), cl
 let colour = [255, 0, 0];
 globalThis.device = { setName() {}, setSize() {}, setControllableLeds() {}, color: () => colour };
 globalThis.controller = { name: "Foxglove keyboard" };
-const file = join(mkdtempSync(join(tmpdir(), "foxglove-srgb-")), "plugin.mjs");
-writeFileSync(file, source);
-const p = await import(pathToFileURL(file));
+const dir = mkdtempSync(join(tmpdir(), "foxglove-srgb-"));
+let p;
+try {
+	const file = join(dir, "plugin.mjs");
+	writeFileSync(file, source);
+	p = await import(pathToFileURL(file));
+} finally {
+	rmSync(dir, { recursive: true, force: true }); // loaded: nothing reads the file again
+}
 
 p.Initialize();
 p.Render(); // red

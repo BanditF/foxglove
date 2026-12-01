@@ -2,6 +2,9 @@
 //! The legacy keyboard grant (#1155-B): the record in `inventory.json`, the decline in
 //! `hideout.toml`, void and revoke. Window-free; the "install" is a fake exe in a temp folder.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use hideout_registry::keyboard::{
@@ -16,7 +19,7 @@ const H1: &str = "11111111111111111111111111111111111111111111111111111111111111
 const H2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-keyboard-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

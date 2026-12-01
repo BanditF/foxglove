@@ -17,11 +17,11 @@ Build first: scripts/pack-plugin.ps1 plugin-focus-timer, cargo build --release -
 keyboard switch FOXGLOVE_LAB_REAL_KEYBOARD=1 isn't set (the case types on the real keyboard,
 #1528).
 """
-import argparse, ctypes, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, ctypes, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 from labkit import (PIPE, REPO, TARGET, give_back, lights_changing, put_lights_back, require_app_ok, require_lab_build,
-                    require_real_keyboard, rgb, start_guard, tool_arg, underglow_way_back)  # tool_arg: absolute paths, relative ones from the repo root (#618)
+                    require_real_keyboard, rgb, start_guard, temp_folder, tool_arg, underglow_way_back)  # tool_arg: absolute paths, relative ones from the repo root (#618)
 import lab_env
 PLUGIN = 'org.foxglove.focus-timer'
 # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
@@ -46,7 +46,7 @@ if not ctypes.windll.user32.OpenInputDesktop(0, False, 0x0100):
     print('BLOCKED: the PC is locked (no input desktop), so Windows delivers no hotkeys; run it unlocked')
     sys.exit(2)
 
-root = Path(tempfile.mkdtemp(prefix='foxglove-actions-'))
+root = temp_folder('foxglove-actions-')
 cfg = root / 'config'
 cfg.mkdir()
 for k in (Path(os.environ['APPDATA']) / 'Foxglove' / 'config').glob('keymap-*.studio'):

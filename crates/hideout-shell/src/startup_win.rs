@@ -366,7 +366,8 @@ mod tests {
     use std::process::Command;
 
     fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("hideout-h52-{name}-{}", std::process::id()));
+        let d =
+            crate::scratch::temp_dir().join(format!("hideout-h52-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

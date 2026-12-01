@@ -204,7 +204,8 @@ mod tests {
     #[test]
     fn a_change_in_the_folder_wakes_the_watch() {
         use std::sync::mpsc;
-        let dir = std::env::temp_dir().join(format!("hideout-signinwatch-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-signinwatch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (tx, rx) = mpsc::channel();

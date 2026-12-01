@@ -235,16 +235,13 @@ class Contained(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.lab = Path(tempfile.mkdtemp(prefix="hideout-pyac-"))
+        cls.addClassCleanup(shutil.rmtree, cls.lab, ignore_errors=True)  # also if the setup below fails
         copy_python(cls.lab / "python")
         # Read and execute for AppContainers on the copy only (inherited by what it holds).
         import subprocess
         subprocess.run(["icacls", str(cls.lab / "python"), "/grant", f"*{ALL_APPLICATION_PACKAGES}:(OI)(CI)RX", "/Q"],
                        check=True, stdout=subprocess.DEVNULL)
         cls.n = 0
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.lab, ignore_errors=True)
 
     def setUp(self):
         self.closers = []

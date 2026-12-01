@@ -1,6 +1,10 @@
 //! What must hold (#1534): the hub answers an app's reads and writes of its saved secrets only
 //! while it holds the `secrets` permission. A refusal changes nothing, and the user's own Save
 //! and Remove work either way. The in-memory secret store and temp folders only.
+
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::time::Instant;
 
 use hideout_contract::capability::{Capability, Holder, SecretsAccess, Source};
@@ -282,7 +286,8 @@ fn an_allow_reaches_a_connected_app_at_its_next_connection() {
 /// A hub that starts from the install record holds to it.
 #[test]
 fn a_router_loaded_from_the_install_record_holds_to_it() {
-    let tmp = std::env::temp_dir().join(format!("hideout-router-secrets-{}", std::process::id()));
+    let tmp =
+        crate::scratch::temp_dir().join(format!("hideout-router-secrets-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let (home, install, folder) = (tmp.join("home"), tmp.join("install"), tmp.join("manifest"));
     for d in [&home, &install, &folder] {

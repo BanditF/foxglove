@@ -2,6 +2,10 @@
 //! checked live, and `ui.event`, `action.invoke` and `ui.visibility` reach a bridged plugin
 //! unchanged, with the answers back to the hub as [`Out::HubResult`]. Facts the hub's panel host
 //! watches come out as [`Out::Fact`].
+
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc;
@@ -241,7 +245,8 @@ fn a_manifest_without_panels_declares_none() {
 /// sent as `settings.changed`.
 #[test]
 fn the_hub_keeps_a_v1_plugins_settings() {
-    let dir = std::env::temp_dir().join(format!("hideout-bridge-settings-{}", std::process::id()));
+    let dir =
+        crate::scratch::temp_dir().join(format!("hideout-bridge-settings-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
     router.add_module(ModuleEntry {

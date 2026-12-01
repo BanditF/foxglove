@@ -887,7 +887,8 @@ mod tests {
     }
 
     fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hideout-inst-{name}-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-inst-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("run")).unwrap();
         dir
@@ -1052,7 +1053,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let dir = std::env::temp_dir().join(format!("hideout-inst-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("hideout-inst-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Instances::read(&dir).unwrap(), Instances::default());
         let mut i = Instances {
@@ -1074,7 +1075,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_app_runs_ordinary_only_when_its_recorded_process_does() {
-        let dir = std::env::temp_dir().join(format!("hideout-ordinary-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-ordinary-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // This test process stands in for an app: nothing is started.
         let me = crate::win::Process::open(std::process::id()).unwrap();

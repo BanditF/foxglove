@@ -2,6 +2,9 @@
 //! The permission grant bound to the list that was shown (#1178): TOCTOU, narrowing, void on a
 //! program change, and the `foxglove` lines.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use hideout_registry::permission::{describe, held_on_change, Group, ItemState};
@@ -11,7 +14,7 @@ const NOW: &str = "2026-11-13T12:00:00Z";
 const ID: &str = "vulpes";
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-permission-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

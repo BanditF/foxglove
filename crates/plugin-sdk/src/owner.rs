@@ -1259,14 +1259,15 @@ mod tests {
     impl Subject {
         fn start(tag: &str) -> Subject {
             use std::os::windows::process::CommandExt;
-            let root =
-                std::env::temp_dir().join(format!("foxglove-owner-{tag}-{}", std::process::id()));
+            let root = crate::scratch::temp_dir()
+                .join(format!("foxglove-owner-{tag}-{}", std::process::id()));
             std::fs::create_dir_all(root.join("app")).unwrap();
             let root = std::fs::canonicalize(root).unwrap();
             let exe = root.join(r"app\subject.exe");
             std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
             let child = std::process::Command::new(&exe)
                 .args(["--ignored", "--exact", "owner::tests::waits_to_be_ended"])
+                // The real %TEMP%: a working folder, nothing made.
                 .current_dir(std::env::temp_dir())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

@@ -4706,7 +4706,8 @@ mod tests {
     /// 45L's tool runs; the 45L waits.
     #[test]
     fn a_conflict_holds_back_only_its_own_devices_colours() {
-        let dir = std::env::temp_dir().join(format!("foxglove-conflict-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-conflict-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let local = dir.join("lighting-catalog.local.toml");
         std::fs::write(
@@ -4764,7 +4765,7 @@ zones = [{ id = 3, name = \"Logo\" }]
     /// doesn't vanish when you rename its zones.
     #[test]
     fn your_own_entry_for_a_bundled_board_keeps_its_kind_and_conflicts() {
-        let dir = std::env::temp_dir().join(format!("foxglove-own-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("foxglove-own-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let local = dir.join("lighting-catalog.local.toml");
         let (mut w, _) = worker_at(Settings::default(), Some(local.clone()));

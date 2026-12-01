@@ -69,15 +69,13 @@ $Ops.RemoveCert = { param($t) Fake-Log "RemoveCert:$t"; Remove-Item (Join-Path (
 class DevIdentity(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.world = self.tmp / 'world'
         self.world.mkdir()
         self.log = self.tmp / 'ops.log'
         self.state = self.tmp / 'state.json'
         self.ops = self.tmp / 'fake-ops.ps1'
         self.ops.write_text(FAKES, encoding='utf-8')
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
     # The fake world.
     def put(self, store, thumb):

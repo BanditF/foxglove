@@ -335,7 +335,8 @@ mod tests {
     }
 
     fn base(tag: &str) -> String {
-        let d = std::env::temp_dir().join(format!("slot-safe-test-{}-{tag}", std::process::id()));
+        let d =
+            crate::scratch::temp_dir().join(format!("slot-safe-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d.join("b").to_string_lossy().into_owned()
     }

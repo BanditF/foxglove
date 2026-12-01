@@ -451,7 +451,7 @@ mod tests {
     /// build does; a VIA file still loads as VIA; anything else is refused.
     #[test]
     fn loads_a_variant_from_its_folders() {
-        let root = std::env::temp_dir().join(format!("foxglove-qmk-{}", std::process::id()));
+        let root = crate::scratch::temp_dir().join(format!("foxglove-qmk-{}", std::process::id()));
         let variant = root.join("keyboards/synthetic/fox7/ansi/white");
         std::fs::create_dir_all(&variant).unwrap();
         std::fs::write(root.join("keyboards/synthetic/fox7/info.json"), BOARD).unwrap();

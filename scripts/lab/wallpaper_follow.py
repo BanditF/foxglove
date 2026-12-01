@@ -26,10 +26,10 @@ here; whether the colours look like the wallpaper is the sitting's one eyes step
 
     FOXGLOVE_APP_OK=1 python scripts/lab/wallpaper_follow.py --app app/target/lab/release/foxglove.exe   (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
-import argparse, json, os, re, tempfile, time
+import argparse, json, os, re, time
 from pathlib import Path
-from labkit import (App, Checks, TARGET, log_lines, require_app_ok, require_real_keyboard, rgb, temp_config, tool_arg,
-                    underglow_kept, users_keyboard, wait, we_stand_in)
+from labkit import (App, Checks, TARGET, log_lines, require_app_ok, require_real_keyboard, rgb, temp_config, temp_folder,
+                    tool_arg, underglow_kept, users_keyboard, wait, we_stand_in)
 from wallpaper_check import STEAM_WE, colour, expected, manifest_accent, picked_accent, windows_accent
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -81,7 +81,7 @@ for w, (hs, source) in sources.items():
 print(f"  (the colour picked in Windows' Settings, DWM AccentColor, which Foxglove doesn't follow: "
       f'{colour(picked_accent())})', flush=True)
 
-over = Path(tempfile.mkdtemp(prefix='foxglove-wallpaper-hook-')) / 'wallpaper.txt'
+over = temp_folder('foxglove-wallpaper-hook-') / 'wallpaper.txt'
 over.write_text(a_id, encoding='utf-8')
 KEYBOARD = users_keyboard()
 print('remembered keyboard for the test app:', KEYBOARD.strip().replace('\n', '; ') or 'none', flush=True)

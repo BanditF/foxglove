@@ -613,7 +613,7 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
         }
 
-        let dir = std::env::temp_dir().join(format!("foxglove-592-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("foxglove-592-{}", std::process::id()));
         for (n, board) in [FakeBoard::corne(), FakeBoard::plank3()]
             .into_iter()
             .enumerate()

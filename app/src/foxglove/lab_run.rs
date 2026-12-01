@@ -284,7 +284,7 @@ mod tests {
         use crate::foxglove::plugin_install::autoinstall_allowed;
         use std::ffi::OsStr;
         // Built with joins, so the paths are real ones on Linux too (CI).
-        let tree = std::env::temp_dir()
+        let tree = crate::scratch::temp_dir()
             .join(format!("foxglove-lab-run-{}", std::process::id()))
             .join("Foxglove");
         let real = tree.join("config");
@@ -322,8 +322,8 @@ mod tests {
     fn every_folder_the_approver_accepts_is_a_lab_run() {
         use crate::foxglove::pipe_run::{decide, Decided};
         use std::ffi::OsStr;
-        let base =
-            std::env::temp_dir().join(format!("foxglove-lab-everywhere-{}", std::process::id()));
+        let base = crate::scratch::temp_dir()
+            .join(format!("foxglove-lab-everywhere-{}", std::process::id()));
         let tree = base.join("Foxglove");
         let real = tree.join("config");
         std::fs::create_dir_all(&real).unwrap();
@@ -334,6 +334,7 @@ mod tests {
             base.join("Foxglove-lab"),
             base.join("Foxglovex").join("config"),
             base.join("lab").join("..").join("elsewhere"),
+            // The real %TEMP%: a path to judge, nothing made.
             std::env::temp_dir(),
             PathBuf::from("relative-lab"),
             PathBuf::from(r"\\server\share\lab"),

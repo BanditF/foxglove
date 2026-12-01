@@ -8,6 +8,9 @@
 //! shown".
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,7 +31,8 @@ const NOW: &str = "2026-11-10T00:00:00Z";
 #[test]
 fn the_room_maps_preview_streams_from_its_appcontainer() {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-room-map-ac-{}", std::process::id()));
+    let base =
+        crate::scratch::temp_dir().join(format!("hideout-room-map-ac-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let folder = base.join("src");
     std::fs::create_dir_all(&folder).unwrap();

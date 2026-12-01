@@ -2,6 +2,9 @@
 //! Runs the trust and config vectors of tests/hideout-vectors/ against the registry and
 //! matches index.json (#933). Every other vector belongs to `hideout-contract`'s own run.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,7 +46,7 @@ struct Home(PathBuf);
 impl Home {
     fn new() -> Home {
         let n = HOMES.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir()
+        let dir = crate::scratch::temp_dir()
             .join("hideout-registry-vectors")
             .join(format!("{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

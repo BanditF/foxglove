@@ -72,7 +72,9 @@ class Check:
 
 class SlotReadFlow(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
         self.base = str(Path(self.dir) / 'slot1')
         self.out = io.StringIO()
 

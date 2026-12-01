@@ -219,7 +219,9 @@ class PreSittingRun(unittest.TestCase):
 
     def test_the_app_object_reports_its_exit(self):
         import tempfile
-        cfg = Path(tempfile.mkdtemp(prefix='foxglove-lab-test-')) / 'config'
+        tmp = tempfile.TemporaryDirectory(prefix='foxglove-lab-test-')
+        self.addCleanup(tmp.cleanup)
+        cfg = Path(tmp.name) / 'config'
         (cfg / 'logs').mkdir(parents=True)
         (cfg / 'logs' / 'foxglove.log').write_text('2026-10-29 09:08:53Z Foxglove 0.2.0 started (pid 1)\n',
                                                     encoding='utf-8')

@@ -428,7 +428,7 @@ mod tests {
     struct Folder(PathBuf, Rc<Cell<u32>>);
     impl Folder {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
+            let dir = crate::scratch::temp_dir().join(format!(
                 "foxglove-lab-changes-{}-{name}",
                 std::process::id()
             ));

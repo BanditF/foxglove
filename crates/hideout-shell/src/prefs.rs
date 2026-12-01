@@ -159,7 +159,8 @@ mod tests {
     /// (Start normally's cleared `safe_mode`, a module turned off).
     #[test]
     fn a_save_keeps_keys_written_since_the_load() {
-        let dir = std::env::temp_dir().join(format!("hideout-prefs-keep-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-prefs-keep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("hideout.toml");
@@ -211,7 +212,7 @@ other = 1
 
     #[test]
     fn a_bad_file_gives_defaults_and_the_reason() {
-        let dir = std::env::temp_dir().join(format!("hideout-prefs-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("hideout-prefs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("hideout.toml");
         std::fs::write(&f, "theme = [").unwrap();

@@ -376,8 +376,8 @@ mod tests {
     /// [`one_app`], asking for `item`.
     fn app_asking(name: &str, item: &str) -> (PathBuf, PathBuf) {
         std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-        let base =
-            std::env::temp_dir().join(format!("hideout-access-{name}-{}", std::process::id()));
+        let base = crate::scratch::temp_dir()
+            .join(format!("hideout-access-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let folder = base.join("manifest");
         std::fs::create_dir_all(&folder).unwrap();
@@ -442,7 +442,8 @@ mod tests {
     /// #1529: a registry that can't be read picks no card.
     #[test]
     fn an_unread_registry_claims_nothing() {
-        let home = std::env::temp_dir().join(format!("hideout-access-{}", std::process::id()));
+        let home =
+            crate::scratch::temp_dir().join(format!("hideout-access-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("inventory.json"), "not json").unwrap();
         let (list, contains) = sections(&home);
@@ -454,7 +455,8 @@ mod tests {
     /// #1529: nor does a settings file that can't be read.
     #[test]
     fn an_unreadable_settings_file_claims_nothing() {
-        let home = std::env::temp_dir().join(format!("hideout-access-cfg-{}", std::process::id()));
+        let home =
+            crate::scratch::temp_dir().join(format!("hideout-access-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("hideout.toml"), "not toml [").unwrap();
         let (list, contains) = sections(&home);

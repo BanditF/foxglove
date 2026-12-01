@@ -1065,7 +1065,7 @@ fn renders_the_running_rows_menu_for_review() {
         eprintln!("no system font; state review skipped");
         return;
     };
-    save_png_in_target("built-modules-row-menu.png", w, h, px);
+    save_png("built-modules-row-menu.png", w, h, px);
 }
 
 /// The tray sheet: for each state the icon (4x) and the menu's status line and tooltip.

@@ -1,6 +1,9 @@
 //! A key's action reaches the plugin (#212): the runner starts the focus timer as Foxglove does,
 //! `notify` sends `action.invoked`, and the timer publishes that it paused.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -36,7 +39,8 @@ fn wait_for(
 #[test]
 fn a_bound_key_pauses_the_timer() {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_focus-timer"));
-    let dir = std::env::temp_dir().join(format!("focus-timer-actions-{}", std::process::id()));
+    let dir =
+        crate::scratch::temp_dir().join(format!("focus-timer-actions-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&exe, dir.join(exe.file_name().unwrap())).unwrap();
     let id = "test.focus-actions";

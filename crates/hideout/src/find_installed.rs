@@ -929,7 +929,7 @@ mod tests {
     #[test]
     fn machine_for_is_real_outside_lab_mode() {
         // No HIDEOUT_LAB in the test binary: the real machine is returned untouched.
-        let home = std::env::temp_dir().join("hideout-g1-off");
+        let home = crate::scratch::temp_dir().join("hideout-g1-off");
         let m = machine_for(&home, Box::new(NoFiles));
         assert!(m.registry_subkeys("anything").is_empty());
     }
@@ -1294,7 +1294,8 @@ mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("hideout-h54-{}-{name}", std::process::id()));
+        let d =
+            crate::scratch::temp_dir().join(format!("hideout-h54-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

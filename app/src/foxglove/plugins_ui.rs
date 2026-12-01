@@ -1271,7 +1271,7 @@ run = [\"p.exe\"]
             staged: Some(Staged {
                 new_permissions: manifest.permissions.clone(),
                 manifest,
-                dir: std::env::temp_dir().join("foxglove-preview-no-such-plugin"),
+                dir: crate::scratch::temp_dir().join("foxglove-preview-no-such-plugin"),
                 unsigned: Some("new".into()),
                 allowed_before: false,
                 clash: Some("Same id as Mic mute from the Foxglove catalog. This file takes its place, and the catalog won't update it.".into()),

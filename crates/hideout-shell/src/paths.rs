@@ -256,7 +256,7 @@ mod tests {
     #[cfg(all(windows, feature = "lab-switches"))]
     #[test]
     fn a_redirected_local_app_data_never_has_the_installed_secret_names() {
-        let moved = std::env::temp_dir().join("hideout-redirected-local");
+        let moved = crate::scratch::temp_dir().join("hideout-redirected-local");
         let moved = moved.to_str().unwrap().to_string();
         let p = HubPaths::resolve(env(&[("LOCALAPPDATA", &moved)])).unwrap();
         assert!(!p.overridden);

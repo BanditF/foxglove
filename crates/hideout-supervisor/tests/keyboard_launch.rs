@@ -4,6 +4,9 @@
 //! starts is ended by its handle when the test ends.
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -30,7 +33,7 @@ fn hub(home: &Path) -> Hub {
 
 /// A hub folder with the adopted `foxglove` (a ping copy, enabled) and its exe path.
 fn home_with(tag: &str) -> (PathBuf, PathBuf) {
-    let base = std::env::temp_dir().join(format!("hideout-kbl-{}-{tag}", std::process::id()));
+    let base = crate::scratch::temp_dir().join(format!("hideout-kbl-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let install = base.join("install");
     std::fs::create_dir_all(&install).unwrap();
