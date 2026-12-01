@@ -25,6 +25,11 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.28, clarification** (#1640, an app's own entry): an installed app uses its own source's
+  entry (§12.5), at a launch, for what it provides and when going back. A kept previous version
+  its source no longer lists is not offered; new hub fact `module.<id>.unlisted` (§7.8). The app starts
+  after going back, and "Went back" is said, only once going back succeeded. No message, no
+  manifest key, no new version.
 - **1.28, clarification** (#1575, a withdrawal follows the version that runs), hub-side only: a
   withdrawal ends once an accepted catalog no longer revokes the withdrawn version, whichever
   version is installed; an instance taken back after a hub restart gets no channel until the
@@ -2085,7 +2090,7 @@ the first failure, with its error id.
 | **enable** | Check `requires` and `api` (`lifecycle.*`). Show the permission dialog for `pending_permissions` (§6.4); stop if declined (`lifecycle.declined`). Record the grants in `inventory.json` (through `hideout-core`) and `enabled` in `hideout.toml`. Arm activation events. |
 | **disable** | Drain and stop the instance (§7.6). Its leases, holds and channels end; its panels hide. Files, data, settings, secrets and grants stay. |
 | **update** | Install the new version beside the old. If it adds permissions, wait (§6.4). Then hot swap (§7.6) at the right moment (§7.6, "when"). Record `previous`. |
-| **rollback** | Only if the previous folder exists: hot swap back to it, shallow verify first. A revoked version is refused (`trust.revoked`). |
+| **rollback** | Only if the previous folder exists: hot swap back to it, shallow verify first. A revoked version is refused (`trust.revoked`), and so is one the app's own source no longer lists (`trust.unknown-archive`, §12.5). The record then holds that version's signed files. |
 | **remove** | Stop it and end its Job Object. Delete its secrets (set-aside ones too), undo its `footprint`, delete its version folders, then `data\` per `[lifecycle] data` (`ask` without a terminal is `keep`). Remove the records. First-party modules installed by Hideout itself (not ones added from the `apps` folder next to hideout.exe, which are adopted) offer **Turn off**, not Remove (UX7). |
 
 **Secret names (#1496).** In Credential Manager a secret is `<root>/<id>/@<addition>/<name>`,
@@ -2377,7 +2382,11 @@ supervisor beside the state:
   no previous version: Copy diagnostics and Turn off <Module>). The card shows that step's one
   main button, then Copy diagnostics. `null` once the module starts again.
 - **`module.<id>.previous`:** beside `recovery`, the version "Go back to <version>" names, or
-  `null` when none is kept (#983).
+  `null` when none is kept (#983) or the kept one can't be gone back to (§12.5).
+- **`module.<id>.unlisted`:** while a card shows Go back's place (`crash-stopped`, `needs-hub`,
+  `quarantined`, `revoked`), the kept previous version that is not offered because the app's own
+  source no longer lists it, or `null`. The card says "<version> can't be used again: its source
+  no longer lists it." in place of the button. `null` once the module starts again.
 - **`module.<id>.waiting` (v1.10):** while the module is `waiting`, the id of the root module
   its Waiting for <module> names and its **Go to <module>** opens (§4.4). `null` once it isn't
   waiting.
@@ -2441,8 +2450,9 @@ Rules:
   data, settings, secrets and grants are kept, as for **disable** (§7.4); it stays enabled.
   Nothing starts it (no Start again, no Turn on; a Turn on from a file, MCP or the CLI is refused
   with `trust.revoked`) until another version is installed or **Go back to <previous>** runs.
-  Go back is offered only when a previous version is kept and isn't revoked itself (a yanked
-  one still runs, §12.4), and is always the user's click. **Turn off** disables it: the state is
+  Go back is offered only when a previous version is kept, its source still lists it (§12.5)
+  and it isn't revoked itself (a yanked one still runs, §12.4), and is always the user's
+  click. **Turn off** disables it: the state is
   `off`, and the row reads "Off · <version> was withdrawn" with **Check for updates** instead of
   Turn on. The publisher's `reason` is drawn on the card only, as plain text (never markup, a URL
   never a link), labelled "Publisher's note:", with C0/C1 controls, bidi marks, overrides and
@@ -2454,7 +2464,8 @@ Rules:
 - **Start with default settings** renames the settings folder to `settings.bad-<time>` and starts
   the module. The hub needs no knowledge of the values.
 - **Automatic rollback:** a module that reaches `crash-stopped` within 10 minutes of an update goes
-  back to the previous version by itself and says so.
+  back to the previous version by itself and says so, once that succeeded. It does neither when
+  that version can't be gone back to (§12.5): the `crash-stopped` card shows, without Go back.
 - **Root cause once:** a state caused by another module says "Waiting for <module>" and links
   there. The tray shows only the root.
 - (v1.10) The tray draws no status line for a `waiting` module: the root's own line (its
@@ -3522,6 +3533,11 @@ NOT go on.
 - An archive installs only if its SHA-256 is in an accepted catalog whose anchor and scope cover
   its id, and that version isn't withdrawn.
 - A module runs only if its folder holds exactly the signed files and it isn't revoked.
+- An installed app uses its own source's entry: the one for its id and version in the accepted
+  catalog of the source (and anchor) it was installed from. Another source's entry says nothing
+  about it. That entry decides what it may launch from and what it provides; without it, a
+  catalog app doesn't start (`trust.unknown-archive`), provides nothing and can't be gone back
+  to. An adopted, sideloaded or lab app has no catalog entry.
 - None of this grants a permission (§6.5).
 
 ### 12.6 Developer mode (unsigned sideload)
