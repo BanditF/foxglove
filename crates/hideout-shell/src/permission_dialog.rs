@@ -274,7 +274,8 @@ pub fn keep_understand_said(name: &str, file: &str) -> String {
 }
 
 /// The polite note after Turn off.
-pub fn keep_off_note(name: &str) -> String {
+pub fn keep_off_note(name: Option<&str>) -> String {
+    let name = name.unwrap_or("this app");
     format!("Off. A new build of {name} will need your OK again.")
 }
 
@@ -2723,8 +2724,12 @@ mod tests {
              Foxglove, except Sensitive items and the keyboard"
         );
         assert_eq!(
-            keep_off_note("Foxglove"),
+            keep_off_note(Some("Foxglove")),
             "Off. A new build of Foxglove will need your OK again."
+        );
+        assert_eq!(
+            keep_off_note(None),
+            "Off. A new build of this app will need your OK again."
         );
         assert_eq!(keep_allow_first("Foxglove"), "Allow Foxglove first.");
         assert_eq!(
@@ -2822,7 +2827,7 @@ mod tests {
             keep_helper("Foxglove", "foxglove.exe"),
             keep_warning("Foxglove", "foxglove.exe"),
             keep_understand_said("Foxglove", "foxglove.exe"),
-            keep_off_note("Foxglove"),
+            keep_off_note(Some("Foxglove")),
             keep_allow_first("Foxglove"),
             keep_changed_open("Foxglove"),
             keep_history("17 Nov 2026, 20:40", 0),

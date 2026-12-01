@@ -82,7 +82,7 @@ fn turned_off_said(note: Option<&str>, name: Option<&str>, after: After) -> Stri
             Open::Unchecked => words::turned_off_unchecked(name),
             Open::Earlier => words::turned_off_earlier(name),
         },
-        (None, Some(name), After::KeepsRead) => words::turned_off_keeps_read(name),
+        (None, name, After::KeepsRead) => words::turned_off_keeps_read(name),
         _ => "Turned off".to_string(),
     }
 }
@@ -196,15 +196,16 @@ impl AccessPage {
             .iter()
             .flat_map(|g| &g.rows)
             .find(|row| row.app == app)
-            .map(|row| row.name.clone());
+            .map(|row| row.name.clone())
+            // A line never shows the id (#1561).
+            .filter(|n| hideout_supervisor::words::app_name(app, n).is_some());
         if let Err(e) = r {
             log::warn!("permissions: {app}: turn off not saved ({e})");
             // Stopped so it doesn't keep running as it was allowed before: said with it.
             let note = if e.stopped {
                 hideout_supervisor::words::NOT_SAVED_STOPPED.to_string()
             } else if e.keeps_read {
-                let name = name.as_deref().unwrap_or(app);
-                hideout_supervisor::words::not_saved_keeps_read(name)
+                hideout_supervisor::words::not_saved_keeps_read(name.as_deref())
             } else {
                 NOT_SAVED.to_string()
             };
@@ -512,7 +513,7 @@ mod tests {
         // Another writer holds the record.
         std::fs::write(home.join("inventory.lock"), "").unwrap();
         p.turn_off(id, "secrets");
-        let said = hideout_supervisor::words::not_saved_keeps_read("Art");
+        let said = hideout_supervisor::words::not_saved_keeps_read(Some("Art"));
         assert_eq!(p.note.as_ref(), Some(&said));
         assert_eq!(p.said, vec![said]);
         take_turned_off();

@@ -23,6 +23,7 @@ use hideout_registry::permission::{secret_ref, ItemState, Listing};
 use hideout_registry::Registry;
 use hideout_supervisor::contain::{Held, Open};
 use hideout_supervisor::instances::running_as;
+use hideout_supervisor::policy::Staged;
 use hideout_supervisor::words;
 
 pub const DONE: i32 = 0;
@@ -334,6 +335,15 @@ fn not_turned_off_text(e: &hideout_supervisor::driver::NotTurnedOff) -> String {
     format!("{out}\nhideout: {e}\n")
 }
 
+/// What a grant says of saved secrets a running copy doesn't get yet (#1561). A grant here
+/// is no **Review**, so only an update that swaps by itself restarts the app for it.
+fn secrets_reply(staged: Option<Staged>) -> &'static str {
+    match staged {
+        Some(Staged::OnItsOwn) => words::PIPE_SECRETS_WITH_UPDATE,
+        Some(Staged::OnReview) | None => words::PIPE_SECRETS_LATER,
+    }
+}
+
 /// Runs one request line (`grant|deny|revoke <id> ...`) in the hub. `caller_ok` is the result
 /// of the caller check; a caller that may not grant is refused with `permission.caller` and
 /// nothing is read or written.
@@ -567,7 +577,8 @@ pub fn handle(
                     if *step == "grant"
                         && hub.read(|r| r.secrets_access(id)) == Some(SecretsAccess::NotYet)
                     {
-                        s.push_str(&format!("{}\n", words::PIPE_SECRETS_LATER));
+                        let staged = sup.and_then(|s| s.staged_update(id));
+                        s.push_str(&format!("{}\n", secrets_reply(staged)));
                     }
                     // A declined secret reference is no failure of the request (#1586).
                     let nothing =
@@ -1903,6 +1914,23 @@ mod tests {
             let (c, t) = ask(&f.pipe, &line);
             assert_eq!(c, DONE, "{t}");
             assert_eq!(t.contains(&said), running, "{t}");
+        }
+    }
+
+    /// #1561: the reply names the update only when it restarts the app by itself.
+    #[test]
+    fn a_grant_reply_names_an_update_that_restarts_the_app() {
+        assert_eq!(
+            secrets_reply(Some(Staged::OnItsOwn)),
+            "the running app gets its saved secrets when it restarts for its update, or, if you \
+             choose Not now on the update, after you quit Hideout and open it again"
+        );
+        for staged in [Some(Staged::OnReview), None] {
+            assert_eq!(
+                secrets_reply(staged),
+                words::PIPE_SECRETS_LATER,
+                "{staged:?}"
+            );
         }
     }
 

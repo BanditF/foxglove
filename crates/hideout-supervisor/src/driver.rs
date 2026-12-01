@@ -525,8 +525,9 @@ struct Inner {
     /// ([`Supervisor::take_list_busy`]).
     list_busy: Mutex<BTreeSet<String>>,
     /// Apps whose standalone copy is being handed over: saved as on already, but not started by
-    /// what the inventory watch reads from `hideout.toml` until the hand-over ends.
-    handing: Mutex<BTreeSet<String>>,
+    /// what the inventory watch reads from `hideout.toml` until the hand-over ends. `true`: the
+    /// user turned the app off meanwhile, so the hand-over starts nothing.
+    handing: Mutex<BTreeMap<String, bool>>,
     remove_done: Mutex<Option<RemoveDone>>,
     /// Notifications made before the shell's notifier was set (a withdrawal found at hub start):
     /// delivered by [`Supervisor::set_notifier`]. At most [`EARLY_NOTES`].
@@ -844,7 +845,7 @@ impl Supervisor {
             removing: Mutex::new(BTreeMap::new()),
             added_again: Mutex::new(BTreeSet::new()),
             list_busy: Mutex::new(BTreeSet::new()),
-            handing: Mutex::new(BTreeSet::new()),
+            handing: Mutex::new(BTreeMap::new()),
             remove_done: Mutex::new(None),
             early: Mutex::new(Vec::new()),
             calls: Mutex::new(BTreeMap::new()),
@@ -1614,8 +1615,11 @@ impl Supervisor {
 
     /// "Turn off <Module>" (the ladder's last step): saved as off, like the Modules page's
     /// switch, then stopped. `Err` when the save failed: the app is stopped all the same, and
-    /// may be on again after Hideout restarts.
+    /// may be on again after Hideout restarts. A hand-over under way for it then starts nothing.
     pub fn turn_off(&self, id: &str) -> Result<(), String> {
+        // Marked before anything is written, so the hand-over's start sees it
+        // ([`Supervisor::start_after_hand_over`]).
+        self.mark_turned_off(id, true);
         // From the environment, so a lab hub's lab modules are known and saved too (#1076).
         let saved = Registry::open_from_env(&self.0.home)
             .map_err(|e| format!("{e:?}"))
@@ -2095,6 +2099,28 @@ impl Supervisor {
     /// on here: that dialog isn't built, so it answers why and the caller opens the module. In
     /// safe mode it is saved as on and not started ("On · not started in safe mode").
     pub fn turn_on(&self, id: &str) -> Result<(), String> {
+        // The user's later choice: a hand-over under way may start it again.
+        self.mark_turned_off(id, false);
+        self.save_and_start(id)
+    }
+
+    /// The start at the end of a hand-over or of the look for a copy, on its worker. `None`:
+    /// the user turned the app off while it was held, so nothing starts (the later choice wins).
+    pub fn start_after_hand_over(&self, id: &str) -> Option<Result<(), String>> {
+        if self.turned_off_while_held(id) {
+            return None;
+        }
+        let started = self.save_and_start(id);
+        // A Turn off that came while this start was under way wins all the same.
+        if self.turned_off_while_held(id) {
+            // An unsaved off is logged by `turn_off`.
+            let _ = self.turn_off(id);
+            return None;
+        }
+        Some(started)
+    }
+
+    fn save_and_start(&self, id: &str) -> Result<(), String> {
         self.save_on(id)?;
         if self.safe_mode() {
             log::info!("supervisor: {id}: turned on; not started in safe mode");
@@ -2111,14 +2137,25 @@ impl Supervisor {
 
     /// Whether `id` is held for a hand-over that has not ended.
     pub fn hand_over_held(&self, id: &str) -> bool {
-        self.0.handing.lock().unwrap().contains(id)
+        self.0.handing.lock().unwrap().contains_key(id)
+    }
+
+    fn turned_off_while_held(&self, id: &str) -> bool {
+        self.0.handing.lock().unwrap().get(id) == Some(&true)
+    }
+
+    /// The user's latest choice for an app held for a hand-over; nothing for any other app.
+    fn mark_turned_off(&self, id: &str, off: bool) {
+        if let Some(held) = self.0.handing.lock().unwrap().get_mut(id) {
+            *held = off;
+        }
     }
 
     /// A hand-over begins: `id` is held (nothing the inventory watch reads starts it) and saved
     /// as on, so a hub that exits mid hand-over starts it at the next start. A save that fails
     /// holds nothing.
     pub fn begin_hand_over(&self, id: &str) -> Result<(), String> {
-        self.0.handing.lock().unwrap().insert(id.to_string());
+        self.0.handing.lock().unwrap().insert(id.to_string(), false);
         let saved = self.save_on(id);
         if saved.is_err() {
             self.0.handing.lock().unwrap().remove(id);
@@ -2129,15 +2166,15 @@ impl Supervisor {
     /// A hand-over ended. `went`: the copy has gone, the hold is dropped and the caller starts
     /// the app. Otherwise the copy stays: the row is saved back as off (nothing is stopped), so
     /// the app is not started beside it at the next start or by the inventory watch.
-    pub fn end_hand_over(&self, id: &str, went: bool) {
+    /// `false`: the user turned the app off while it was held, so the caller starts nothing.
+    pub fn end_hand_over(&self, id: &str, went: bool) -> bool {
         // Only a hand-over that began holds the id: a late check or a plain start has nothing
         // to end, and a row saved on by anything else is never turned off here.
-        if !self.0.handing.lock().unwrap().contains(id) {
-            return;
+        if !self.hand_over_held(id) {
+            return true;
         }
         if went {
-            self.0.handing.lock().unwrap().remove(id);
-            return;
+            return self.0.handing.lock().unwrap().remove(id) != Some(true);
         }
         let off = Registry::open_from_env(&self.0.home)
             .map_err(|e| format!("{e:?}"))
@@ -2145,7 +2182,7 @@ impl Supervisor {
         if let Err(e) = off {
             log::warn!("supervisor: {id}: not saved back as off after a failed hand-over: {e}");
         }
-        self.0.handing.lock().unwrap().remove(id);
+        self.0.handing.lock().unwrap().remove(id) != Some(true)
     }
 
     /// Only the saving half of [`Supervisor::turn_on`]: the row is saved as on (the same checks)

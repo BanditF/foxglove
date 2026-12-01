@@ -992,7 +992,8 @@ impl Policy {
             self.set_state(id, State::Starting, None, out);
         }
         // The stopped card's and the launch failure's facts end with the stop.
-        for k in ["recovery", "previous", "failed"] {
+        // And a crash restart's countdown, so a later planned restart doesn't read as one.
+        for k in ["restart", "recovery", "previous", "failed"] {
             publish(out, format!("module.{id}.{k}"), Value::Null);
         }
         if reset {
@@ -1603,6 +1604,8 @@ impl Policy {
                     s.ended = true;
                     out.push(Cmd::Kill { id: id.clone() });
                     self.set_state(&id, State::Off, None, &mut out);
+                    // A crash restart's countdown ends with it.
+                    publish(&mut out, format!("module.{id}.restart"), Value::Null);
                 }
             }
             Ev::Revoked {
@@ -3312,6 +3315,99 @@ mod withdrawn_tests {
         assert_eq!(p.next_deadline(), None);
         assert!(p.tick(t + Duration::from_secs(120)).is_empty());
         assert_eq!(p.state(ID), Some(State::Revoked));
+    }
+
+    /// A turn-off while a crash restart waits: off, its countdown goes, and no timer is left
+    /// to start it.
+    #[test]
+    fn turning_off_a_waiting_restart_starts_nothing_later() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, None);
+        let exit = Ev::Exited {
+            id: ID.into(),
+            instance: 1,
+            code: 1,
+        };
+        let cmds = p.handle(exit, t);
+        assert_eq!(p.state(ID), Some(State::Restarting));
+        assert!(fact(&cmds, "restart").is_some_and(|v| !v.is_null()));
+        assert!(p.next_deadline().is_some());
+        let cmds = p.handle(Ev::Disable { id: ID.into() }, t);
+        assert_eq!(p.state(ID), Some(State::Off));
+        assert_eq!(fact(&cmds, "restart"), Some(&Value::Null));
+        assert_eq!(p.next_deadline(), None);
+        assert!(p.tick(t + Duration::from_secs(120)).is_empty());
+        assert_eq!(p.state(ID), Some(State::Off));
+    }
+
+    /// A start by hand ends a crash restart's countdown, so a planned restart after it isn't
+    /// read as one after a crash.
+    #[test]
+    fn a_start_ends_a_crash_restarts_countdown() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        running(&mut p, t, None);
+        let exit = Ev::Exited {
+            id: ID.into(),
+            instance: 1,
+            code: 1,
+        };
+        let cmds = p.handle(exit, t);
+        assert!(fact(&cmds, "restart").is_some_and(|v| !v.is_null()));
+        let cmds = p.handle(Ev::StartAgain { id: ID.into() }, t);
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
+        assert_eq!(fact(&cmds, "restart"), Some(&Value::Null));
+    }
+
+    /// A turn-off of an app that reads Waiting turns off that app alone: what needs it goes on
+    /// reading Waiting, and what it needs is left as it is.
+    #[test]
+    fn turning_off_a_waiting_app_leaves_the_others_as_they_are() {
+        let mut p = Policy::new();
+        let t = Instant::now();
+        // "c" needs "b", which needs "a".
+        for (n, id) in ["a", "b", "c"].into_iter().enumerate() {
+            let known = Ev::Known {
+                id: id.into(),
+                name: id.to_uppercase(),
+                enabled: true,
+                at_enable: true,
+                previous: None,
+            };
+            p.handle(known, t);
+            let started = Ev::Started {
+                id: id.into(),
+                instance: n as u64 + 1,
+            };
+            p.handle(started, t);
+            p.handle(Ev::Ready { id: id.into() }, t);
+        }
+        for (id, on) in [("b", "a"), ("c", "b")] {
+            let on = BTreeSet::from([on.to_string()]);
+            p.handle(Ev::Depends { id: id.into(), on }, t);
+        }
+        let exit = Ev::Exited {
+            id: "a".into(),
+            instance: 1,
+            code: 1,
+        };
+        p.handle(exit, t);
+        assert_eq!(p.state("b"), Some(State::Waiting));
+        assert_eq!(p.state("c"), Some(State::Waiting));
+        let cmds = p.handle(Ev::Disable { id: "b".into() }, t);
+        assert_eq!(p.state("b"), Some(State::Off));
+        assert_eq!(p.state("c"), Some(State::Waiting));
+        assert_eq!(p.state("a"), Some(State::Restarting));
+        let ends: Vec<&Cmd> = cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::Kill { .. } | Cmd::Launch { .. }))
+            .collect();
+        assert_eq!(ends, [&Cmd::Kill { id: "b".into() }]);
+        // The restart that was due is the other app's alone.
+        let cmds = p.tick(t + Duration::from_secs(120));
+        assert!(!cmds.contains(&Cmd::Launch { id: "b".into() }), "{cmds:?}");
+        assert_eq!(p.state("b"), Some(State::Off));
     }
 
     /// A module removed while its restart waited (#1054): forgotten, nothing starts later, and

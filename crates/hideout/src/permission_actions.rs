@@ -732,6 +732,23 @@ fn secrets_not_yet(hub: &Hub, id: &str) -> bool {
     hub.read(|r| r.secrets_access(id)) == Some(SecretsAccess::NotYet)
 }
 
+/// Whether `note` is one of the two lines about saved secrets (#1561), whatever name it uses:
+/// the only notes that are written again as things change.
+fn is_secrets_line(note: &str) -> bool {
+    use hideout_supervisor::words;
+    [
+        words::allowed_secrets_later,
+        words::allowed_secrets_with_update,
+    ]
+    .iter()
+    .any(|line| {
+        let shape = line(Some("\u{0}"));
+        shape
+            .split_once('\u{0}')
+            .is_some_and(|(head, tail)| note.starts_with(head) && note.ends_with(tail))
+    })
+}
+
 /// What the page keeps for one module with something to show.
 struct Entry {
     id: String,
@@ -918,7 +935,7 @@ impl PermUi {
             return false;
         };
         // One slot per app: a second app's Allow never waits behind (or is dropped by) the first.
-        if self.handing.iter().any(|(h, _)| h == id) {
+        if self.handing_over(id) {
             return true;
         }
         self.handover_notes.retain(|n| n.id != id);
@@ -951,14 +968,15 @@ impl PermUi {
         true
     }
 
+    /// Whether `id`'s standalone copy is still being closed or looked for: its row offers no
+    /// Turn on meanwhile.
+    pub(crate) fn handing_over(&self, id: &str) -> bool {
+        self.handing.iter().any(|(h, _)| h == id)
+    }
+
     /// The copy stays: a note with Start again, nothing started.
     pub(crate) fn stays(&mut self, id: &str, cannot_close: bool) {
-        let name = self
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.view.listing.name.clone())
-            .unwrap_or_else(|| id.to_string());
+        let name = self.name_of(id);
         let why = if cannot_close {
             " (this hub runs as administrator, the copy doesn't)"
         } else {
@@ -1066,10 +1084,14 @@ impl PermUi {
             self.entries.clear();
             return;
         };
+        // A line about saved secrets is not carried over: it is written again below.
         let notes: Vec<(String, Option<String>)> = self
             .entries
             .iter()
-            .map(|e| (e.id.clone(), e.note.clone()))
+            .map(|e| {
+                let note = e.note.clone().filter(|n| !is_secrets_line(n));
+                (e.id.clone(), note)
+            })
             .collect();
         self.entries = reg
             .inventory
@@ -1093,37 +1115,56 @@ impl PermUi {
                 })
             })
             .collect();
-        // The line about saved secrets holds only while the router still withholds them and
-        // no swap is about to restart the app.
-        let updates = self.updates.clone();
-        for e in &mut self.entries {
-            let later = hideout_supervisor::words::allowed_secrets_later(&e.view.listing.name);
-            if e.note.as_ref() != Some(&later) {
-                continue;
-            }
-            let swaps = updates.as_ref().and_then(|u| u(&e.id)) == Some(Staged::OnItsOwn);
-            if swaps || !secrets_not_yet(&self.hub, &e.id) {
-                e.note = None;
-            }
+        // The line about saved secrets is written again as things stand now (#1561).
+        let ids: Vec<String> = self.entries.iter().map(|e| e.id.clone()).collect();
+        for id in ids {
+            self.note_secrets_later(&id, false);
         }
     }
 
-    /// Says when a running copy that connected before this Allow gets its saved secrets
-    /// (#1561): only where the router says it doesn't get them yet. Nothing is said of an
-    /// app a swap restarts: by itself, or on the **Review** that `review` says this Allow was.
+    /// Says when a running copy that connected before an Allow gets its saved secrets (#1561):
+    /// only where the router says it doesn't get them yet, and only on an entry with no other
+    /// line. It gets them with its update when a swap restarts it, by itself or on the
+    /// **Review** that `review` says this Allow was; else at its next start.
     fn note_secrets_later(&mut self, id: &str, review: bool) {
-        let swaps = match self.staged(id) {
+        use hideout_supervisor::words;
+        let with_update = match self.staged(id) {
             Some(Staged::OnItsOwn) => true,
             Some(Staged::OnReview) => review,
             None => false,
         };
-        if swaps || !secrets_not_yet(&self.hub, id) {
+        if !secrets_not_yet(&self.hub, id) {
             return;
         }
-        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
-            let name = &e.view.listing.name;
-            e.note = Some(hideout_supervisor::words::allowed_secrets_later(name));
+        let name = self.name_of(id);
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return;
+        };
+        if e.note.as_ref().is_some_and(|n| !is_secrets_line(n)) {
+            return;
         }
+        let line = if with_update {
+            words::allowed_secrets_with_update
+        } else {
+            words::allowed_secrets_later
+        };
+        e.note = Some(line(name.as_deref()));
+    }
+
+    /// The name a line uses for `id` (#1561): the app file's, else the app list's. `None`:
+    /// neither has one, and a line never shows the id.
+    pub(crate) fn name_of(&self, id: &str) -> Option<String> {
+        if let Some(name) = self.listed_name(id) {
+            return Some(name.to_string());
+        }
+        let name = Registry::open_from_env(&self.home).ok()?.module_name(id);
+        hideout_supervisor::words::app_name(id, &name).map(str::to_owned)
+    }
+
+    /// [`Self::name_of`] from what is already read: for what is drawn each frame.
+    fn listed_name(&self, id: &str) -> Option<&str> {
+        let e = self.entries.iter().find(|e| e.id == id)?;
+        hideout_supervisor::words::app_name(id, &e.view.listing.name)
     }
 
     /// Whether the module still waits for the user's OK (pending items or a void binding).
@@ -1197,7 +1238,9 @@ impl PermUi {
             }
             Err(e) => {
                 log::warn!("permissions: {id}: the dialog can't open ({e})");
-                self.note(id, format!("{id}'s permissions couldn't be read."));
+                let name = self.name_of(id);
+                let said = hideout_supervisor::words::permissions_unread(name.as_deref());
+                self.note(id, said);
             }
         }
     }
@@ -1523,14 +1566,9 @@ impl PermUi {
     pub fn keep_off(&mut self, id: &str) {
         let r = hideout_supervisor::driver::stop_keeping_in(&self.home, id);
         self.refresh();
-        let name = self
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.view.listing.name.clone())
-            .unwrap_or_else(|| id.to_string());
+        let name = self.name_of(id);
         match r {
-            Ok(_) => self.note(id, keep_off_note(&name)),
+            Ok(_) => self.note(id, keep_off_note(name.as_deref())),
             Err(e) => {
                 log::warn!("permissions: {id}: turning off keep not saved ({e})");
                 self.note(id, KEEP_NOT_SAVED.into());
@@ -1569,19 +1607,14 @@ impl PermUi {
             e.note = None;
         }
         self.refresh();
-        let name = self
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.view.listing.name.clone())
-            .unwrap_or_else(|| id.to_string());
+        let name = self.name_of(id);
+        let name = name.as_deref();
         match r {
             Ok(off) if off.keeps_read || live_stream => {
                 let said = if live_stream {
-                    let keeps_read = off.keeps_read.then_some(name.as_str());
-                    hideout_supervisor::words::turned_off_live_stream(keeps_read)
+                    hideout_supervisor::words::turned_off_live_stream(off.keeps_read, name)
                 } else {
-                    hideout_supervisor::words::turned_off_keeps_read(&name)
+                    hideout_supervisor::words::turned_off_keeps_read(name)
                 };
                 self.note(id, said);
             }
@@ -1591,12 +1624,11 @@ impl PermUi {
             Err(e) => {
                 log::warn!("permissions: {id}: turn off not saved ({e})");
                 // Stopped so it doesn't keep running as it was allowed before: said with it.
-                let keeps_read = e.keeps_read.then_some(name.as_str());
                 let note = if e.stopped {
                     hideout_supervisor::words::NOT_SAVED_STOPPED.to_string()
                 } else if live_stream {
-                    hideout_supervisor::words::not_saved_live_stream(keeps_read)
-                } else if let Some(name) = keeps_read {
+                    hideout_supervisor::words::not_saved_live_stream(e.keeps_read, name)
+                } else if e.keeps_read {
                     hideout_supervisor::words::not_saved_keeps_read(name)
                 } else {
                     hideout_supervisor::words::NOT_SAVED.to_string()
@@ -1618,13 +1650,7 @@ impl PermUi {
         let mut keep_stop: Option<String> = None;
         let mut open_first: Option<egui::Id> = None;
         for (id, _) in &self.handing {
-            let name = self
-                .entries
-                .iter()
-                .find(|e| &e.id == id)
-                .map(|e| e.view.listing.name.clone())
-                .unwrap_or_else(|| id.clone());
-            hideout_shell::handover::closing_ui(ui, t, &name);
+            hideout_shell::handover::closing_ui(ui, t, self.listed_name(id));
         }
         let mut again = None;
         // A held app's note is kept but not drawn (#1517): its Start again would start
@@ -3147,15 +3173,17 @@ mod tests {
         let done = f.ui.answer_first_run(FirstRunAnswer::Allow(each));
         assert_eq!(done.len(), 1);
         let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
-        let later = hideout_supervisor::words::allowed_secrets_later("Vulpes");
+        let later = hideout_supervisor::words::allowed_secrets_later(Some("Vulpes"));
         assert_eq!(entry.note.as_ref(), Some(&later));
     }
 
     /// #1561: an Allow of saved secrets under a copy that connected without them says when
-    /// it gets them, for as long as that is so. A stopped app gets no line, nor does one a
-    /// waiting update is about to restart.
+    /// it gets them, for as long as that is so: with its update when a swap restarts it (by
+    /// itself, or on the **Review** this Allow is), else at its next start. No other line is
+    /// replaced, and a stopped app gets none.
     #[test]
     fn an_allow_under_a_running_app_says_when_it_gets_its_saved_secrets() {
+        use hideout_supervisor::words;
         let mut f = fx("secrets-later", &["secrets"]);
         let conn = connect_early(&mut f);
         let staged = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -3179,36 +3207,145 @@ mod tests {
             let a = d.allowed();
             f.ui.answer(PermAnswer::Allow(a)).unwrap();
         };
-        let later = hideout_supervisor::words::allowed_secrets_later("Vulpes");
+        // A state fact of the app changed: what the page re-reads on.
+        let changed = |f: &mut Fx, state: &str| f.ui.sync(vec![Some(state.into())]);
+        let later = Some(words::allowed_secrets_later(Some("Vulpes")));
+        let with_update = Some(words::allowed_secrets_with_update(Some("Vulpes")));
+        assert_eq!(
+            with_update.as_deref(),
+            Some("Allowed. Vulpes gets its saved secrets when it restarts for its update.")
+        );
         allow(&mut f, Opener::Change);
-        assert_eq!(note(&f).as_ref(), Some(&later));
+        assert_eq!(note(&f), later);
         f.ui.refresh();
-        assert_eq!(note(&f).as_ref(), Some(&later));
+        assert_eq!(note(&f), later);
         // Review... with no update waiting (Access > Change...) restarts nothing.
         allow(&mut f, Opener::Review);
-        assert_eq!(note(&f).as_ref(), Some(&later));
+        assert_eq!(note(&f), later);
         // An update waiting for Review: that Allow swaps it, another one doesn't.
         waits(Some(Staged::OnReview));
         allow(&mut f, Opener::Review);
-        assert_eq!(note(&f), None);
+        assert_eq!(note(&f), with_update);
         allow(&mut f, Opener::Change);
-        assert_eq!(note(&f).as_ref(), Some(&later));
-        // A swap that goes ahead by itself: a line already there goes, and none is added.
+        assert_eq!(note(&f), later);
+        // Update ready, which swaps by itself: the line says so, and an Allow says it too.
         waits(Some(Staged::OnItsOwn));
-        f.ui.refresh();
-        assert_eq!(note(&f), None);
+        changed(&mut f, "update-busy");
+        assert_eq!(note(&f), with_update);
         for how in [Opener::Change, Opener::Review] {
             allow(&mut f, how);
-            assert_eq!(note(&f), None, "{how:?}");
+            assert_eq!(note(&f), with_update, "{how:?}");
         }
+        // Not now on the update.
+        waits(Some(Staged::OnReview));
+        changed(&mut f, "update-waiting");
+        assert_eq!(note(&f), later);
+        // The update failed, or none waits any more.
+        waits(Some(Staged::OnItsOwn));
+        changed(&mut f, "update-busy");
         waits(None);
+        changed(&mut f, "running");
+        assert_eq!(note(&f), later);
+        // Another line is never replaced.
+        waits(Some(Staged::OnItsOwn));
+        f.ui.note(ID, words::NOT_SAVED.into());
+        changed(&mut f, "update-busy");
+        assert_eq!(note(&f).as_deref(), Some(words::NOT_SAVED));
         allow(&mut f, Opener::Change);
-        assert_eq!(note(&f).as_ref(), Some(&later));
+        assert_eq!(note(&f), with_update);
+        // The swap: the copy that was refused is gone, and so is the line.
         f.ui.hub.act(|r| r.disconnect(conn));
-        f.ui.refresh();
+        changed(&mut f, "starting");
         assert_eq!(note(&f), None);
         allow(&mut f, Opener::Change);
         assert_eq!(note(&f), None);
+    }
+
+    /// #1561: a line never shows an app's id. An app whose only name is its id is "this app".
+    #[test]
+    fn an_app_with_no_name_is_never_called_by_its_id() {
+        use crate::discover::words as found;
+        use hideout_supervisor::words;
+        // The same lines with a name, as they were, and with none.
+        let table = [
+            (
+                found::updated_after(Some("Art"), true, true),
+                "Updated Art. It stays off until you choose what it may do.",
+                found::updated_after(None, true, true),
+                "Updated the app. It stays off until you choose what it may do.",
+            ),
+            (
+                found::updated_after(Some("Art"), false, true),
+                "Updated Art. Choose what it may do.",
+                found::updated_after(None, false, true),
+                "Updated the app. Choose what it may do.",
+            ),
+            (
+                found::updated_after(Some("Art"), false, false),
+                "Updated Art.",
+                found::updated_after(None, false, false),
+                "Updated the app.",
+            ),
+            (
+                found::updated_after(Some("Art"), true, false),
+                "Updated Art. It's off until you turn it on.",
+                found::updated_after(None, true, false),
+                "Updated the app. It's off until you turn it on.",
+            ),
+            (
+                found::secrets_before_no_page(Some("Art")),
+                " Hideout can't be sure it's the same app (for example, an update put it in a \
+                 new folder), so it won't use secrets saved before. If you saved any, set them \
+                 up again in Art. If you go back to the earlier one, you'll need to enter them \
+                 again.",
+                found::secrets_before_no_page(None),
+                " Hideout can't be sure it's the same app (for example, an update put it in a \
+                 new folder), so it won't use secrets saved before. If you saved any, set them \
+                 up again in the app. If you go back to the earlier one, you'll need to enter \
+                 them again.",
+            ),
+            (
+                words::permissions_unread(Some("Art")),
+                "Hideout couldn't read Art's permissions. Try again in a moment. If it keeps \
+                 happening, choose Quit Hideout in the tray menu, then open Hideout again.",
+                words::permissions_unread(None),
+                "Hideout couldn't read this app's permissions. Try again in a moment. If it \
+                 keeps happening, choose Quit Hideout in the tray menu, then open Hideout again.",
+            ),
+        ];
+        for (named, says, nameless, says_nameless) in table {
+            assert_eq!(named, says);
+            assert_eq!(nameless, says_nameless);
+        }
+
+        let mut f = fx_from("noname", |exe| {
+            let named = manifest(exe, &["secrets"]);
+            named.replace("name = \"Vulpes\"", &format!("name = \"{ID}\""))
+        });
+        connect_early(&mut f);
+        assert_eq!(f.ui.name_of(ID), None);
+        assert_eq!(f.ui.name_of("com.example.idonly"), None);
+        let note = |f: &Fx| {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            entry.note.clone().unwrap()
+        };
+        // Saved secrets are sensitive, so they are ticked by hand.
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.as_mut().unwrap();
+        d.set_checked("secrets", true);
+        for i in &mut d.items {
+            i.confirmed = i.checked;
+        }
+        let a = d.allowed();
+        f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        assert_eq!(note(&f), words::allowed_secrets_later(None));
+        assert!(note(&f).starts_with("Allowed. This app is running"));
+        // The app list can't be read, so the dialog can't open.
+        std::fs::write(f.home.join("inventory.json"), "not json").unwrap();
+        f.ui.open(ID, Opener::Change);
+        assert!(f.ui.dialog.is_none());
+        assert_eq!(note(&f), words::permissions_unread(None));
+        assert!(!note(&f).contains(ID), "{}", note(&f));
     }
 
     /// #1534: turning off a permission to open or offer a live stream says a stream already
@@ -3267,7 +3404,10 @@ mod tests {
         f.ui.turn_off(ID, OPEN);
         assert_eq!(
             note(&f),
-            Some(hideout_supervisor::words::not_saved_live_stream(None))
+            Some(hideout_supervisor::words::not_saved_live_stream(
+                false,
+                Some("Vulpes")
+            ))
         );
         std::fs::remove_file(&lock).unwrap();
 
@@ -3283,9 +3423,10 @@ mod tests {
         f.ui.turn_all_off(ID);
         assert_eq!(
             note(&f),
-            Some(hideout_supervisor::words::not_saved_live_stream(Some(
-                "Vulpes"
-            )))
+            Some(hideout_supervisor::words::not_saved_live_stream(
+                true,
+                Some("Vulpes")
+            ))
         );
         std::fs::remove_file(&lock).unwrap();
         f.ui.turn_all_off(ID);
@@ -3342,7 +3483,9 @@ mod tests {
             f.ui.turn_off(ID, "secrets");
             assert_eq!(
                 note(&f),
-                Some(hideout_supervisor::words::not_saved_keeps_read("Vulpes"))
+                Some(hideout_supervisor::words::not_saved_keeps_read(Some(
+                    "Vulpes"
+                )))
             );
             assert_eq!(buttons(&f), before);
         }
@@ -3416,7 +3559,7 @@ on = [\"open\", \"call\"]
             id == ID && read.load(std::sync::atomic::Ordering::SeqCst)
         }));
         f.ui.stays(ID, false);
-        let again = hideout_shell::handover::start_again_label("Vulpes");
+        let again = hideout_shell::handover::start_again_label(Some("Vulpes"));
         for hold in [true, false] {
             held.store(hold, std::sync::atomic::Ordering::SeqCst);
             let ctx = egui::Context::default();
@@ -4114,7 +4257,7 @@ appcontainer = true
                 .unwrap()
                 .note
                 .clone();
-        assert_eq!(note, Some(keep_off_note(&view(&f).listing.name)));
+        assert_eq!(note, Some(keep_off_note(Some(&view(&f).listing.name))));
     }
 
     #[test]
@@ -5232,10 +5375,13 @@ appcontainer = true
             let (line, note) = if admin {
                 (
                     words::admin_dialog_line("Vulpes"),
-                    words::admin_refusal_line("Vulpes"),
+                    words::admin_refusal_line(Some("Vulpes")),
                 )
             } else {
-                (words::dialog_line("Vulpes"), words::refusal_line("Vulpes"))
+                (
+                    words::dialog_line("Vulpes"),
+                    words::refusal_line(Some("Vulpes")),
+                )
             };
             assert_eq!(d.handover_line(), Some(line));
             for late in [false, true] {

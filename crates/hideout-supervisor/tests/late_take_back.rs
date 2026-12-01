@@ -13,10 +13,11 @@ mod common;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
 use hideout_registry::Registry;
+use hideout_router::secrets::SecretStore;
 use hideout_router::server::Hub;
 use hideout_router::{Origin, Router, Settings};
 use hideout_supervisor::driver::Supervisor;
@@ -274,6 +275,91 @@ fn a_hub_that_exits_mid_hand_over_leaves_the_app_on_and_unheld() {
     sup.end_hand_over(id, false);
     assert!(enabled(&home, id));
     assert_eq!(sup.pid(id), None);
+    end(sup, &home);
+}
+
+/// A secret store that notes every call that would change what is saved.
+struct Noted(Arc<Mutex<Vec<&'static str>>>);
+
+impl SecretStore for Noted {
+    fn get(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn set(&mut self, _: &str, _: Option<&str>) -> Result<(), String> {
+        self.0.lock().unwrap().push("set");
+        Ok(())
+    }
+
+    fn remove_all(&mut self, _: &str, _: &str) -> Result<(), String> {
+        self.0.lock().unwrap().push("remove_all");
+        Ok(())
+    }
+
+    fn set_aside(&mut self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        self.0.lock().unwrap().push("set_aside");
+        Ok(())
+    }
+}
+
+/// A Turn off while a hand-over holds the app is the later choice: the end of the hand-over
+/// starts nothing and the row stays off, and nothing that was allowed or saved is dropped. A
+/// Turn on after it is later still. (Safe mode, so nothing is ever started here.)
+#[test]
+fn a_turn_off_during_a_hand_over_holds_and_drops_nothing() {
+    let (home, folder, hub, sup) = running_hub("off-mid");
+    drop(sup);
+    drop(hub);
+    Registry::open_from_env(&home)
+        .unwrap()
+        .set_safe_mode(true)
+        .unwrap();
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let settings = Settings {
+        safe_mode: true,
+        ..Settings::default()
+    };
+    let mut router = Router::new(settings, Box::new(|_, asked| asked.to_vec()));
+    router.set_secret_store(Box::new(Noted(saved.clone())));
+    router.load_registry(&Registry::open_from_env(&home).unwrap());
+    let (events, _rx) = mpsc::channel();
+    let hub = Hub::new(router, events);
+    let sup = common::start(&home, hub.clone());
+    assert!(sup.safe_mode());
+    let id = "example.lab.sensors-off-mid";
+    adopt(&home, &folder, id);
+    assert!(sup.learn(id).is_some());
+    allow(&sup, &home, id);
+
+    sup.begin_hand_over(id).unwrap();
+    let list = || std::fs::read(home.join("inventory.json")).unwrap();
+    let held = || hub.read(|r| r.module_grants(id));
+    let before = (list(), held());
+    assert_eq!(before.1, [READ.to_string()]);
+    saved.lock().unwrap().clear();
+    sup.turn_off(id).unwrap();
+    assert!(!enabled(&home, id));
+    assert_eq!(sup.start_after_hand_over(id), None);
+    assert!(!enabled(&home, id), "the hand-over turned it back on");
+    assert!(!sup.end_hand_over(id, true), "the caller would start it");
+    assert!(!sup.hand_over_held(id) && !enabled(&home, id));
+    assert_eq!((list(), held()), before);
+    assert!(saved.lock().unwrap().is_empty(), "{saved:?}");
+
+    // Off, then on again, while held: the copy's end starts it as asked.
+    sup.begin_hand_over(id).unwrap();
+    sup.turn_off(id).unwrap();
+    sup.turn_on(id).unwrap();
+    assert_eq!(sup.start_after_hand_over(id), Some(Ok(())));
+    assert!(sup.end_hand_over(id, true));
+    assert!(enabled(&home, id));
+
+    // A hand-over that failed after a Turn off: off all the same.
+    sup.begin_hand_over(id).unwrap();
+    sup.turn_off(id).unwrap();
+    assert!(!sup.end_hand_over(id, false));
+    assert!(!sup.hand_over_held(id) && !enabled(&home, id));
+    assert_eq!(sup.pid(id), None, "something was started");
     end(sup, &home);
 }
 
