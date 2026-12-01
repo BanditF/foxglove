@@ -831,7 +831,7 @@ pub mod words {
     pub const SAVE_OFF: &str = "Turn off";
 
     pub fn held_title(module: &str) -> String {
-        format!("{module}: stopped until Hideout closes")
+        format!("{module}: Off wasn't saved.")
     }
 
     pub fn turn_off(module: &str) -> String {

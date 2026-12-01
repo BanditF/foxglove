@@ -16,12 +16,15 @@ use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_router::{Out, Router, Settings};
 
 const ID: &str = "example.side.unsaved";
+/// A second app, for a result that holds two.
+const OTHER: &str = "example.side.second";
 
 /// An empty home folder for the test `name`, with the app's folder beside it.
 fn home(name: &str) -> PathBuf {
@@ -29,8 +32,15 @@ fn home(name: &str) -> PathBuf {
     let base =
         crate::scratch::temp_dir().join(format!("hideout-off-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let folder = base.join("src");
-    std::fs::create_dir_all(&folder).unwrap();
+    write_app(&base.join("src"), ID, "Unsaved");
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+/// An app's folder: a copy of `ping.exe` and its manifest.
+fn write_app(folder: &Path, id: &str, name: &str) {
+    std::fs::create_dir_all(folder).unwrap();
     let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     std::fs::copy(
         Path::new(&windir).join("System32").join("PING.EXE"),
@@ -40,24 +50,35 @@ fn home(name: &str) -> PathBuf {
     std::fs::write(
         folder.join("module.toml"),
         format!(
-            "id = \"{ID}\"\nname = \"Unsaved\"\nversion = \"0.1.0\"\nkind = \"service\"\n\
+            "id = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\nkind = \"service\"\n\
              family = \"third-party\"\nhub = \"1.0\"\nvisibility = \"private\"\n\
              run = [\"ping.exe\", \"-n\", \"60\", \"127.0.0.1\"]\n"
         ),
     )
     .unwrap();
-    let home = base.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    home
 }
 
 /// Adds the app, saved as off.
 fn install(home: &Path) {
-    let folder = home.parent().unwrap().join("src");
+    add(home, "src", ID);
+}
+
+/// Adds the app in the folder `src` beside `home`, saved as off.
+fn add(home: &Path, src: &str, id: &str) {
+    let folder = home.parent().unwrap().join(src);
     let mut reg = Registry::open(home, true).unwrap();
     reg.install(&folder, "2026-11-30T00:00:00Z", &|_, _| Ok(()))
         .unwrap();
-    reg.set_enabled(ID, false).unwrap();
+    reg.set_enabled(id, false).unwrap();
+}
+
+/// Waits, for a limited time, until the stopped app's process is gone.
+fn ends(sup: &common::Reaped) {
+    let by = Instant::now() + Duration::from_secs(30);
+    while sup.pid(ID).is_some() {
+        assert!(Instant::now() < by, "the app still runs");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// A hub, and the receiving end of its events, for the test to keep.
@@ -80,9 +101,13 @@ fn held(home: &Path) -> File {
 }
 
 fn save(home: &Path, on: bool) {
+    save_app(home, ID, on);
+}
+
+fn save_app(home: &Path, id: &str, on: bool) {
     Registry::open(home, true)
         .unwrap()
-        .set_enabled(ID, on)
+        .set_enabled(id, on)
         .unwrap();
 }
 
@@ -202,9 +227,10 @@ fn touch(home: &Path) {
 fn a_change_of_the_app_list_saves_the_off_once() {
     let home = home("retry");
     install(&home);
+    save(&home, true);
     let (hub, _rx) = new_hub();
     let sup = common::start(&home, hub.clone());
-    save(&home, true);
+    assert!(sup.pid(ID).is_some());
     let lock = held(&home);
     assert!(sup.turn_off(ID).is_err());
     drop(lock);
@@ -230,7 +256,7 @@ fn a_change_of_the_app_list_saves_the_off_once() {
     assert!(!on());
     assert_eq!(fact(&hub), None);
     assert_eq!(said(&hub, "state").as_deref(), Some("off"));
-    assert_eq!(sup.pid(ID), None);
+    ends(&sup);
 
     // Held again, then Hideout closes: the next one reads the file, which says on.
     save(&home, true);
@@ -255,9 +281,10 @@ fn the_finders_result_stays_while_its_off_is_unsaved() {
     use hideout_supervisor::finder::Finder;
     let home = home("finder");
     install(&home);
+    save(&home, true);
     let (hub, _rx) = new_hub();
     let sup = common::start(&home, hub.clone());
-    save(&home, true);
+    assert!(sup.pid(ID).is_some());
     let found = || {
         let mut s = Search::new(vec![Entry {
             ids: vec![ID.into()],
@@ -275,7 +302,7 @@ fn the_finders_result_stays_while_its_off_is_unsaved() {
     finder.act(Act::TurnOff);
     let v = finder.view().unwrap();
     assert_eq!(v.kind, Kind::Held);
-    assert_eq!(v.title, "Unsaved: stopped until Hideout closes");
+    assert_eq!(v.title, "Unsaved: Off wasn't saved.");
     assert_eq!(
         v.lines,
         ["Stopped until Hideout closes. Hideout was busy and couldn't save Off, so this app may start again the next time Hideout opens. Choose Turn off in a moment to save it."]
@@ -300,7 +327,70 @@ fn the_finders_result_stays_while_its_off_is_unsaved() {
     finder.act(Act::TurnOff);
     assert_eq!(finder.view(), None);
     assert_eq!(fact(&hub), None);
-    assert_eq!(sup.pid(ID), None);
+    ends(&sup);
+
+    drop(finder);
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// With two apps in the result the line says so. One saved from elsewhere leaves the result
+/// for good, and the shorter result is a new one to say (#1561).
+#[test]
+fn the_finders_result_drops_an_app_once_its_off_is_saved() {
+    use hideout_supervisor::bisect::{Act, Entry, Exit, Phase, Search};
+    use hideout_supervisor::finder::Finder;
+    let home = home("two");
+    install(&home);
+    write_app(&home.parent().unwrap().join("second"), OTHER, "Second");
+    add(&home, "second", OTHER);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    save(&home, true);
+    save_app(&home, OTHER, true);
+    let mut s = Search::new(vec![Entry {
+        ids: vec![ID.into(), OTHER.into()],
+        names: vec!["Unsaved".into(), "Second".into()],
+    }])
+    .unwrap();
+    s.closed();
+    assert!(matches!(s.phase, Phase::Found { .. }), "{:?}", s.phase);
+    s.save(&home).unwrap();
+    let finder = Finder::start(&home, sup.clone(), Exit::Clean, "test");
+
+    let lock = held(&home);
+    finder.act(Act::TurnOff);
+    let two = finder.view().unwrap();
+    assert_eq!(two.title, "Unsaved with Second: Off wasn't saved.");
+    assert_eq!(
+        two.lines,
+        ["Stopped until Hideout closes. Hideout was busy and couldn't save Off, so these apps may start again the next time Hideout opens. Choose Turn off in a moment to save it."]
+    );
+    drop(lock);
+
+    // Saved from its row.
+    sup.turn_off(ID).unwrap();
+    let one = finder.view().unwrap();
+    assert_eq!(one.title, "Second: Off wasn't saved.");
+    assert_eq!(
+        one.lines,
+        ["Stopped until Hideout closes. Hideout was busy and couldn't save Off, so this app may start again the next time Hideout opens. Choose Turn off in a moment to save it."]
+    );
+    assert!(one.seq > two.seq);
+    assert_eq!(one.said, format!("{} {}", one.title, one.lines[0]));
+    // Read again with nothing changed: the same result.
+    assert_eq!(finder.view(), Some(one.clone()));
+
+    // Unsaved once more, from its row: no longer this result's.
+    save(&home, true);
+    let lock = held(&home);
+    assert!(sup.turn_off(ID).is_err());
+    assert_eq!(finder.view(), Some(one));
+    drop(lock);
+
+    // The last one saved: the result goes.
+    sup.turn_off(OTHER).unwrap();
+    assert_eq!(finder.view(), None);
 
     drop(finder);
     drop(sup);

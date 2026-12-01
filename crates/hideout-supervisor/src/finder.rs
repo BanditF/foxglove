@@ -245,8 +245,10 @@ impl Finder {
     }
 
     /// The result of a Turn off that couldn't be saved, while any of `held` still isn't:
-    /// saved from its row, its tab or by a change of the app list, it goes.
-    fn held_view(&self, held: Vec<(String, String)>, seq: u64) -> Option<View> {
+    /// an app saved from its row, its tab or by a change of the app list leaves it, and the
+    /// result goes with the last one.
+    fn held_view(&self, held: Vec<(String, String)>, mut seq: u64) -> Option<View> {
+        let was = held.len();
         let mut left = Entry {
             ids: Vec::new(),
             names: Vec::new(),
@@ -262,17 +264,26 @@ impl Finder {
                 left.names.push(name);
             }
         }
-        if left.ids.is_empty() {
-            // Over for good: a later unsaved Off is not this result's.
+        if left.ids.len() < was {
+            // Over for good: a later unsaved Off of a saved one is not this result's. The
+            // shorter result counts as a change, so it is said again.
             let mut st = self.0.st.lock().unwrap();
             if st.seq == seq {
-                st.held.clear();
+                st.held.retain(|(id, _)| left.ids.contains(id));
+                st.seq += 1;
+                seq = st.seq;
             }
+        }
+        if left.ids.is_empty() {
             return None;
         }
         let title = bisect::words::held_title(&left.label());
         let folder = self.0.home.display().to_string();
-        let line = crate::words::off_unsaved_line(why, &folder);
+        let line = if left.ids.len() > 1 {
+            crate::words::off_unsaved_line_many(why, &folder)
+        } else {
+            crate::words::off_unsaved_line(why, &folder)
+        };
         Some(View {
             kind: Kind::Held,
             said: format!("{title} {line}"),

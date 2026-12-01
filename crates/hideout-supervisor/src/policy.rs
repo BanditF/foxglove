@@ -2560,9 +2560,8 @@ mod earlier_copy_tests {
         Ev::Earlier { id: ID.into(), why }
     }
 
-    /// #1553: an Off that couldn't be saved is said before the state reads off, goes with every
-    /// start, saved Off and removal, and holds the app off against a list read that still
-    /// says on.
+    /// #1561: what a launch asked for earlier says late neither ends an unsaved Off nor
+    /// starts the app; a refused instance is still ended.
     #[test]
     fn a_late_launch_result_keeps_an_unsaved_off() {
         let t = Instant::now();
@@ -2594,7 +2593,12 @@ mod earlier_copy_tests {
             Ev::Refused { id: id() },
             Ev::NeedsHub { id: id() },
         ] {
+            let refused = matches!(ev, Ev::Refused { .. });
             let cmds = p.handle(ev, t);
+            let ended = cmds
+                .iter()
+                .any(|c| matches!(c, Cmd::KillInstance { id, .. } if id == ID));
+            assert_eq!(ended, refused, "{cmds:?}");
             assert_eq!(p.state(ID), Some(State::Off));
             assert!(p.off_is_unsaved(ID));
             assert!(!cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
@@ -2606,6 +2610,9 @@ mod earlier_copy_tests {
         assert!(!cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
     }
 
+    /// #1553: an Off that couldn't be saved is said before the state reads off, goes with every
+    /// start, saved Off and removal, and holds the app off against a list read that still
+    /// says on.
     #[test]
     fn an_unsaved_off_is_said_until_something_settles_it() {
         use crate::words::OffUnsaved;

@@ -682,7 +682,8 @@ fn watch_inventory(
                     late.insert(id);
                 }
             }
-            // An app someone else saved as off no longer has an unsaved Off (#1553).
+            // An app saved as off by now no longer has an unsaved Off; for one still saved as
+            // on, a change of the app list tries to save its Off once more (#1553, #1561).
             sup.reread_off();
             note_needs_hub_names(&reg);
             rebuilds.sync(&reg, &sup);

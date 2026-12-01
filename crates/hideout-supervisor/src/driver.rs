@@ -542,8 +542,9 @@ struct Inner {
     /// what the inventory watch reads from `hideout.toml` until the hand-over ends. `true`: the
     /// user turned the app off meanwhile, so the hand-over starts nothing.
     handing: Mutex<BTreeMap<String, bool>>,
-    /// Held through a Turn off, the saving and starting of a Turn on, and one retry of an
-    /// unsaved Off ([`Supervisor::reread_off`]), so a retry never undoes a later choice.
+    /// Held through a Turn off, the saving and starting of a Turn on, the saving at the start
+    /// of a hand-over, and one retry of an unsaved Off ([`Supervisor::reread_off`]), so a
+    /// retry never undoes a later choice.
     choosing: Mutex<()>,
     /// What the app list read as when an unsaved Off was said or last tried, by app.
     list_seen: Mutex<BTreeMap<String, u64>>,
@@ -1657,7 +1658,8 @@ impl Supervisor {
         // Marked before anything is written, so the hand-over's start sees it
         // ([`Supervisor::start_after_hand_over`]).
         self.mark_turned_off(id, true);
-        let choosing = self.0.choosing.lock().unwrap();
+        let choosing = self.choosing();
+        let read = list_stamp(&self.0.home);
         // From the environment, so a lab hub's lab modules are known and saved too (#1076).
         let saved =
             Registry::open_from_env(&self.0.home).and_then(|mut r| r.set_enabled(id, false));
@@ -1670,7 +1672,7 @@ impl Supervisor {
             .filter(|_| self.file_says_on(id))
             .map(words::OffUnsaved::of);
         if unsaved.is_some() {
-            self.note_list(id);
+            self.note_list(id, read);
         }
         let ev = match unsaved {
             Some(why) => Ev::DisableUnsaved { id: id.into(), why },
@@ -1693,9 +1695,18 @@ impl Supervisor {
         self.0.policy.lock().unwrap().off_unsaved_why(id)
     }
 
-    fn note_list(&self, id: &str) {
-        let now = list_stamp(&self.0.home);
-        self.0.list_seen.lock().unwrap().insert(id.into(), now);
+    /// `read`: [`list_stamp`] from before the save that failed, so a change made right after
+    /// the failure still counts as one.
+    fn note_list(&self, id: &str, read: u64) {
+        self.0.list_seen.lock().unwrap().insert(id.into(), read);
+    }
+
+    /// The `choosing` lock. It guards no data, so a panic under it leaves nothing half done.
+    fn choosing(&self) -> MutexGuard<'_, ()> {
+        self.0
+            .choosing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The inventory watch woke (#1553, #1561). An app saved as off by now no longer has an
@@ -1706,7 +1717,7 @@ impl Supervisor {
         // Taken first: the policy's lock is not held while the hand-overs' is taken.
         let unsaved = self.0.policy.lock().unwrap().off_unsaved();
         for id in unsaved {
-            let choosing = self.0.choosing.lock().unwrap();
+            let choosing = self.choosing();
             // Looked at under the lock: a Start again or a Turn off may have settled it.
             if self.off_unsaved(&id).is_none() || self.hand_over_held(&id) {
                 continue;
@@ -1807,6 +1818,7 @@ impl Supervisor {
     /// removed while an instance of the module is live.
     fn finish_remove(&self, id: &str, asked: Asked) -> Result<(), String> {
         let mut busy = false;
+        let read = list_stamp(&self.0.home);
         let done = self.remove_ended(id, asked, &mut busy);
         // A Remove that stopped the app and then failed: while the file still says on, it
         // isn't Off (#1553).
@@ -1817,7 +1829,7 @@ impl Supervisor {
             } else {
                 words::OffUnsaved::Unsaved
             };
-            self.note_list(id);
+            self.note_list(id, read);
             self.feed(Ev::SavedBack {
                 id: id.into(),
                 failed: Some(why),
@@ -2255,7 +2267,7 @@ impl Supervisor {
     }
 
     fn save_and_start(&self, id: &str) -> Result<(), String> {
-        let choosing = self.0.choosing.lock().unwrap();
+        let choosing = self.choosing();
         self.save_on(id)?;
         if self.safe_mode() {
             log::info!("supervisor: {id}: turned on; not started in safe mode");
@@ -2292,6 +2304,8 @@ impl Supervisor {
     /// as on, so a hub that exits mid hand-over starts it at the next start. A save that fails
     /// holds nothing.
     pub fn begin_hand_over(&self, id: &str) -> Result<(), String> {
+        // So no retry of an unsaved Off writes off over this saved on (#1561).
+        let _choosing = self.choosing();
         self.0.handing.lock().unwrap().insert(id.to_string(), false);
         let saved = self.save_on(id);
         if saved.is_err() {
@@ -2313,6 +2327,7 @@ impl Supervisor {
         if went {
             return self.0.handing.lock().unwrap().remove(id) != Some(true);
         }
+        let read = list_stamp(&self.0.home);
         let off = Registry::open_from_env(&self.0.home).and_then(|mut r| r.set_enabled(id, false));
         if let Err(e) = &off {
             log::warn!("supervisor: {id}: not saved back as off after a failed hand-over: {e:?}");
@@ -2323,7 +2338,7 @@ impl Supervisor {
             .filter(|_| self.file_says_on(id))
             .map(words::OffUnsaved::of);
         if failed.is_some() {
-            self.note_list(id);
+            self.note_list(id, read);
         }
         // Said while the app is still held, so nothing reads it as settled in between.
         self.feed(Ev::SavedBack {

@@ -36,11 +36,11 @@ pub trait Actions {
     fn begin_hand_over(&self, _id: &str) -> Result<(), String> {
         Ok(())
     }
-    /// The hand-over ended; `went` false saves the row back as off.
     /// Whether `id` is stopped with its Off unsaved.
     fn off_held(&self, _id: &str) -> bool {
         false
     }
+    /// The hand-over ended; `went` false saves the row back as off.
     fn end_hand_over(&self, _id: &str, _went: bool) -> bool {
         true
     }
@@ -2966,17 +2966,16 @@ mod tests {
     fn an_update_leaves_a_held_app_stopped() {
         use crate::discover::tests::GADGET;
         let waits = "Updated Gadget. It's stopped until you choose what it may do.";
-        let nothing =
-            "Updated Gadget. It's stopped. To run it, choose Start again in its row's menu.";
-        for (name, same_program, said) in [
-            ("held-waits", false, Some(waits)),
-            ("held-nothing-waits", true, Some(nothing)),
-            ("held-failed", true, None),
+        let failed = crate::discover::words::changed("Gadget");
+        for (name, same_program, fails, said) in [
+            ("held-waits", false, false, waits),
+            ("held-nothing-waits", true, false, HELD_NOTHING_WAITS),
+            ("held-failed", true, true, failed.as_str()),
         ] {
             let (mut page, _log) = changed_page(name, true, same_program);
             let asked = std::rc::Rc::<std::cell::RefCell<Vec<&'static str>>>::default();
             page.actions = Some(Box::new(Held(asked.clone())));
-            if said.is_none() {
+            if fails {
                 // The file changes again between the look and the add: refused.
                 let d = page.discover.as_mut().unwrap();
                 d.state.found[0].text = Some("not the file".into());
@@ -2984,12 +2983,35 @@ mod tests {
             page.update_in_hideout(GADGET);
             assert!(asked.borrow().is_empty(), "{name}: {:?}", asked.borrow());
             let note = note_of(&page).unwrap_or_default();
-            match said {
-                // Saved secrets may add a sentence after it.
-                Some(said) => assert!(note.starts_with(said), "{name}: {note}"),
-                None => assert!(!note.starts_with("Updated"), "{name}: {note}"),
-            }
+            // Saved secrets may add a sentence after it.
+            assert!(note.starts_with(said), "{name}: {note}");
         }
+    }
+
+    const HELD_NOTHING_WAITS: &str = "Updated Gadget. It's stopped. To run it, choose Start again in its row's menu, or Turn on if the row reads Off.";
+
+    /// #1561: the list read after the update can find Off saved by then. The row then reads
+    /// Off with Turn on, which the note names too.
+    #[test]
+    fn the_note_after_an_update_fits_a_held_app_saved_off_since() {
+        use crate::discover::tests::GADGET;
+        use hideout_shell::modules_list::{Click, Does};
+        let (mut page, _log) = changed_page("held-saved-since", true, true);
+        page.actions = Some(Box::new(Held(Default::default())));
+        let fresh = Fresh::default();
+        page.fresh = Some(fresh.clone());
+        page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
+        // The try at the update's change of the list saves Off.
+        let home = page.discover.as_ref().unwrap().home.clone();
+        let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        reg.set_enabled(GADGET, false).unwrap();
+        drop(reg);
+        assert!(fresh.put(read_installed(&home).unwrap()));
+        let (rows, _) = page.rows();
+        assert_eq!(rows[0].state, "Off");
+        assert_eq!(rows[0].primary.as_ref().unwrap().does, Does::TurnOn);
+        let note = note_of(&page).unwrap_or_default();
+        assert!(note.starts_with(HELD_NOTHING_WAITS), "{note}");
     }
 
     /// #1553: when the stop before Update in Hideout isn't saved, the note says the app is
@@ -3004,11 +3026,7 @@ mod tests {
                 false,
                 "Updated Gadget. It's stopped until you choose what it may do.",
             ),
-            (
-                "unsaved-stop-start",
-                true,
-                "Updated Gadget. It's stopped. To run it, choose Start again in its row's menu.",
-            ),
+            ("unsaved-stop-start", true, HELD_NOTHING_WAITS),
         ] {
             let (mut page, _log) = changed_page(name, true, same_program);
             page.actions = Some(Box::new(NotSavedStop));

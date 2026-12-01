@@ -117,6 +117,20 @@ fn remove_forgets_grants_and_keyboard_and_keeps_the_install_and_the_hub_side_fol
     assert!(f.folder.join("module.toml").is_file());
 }
 
+/// #1561: a registry read before a Remove saves no Off for the app that left the list.
+#[test]
+fn a_registry_read_before_a_remove_saves_no_entry_for_the_app() {
+    let mut f = adopted("stale-off");
+    let mut stale = Registry::open(&f.home, true).unwrap();
+    f.reg.remove(ID).unwrap();
+
+    let saved = stale.set_enabled(ID, false);
+
+    assert!(matches!(saved, Err(Failure::NotInstalled(_))), "{saved:?}");
+    let text = std::fs::read_to_string(f.home.join("hideout.toml")).unwrap_or_default();
+    assert!(!text.contains(ID), "{text}");
+}
+
 #[test]
 fn adopting_it_again_asks_again() {
     let mut f = adopted("readopt");
