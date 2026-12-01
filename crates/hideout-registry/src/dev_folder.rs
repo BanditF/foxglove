@@ -531,22 +531,38 @@ impl Registry {
         if let Some(why) = folder_check(&canon) {
             return Err(DevFolderRefusal::Problem(why));
         }
-        let mut list = self.dev_folders();
-        let was_listed = list.iter().any(|f| same_path(f, &canon));
-        // Inside a listed folder that counts now: it adds no trust, so nothing is written. A
-        // listed parent that Hideout ignores (gone, or no longer qualifying) does not block it.
-        if !was_listed {
-            if let Some(parent) = list
-                .iter()
-                .find(|f| path_within(f, &canon) && self.listed_problem(f).is_none())
-            {
-                return Err(DevFolderRefusal::InsideListed(parent.clone()));
-            }
-        }
-        if !was_listed {
-            list.push(canon.clone());
-            self.change_hub(|h| h.set_dev_folders(&list))
-                .map_err(DevFolderRefusal::Failed)?;
+        // The listed parents Hideout ignores now (gone, or no longer qualifying): they don't
+        // block the folder. Asked before the file is held, which probes no folder.
+        let ignored: Vec<String> = self
+            .dev_folders()
+            .into_iter()
+            .filter(|f| path_within(f, &canon) && self.listed_problem(f).is_some())
+            .collect();
+        self.before_save();
+        // The list is the one in the file while it is held: another writer's change stays.
+        // `Err`: the listed parent; `Ok(None)`: listed already; `Ok(Some)`: the saved list.
+        let added = self
+            .change_hub_file(|disk| {
+                let mut list = disk.dev_folders();
+                if list.iter().any(|f| same_path(f, &canon)) {
+                    return Ok((false, Ok(None)));
+                }
+                // Inside a listed folder that counts: it adds no trust, so nothing is written.
+                if let Some(parent) = list
+                    .iter()
+                    .find(|f| path_within(f, &canon) && !ignored.contains(f))
+                {
+                    return Ok((false, Err(parent.clone())));
+                }
+                list.push(canon.clone());
+                disk.set_dev_folders(&list);
+                Ok((true, Ok(Some(list))))
+            })
+            .map_err(DevFolderRefusal::Failed)?
+            .map_err(DevFolderRefusal::InsideListed)?;
+        let was_listed = added.is_none();
+        if let Some(list) = added {
+            self.hub.set_dev_folders(&list);
         }
         Ok(DevFolderAdded {
             path: canon,
@@ -639,21 +655,27 @@ impl Registry {
     /// the grant as for any app.
     ///
     /// The path may be an alias (8.3 name, junction, other spelling) of a listed folder that still
-    /// exists. Returns whether a folder was taken off.
+    /// exists. Returns whether a folder was taken off. After an error from the save the folder is
+    /// still listed and nothing of its enrolments has ended.
     pub fn remove_dev_folder(&mut self, path: &str) -> Result<bool, Failure> {
         let canon = canonical_path(std::path::Path::new(path)).ok();
-        let all = self.dev_folders();
-        let list: Vec<String> = all
-            .iter()
-            .filter(|f| !(same_path(f, path) || canon.as_ref().is_some_and(|c| same_path(f, c))))
-            .cloned()
-            .collect();
-        if list.len() == all.len() {
+        self.before_save();
+        let saved = self.change_hub_file(|disk| {
+            let (gone, list): (Vec<String>, Vec<String>) =
+                disk.dev_folders().into_iter().partition(|f| {
+                    same_path(f, path) || canon.as_ref().is_some_and(|c| same_path(f, c))
+                });
+            if gone.is_empty() {
+                return Ok((false, None));
+            }
+            disk.set_dev_folders(&list);
+            Ok((true, Some((list, gone))))
+        })?;
+        let Some((list, gone)) = saved else {
             return Ok(false);
-        }
-        self.change_hub(|h| h.set_dev_folders(&list))?;
+        };
+        self.hub.set_dev_folders(&list);
         // The enrolment ends with the folder: re-adding it later must ask again (an Allow).
-        let gone: Vec<String> = all.into_iter().filter(|f| !list.contains(f)).collect();
         self.end_dev_enrolments(|enrolled| gone.iter().any(|g| same_path(g, enrolled)))?;
         Ok(true)
     }

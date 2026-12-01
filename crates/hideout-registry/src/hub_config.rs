@@ -204,12 +204,27 @@ impl HubConfig {
         }
     }
 
-    /// Writes atomically. Only the hub writes this file.
+    /// The file's text.
+    pub(crate) fn text(&self) -> io::Result<String> {
+        toml::to_string_pretty(&self.table).map_err(io::Error::other)
+    }
+
+    /// Replaces the whole file, under its lock ([`hideout_acl::hold_hub_file`]). A file there
+    /// that can't be read or parsed is refused. The hub saves a change to the file as it is on
+    /// disk, never a config it held from before.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let text = toml::to_string_pretty(&self.table).map_err(io::Error::other)?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
+        let next = self.text()?;
+        hideout_acl::hold_hub_file(
+            path,
+            hideout_acl::HUB_FILE_WAIT,
+            |now| -> io::Result<(Option<String>, ())> {
+                if let Some(now) = now {
+                    HubConfig::parse(now)
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+                }
+                Ok((Some(next), ()))
+            },
+        )
     }
 }
 

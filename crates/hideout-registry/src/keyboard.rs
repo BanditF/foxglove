@@ -242,7 +242,7 @@ impl Registry {
 
     /// The user's **Allow**: records `path` (canonical) and `sha256` of the exact file the caller
     /// pinned. Refused unless `path` is where `run[0]` points now. The only code that writes
-    /// state `on`. Clears a decline.
+    /// state `on`. Clears a decline (a failure there is logged, not answered).
     pub fn allow_keyboard(
         &mut self,
         id: &str,
@@ -274,7 +274,11 @@ impl Registry {
             reason: None,
         };
         self.write_keyboard(id, Some(grant.clone()))?;
-        self.change_hub(|h| h.set_keyboard_declined(id, false))?;
+        // The grant is saved, so the Allow stands: a decline marker that couldn't be cleared
+        // asks nothing and grants nothing.
+        if let Err(e) = self.change_hub(|h| h.set_keyboard_declined(id, false)) {
+            log::warn!("{id}: allowed, but the earlier Not now couldn't be cleared: {e}");
+        }
         Ok(grant)
     }
 
