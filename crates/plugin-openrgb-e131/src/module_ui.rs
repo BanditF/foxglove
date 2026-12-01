@@ -1,11 +1,15 @@
 //! OpenRGB's Hideout tile and page (docs/hideout-plugin-modules-ux.md). A busy port is a state
 //! with Try again, not an exit (contract §7.7, S6). So is a port Hideout doesn't let the app
-//! listen on, which says how to allow it (#1534).
+//! listen on, whose page says how to allow it (#1534) and then tries again: Hideout gives a
+//! running app what was just allowed (#1558).
 
 use std::time::Duration;
 
 use foxglove_plugin::ui::{self, Button, Press, Tile};
-use serde_json::Value;
+use serde_json::{json, Value};
+
+/// The node of the "Try again" buttons.
+pub const RETRY: &str = "retry";
 
 /// Where the colour feed stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,11 +35,21 @@ pub enum Feed {
 pub fn cant_listen_log(port: u16) -> String {
     format!(
         "not allowed to receive on 127.0.0.1:{port}: allow \"Receive network messages from this PC \
-         on port {port}\" for OpenRGB in Hideout, then quit Hideout and open it again"
+         on port {port}\" for OpenRGB in Hideout, then press Try again on OpenRGB's page"
     )
 }
 
-/// How to allow it. An Allow reaches the app only at its next start, so there is no Try again.
+/// "Try again" while Hideout still doesn't let this app listen on `port`.
+pub fn still_cant_listen(port: u16) -> String {
+    format!(
+        "Can't listen for OpenRGB. Allow “Receive network messages from this PC on port {port}” \
+         for OpenRGB on the Apps page, then press Try again. If you already allowed it, on the \
+         Apps page open More actions on OpenRGB's row, choose Turn off, then choose Turn on. \
+         This doesn't close OpenRGB."
+    )
+}
+
+/// How to allow it.
 fn allow_steps(port: u16) -> String {
     format!(
         "If you already allowed it, start at step 6.\n\
@@ -44,9 +58,7 @@ fn allow_steps(port: u16) -> String {
          3. Tick “Receive network messages from this PC on port {port}”.\n\
          4. Tick “I understand” under it.\n\
          5. Press the Allow button at the bottom.\n\
-         6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
-         This doesn't close OpenRGB.\n\
-         7. Open Hideout again."
+         6. Come back to this page and press Try again."
     )
 }
 
@@ -78,7 +90,7 @@ pub fn tile(f: &Feed) -> Tile {
             value: format!("Port {port} is busy"),
             tone: "attention",
             sub: Some("Another program uses it. Close it, then choose Try again.".into()),
-            button: Some(Button::new("Try again", Press::Event("retry"))),
+            button: Some(Button::new("Try again", Press::Event(RETRY))),
             ..Tile::default()
         },
         Feed::CantListen { port } => Tile {
@@ -116,7 +128,10 @@ pub fn next_change(age: Duration) -> Duration {
 /// The tile and the page, for `ui.register`.
 pub fn panels(f: &Feed) -> Vec<Value> {
     let t = tile(f);
-    let mut page = vec![ui::now_section(&t, vec![])];
+    let mut now = ui::now_section(&t, vec![]);
+    // Announced when it changes, and where focus goes after "Try again".
+    now["children"][0]["props"]["live"] = json!(true);
+    let mut page = vec![now];
     if matches!(f, Feed::Waiting { ever: false, .. }) {
         page.push(ui::section(
             "connect",
@@ -131,10 +146,12 @@ pub fn panels(f: &Feed) -> Vec<Value> {
         ));
     }
     if let Feed::CantListen { port } = f {
+        let mut again = ui::event_button(RETRY, "Try again");
+        again["props"]["focus_after"] = json!("now-value");
         page.push(ui::section(
             "allow",
             "How to allow it",
-            vec![ui::markdown("allow-steps", &allow_steps(*port))],
+            vec![ui::markdown("allow-steps", &allow_steps(*port)), again],
         ));
     }
     page.push(ui::section(
@@ -244,19 +261,26 @@ mod tests {
              3. Tick “Receive network messages from this PC on port 5568”.\n\
              4. Tick “I understand” under it.\n\
              5. Press the Allow button at the bottom.\n\
-             6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
-             again. This doesn't close OpenRGB.\n\
-             7. Open Hideout again."
+             6. Come back to this page and press Try again."
+        );
+        assert_eq!(page[1]["children"][1]["id"], RETRY);
+        assert_eq!(
+            page[1]["children"][1]["props"],
+            json!({"label": "Try again", "focus_after": "now-value"})
         );
         let all = serde_json::to_string(&shown).unwrap();
-        assert!(
-            !all.contains("Try again") && !all.contains("is busy"),
-            "{all}"
+        assert!(!all.contains("is busy"), "{all}");
+        assert_eq!(
+            still_cant_listen(5568),
+            "Can't listen for OpenRGB. Allow “Receive network messages from this PC on port \
+             5568” for OpenRGB on the Apps page, then press Try again. If you already allowed \
+             it, on the Apps page open More actions on OpenRGB's row, choose Turn off, then \
+             choose Turn on. This doesn't close OpenRGB."
         );
         assert_eq!(
             cant_listen_log(5568),
             "not allowed to receive on 127.0.0.1:5568: allow \"Receive network messages from this \
-             PC on port 5568\" for OpenRGB in Hideout, then quit Hideout and open it again"
+             PC on port 5568\" for OpenRGB in Hideout, then press Try again on OpenRGB's page"
         );
     }
 

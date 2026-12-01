@@ -1025,9 +1025,17 @@
                   {
                     "id": "allow-steps",
                     "props": {
-                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OBS · Permissions”, press Change….\n3. If you don't see “Keep its own secrets”, press Show.\n4. Tick “Keep its own secrets” if it isn't ticked.\n5. Press the Allow button at the bottom.\n6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This doesn't close OBS or stop a stream or recording.\n7. Open Hideout again."
+                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OBS · Permissions”, press Change….\n3. If you don't see “Keep its own secrets”, press Show.\n4. Tick “Keep its own secrets” if it isn't ticked.\n5. Press the Allow button at the bottom.\n6. Come back to this page and press Try again."
                     },
                     "type": "markdown"
+                  },
+                  {
+                    "id": "retry",
+                    "props": {
+                      "focus_after": "now-value",
+                      "label": "Try again"
+                    },
+                    "type": "button"
                   }
                 ],
                 "id": "allow",
@@ -1165,9 +1173,17 @@
                   {
                     "id": "allow-steps",
                     "props": {
-                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OBS · Permissions”, press Change….\n3. Tick “Connect to 127.0.0.1 on port 4455”.\n4. Tick “I understand” under it.\n5. Press the Allow button at the bottom.\n6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This doesn't close OBS or stop a stream or recording.\n7. Open Hideout again."
+                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OBS · Permissions”, press Change….\n3. Tick “Connect to 127.0.0.1 on port 4455”.\n4. Tick “I understand” under it.\n5. Press the Allow button at the bottom.\n6. Come back to this page and press Try again."
                     },
                     "type": "markdown"
+                  },
+                  {
+                    "id": "retry",
+                    "props": {
+                      "focus_after": "now-value",
+                      "label": "Try again"
+                    },
+                    "type": "button"
                   }
                 ],
                 "id": "allow",

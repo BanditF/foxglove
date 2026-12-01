@@ -13,17 +13,20 @@ use foxglove_plugin_api::rpc::code::DENIED;
 use serde_json::{json, Value};
 
 const WAIT: Duration = Duration::from_secs(30);
-/// The stream of the first listen.
-const STREAM: u64 = 1;
 
 /// What the stand-in does with the app's calls.
 #[derive(Clone, Copy)]
 struct Answers {
-    /// How many listens it allows before it refuses them.
-    listens: u64,
+    /// The first and last listen it refuses, counted from 1; the others it allows.
+    refused: (u64, u64),
     /// Whether it takes panels, as Hideout does and Foxglove doesn't.
     panels: bool,
 }
+
+/// No listen is refused.
+const NONE: (u64, u64) = (u64::MAX, u64::MAX);
+/// Every listen is refused.
+const ALL: (u64, u64) = (1, u64::MAX);
 
 struct Host {
     /// Each line the app sent.
@@ -54,10 +57,13 @@ impl Host {
                 let result = match method {
                     "initialize" => Ok(json!({"api": "1.3", "app": "1.0.0", "granted": []})),
                     "ui.register" if !answers.panels => Err(-32601),
-                    "net.open" if listens >= answers.listens => Err(DENIED),
                     "net.open" => {
                         listens += 1;
-                        Ok(json!({"stream": listens}))
+                        let (first, last) = answers.refused;
+                        match (first..=last).contains(&listens) {
+                            true => Err(DENIED),
+                            false => Ok(json!({"stream": listens})),
+                        }
                     }
                     "devices.list" => Ok(json!({"devices": [{"id": "kb", "name": "Test board",
                         "kind": "keyboard", "backend": "mock", "connected": true,
@@ -121,11 +127,20 @@ fn says(line: &Value, words: &str) -> bool {
     line.to_string().contains(words)
 }
 
-/// A frame of one red LED on universe 1, as Hideout hands it on.
-fn frame() -> Value {
-    let bytes = crate::e131::build(*b"foxglove-test-00", 1, 1, 0, &[255, 0, 0]);
+/// A frame of one red LED on universe 1, as Hideout hands it on, for the listen `stream`.
+fn frame(stream: u64) -> Value {
+    data(stream, 0)
+}
+
+/// The sender's word that its stream ended: the lights go back at once.
+fn end(stream: u64) -> Value {
+    data(stream, 0x40)
+}
+
+fn data(stream: u64, options: u8) -> Value {
+    let bytes = crate::e131::build(*b"foxglove-test-00", 1, 1, options, &[255, 0, 0]);
     json!({"jsonrpc": "2.0", "method": "net.data",
-        "params": {"stream": STREAM, "data": base64(&bytes), "from": "127.0.0.1:9"}})
+        "params": {"stream": stream, "data": base64(&bytes), "from": "127.0.0.1:9"}})
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -145,9 +160,10 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The first listen closes.
 fn closed() -> Value {
     json!({"jsonrpc": "2.0", "method": "net.closed",
-        "params": {"stream": STREAM, "reason": "no longer allowed"}})
+        "params": {"stream": 1, "reason": "no longer allowed"}})
 }
 
 fn press(id: u64) -> Value {
@@ -156,25 +172,73 @@ fn press(id: u64) -> Value {
 }
 
 /// What must hold (#1534): an app that isn't allowed to listen says so, never that the port is
-/// busy; it stays running and answers the panels without asking again.
+/// busy; it stays running, and "Try again" while still refused says how to start it again.
 #[test]
 fn an_app_not_allowed_to_listen_says_so_and_stays_running() {
     let host = Host::start(Answers {
-        listens: 0,
+        refused: ALL,
         panels: true,
     });
     let before = host.until("the state", |l| says(l, "Can't listen for OpenRGB"));
     assert!(!before.iter().any(|l| says(l, "is busy")), "{before:?}");
 
     host.send(press(100));
-    let after = host.until("the answer", |l| {
-        l["id"] == 100 && l.get("result").is_some()
-    });
+    let after = host.until("the answer", |l| l["id"] == 100);
+    let still = after.last().unwrap();
     assert!(
-        !after.iter().any(|l| l["method"] == "net.open"),
+        says(still, "choose Turn off, then choose Turn on"),
+        "{still}"
+    );
+    assert!(still.get("error").is_some(), "{still}");
+    assert!(!host.app.is_finished());
+    assert!(host.quit());
+}
+
+/// What must hold (#1558): once it is allowed, "Try again" on the running app listens, and
+/// colours reach the lights; nothing is started again.
+#[test]
+fn try_again_after_an_allow_listens_without_a_restart() {
+    let host = Host::start(Answers {
+        refused: (1, 1),
+        panels: true,
+    });
+    host.until("the state", |l| says(l, "Can't listen for OpenRGB"));
+    host.send(press(100));
+    let after = host.until("waiting", |l| says(l, "Waiting for OpenRGB"));
+    assert!(
+        after
+            .iter()
+            .any(|l| l["id"] == 100 && l.get("result").is_some()),
         "{after:?}"
     );
-    assert!(!host.app.is_finished());
+    host.send(frame(2));
+    host.until("following", |l| says(l, "Following"));
+    // Lights given back first: a call to a stand-in that has gone would wait out its answer.
+    host.send(end(2));
+    host.until("quiet", |l| says(l, "Last colours"));
+    assert!(host.quit());
+}
+
+/// What must hold (#1558): a listen taken away mid-run comes back the same way, on the same
+/// running app.
+#[test]
+fn try_again_brings_back_a_listen_that_was_taken_away() {
+    // The first listen is let through, the two after it are not.
+    let host = Host::start(Answers {
+        refused: (2, 3),
+        panels: true,
+    });
+    host.until("the first run", |l| says(l, "Waiting for OpenRGB"));
+    host.send(frame(1));
+    host.until("following", |l| says(l, "Following"));
+    host.send(closed());
+    host.until("the state", |l| says(l, "Can't listen for OpenRGB"));
+    host.send(press(100));
+    host.until("quiet again", |l| says(l, "Last colours"));
+    host.send(frame(4));
+    host.until("following", |l| says(l, "Following"));
+    host.send(end(4));
+    host.until("quiet", |l| says(l, "Last colours"));
     assert!(host.quit());
 }
 
@@ -183,11 +247,11 @@ fn an_app_not_allowed_to_listen_says_so_and_stays_running() {
 #[test]
 fn a_listen_that_is_no_longer_allowed_gives_the_lights_back_and_says_so() {
     let host = Host::start(Answers {
-        listens: 1,
+        refused: (2, u64::MAX),
         panels: true,
     });
     host.until("the first run", |l| says(l, "Waiting for OpenRGB"));
-    host.send(frame());
+    host.send(frame(1));
     host.until("following", |l| says(l, "Following"));
     host.send(closed());
 
@@ -198,9 +262,7 @@ fn a_listen_that_is_no_longer_allowed_gives_the_lights_back_and_says_so() {
     assert!(!lines.iter().any(|l| says(l, "is busy")), "{lines:?}");
 
     host.send(press(100));
-    host.until("the answer", |l| {
-        l["id"] == 100 && l.get("result").is_some()
-    });
+    host.until("the answer", |l| l["id"] == 100);
     assert!(!host.app.is_finished());
     assert!(host.quit());
 }
@@ -209,7 +271,7 @@ fn a_listen_that_is_no_longer_allowed_gives_the_lights_back_and_says_so() {
 #[test]
 fn a_listen_that_ends_while_still_allowed_ends_the_app() {
     let host = Host::start(Answers {
-        listens: 2,
+        refused: NONE,
         panels: true,
     });
     host.until("the first run", |l| says(l, "Waiting for OpenRGB"));
@@ -222,7 +284,7 @@ fn a_listen_that_ends_while_still_allowed_ends_the_app() {
 #[test]
 fn without_panels_a_refused_listen_stops_the_app() {
     let host = Host::start(Answers {
-        listens: 0,
+        refused: ALL,
         panels: false,
     });
     assert!(!host.app.join().unwrap());
