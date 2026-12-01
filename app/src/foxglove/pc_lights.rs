@@ -390,6 +390,22 @@ fn driven_names(s: &Snapshot) -> Vec<String> {
         .collect()
 }
 
+/// Why a board didn't take its dark ([`Worker::darken_board`]).
+#[derive(Debug)]
+enum NotDark {
+    /// Left as it is on purpose: nothing was sent.
+    Left(String),
+    /// The write failed.
+    Failed(String),
+}
+
+impl std::fmt::Display for NotDark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Left(why) | Self::Failed(why)) = self;
+        f.write_str(why)
+    }
+}
+
 /// What the tracker's news asks of the worker.
 pub fn light_msg(light: Light) -> Msg {
     match light {
@@ -1299,9 +1315,10 @@ impl Worker {
 
     /// Takes one board dark, keeping what it showed. `Err`: why it is left alone, or why the
     /// dark didn't take. Changes no setting; a followed colour the store lacks is saved first.
-    fn darken_board(&mut self, f: &Found) -> Result<(), String> {
+    fn darken_board(&mut self, f: &Found) -> Result<(), NotDark> {
+        let left = |why: &str| Err(NotDark::Left(why.into()));
         if let Some(c) = self.conflicts.iter().find(|c| c.key == f.key) {
-            return Err(format!("{} is running", c.app));
+            return left(&format!("{} is running", c.app));
         }
         // A followed colour counts only once the store has it.
         if self.settings.followed.get(&f.key) != self.followed_saved.get(&f.key) {
@@ -1312,18 +1329,18 @@ impl Worker {
         let effect = self.saved_effect(&f.key).is_some();
         let leased = self.leased.contains_key(&f.key);
         let Some(d) = self.drivers.get_mut(&f.key) else {
-            return Err("not open".into());
+            return left("not open");
         };
         let away = if self.asleep { f.sleep } else { f.away };
         let Some(mut colors) = pcl::dark_colours(away, &f.zones, d.zones().len()) else {
             // Held all the same: what is written meanwhile waits for the wake.
             d.hold();
-            return Err("left to its firmware".into());
+            return left("left to its firmware");
         };
         let lamps = f.control == Control::LampArray;
         if lamps && !d.lamp_access().is_some_and(|a| a.available && a.enabled) {
             d.hold();
-            return Err("Windows doesn't let Foxglove drive it now".into());
+            return left("Windows doesn't let Foxglove drive it now");
         }
         // Only what a next start can bring back goes dark: a saved colour (a followed one
         // included), or every zone with a saved effect. A colour only in memory (a scene, a
@@ -1338,9 +1355,36 @@ impl Worker {
         });
         if colors.is_empty() {
             d.hold();
-            return Err("no colours known to bring back".into());
+            return left("no colours known to bring back");
         }
-        d.darken(&colors).map_err(|e| e.to_string())
+        d.darken(&colors)
+            .map_err(|e| NotDark::Failed(e.to_string()))
+    }
+
+    /// The display is off after a sleep: a board `away` leaves to its firmware gets back what
+    /// the sleep darkened, and is held again.
+    fn give_back_own(&mut self) {
+        let own: Vec<String> = self
+            .driven()
+            .into_iter()
+            .filter(|f| f.away == pcl::DeviceAway::Own)
+            .map(|f| f.key)
+            .filter(|key| self.drivers.get(key).is_some_and(Veiled::owed))
+            .collect();
+        if own.is_empty() {
+            return;
+        }
+        for key in &own {
+            if let Some(d) = self.drivers.get_mut(key) {
+                d.lift();
+            }
+        }
+        self.write_back(true, "after the resume, the display still off");
+        for key in &own {
+            if let Some(d) = self.drivers.get_mut(key) {
+                d.hold();
+            }
+        }
     }
 
     /// The display went off: every board Foxglove drives and can bring back goes dark, once.
@@ -1388,8 +1432,8 @@ impl Worker {
 
     /// The PC is going to sleep: [`Self::go_dark`] by each device's `sleep`, in
     /// [`sleep_rank`] order, while the ask's time lasts. A board the time runs out before is
-    /// held and not written. The asker logs how far it got; this gives the line for the boards
-    /// left alone, if any.
+    /// held and not written. The asker logs how far it got; this gives the line saying why
+    /// boards weren't set, if any.
     pub fn go_sleep(&mut self, paused: bool, ask: &SleepAsk) -> Option<String> {
         let nothing = |why: &str| {
             ask.expect(Vec::new());
@@ -1420,18 +1464,16 @@ impl Worker {
             match self.darken_board(f) {
                 Ok(()) => ask.set(&f.name),
                 Err(why) => {
-                    // Still owed colours after a refusal: the write itself failed.
-                    if self.drivers.get(&f.key).is_some_and(Veiled::owed) {
-                        ask.failed(&f.name);
-                    } else {
-                        ask.left(&f.name);
+                    match why {
+                        NotDark::Left(_) => ask.left(&f.name),
+                        NotDark::Failed(_) => ask.failed(&f.name),
                     }
                     left.push(format!("{} ({why})", f.name));
                 }
             }
         }
         ask.finish();
-        (!left.is_empty()).then(|| format!("PC lights: left alone at sleep: {}", left.join(", ")))
+        (!left.is_empty()).then(|| format!("PC lights: not set at sleep: {}", left.join(", ")))
     }
 
     /// The PC woke: every board Foxglove drives is written again, and how many took it. The
@@ -1464,6 +1506,7 @@ impl Worker {
                 };
                 let free = !scene && !self.leased.contains_key(&f.key);
                 f.control != Control::NotYet
+                    && !d.held()
                     && (d.due() || (free && !only_owed))
                     && !self.conflicts.iter().any(|c| c.key == f.key)
             })
@@ -1825,6 +1868,9 @@ impl Worker {
                 self.asleep = false;
                 let line = self.go_dark(paused);
                 eprintln!("Foxglove: {line}");
+                if !paused && !self.quitting {
+                    self.give_back_own();
+                }
             }
             Msg::Sleep(ask) => {
                 if let Some(line) = self.go_sleep(paused, &ask) {
@@ -4033,13 +4079,76 @@ mod tests {
         assert_eq!(take(&sent), case_dark_reports(), "and written again");
         suspend_and_handle(&tracker, &rx, &mut w);
         take(&sent);
-        tracker.display(false);
         tracker.display(true);
-        tracker.display(false);
-        assert!(rx.try_recv().is_err(), "asleep: display edges say nothing");
+        tracker.heard(super::super::away::Change::Locked, || false);
+        assert!(rx.try_recv().is_err(), "asleep: off and a lock say nothing");
         tracker.resume(|| false);
         w.handle(rx.try_recv().unwrap(), false, &mut |_| {});
         assert_eq!(take(&sent), case_saved_reports());
+    }
+
+    /// #1610: with no resume heard, a display coming on or an unlock ends the sleep; a resume
+    /// after it changes nothing, and the next suspend asks again.
+    #[test]
+    fn a_missed_resume_is_made_up_by_the_display_or_an_unlock() {
+        use super::super::away::Change;
+        for change in [Change::DisplayOn, Change::Unlocked] {
+            let (mut w, sent) = worker(case_saved());
+            w.scan(&case_hid(), &mut nothing(), false, true);
+            take(&sent);
+            let (tracker, rx) = tracked();
+            suspend_and_handle(&tracker, &rx, &mut w);
+            take(&sent);
+            tracker.heard(change, || false);
+            assert!(!tracker.asleep(), "{change:?}");
+            let news: Vec<_> = rx.try_iter().collect();
+            assert_eq!(news, [dark_msg(false)], "{change:?}");
+            w.handle(dark_msg(false), false, &mut |_| {});
+            assert_eq!(take(&sent), case_saved_reports(), "{change:?}");
+            assert!(!tracker.resume(|| false));
+            tracker.heard(Change::Unlocked, || false);
+            assert!(rx.try_recv().is_err(), "awake: nothing to say");
+            suspend_and_handle(&tracker, &rx, &mut w);
+            assert_eq!(take(&sent), case_dark_reports(), "{change:?}");
+        }
+    }
+
+    /// #1610: `away = "own"` with `sleep = "dark"`: after a resume with the display off the
+    /// board gets its colours back, once, and later writes wait for the wake.
+    #[test]
+    fn away_own_gets_its_colours_back_after_a_sleep() {
+        let (mut w, sent) = worker(case_saved());
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        for f in w.found.iter_mut().filter(|f| f.key == CASE) {
+            (f.away, f.sleep) = (pcl::DeviceAway::Own, pcl::DeviceAway::Dark);
+        }
+        take(&sent);
+        sleep(&mut w, false);
+        assert_eq!(take(&sent), case_dark_reports());
+        w.handle(Msg::Dark, false, &mut |_| {});
+        assert_eq!(take(&sent), case_saved_reports());
+        w.handle(Msg::Dark, false, &mut |_| {});
+        assert!(take(&sent).is_empty(), "left to its firmware again");
+        w.handle(lease([9, 9, 9]), false, &mut |_| {});
+        assert!(take(&sent).is_empty(), "held until the wake");
+    }
+
+    /// #1610: a write that fails at sleep is named as not reached.
+    #[test]
+    fn a_failed_write_at_sleep_is_not_reached() {
+        let sent: Sent = Arc::default();
+        let fail: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let (s, f) = (sent.clone(), fail.clone());
+        let writers: Writers = Box::new(move |_path: &str| {
+            Ok(Box::new(Flaky(s.clone(), f.clone())) as Box<dyn HidWriter>)
+        });
+        let lamps: LampArrays = Box::new(Vec::new);
+        let mut w = Worker::new(Catalog::bundled(), None, case_saved(), writers, lamps);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let line = sleep(&mut w, false);
+        assert!(line.contains(": 0 set in "), "{line}");
+        assert!(!line.ends_with("not reached: none"), "{line}");
     }
 
     /// #1610: `sleep = "own"` writes nothing at sleep, and the wake still ends as it should.
@@ -4062,7 +4171,8 @@ mod tests {
             case_dark_reports(),
             "display off after the resume"
         );
-        sleep(&mut w, false);
+        let line = sleep(&mut w, false);
+        assert!(line.ends_with("; not reached: none"), "{line}");
         assert!(
             take(&sent).is_empty(),
             "stays as the display's dark left it"

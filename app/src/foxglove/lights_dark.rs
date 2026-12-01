@@ -3,7 +3,9 @@
 //! while it is dark.
 //!
 //! There are two reasons, the display being off and the PC asleep, and the lights come back
-//! only when neither holds. A lock alone is none. Quitting while dark writes the boards back
+//! only when neither holds. A resume, a display coming on or an unlock each end the sleep: all
+//! three say the PC is awake, so one missed resume doesn't leave the lights dark. A lock alone
+//! is no reason. Quitting while dark writes the boards back
 //! ([`super::pc_lights::hand_back`]). It all runs on [`super::away`]'s display edges and on
 //! Windows' suspend and resume notification: no poll, and the one timed wait is the suspend
 //! callback's ([`SLEEP_WAIT`]). Where Windows sends no signal, nothing here happens; each one
@@ -193,12 +195,31 @@ impl Tracker {
         self.reasons().asleep
     }
 
-    /// A display edge. Asleep, it says nothing: the resume reads the display then.
-    pub fn display(&self, off: bool) {
-        let r = self.reasons();
-        if !r.asleep {
-            r.tell(if off { Light::Dark } else { Light::Back });
+    /// One of [`away`]'s changes: a display edge, or an unlock, which like a resume says the
+    /// PC is awake. A lock says nothing.
+    pub fn heard(&self, change: Change, display_off: impl FnOnce() -> bool) {
+        match (change, edge(change)) {
+            (Change::Unlocked, _) => {
+                if self.resume(display_off) {
+                    eprintln!("Foxglove: PC lights: unlocked while asleep: taken as the resume");
+                }
+            }
+            (_, Some(off)) => self.display(off),
+            _ => {}
         }
+    }
+
+    /// A display edge. Asleep, "off" says nothing: the resume reads the display then. A display
+    /// that comes on ends the sleep, whether or not a resume was heard.
+    pub fn display(&self, off: bool) {
+        let mut r = self.reasons();
+        if off && r.asleep {
+            return;
+        }
+        if std::mem::replace(&mut r.asleep, false) {
+            eprintln!("Foxglove: PC lights: the display is on while asleep: taken as the resume");
+        }
+        r.tell(if off { Light::Dark } else { Light::Back });
     }
 
     /// The PC is going to sleep: asks for the dark and waits at most `wait` for it. Gives the
@@ -218,17 +239,19 @@ impl Tracker {
         Some(ask.wait())
     }
 
-    /// The PC resumed (Windows can say so twice: the second changes nothing). With the display
-    /// still off the lights stay dark.
-    pub fn resume(&self, display_off: impl FnOnce() -> bool) {
+    /// The PC resumed. With the display still off the lights stay dark. Whether this ended a
+    /// sleep: not when awake already (Windows can say so twice).
+    pub fn resume(&self, display_off: impl FnOnce() -> bool) -> bool {
         let mut r = self.reasons();
-        if std::mem::replace(&mut r.asleep, false) {
+        let slept = std::mem::replace(&mut r.asleep, false);
+        if slept {
             r.tell(if display_off() {
                 Light::Dark
             } else {
                 Light::Back
             });
         }
+        slept
     }
 
     /// Foxglove is quitting: a suspend from now on asks for nothing.
@@ -273,8 +296,8 @@ pub fn subscribe(notify: impl Fn(Light) + Send + 'static) {
                     "Foxglove: PC lights: heard that the display is {}",
                     if off { "off" } else { "on" }
                 );
-                TRACKER.display(off);
             }
+            TRACKER.heard(change, away::display_off);
         }));
         follow_sleep();
     });
@@ -399,6 +422,11 @@ impl Veiled {
     pub fn lift(&mut self) {
         self.dark = false;
         self.kept_effect = None;
+    }
+
+    /// Whether writes are kept now ([`Self::hold`]), not sent.
+    pub fn held(&self) -> bool {
+        self.dark
     }
 
     /// Whether the board was sent the dark and hasn't had its colours or effect back.
