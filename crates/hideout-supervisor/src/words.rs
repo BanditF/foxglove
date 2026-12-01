@@ -975,6 +975,8 @@ pub enum OffUnsaved {
     Busy,
     /// Any other failure.
     Unsaved,
+    /// Asked for, and still waiting for the settings file: no answer yet.
+    Saving,
 }
 
 impl OffUnsaved {
@@ -983,7 +985,16 @@ impl OffUnsaved {
         match self {
             OffUnsaved::Busy => "busy",
             OffUnsaved::Unsaved => "unsaved",
+            OffUnsaved::Saving => "saving",
         }
+    }
+
+    /// A fact's value; one not known here reads as unsaved.
+    pub fn from_id(v: &str) -> OffUnsaved {
+        [OffUnsaved::Busy, OffUnsaved::Saving]
+            .into_iter()
+            .find(|why| why.id() == v)
+            .unwrap_or(OffUnsaved::Unsaved)
     }
 
     /// By the error's kind, never its text.
@@ -1013,6 +1024,7 @@ pub fn off_unsaved_line_many(why: OffUnsaved, folder: &str) -> String {
 
 fn off_line(why: OffUnsaved, folder: &str, apps: &str) -> String {
     match why {
+        OffUnsaved::Saving => "Saving\u{2026}".into(),
         OffUnsaved::Busy => format!("Stopped until Hideout closes. Hideout was busy and couldn't save Off, so {apps} may start again the next time Hideout opens. Choose Turn off in a moment to save it."),
         OffUnsaved::Unsaved => format!("Stopped until Hideout closes. Hideout couldn't save Off, so {apps} may start again the next time Hideout opens. Close any program that has hideout.toml in {folder} open. If that file is set to read-only, clear that setting. Then choose Turn off."),
     }

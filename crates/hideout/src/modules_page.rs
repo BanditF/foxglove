@@ -12,6 +12,9 @@
 pub const ID: &str = "hub.modules";
 pub const TITLE: &str = hideout_shell::modules_list::TITLE;
 
+#[cfg(windows)]
+use hideout_supervisor::driver::{TurnAsk, TurnDone, Turned};
+
 /// Where the page reads facts from (the router's cache); `None` on a hub without a router.
 #[cfg(windows)]
 pub type Facts = Box<dyn Fn(&str) -> Option<serde_json::Value>>;
@@ -29,6 +32,28 @@ pub trait Actions {
     fn turn_on(&self, id: &str) -> Result<(), String>;
     /// Whether the last refused turn on of `id` was a held settings file. Says so once.
     fn take_on_busy(&self, _id: &str) -> bool {
+        false
+    }
+    /// [`Actions::turn_off`] from the page (#1553): a held settings file isn't waited for.
+    /// [`TurnAsk::Saving`]: `done` gets the answer, on another thread. Fakes answer at once.
+    fn ask_turn_off(&self, id: &str, _done: TurnDone) -> TurnAsk {
+        TurnAsk::Now(match self.turn_off(id) {
+            Ok(()) => Turned::Saved,
+            Err(why) => Turned::Refused { why, busy: false },
+        })
+    }
+    /// [`Actions::turn_on`] from the page, as [`Actions::ask_turn_off`].
+    fn ask_turn_on(&self, id: &str, _done: TurnDone) -> TurnAsk {
+        TurnAsk::Now(match self.turn_on(id) {
+            Ok(()) => Turned::Saved,
+            Err(why) => Turned::Refused {
+                why,
+                busy: self.take_on_busy(id),
+            },
+        })
+    }
+    /// Whether a choice for `id` still waits to be saved: its row says "Saving\u{2026}".
+    fn saving(&self, _id: &str) -> bool {
         false
     }
     /// A hand-over begins: the row is saved as on without starting it and held, so a hub that
@@ -227,6 +252,15 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn take_on_busy(&self, id: &str) -> bool {
         hideout_supervisor::driver::Supervisor::take_on_busy(self, id)
     }
+    fn ask_turn_off(&self, id: &str, done: TurnDone) -> TurnAsk {
+        hideout_supervisor::driver::Supervisor::ask_turn_off(self, id, done)
+    }
+    fn ask_turn_on(&self, id: &str, done: TurnDone) -> TurnAsk {
+        hideout_supervisor::driver::Supervisor::ask_turn_on(self, id, done)
+    }
+    fn saving(&self, id: &str) -> bool {
+        hideout_supervisor::driver::Supervisor::saving(self, id).is_some()
+    }
     fn begin_hand_over(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::begin_hand_over(self, id)
     }
@@ -370,6 +404,8 @@ struct FreshInner {
     tool_voided: Option<String>,
     /// Answers to "is a secret saved for this app" the page has not taken yet.
     stored: Vec<(String, Option<bool>)>,
+    /// Answers to a Turn on or Turn off that waited for the settings file (#1553).
+    turned: Vec<(String, hideout_shell::modules_list::Does, Turned)>,
     /// Asks for a frame after an answer arrived from another thread.
     waker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
@@ -426,6 +462,25 @@ impl Fresh {
         if let Some(wake) = wake {
             wake();
         }
+    }
+
+    /// Where a waiting Turn on or Turn off puts its answer; wakes the page.
+    fn turned_done(&self, id: &str, does: hideout_shell::modules_list::Does) -> TurnDone {
+        let (fresh, id) = (self.clone(), id.to_string());
+        Box::new(move |turned| {
+            let wake = {
+                let mut f = fresh.0.lock().unwrap();
+                f.turned.push((id, does, turned));
+                f.waker.clone()
+            };
+            if let Some(wake) = wake {
+                wake();
+            }
+        })
+    }
+
+    fn take_turned(&self) -> Vec<(String, hideout_shell::modules_list::Does, Turned)> {
+        std::mem::take(&mut self.0.lock().unwrap().turned)
     }
 
     pub(crate) fn take_stored(&self) -> Vec<(String, Option<bool>)> {
@@ -593,70 +648,22 @@ impl ModulesPage {
                     a.go_back(&id);
                     false
                 }
-                (Does::TurnOff, Some(a)) => {
-                    self.ask.clear_turn_on_failed(&id);
-                    // An Off that isn't saved stays on in the list (#1553): the row draws it as
-                    // stopped from the supervisor's fact, and the supervisor logs why.
-                    if a.turn_off(&id).is_ok() {
-                        self.set_enabled(&id, false);
-                    }
-                    false
-                }
-                (Does::StartAgainOn, Some(a)) => {
-                    self.ask.clear_turn_on_failed(&id);
-                    match a.turn_on(&id) {
-                        Ok(()) => self.after_start(&id, Ok(())),
-                        Err(_) if self.perm.as_ref().is_some_and(|p| p.needs_ok(&id)) => {
-                            if let Some(p) = self.perm.as_mut() {
-                                p.open(&id, crate::permission_actions::Opener::TurnOn);
-                            }
-                        }
-                        Err(why) => {
-                            if a.take_on_busy(&id) {
-                                let line = hideout_supervisor::words::START_AGAIN_BUSY;
-                                self.ask.set_turn_on_failed(&id, line.into());
-                            } else {
-                                self.after_start(&id, Err(why));
-                            }
-                        }
-                    }
-                    false
-                }
-                (Does::TurnOn, Some(a)) => {
+                // A held settings file is not waited for here (#1553): the row says
+                // "Saving\u{2026}" and the answer comes to `rows`.
+                (does @ (Does::TurnOff | Does::TurnOn | Does::StartAgainOn), Some(a)) => {
                     // The next try: the row's earlier line goes, however this one ends.
                     self.ask.clear_turn_on_failed(&id);
-                    match a.turn_on(&id) {
-                        Ok(()) => {
-                            self.set_enabled(&id, true);
-                            // The legacy module's keyboard grant asks on the user's own Turn on.
-                            if id == crate::keyboard_actions::MODULE {
-                                if let Some(g) = self.grant.as_mut() {
-                                    g.after_turn_on();
-                                }
-                            }
-                            false
-                        }
-                        // Waiting for the user's OK: Turn on… opens the dialog (Allow then turns
-                        // it on).
-                        Err(_) if self.perm.as_ref().is_some_and(|p| p.needs_ok(&id)) => {
-                            if let Some(p) = self.perm.as_mut() {
-                                p.open(&id, crate::permission_actions::Opener::TurnOn);
-                            }
-                            false
-                        }
-                        // The settings file was held (#1553): the row says so.
-                        Err(why) if a.take_on_busy(&id) => {
-                            log::warn!("Modules page: {id} not turned on, busy ({why})");
-                            let line = hideout_supervisor::words::TURN_ON_BUSY;
-                            self.ask.set_turn_on_failed(&id, line.into());
-                            false
-                        }
-                        Err(why) => {
-                            log::warn!(
-                                "Modules page: {id} not turned on ({why}); opening its page"
-                            );
-                            true
-                        }
+                    let done: TurnDone = match &self.fresh {
+                        Some(fresh) => fresh.turned_done(&id, does),
+                        None => Box::new(|_| {}),
+                    };
+                    let asked = match does {
+                        Does::TurnOff => a.ask_turn_off(&id, done),
+                        _ => a.ask_turn_on(&id, done),
+                    };
+                    match asked {
+                        TurnAsk::Now(turned) => self.turned(&id, does, turned, false),
+                        TurnAsk::Saving => false,
                     }
                 }
             },
@@ -664,6 +671,76 @@ impl ModulesPage {
         if let (true, Some(id)) = (open, id) {
             hideout_shell::open_module(&id);
         }
+    }
+
+    /// The answer to a Turn on or Turn off of `id`; true: the app's page is to open. `late`:
+    /// it waited for the settings file, so a refusal stays on this page, under the row.
+    fn turned(
+        &mut self,
+        id: &str,
+        does: hideout_shell::modules_list::Does,
+        turned: Turned,
+        late: bool,
+    ) -> bool {
+        use hideout_shell::modules_list::Does;
+        let (why, busy) = match turned {
+            // A later choice has its own answer.
+            Turned::Superseded => return false,
+            Turned::Saved => {
+                match does {
+                    Does::TurnOff => self.set_enabled(id, false),
+                    Does::StartAgainOn => self.after_start(id, Ok(())),
+                    _ => {
+                        self.set_enabled(id, true);
+                        // The legacy module's keyboard grant asks on the user's own Turn on.
+                        if id == crate::keyboard_actions::MODULE {
+                            if let Some(g) = self.grant.as_mut() {
+                                g.after_turn_on();
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            // An Off that isn't saved stays on in the list (#1553): the row draws it as
+            // stopped from the supervisor's fact, and the supervisor logs why.
+            _ if does == Does::TurnOff => return false,
+            Turned::Lost => {
+                let line = hideout_shell::dev_settings::UNFINISHED;
+                self.ask.set_turn_on_failed(id, line.into());
+                return false;
+            }
+            Turned::Refused { why, busy } => (why, busy),
+        };
+        // Waiting for the user's OK: the dialog opens (Allow then turns it on).
+        if self.perm.as_ref().is_some_and(|p| p.needs_ok(id)) {
+            if let Some(p) = self.perm.as_mut() {
+                p.open(id, crate::permission_actions::Opener::TurnOn);
+            }
+            return false;
+        }
+        // The settings file was held (#1553): the row says so.
+        if busy {
+            log::warn!("Modules page: {id} not turned on, busy ({why})");
+            let line = if does == Does::StartAgainOn {
+                hideout_supervisor::words::START_AGAIN_BUSY
+            } else {
+                hideout_supervisor::words::TURN_ON_BUSY
+            };
+            self.ask.set_turn_on_failed(id, line.into());
+            return false;
+        }
+        if does == Does::StartAgainOn {
+            self.after_start(id, Err(why));
+            return false;
+        }
+        log::warn!("Modules page: {id} not turned on ({why}); late: {late}");
+        if late {
+            let name = self.name_of(id);
+            let line = hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why);
+            self.ask.set_turn_on_failed(id, line);
+        }
+        !late
     }
 
     /// The confirm's Remove: only for the module that was asked about, and only with a
@@ -1231,6 +1308,14 @@ impl ModulesPage {
         {
             self.ask.set_stored(&id, stored);
         }
+        for (id, does, turned) in self
+            .fresh
+            .as_ref()
+            .map(Fresh::take_turned)
+            .unwrap_or_default()
+        {
+            self.turned(&id, does, turned, true);
+        }
         // A Remove that had to wait for the module to stop and then did not work.
         for id in self
             .fresh
@@ -1357,6 +1442,9 @@ impl ModulesPage {
                     |p| p.root.display().to_string(),
                 );
                 hideout_shell::modules_list::off_unsaved_words(r, &folder);
+            }
+            if self.actions.as_deref().is_some_and(|a| a.saving(&r.id)) {
+                hideout_shell::modules_list::saving_words(r);
             }
         }
         // While an app's standalone copy is being closed, a Turn on would start it beside that

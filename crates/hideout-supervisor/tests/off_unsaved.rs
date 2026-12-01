@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_router::{Out, Router, Settings};
+use hideout_supervisor::driver::{TurnAsk, TurnDone, Turned};
 
 const ID: &str = "example.side.unsaved";
 /// A second app, for a result that holds two.
@@ -418,4 +419,139 @@ fn a_remove_refused_busy_is_said_as_busy() {
 
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// Long enough only to end a hung test.
+const HUNG: Duration = Duration::from_secs(60);
+
+/// The settings file held as another writer holds it, until `free` is used; and a probe that
+/// stops the next writer's wait, before its time starts, until `go` is dropped.
+struct Contended {
+    free: mpsc::Sender<()>,
+    holder: std::thread::JoinHandle<()>,
+    queued: mpsc::Receiver<()>,
+    go: mpsc::Sender<()>,
+}
+
+impl Contended {
+    fn take(home: &Path) -> Contended {
+        let file = home.join("hideout.toml");
+        let (taken_tx, taken) = mpsc::channel();
+        let (free, freed) = mpsc::channel::<()>();
+        let held_file = file.clone();
+        let holder = std::thread::spawn(move || {
+            hideout_acl::hold_hub_file(&held_file, hideout_acl::HUB_FILE_WAIT, |_| {
+                taken_tx.send(()).unwrap();
+                let _ = freed.recv_timeout(HUNG);
+                Ok::<_, std::io::Error>((None, ()))
+            })
+            .unwrap();
+        });
+        taken.recv_timeout(HUNG).unwrap();
+        let (queued_tx, queued) = mpsc::channel();
+        let (go, gone) = mpsc::channel::<()>();
+        let gone = std::sync::Mutex::new(gone);
+        hideout_acl::hub_file_probes::on_queued(&file, move || {
+            let _ = queued_tx.send(());
+            let _ = gone.lock().unwrap().recv_timeout(HUNG);
+        });
+        Contended {
+            free,
+            holder,
+            queued,
+            go,
+        }
+    }
+
+    /// Frees the file, then lets the waiting writer go on.
+    fn release(self) {
+        self.free.send(()).unwrap();
+        self.holder.join().unwrap();
+        drop(self.go);
+    }
+}
+
+/// A [`TurnDone`] and the receiver its answer comes to.
+fn answer() -> (TurnDone, mpsc::Receiver<Turned>) {
+    let (tx, rx) = mpsc::channel();
+    (Box::new(move |t| tx.send(t).unwrap()), rx)
+}
+
+fn on_in_file(home: &Path) -> bool {
+    Registry::open(home, true).unwrap().hub.enabled(ID)
+}
+
+#[test]
+fn a_held_turn_off_from_a_window_says_saving_until_it_is_saved() {
+    let home = home("ask-off");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    save(&home, true);
+
+    let held = Contended::take(&home);
+    let (done, answers) = answer();
+    assert_eq!(sup.ask_turn_off(ID, done), TurnAsk::Saving);
+    assert_eq!(sup.saving(ID), Some(false));
+    assert_eq!(fact(&hub).as_deref(), Some("saving"));
+    held.queued.recv_timeout(HUNG).unwrap();
+    assert!(on_in_file(&home));
+    assert!(answers.try_recv().is_err());
+    held.release();
+
+    assert_eq!(answers.recv_timeout(HUNG).unwrap(), Turned::Saved);
+    assert_eq!(sup.saving(ID), None);
+    assert_eq!(fact(&hub), None);
+    assert!(!on_in_file(&home));
+}
+
+#[test]
+fn a_turn_off_held_for_the_whole_wait_is_refused_and_stays_said() {
+    let home = home("ask-busy");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+    save(&home, true);
+
+    let held = Contended::take(&home);
+    let (done, answers) = answer();
+    assert_eq!(sup.ask_turn_off(ID, done), TurnAsk::Saving);
+    held.queued.recv_timeout(HUNG).unwrap();
+    // The writer's own wait runs out while the file stays held.
+    drop(held.go);
+    assert!(matches!(
+        answers.recv_timeout(HUNG).unwrap(),
+        Turned::Refused { .. }
+    ));
+    assert_eq!(sup.saving(ID), None);
+    assert_eq!(fact(&hub).as_deref(), Some("busy"));
+    assert!(on_in_file(&home));
+    held.free.send(()).unwrap();
+    held.holder.join().unwrap();
+}
+
+#[test]
+fn a_turn_off_after_a_waiting_turn_on_wins_and_nothing_starts() {
+    let home = home("ask-order");
+    install(&home);
+    let (hub, _rx) = new_hub();
+    let sup = common::start(&home, hub.clone());
+
+    let held = Contended::take(&home);
+    let (done, first) = answer();
+    assert_eq!(sup.ask_turn_on(ID, done), TurnAsk::Saving);
+    assert_eq!(sup.saving(ID), Some(true));
+    held.queued.recv_timeout(HUNG).unwrap();
+    assert!(!on_in_file(&home));
+    assert!(sup.pid(ID).is_none());
+    let (done, second) = answer();
+    assert_eq!(sup.ask_turn_off(ID, done), TurnAsk::Saving);
+    assert_eq!(fact(&hub).as_deref(), Some("saving"));
+    held.release();
+
+    assert_eq!(first.recv_timeout(HUNG).unwrap(), Turned::Saved);
+    assert_eq!(second.recv_timeout(HUNG).unwrap(), Turned::Saved);
+    assert!(sup.pid(ID).is_none());
+    assert_eq!(fact(&hub), None);
+    assert!(!on_in_file(&home));
 }

@@ -1748,13 +1748,7 @@ impl Hub {
         if !matches!(self.panels.module_state(module), None | Some("off")) {
             return None;
         }
-        self.panels.off_unsaved(module).map(|v| {
-            if v == OffUnsaved::Busy.id() {
-                OffUnsaved::Busy
-            } else {
-                OffUnsaved::Unsaved
-            }
-        })
+        self.panels.off_unsaved(module).map(OffUnsaved::from_id)
     }
 
     /// Safe mode holds the module back (`module.<id>.held`, #1517): a button that would start

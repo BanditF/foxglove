@@ -8,11 +8,12 @@
 //! process handle; the router reports the pipe closing (no heartbeats, #281).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hideout_contract::capability::has_switch;
@@ -495,6 +496,105 @@ fn write_members(written: &mut Vec<Member>, now: Option<Vec<(u32, u64)>>) {
     }
 }
 
+/// The answer to a Turn on or Turn off asked from a window (#1553).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Turned {
+    /// Saved.
+    Saved,
+    /// Not saved. `busy`: another writer held the settings file for the whole wait.
+    Refused { why: String, busy: bool },
+    /// A later choice for the app came first, so nothing was done for this one.
+    Superseded,
+    /// The saving thread failed: whether it was saved is not known.
+    Lost,
+}
+
+impl Turned {
+    fn of(saved: Result<(), String>) -> Turned {
+        match saved {
+            Ok(()) => Turned::Saved,
+            Err(why) => Turned::Refused { why, busy: false },
+        }
+    }
+}
+
+/// What [`Supervisor::ask_turn_on`] and [`Supervisor::ask_turn_off`] answer at once.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TurnAsk {
+    Now(Turned),
+    /// The saving thread has it, and gives the answer to the caller's [`TurnDone`].
+    Saving,
+}
+
+/// Gets a waiting choice's answer, once.
+pub type TurnDone = Box<dyn FnOnce(Turned) + Send>;
+
+#[derive(Default)]
+struct Choices {
+    /// The number of each app's latest choice.
+    latest: BTreeMap<String, u64>,
+    /// Waiting for the saving thread: the choice's number, and whether it is a Turn on.
+    saving: BTreeMap<String, (u64, bool)>,
+    /// Handed to the saving thread and not answered, so no later choice overtakes one.
+    queued: usize,
+    saver: Option<Sender<Waiting>>,
+}
+
+/// One choice on its way to the saving thread.
+struct Waiting {
+    sup: Supervisor,
+    id: String,
+    on: bool,
+    nth: u64,
+    done: TurnDone,
+}
+
+impl Waiting {
+    fn run(self) {
+        let saved = catch_unwind(AssertUnwindSafe(|| {
+            self.sup.save_waiting(&self.id, self.on, self.nth)
+        }));
+        self.finish(saved.unwrap_or(Turned::Lost));
+    }
+
+    fn finish(self, turned: Turned) {
+        let latest = {
+            let mut c = self.sup.choices();
+            c.queued -= 1;
+            if c.saving.get(&self.id).is_some_and(|(n, _)| *n == self.nth) {
+                c.saving.remove(&self.id);
+            }
+            c.latest.get(&self.id) == Some(&self.nth)
+        };
+        // An Off with no answer is not left "saving": while the file says on, it isn't saved.
+        if turned == Turned::Lost && latest && !self.on {
+            let id = self.id.clone();
+            self.sup.feed(if self.sup.file_says_on(&self.id) {
+                Ev::DisableUnsaved {
+                    id,
+                    why: words::OffUnsaved::Unsaved,
+                }
+            } else {
+                Ev::Disable { id }
+            });
+        }
+        (self.done)(turned);
+    }
+}
+
+/// The saving thread: it blocks on its channel and ends with the supervisor. A thread that
+/// couldn't start drops the receiver, so the send fails and is answered as lost.
+fn start_saver() -> Sender<Waiting> {
+    let (send, jobs) = std::sync::mpsc::channel::<Waiting>();
+    let started = std::thread::Builder::new()
+        .name("hideout-choices".into())
+        .spawn(move || jobs.into_iter().for_each(Waiting::run));
+    if let Err(e) = started {
+        log::error!("supervisor: the saving thread didn't start: {e}");
+    }
+    send
+}
+
 struct Inner {
     home: PathBuf,
     hub: Hub,
@@ -546,6 +646,7 @@ struct Inner {
     /// of a hand-over, and one retry of an unsaved Off ([`Supervisor::reread_off`]), so a
     /// retry never undoes a later choice.
     choosing: Mutex<()>,
+    choices: Mutex<Choices>,
     /// What the app list read as when an unsaved Off was said or last tried, by app.
     list_seen: Mutex<BTreeMap<String, u64>>,
     remove_done: Mutex<Option<RemoveDone>>,
@@ -868,6 +969,7 @@ impl Supervisor {
             on_busy: Mutex::new(BTreeSet::new()),
             handing: Mutex::new(BTreeMap::new()),
             choosing: Mutex::new(()),
+            choices: Mutex::default(),
             list_seen: Mutex::new(BTreeMap::new()),
             remove_done: Mutex::new(None),
             early: Mutex::new(Vec::new()),
@@ -1654,15 +1756,39 @@ impl Supervisor {
     /// switch, then stopped. `Err` when the save failed: the app is stopped all the same, may
     /// be on again after Hideout restarts, and `module.<id>.off` says so (#1553). A hand-over
     /// under way for it then starts nothing.
+    ///
+    /// Waits for a held settings file: a window asks [`Supervisor::ask_turn_off`].
     pub fn turn_off(&self, id: &str) -> Result<(), String> {
         // Marked before anything is written, so the hand-over's start sees it
         // ([`Supervisor::start_after_hand_over`]).
         self.mark_turned_off(id, true);
+        self.choose(id);
         let choosing = self.choosing();
         let read = list_stamp(&self.0.home);
+        let saved = self.write_off(id, None);
+        self.settle_off(id, read, saved, choosing)
+    }
+
+    /// Saves `id` as off, waiting `wait` for a held settings file (`None`: the usual time).
+    fn write_off(&self, id: &str, wait: Option<Duration>) -> Result<(), hideout_registry::Failure> {
         // From the environment, so a lab hub's lab modules are known and saved too (#1076).
-        let saved =
-            Registry::open_from_env(&self.0.home).and_then(|mut r| r.set_enabled(id, false));
+        Registry::open_from_env(&self.0.home).and_then(|r| {
+            let mut r = match wait {
+                Some(w) => r.with_hub_wait(w),
+                None => r,
+            };
+            r.set_enabled(id, false)
+        })
+    }
+
+    /// What follows the save of an Off, under the `choosing` lock it was made under.
+    fn settle_off(
+        &self,
+        id: &str,
+        read: u64,
+        saved: Result<(), hideout_registry::Failure>,
+        choosing: MutexGuard<'_, ()>,
+    ) -> Result<(), String> {
         if let Err(e) = &saved {
             log::warn!("supervisor: {id}: off not saved: {e:?}");
         }
@@ -1683,6 +1809,147 @@ impl Supervisor {
         // left is ended here too (#1588).
         self.end_retired(id);
         saved.map_err(|e| format!("{e:?}"))
+    }
+
+    /// [`Supervisor::turn_off`] for a window's thread (#1553): tried once, without waiting for
+    /// the settings file or for another choice being saved. Held: the app is stopped at once,
+    /// its Off is [`words::OffUnsaved::Saving`], the saving thread makes the save, and `done`
+    /// gets the answer there. `done` isn't called for an answer given now.
+    pub fn ask_turn_off(&self, id: &str, done: TurnDone) -> TurnAsk {
+        self.mark_turned_off(id, true);
+        let nth = self.choose(id);
+        let Some(choosing) = self.free_to_choose() else {
+            return self.hand_off(id, false, nth, None, done);
+        };
+        let read = list_stamp(&self.0.home);
+        let saved = self.write_off(id, Some(Duration::ZERO));
+        let busy = saved
+            .as_ref()
+            .err()
+            .is_some_and(|e| words::OffUnsaved::of(e) == words::OffUnsaved::Busy);
+        if busy && self.file_says_on(id) {
+            return self.hand_off(id, false, nth, Some(choosing), done);
+        }
+        TurnAsk::Now(Turned::of(self.settle_off(id, read, saved, choosing)))
+    }
+
+    /// [`Supervisor::turn_on`] for a window's thread (#1553), as
+    /// [`Supervisor::ask_turn_off`]. Nothing is started before the save is made.
+    pub fn ask_turn_on(&self, id: &str, done: TurnDone) -> TurnAsk {
+        self.mark_turned_off(id, false);
+        let nth = self.choose(id);
+        if let Some(choosing) = self.free_to_choose() {
+            match self.save_on_within(id, Some(Duration::ZERO)) {
+                Ok(()) => {
+                    self.start_saved(id, choosing);
+                    return TurnAsk::Now(Turned::Saved);
+                }
+                Err(why) => {
+                    if !self.take_on_busy(id) {
+                        return TurnAsk::Now(Turned::Refused { why, busy: false });
+                    }
+                }
+            }
+        }
+        self.hand_off(id, true, nth, None, done)
+    }
+
+    /// The choice for `id` that waits for the saving thread: `true` a Turn on.
+    pub fn saving(&self, id: &str) -> Option<bool> {
+        self.choices().saving.get(id).map(|(_, on)| *on)
+    }
+
+    fn choices(&self) -> MutexGuard<'_, Choices> {
+        self.0
+            .choices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A new choice for `id`: one still waiting from before it does nothing.
+    fn choose(&self, id: &str) -> u64 {
+        let mut c = self.choices();
+        c.saving.remove(id);
+        let nth = c.latest.entry(id.into()).or_default();
+        *nth += 1;
+        *nth
+    }
+
+    /// The `choosing` lock, if it is free now and no choice waits to be saved before this one.
+    fn free_to_choose(&self) -> Option<MutexGuard<'_, ()>> {
+        if self.choices().queued > 0 {
+            return None;
+        }
+        match self.0.choosing.try_lock() {
+            Ok(g) => Some(g),
+            Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// Hands a choice to the saving thread, started at the first one.
+    fn hand_off(
+        &self,
+        id: &str,
+        on: bool,
+        nth: u64,
+        choosing: Option<MutexGuard<'_, ()>>,
+        done: TurnDone,
+    ) -> TurnAsk {
+        let saver = {
+            let mut c = self.choices();
+            c.queued += 1;
+            c.saving.insert(id.into(), (nth, on));
+            c.saver.get_or_insert_with(start_saver).clone()
+        };
+        // Said before the job is sent, so the answer can't come first.
+        if !on {
+            let ev = Ev::DisableUnsaved {
+                id: id.into(),
+                why: words::OffUnsaved::Saving,
+            };
+            match choosing {
+                Some(choosing) => self.feed_choice(ev, choosing),
+                None => self.feed(ev),
+            }
+        }
+        let job = Waiting {
+            sup: self.clone(),
+            id: id.into(),
+            on,
+            nth,
+            done,
+        };
+        if let Err(unsent) = saver.send(job) {
+            log::error!("supervisor: {id}: the saving thread is gone");
+            self.choices().saver = None;
+            unsent.0.finish(Turned::Lost);
+        }
+        TurnAsk::Saving
+    }
+
+    /// One waiting choice, on the saving thread.
+    fn save_waiting(&self, id: &str, on: bool, nth: u64) -> Turned {
+        let choosing = self.choosing();
+        // Looked at under the lock: a later choice wins.
+        if self.choices().latest.get(id) != Some(&nth) {
+            return Turned::Superseded;
+        }
+        if !on {
+            let read = list_stamp(&self.0.home);
+            let saved = self.write_off(id, None);
+            return Turned::of(self.settle_off(id, read, saved, choosing));
+        }
+        match self.save_on_within(id, None) {
+            Ok(()) => {
+                self.start_saved(id, choosing);
+                Turned::Saved
+            }
+            Err(why) => Turned::Refused {
+                busy: self.take_on_busy(id),
+                why,
+            },
+        }
     }
 
     /// Whether the saved settings say `id` is on; settings that can't be read count as on.
@@ -1719,7 +1986,12 @@ impl Supervisor {
         for id in unsaved {
             let choosing = self.choosing();
             // Looked at under the lock: a Start again or a Turn off may have settled it.
-            if self.off_unsaved(&id).is_none() || self.hand_over_held(&id) {
+            // One still waiting for the saving thread is that thread's to answer.
+            if matches!(
+                self.off_unsaved(&id),
+                None | Some(words::OffUnsaved::Saving)
+            ) || self.hand_over_held(&id)
+            {
                 continue;
             }
             if self.file_says_on(&id) {
@@ -2234,6 +2506,7 @@ impl Supervisor {
     pub fn turn_on(&self, id: &str) -> Result<(), String> {
         // The user's later choice: a hand-over under way may start it again.
         self.mark_turned_off(id, false);
+        self.choose(id);
         self.save_and_start(id)
     }
 
@@ -2269,6 +2542,16 @@ impl Supervisor {
     fn save_and_start(&self, id: &str) -> Result<(), String> {
         let choosing = self.choosing();
         self.save_on(id)?;
+        self.start_saved(id, choosing);
+        Ok(())
+    }
+
+    /// What follows the save of a Turn on, under the `choosing` lock it was made under.
+    fn start_saved(&self, id: &str, choosing: MutexGuard<'_, ()>) {
+        // An Off asked for since, and still waiting, wins: nothing starts.
+        if self.saving(id) == Some(false) {
+            return;
+        }
         if self.safe_mode() {
             log::info!("supervisor: {id}: turned on; not started in safe mode");
         }
@@ -2281,7 +2564,6 @@ impl Supervisor {
         }
         // A fact it waits for that was set while it was off starts it now (§4.6, v1.10).
         self.0.hub.act(|r| r.activation_due(Some(id)));
-        Ok(())
     }
 
     /// Whether `id` is held for a hand-over that has not ended.
@@ -2306,6 +2588,10 @@ impl Supervisor {
     pub fn begin_hand_over(&self, id: &str) -> Result<(), String> {
         // So no retry of an unsaved Off writes off over this saved on (#1561).
         let _choosing = self.choosing();
+        // A Turn off still being saved says the app is off: nothing starts it.
+        if self.saving(id) == Some(false) {
+            return Err("a Turn off is still being saved".into());
+        }
         self.0.handing.lock().unwrap().insert(id.to_string(), false);
         let saved = self.save_on(id);
         if saved.is_err() {
@@ -2352,6 +2638,12 @@ impl Supervisor {
     /// and nothing is started. A hand-over saves first, so a hub that restarts before the app
     /// has started brings it up at its own start.
     pub fn save_on(&self, id: &str) -> Result<(), String> {
+        self.save_on_within(id, None)
+    }
+
+    /// [`Supervisor::save_on`], waiting `wait` for a held settings file (`None`: the usual
+    /// time).
+    fn save_on_within(&self, id: &str, wait: Option<Duration>) -> Result<(), String> {
         self.0.on_busy.lock().unwrap().remove(id);
         // A withdrawn version is never turned on, however the ask came (#1026).
         let withdrawn = Registry::open_from_env(&self.0.home)
@@ -2364,7 +2656,11 @@ impl Supervisor {
         }
         let saved = Registry::open_from_env(&self.0.home)
             .map_err(|e| format!("{e:?}"))
-            .and_then(|mut r| {
+            .and_then(|r| {
+                let mut r = match wait {
+                    Some(w) => r.with_hub_wait(w),
+                    None => r,
+                };
                 // A new or moved program file voids its grants first (#1178); then anything
                 // still waiting, or a void binding, sends the user to the dialog.
                 let _ = r.void_if_changed(id, &hideout_registry::catalogs::now_utc());
