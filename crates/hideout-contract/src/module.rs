@@ -335,7 +335,7 @@ pub struct Edition {
     pub modules: Vec<String>,
 }
 
-/// `[[launch]]` (§4.12, spec v1.29, `hub = "1.6"`): a program the app declares, which only the
+/// `[[launch]]` (§4.11, spec v1.29, `hub = "1.6"`): a program the app declares, which only the
 /// user's press on the app's page starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -863,7 +863,7 @@ fn same_program(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(&b.replace('/', "\\"))
 }
 
-/// The `[[launch]]` rules (§4.12): a program app only, unique ids, an `.exe`; a service app's
+/// The `[[launch]]` rules (§4.11): a program app only, unique ids, an `.exe`; a service app's
 /// stays inside its folder, an adopted app's is its own `run[0]`.
 fn check_launches(
     kind: Kind,

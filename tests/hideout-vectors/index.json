@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.28",
+  "contract": "1.29",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -574,7 +574,7 @@
       ],
       "result": "invalid",
       "id": "manifest.hub",
-      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6.)"
+      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7.)"
     },
     "manifests/invalid/hub-newer-minor-new-key.toml": {
       "spec": [
@@ -4323,6 +4323,55 @@
       "id": "ui.prop",
       "note": "button action (v1.4) is an action id (a-z, 0-9, -)."
     },
+    "panels/valid/button-launch.json": {
+      "spec": [
+        "5.2",
+        "4.11",
+        "15"
+      ],
+      "result": "valid",
+      "context": {
+        "launches": [
+          "web-ui"
+        ]
+      },
+      "note": "button launch (v1.29) names a [[launch]] entry, on the page panel."
+    },
+    "panels/invalid/button-launch-tile.json": {
+      "spec": [
+        "5.2",
+        "4.11",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "button launch (v1.29) is for the page panel only."
+    },
+    "panels/invalid/button-launch-and-action.json": {
+      "spec": [
+        "5.2",
+        "4.11",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "A button has one of opens, action and launch. (v1.29)"
+    },
+    "panels/invalid/button-launch-unknown.json": {
+      "spec": [
+        "5.2",
+        "4.11",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.launch",
+      "context": {
+        "launches": [
+          "other"
+        ]
+      },
+      "note": "button launch naming no [[launch]] entry rejects that panel. (v1.29)"
+    },
     "panels/valid/tile-at-caps.json": {
       "spec": [
         "5.5"
@@ -4828,6 +4877,57 @@
           "cpu_percent": 100
         }
       }
+    },
+    "manifests/valid/launch-service.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "valid",
+      "note": "[[launch]] (v1.29, hub 1.6): a program inside the app's folder with fixed arguments, started only on the user's press.",
+      "normalized": {
+        "id": "foxglove.example-art",
+        "hub": "1.6"
+      }
+    },
+    "manifests/valid/launch-adopted.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "valid",
+      "note": "An adopted app's [[launch]] starts its own run[0] with other fixed arguments. (v1.29)",
+      "normalized": {
+        "id": "foxglove.example-art",
+        "hub": "1.6"
+      }
+    },
+    "manifests/invalid/launch-hub-1-5.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "invalid",
+      "id": "manifest.hub",
+      "note": "[[launch]] is new in hub 1.6 (v1.29): a manifest using it says hub = \"1.6\"."
+    },
+    "manifests/invalid/launch-adopted-other-program.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "invalid",
+      "id": "manifest.launch",
+      "note": "An adopted app's [[launch]] starts its own run[0] and no other program. (v1.29)"
+    },
+    "manifests/invalid/launch-outside-folder.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "invalid",
+      "id": "manifest.launch",
+      "note": "A service app's [[launch]] program stays inside its folder. (v1.29)"
     },
     "manifests/invalid/limits-hub-1-1.toml": {
       "spec": [

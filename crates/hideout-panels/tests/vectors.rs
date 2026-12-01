@@ -25,8 +25,10 @@ fn every_panel_vector_matches_the_index() {
             continue;
         }
         checked += 1;
-        // `ui.action` needs the module's [[actions]] (spec v1.4), which this host isn't given yet.
-        if expected["context"].get("actions").is_some() {
+        // `ui.action` and `ui.launch` need the module's [[actions]] (spec v1.4) and [[launch]]
+        // (spec v1.29) ids, which this host isn't given; the router checks them.
+        let context = &expected["context"];
+        if context.get("actions").is_some() || context.get("launches").is_some() {
             continue;
         }
         let text = std::fs::read_to_string(root().join(key)).unwrap();
@@ -73,7 +75,7 @@ fn every_panel_vector_matches_the_index() {
             other => panic!("{key}: result {other}"),
         }
     }
-    assert_eq!(checked, 54, "panel vectors in the index");
+    assert_eq!(checked, 58, "panel vectors in the index");
 }
 
 fn steps(key: &str) -> Vec<Value> {

@@ -18,7 +18,7 @@ use hideout_contract::config::{Config, Windows};
 use hideout_contract::frame::{decode_wire, Frame};
 use hideout_contract::messages::{check_hub_fact, check_message};
 use hideout_contract::module::{read_dir, Context, Module};
-use hideout_contract::panel::{parse_message, register_with, Register, LIMITS};
+use hideout_contract::panel::{parse_message, register_known, Register, LIMITS};
 use hideout_contract::Version;
 use serde_json::{json, Value};
 
@@ -139,7 +139,19 @@ fn panels(file: &Path, expected: &Value) -> Result<(), String> {
             .filter_map(|v| v.as_str().map(String::from))
             .collect()
     });
-    let (ok, rejected) = register_with(&params, None, actions.as_deref(), &LIMITS);
+    // And its [[launch]] ids (spec v1.29, `ui.launch`).
+    let launches: Option<Vec<String>> = expected["context"]["launches"].as_array().map(|a| {
+        a.iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect()
+    });
+    let (ok, rejected) = register_known(
+        &params,
+        None,
+        actions.as_deref(),
+        launches.as_deref(),
+        &LIMITS,
+    );
     let ok: Vec<&str> = ok.iter().map(|p| p.id.as_str()).collect();
     let rejected = serde_json::to_value(&rejected).unwrap();
     match expected["result"].as_str() {
