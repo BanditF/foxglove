@@ -21,6 +21,8 @@ pub mod driver;
 #[cfg(windows)]
 pub mod finder;
 pub mod instances;
+#[cfg(windows)]
+pub mod launch_button;
 pub mod pin;
 pub mod policy;
 #[cfg(windows)]

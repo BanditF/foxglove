@@ -24,6 +24,7 @@ pub mod installed;
 pub mod inventory;
 pub mod keyboard;
 pub mod lab;
+pub mod launch_button;
 pub mod one_run;
 pub mod permission;
 pub mod sync_root;

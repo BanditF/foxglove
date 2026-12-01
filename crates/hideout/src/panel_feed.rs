@@ -11,6 +11,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::app_launch::Launcher;
 use hideout_router::server::Hub;
 use hideout_router::Out;
 use hideout_shell::hideout_panels::feed::Waker;
@@ -62,6 +63,8 @@ struct Shared {
     /// What the router said about the panel host's streams, in order.
     stream_news: Arc<Mutex<Vec<StreamNews>>>,
     notifier: Notifier,
+    /// Set once the supervisor runs; a `launch` button's press goes through it.
+    launcher: Arc<Mutex<Option<Launcher>>>,
     next_tray: Arc<AtomicU64>,
 }
 
@@ -79,6 +82,37 @@ fn toast(n: Notice) {
             }
         }),
     );
+}
+
+/// A `launch` button's press (§5.2, v1.29): starts the program on a thread of its own, then
+/// tells the app the outcome with `ui.event` for the pressed node. `tag` is in no table: the
+/// app's answer needs nothing.
+fn start_pressed(
+    hub: Hub,
+    launcher: Option<Launcher>,
+    (module, launch, panel, node): (String, String, String, String),
+    tag: u64,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("app-launch".into())
+        .spawn(move || {
+            let started = match launcher {
+                Some(start) => start(&module, &launch),
+                None => Err("Hideout is still starting. Try again.".into()),
+            };
+            let (kind, value) = match &started {
+                Ok(()) => ("launched", Value::Null),
+                Err(why) => {
+                    log::info!("panels: {module}: launch {launch}: {why}");
+                    ("launch-failed", Value::from(why.as_str()))
+                }
+            };
+            let params = json!({"panel": panel, "node": node, "kind": kind, "value": value});
+            hub.act(|r| r.call_module(&module, "ui.event", params, tag, Instant::now()));
+        });
+    if let Err(e) = spawned {
+        log::warn!("panels: a launch was not started: {e}");
+    }
 }
 
 /// A router event for the streams.
@@ -138,6 +172,7 @@ pub fn feed_with(hub: Hub, notifier: Notifier) -> (RouterSide, HubFeed) {
         tags: Arc::new(Mutex::new(HashMap::new())),
         stream_news: Arc::new(Mutex::new(Vec::new())),
         notifier,
+        launcher: Arc::new(Mutex::new(None)),
         next_tray: Arc::new(AtomicU64::new(FIRST_TRAY_TAG)),
     };
     (
@@ -202,6 +237,11 @@ fn reason(e: &Value) -> String {
 }
 
 impl RouterSide {
+    /// What a `launch` button's press starts programs with, once the supervisor runs.
+    pub fn set_launcher(&self, launcher: Launcher) {
+        *self.0.launcher.lock().unwrap() = Some(launcher);
+    }
+
     /// Hands a module's manifest to the panel host.
     pub fn manifest(&self, m: hideout_contract::module::Module) {
         // The tray names a stopped module by its name (docs/hideout-supervisor-ux.md).
@@ -535,6 +575,21 @@ impl PanelFeed for HubFeed {
                 self.hub
                     .act(|r| r.notify_module(&module, "ui.visibility", params));
             }
+            Outbound::Call(HubCall::Launch {
+                module,
+                launch,
+                panel,
+                node,
+            }) => {
+                let tag = self.next.fetch_add(1, Ordering::Relaxed);
+                let launcher = self.shared.launcher.lock().unwrap().clone();
+                start_pressed(
+                    self.hub.clone(),
+                    launcher,
+                    (module, launch, panel, node),
+                    tag,
+                );
+            }
             Outbound::Call(HubCall::Invoke { module, action }) => {
                 let params = json!({"action": action, "source": "panel"});
                 let tag = self.tag(Tag::Invoke {
@@ -816,6 +871,93 @@ mod tests {
         let call = read();
         assert_eq!(call["method"], "action.invoke");
         assert_eq!(call["params"], json!({"action": "toggle", "source": "key"}));
+    }
+
+    /// A `launch` button's press reaches the launcher, and the app is told the outcome with
+    /// `ui.event` (§5.3, v1.29). A bound key reaches no launcher. Nothing is started: the
+    /// launcher is the test's.
+    #[test]
+    fn app_told_launched_and_failed() {
+        const APP: &str = "foxglove.example-start";
+        let mut router = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
+        router.add_module(ModuleEntry {
+            id: APP.into(),
+            name: "Example Start".into(),
+            holder: Holder::FirstParty,
+            granted: vec![],
+            catalog_provide: None,
+            channel_risk: Default::default(),
+            activate_on_call: false,
+            panels: None,
+            settings_dir: String::new(),
+            data_dir: String::new(),
+            registered_version: None,
+        });
+        router.set_token(APP, "tok-start");
+        let (events, _rx) = mpsc::channel();
+        let hub = Hub::new(router, events);
+        let (side, mut feed) = feed(hub.clone());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        side.set_launcher(Arc::new(move |app: &str, launch: &str| {
+            seen.lock().unwrap().push(format!("{app} {launch}"));
+            match launch {
+                "web-ui" => Ok(()),
+                _ => Err("It didn't start. Try again.".to_string()),
+            }
+        }));
+        let name = format!(r"\\.\pipe\hideout-launch-press-test-{}", std::process::id());
+        hub.serve_pipe(&name).expect("serve the test pipe");
+        let pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .expect("router pipe");
+        let mut from_hub = BufReader::new(pipe.try_clone().unwrap());
+        let mut read = move || {
+            let mut line = String::new();
+            from_hub.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let mut to_hub = pipe;
+        writeln!(
+            to_hub,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "id": APP, "token": "tok-start", "instance": "i1", "version": "0.1.0", "hub": "1.6",
+            "api": {}, "client": {"name": "example-start", "version": "0.1.0"}}})
+        )
+        .unwrap();
+        assert!(read().get("result").is_some());
+        let invoke = feed.key_invoker().expect("the hub feed has a key invoker");
+        invoke(APP, "web-ui");
+        assert_eq!(read()["method"], "action.invoke");
+        assert!(asked.lock().unwrap().is_empty(), "a key starts nothing");
+        for (launch, kind, value) in [
+            ("web-ui", "launched", Value::Null),
+            (
+                "other",
+                "launch-failed",
+                json!("It didn't start. Try again."),
+            ),
+        ] {
+            feed.send(Outbound::Call(HubCall::Launch {
+                module: APP.into(),
+                launch: launch.into(),
+                panel: "page".into(),
+                node: "start".into(),
+            }));
+            let told = read();
+            assert_eq!(told["method"], "ui.event");
+            assert_eq!(
+                told["params"],
+                json!({"panel": "page", "node": "start", "kind": kind, "value": value})
+            );
+        }
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [format!("{APP} web-ui"), format!("{APP} other")]
+        );
     }
 
     /// A press that never got an answer says so; busy (a double click) says nothing.

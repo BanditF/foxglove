@@ -18,6 +18,8 @@ mod access_page;
 #[cfg(windows)]
 mod adopt;
 #[cfg(windows)]
+mod app_launch;
+#[cfg(windows)]
 mod catalog_fetch;
 #[cfg(windows)]
 mod control;
