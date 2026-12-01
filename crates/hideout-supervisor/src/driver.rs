@@ -2242,8 +2242,7 @@ impl Supervisor {
         if went {
             return self.0.handing.lock().unwrap().remove(id) != Some(true);
         }
-        let off =
-            Registry::open_from_env(&self.0.home).and_then(|mut r| r.set_enabled(id, false));
+        let off = Registry::open_from_env(&self.0.home).and_then(|mut r| r.set_enabled(id, false));
         if let Err(e) = &off {
             log::warn!("supervisor: {id}: not saved back as off after a failed hand-over: {e:?}");
         }

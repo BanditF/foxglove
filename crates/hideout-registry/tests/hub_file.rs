@@ -156,7 +156,7 @@ fn two_writers_at_the_same_time_each_keep_their_own_change() {
     let after = fresh(home);
     assert!(after.hub.enabled(ID));
     assert!(!after.restart_after_rebuild());
-    assert_eq!(after.dev_folders(), [f.out.clone()]);
+    assert_eq!(after.dev_folders(), std::slice::from_ref(&f.out));
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn a_folder_removed_while_another_is_added_stays_removed() {
         assert!(b.remove_dev_folder(&first).unwrap());
     });
     let added = f.reg.add_dev_folder(&other).unwrap();
-    assert_eq!(f.reg.dev_folders(), [added.clone()]);
+    assert_eq!(f.reg.dev_folders(), std::slice::from_ref(&added));
     assert_eq!(f.reg.hub.dev_folders(), [added]);
 }
 

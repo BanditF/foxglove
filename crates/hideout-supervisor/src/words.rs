@@ -1456,7 +1456,11 @@ mod tests {
             off_unsaved_line(OffUnsaved::Unsaved, folder),
             START_AGAIN_BUSY.to_string(),
         ];
-        for s in refusals.iter().map(String::as_str).chain([STOPPED_OFF_UNSAVED]) {
+        for s in refusals
+            .iter()
+            .map(String::as_str)
+            .chain([STOPPED_OFF_UNSAVED])
+        {
             for bad in ["module", "hash", "grant", "turned off"] {
                 assert!(!s.to_lowercase().contains(bad), "{bad:?} in {s:?}");
             }
