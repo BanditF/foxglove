@@ -25,6 +25,9 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.28, clarification** (#1574, a host name has DNS's bounds): a `net.connect:` host is at
+  most 253 characters and each of its labels at most 63; a longer one is
+  `permission.argument` (§6.1). No new message, field, manifest key or version.
 - **1.28, clarification** (#1518, which programs run is not an outside program's to read),
   hub-side only: `apps.watch:` and the `facts.read:` patterns inside the app facts (`apps.*`) are
   never-class for a program outside Hideout, a kept Allow of one is dropped, and a
@@ -1457,6 +1460,8 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 | `ui.window` | open its own top-level window. Listed with no switch: the hub serves nothing for it. Allow still records an answer. A hub that starts serving it must ask again; an earlier answer does not count. |
 | `modules.manage` | install, enable, disable, reload modules (§6.6) |
 
+- A `net.connect:` host is at most 253 characters, each label (the part between dots) at most
+  63; a longer one is `permission.argument`.
 - Unknown body: `permission.unknown`. Bad argument: `permission.argument`.
 - **Sensitive** (red in the dialog): `key.events`, `hid.raw`, `net`, `ai.ask:*`, `secrets.ref:*`,
   and any channel of risk class `keys` (§6.2).

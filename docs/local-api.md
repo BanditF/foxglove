@@ -360,7 +360,7 @@ description = "Puts the temperature on the left screen."
 - **Network, scoped (#214, API 1.2):**
   - **Why a broker:** Windows can't limit an AppContainer to particular hosts without admin-only, machine-wide settings, and it blocks loopback outright. So Foxglove opens the connections a plugin's permissions name, and the plugin stays in the AppContainer.
   - **Permissions:**
-    - `net.connect:<host>:<port>`: TCP. `*.example.com` covers subdomains only, and the port may be `*`.
+    - `net.connect:<host>:<port>`: TCP. `*.example.com` covers subdomains only, and the port may be `*`. A host is at most 253 characters, and each part between dots at most 63.
     - `net.listen:udp:127.0.0.1:<port>`: datagrams to a loopback port.
     - `net.listen:tcp:127.0.0.1:<port>` (API 1.3, #298): TCP connections to a loopback port, so a local page or tool (a Wallpaper Engine wallpaper) can reach the plugin.
   - **Methods:** `net.open {kind: tcp|udp|tcp-listen, host, port}` returns a `stream`. With `tcp-listen`, each connection arrives as `net.accepted {listener, stream, from}`, then works like any other stream; closing the listener's stream stops accepting. `net.send {stream, data}` sends bytes (base64), `net.close` ends a stream, and the events are `net.data {stream, data, from?}` and `net.closed {stream, reason}`.

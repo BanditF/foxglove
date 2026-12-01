@@ -2958,9 +2958,12 @@ mod tests {
         const WANT: [(&str, &str); 4] = [
             (
                 "net.connect:127.0.0.1:4000",
-                "Connect to 127.0.0.1 port 4000",
+                "Connect to 127.0.0.1 on port 4000",
             ),
-            ("net.connect:*.example.com:*", "Connect to *.example.com"),
+            (
+                "net.connect:*.example.com:*",
+                "Connect to *.example.com on any port",
+            ),
             (
                 "net.listen:tcp:127.0.0.1:4001",
                 "Accept connections from this PC on port 4001",

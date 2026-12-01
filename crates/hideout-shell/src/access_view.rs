@@ -50,7 +50,7 @@ pub const LIMITS_OWN: &str = "Not limited: what an app does on its own. Apps run
 /// The card's second line while the containment setting is on.
 pub const LIMITS_KEPT: &str = "Windows also keeps each app off the network, away from your files \
      and away from devices, unless you allowed that; it treats all device permissions as one. An \
-     app with “Go online” or “Read and write your files” allowed runs as an ordinary program \
+     app with “Use any network” or “Read and write your files” allowed runs as an ordinary program \
      instead. An app that was already running is kept this way from its next start. Rows we know \
      are not limited say “Not limited”.";
 /// The sentences of [`LIMITS_OWN`] and [`LIMITS_KEPT`] that point at rows.

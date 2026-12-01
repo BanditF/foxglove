@@ -99,6 +99,14 @@ pub fn unsandboxed<'a>(permissions: impl IntoIterator<Item = &'a Permission>) ->
         .any(|p| matches!(p, Permission::Net | Permission::Files))
 }
 
+/// A card's line for a plugin refused for a host name that is too long (#1574).
+fn host_too_long_line(name: &str) -> String {
+    format!(
+        "{name} asks to connect to a host name that is too long, so it can't run. Install a \
+         newer version of {name}, or remove it."
+    )
+}
+
 /// The cards: installed plugins first (by name), then the catalog's others in its order. Each
 /// plugin once; one that isn't in the catalog, or isn't signed, is sideloaded. `trust` says
 /// what each installed plugin is (#381), and `dev` whether unsigned ones may run.
@@ -113,7 +121,13 @@ pub fn cards(
         .map(|p| {
             let trust = trust(&p.manifest.id);
             let unsigned = matches!(trust, Trust::Unsigned(_) | Trust::Grandfathered(_));
-            let blocked = plugin_trust::verdict(&trust, dev).err();
+            let refused = plugin_trust::verdict(&trust, dev).err();
+            let can_allow = unsigned && dev.on && refused.is_some() && !p.host_too_long;
+            let blocked = if p.host_too_long {
+                Some(host_too_long_line(&p.manifest.name))
+            } else {
+                refused
+            };
             let listed = catalog.iter().find(|e| e.id == p.manifest.id);
             let description = if p.manifest.description.is_empty() {
                 listed.map(|e| e.description.clone()).unwrap_or_default()
@@ -133,7 +147,7 @@ pub fn cards(
                 installed: Some(p.clone()),
                 state: None,
                 unsigned,
-                can_allow: unsigned && dev.on && blocked.is_some(),
+                can_allow,
                 blocked,
             }
         })
@@ -938,6 +952,7 @@ run = [\"p.exe\"]
                 enabled: true,
                 approved,
             },
+            host_too_long: false,
         }
     }
 

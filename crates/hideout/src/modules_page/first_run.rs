@@ -571,7 +571,7 @@ fn the_first_run_dialog_shows_what_the_app_can_do_and_what_needs_ok() {
             "gizmo-keys",
             gizmo_manifest as fn(&Path) -> String,
             "Gizmo Keys can: use your keyboard and PC lights, talk to other devices from the \
-             same maker, go online, and read and write your files.",
+             same maker, use any network, and read and write your files.",
             EVERYDAY,
         ),
         (

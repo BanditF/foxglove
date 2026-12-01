@@ -5,12 +5,11 @@
 //! The catalog is pinned in the app (`resources/plugin-catalog.json`). An entry can carry a
 //! download URL and its SHA-256; nothing else is fetched. Running plugins comes with the plugin runner.
 
-use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use foxglove_plugin_api::manifest::{self, Manifest};
-use foxglove_plugin_api::permission::Permission;
+use foxglove_plugin_api::permission::{Permission, HOST_TOO_LONG};
 use foxglove_plugin_api::API_VERSION;
 use serde::{Deserialize, Serialize};
 
@@ -72,16 +71,84 @@ pub struct PluginRecord {
 /// used to drop them).
 const RECORDS: &str = "plugins.installed";
 
-fn records() -> BTreeMap<String, PluginRecord> {
-    super::store::section(STORE_OWNER, RECORDS)
-        .try_load()
-        .unwrap_or_default()
+/// The records as stored, by plugin id. A change touches only its own plugin's entry, so what
+/// this version can't read in any record is saved as it was (#1574).
+fn records() -> Result<toml::Table, String> {
+    records_from(super::store::section(STORE_OWNER, RECORDS).load())
 }
 
-fn save_records(records: &BTreeMap<String, PluginRecord>) -> Result<(), String> {
+/// The records in what a load of their section gave. `Err` says why nothing changes (it isn't
+/// saved over) and what recovers (#1570).
+fn records_from(loaded: Result<Option<toml::Value>, String>) -> Result<toml::Table, String> {
+    match loaded {
+        Ok(None) => Ok(toml::Table::new()),
+        Ok(Some(toml::Value::Table(t))) => Ok(t),
+        // What is there isn't records.
+        Ok(Some(_)) => Err(format!(
+            "Foxglove couldn't read your saved plugin list in {}, so it changed nothing. Open that file in Notepad, delete the \"installed\" entry under [plugins], save, then install your plugins again.",
+            super::store::path().unwrap_or_default().display()
+        )),
+        // The store couldn't be read; `why` starts with the file's path.
+        Err(why) => Err(format!(
+            "Foxglove couldn't read its settings file, so it changed nothing ({why}). Close any program that has this file open, then try again. If the message names a line, open the file in Notepad, fix that line, save, then try again."
+        )),
+    }
+}
+
+fn save_records(records: &toml::Table) -> Result<(), String> {
     super::store::section(STORE_OWNER, RECORDS)
         .save(records)
         .map_err(|e| e.to_string())
+}
+
+/// A stored record's approvals as text.
+fn stored_approvals(record: &toml::Value) -> impl Iterator<Item = &str> {
+    record
+        .get("approved")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+}
+
+/// A stored record, item by item: an approval that doesn't parse grants nothing.
+fn read_record(record: &toml::Value) -> PluginRecord {
+    PluginRecord {
+        enabled: record
+            .get("enabled")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false),
+        approved: stored_approvals(record)
+            .filter_map(|text| Permission::try_from(text.to_string()).ok())
+            .collect(),
+    }
+}
+
+/// Whether `text` is a permission refused for the length of its host name (#1574).
+fn host_too_long(text: &str) -> bool {
+    Permission::try_from(text.to_string()).is_err_and(|e| e.ends_with(HOST_TOO_LONG))
+}
+
+/// An installed plugin's manifest. One refused for a host name that is too long is read without
+/// those permissions, so the plugin stays listed and removable; `true` says so.
+fn read_manifest(text: &str) -> Option<(Manifest, bool)> {
+    let why = match Manifest::parse(text, API_VERSION) {
+        Ok(manifest) => return Some((manifest, false)),
+        Err(why) => why,
+    };
+    // Only then is it read again: the first read has checked how deeply it nests.
+    if !why.contains(HOST_TOO_LONG) {
+        return None;
+    }
+    let mut table: toml::Table = text.parse().ok()?;
+    let list = table.get_mut("permissions")?.as_array_mut()?;
+    let asked = list.len();
+    list.retain(|p| !p.as_str().is_some_and(host_too_long));
+    if list.len() == asked {
+        return None;
+    }
+    let manifest = Manifest::parse(&toml::to_string(&table).ok()?, API_VERSION).ok()?;
+    Some((manifest, true))
 }
 
 /// `plugins\` next to the settings store; a `kits\` folder from before #87 is renamed to it.
@@ -99,6 +166,15 @@ pub fn plugins_dir() -> Option<PathBuf> {
 pub struct Installed {
     pub manifest: Manifest,
     pub record: PluginRecord,
+    /// Its manifest or its saved approvals name a host name that is too long: it can't run.
+    pub host_too_long: bool,
+}
+
+impl Installed {
+    /// Whether it is to be running: switched on, and nothing here keeps it from running.
+    pub fn wanted(&self) -> bool {
+        self.record.enabled && !self.host_too_long
+    }
 }
 
 /// The plugins in the plugins folder whose manifest this app accepts, with their records.
@@ -106,7 +182,8 @@ pub fn installed() -> Vec<Installed> {
     let Some(dir) = plugins_dir() else {
         return vec![];
     };
-    let records = records();
+    // Unreadable records read as nothing enabled or approved; they aren't saved over.
+    let records = records().unwrap_or_default();
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return vec![];
     };
@@ -115,9 +192,12 @@ pub fn installed() -> Vec<Installed> {
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| {
             let text = manifest::read_in(&e.path()).ok()?;
-            let manifest = Manifest::parse(&text, API_VERSION).ok()?;
+            let (manifest, refused) = read_manifest(&text)?;
+            let stored = records.get(&manifest.id);
             (e.file_name().to_string_lossy() == manifest.id).then(|| Installed {
-                record: records.get(&manifest.id).cloned().unwrap_or_default(),
+                record: stored.map(read_record).unwrap_or_default(),
+                host_too_long: refused
+                    || stored.is_some_and(|r| stored_approvals(r).any(host_too_long)),
                 manifest,
             })
         })
@@ -250,7 +330,8 @@ fn stage_with(
     };
     let previous = manifest::read_in(&plugins.join(&manifest.id))
         .ok()
-        .and_then(|t| Manifest::parse(&t, API_VERSION).ok());
+        .and_then(|t| read_manifest(&t))
+        .map(|(m, _)| m);
     let new_permissions = match &previous {
         Some(old) => manifest.added_permissions(old),
         None => manifest.permissions.clone(),
@@ -343,6 +424,8 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
 /// An unsigned one's build is allowed with it: installing it is the user's one-time OK.
 pub fn commit(staged: Staged, enabled: bool) -> Result<(), String> {
     let plugins = plugins_dir().ok_or("no settings folder")?;
+    // Before anything changes: unreadable records refuse the install.
+    let mut all = records()?;
     // What was installed before the policy is taken first; this install isn't among it (#381).
     grandfather(&installed());
     super::plugin_trust::ungrandfather(&staged.manifest.id)?;
@@ -354,13 +437,13 @@ pub fn commit(staged: Staged, enabled: bool) -> Result<(), String> {
     if let Some(hash) = &staged.unsigned {
         super::plugin_trust::allow(hash, &staged.manifest.id, &staged.manifest.version)?;
     }
-    let mut all = records();
+    let record = PluginRecord {
+        enabled,
+        approved: staged.manifest.permissions.clone(),
+    };
     all.insert(
         staged.manifest.id.clone(),
-        PluginRecord {
-            enabled,
-            approved: staged.manifest.permissions.clone(),
-        },
+        toml::Value::try_from(record).map_err(|e| e.to_string())?,
     );
     save_records(&all)
 }
@@ -488,8 +571,16 @@ pub fn discard(staged: Staged) {
 }
 
 pub fn set_enabled(id: &str, enabled: bool) -> Result<(), String> {
-    let mut all = records();
-    all.entry(id.to_string()).or_default().enabled = enabled;
+    let mut all = records()?;
+    let record = all
+        .entry(id.to_string())
+        .or_insert_with(|| toml::Value::Table(Default::default()));
+    if !record.is_table() {
+        *record = toml::Value::Table(Default::default());
+    }
+    if let Some(record) = record.as_table_mut() {
+        record.insert("enabled".into(), enabled.into());
+    }
     save_records(&all)
 }
 
@@ -500,6 +591,8 @@ pub fn remove(id: &str) -> Result<(), String> {
     if dir.parent() != Some(plugins.as_path()) {
         return Err("bad plugin id".into());
     }
+    // Before anything changes: unreadable records refuse the removal.
+    let mut all = records()?;
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
@@ -519,7 +612,6 @@ pub fn remove(id: &str) -> Result<(), String> {
     if let Err(e) = super::plugin_trust::ungrandfather(id) {
         eprintln!("Foxglove: forgetting {id} was installed before #381: {e}");
     }
-    let mut all = records();
     all.remove(id);
     save_records(&all)
 }
@@ -720,6 +812,118 @@ permissions = [\"facts.write:weather.*\", \"key.events\"]
         let _ = std::fs::remove_dir_all(root.join("config/plugins"));
         super::super::plugin_trust::set_dev_mode(false).unwrap();
         let _ = std::fs::remove_file(archive);
+    }
+
+    /// #1574: a stored host name over DNS's 253 characters costs only its own plugin, which
+    /// stays listed and removable; the other record survives the load and the next saves, and
+    /// the stored text is kept.
+    #[test]
+    fn a_host_name_too_long_costs_only_its_own_plugin() {
+        use super::super::plugin_trust::{DevMode, Trust};
+        use super::super::plugins_ui::cards;
+        let _lock = sideload_lock();
+        const LONG: &str = "com.example.long";
+        const OTHER: &str = "com.example.other";
+        let host = [63, 63, 63, 62].map(|n| "a".repeat(n)).join(".");
+        assert_eq!(host.len(), 254);
+        let long = format!("net.connect:{host}:443");
+        for (id, name, permission) in [
+            (LONG, "Long", long.as_str()),
+            (OTHER, "Other", "devices.read"),
+        ] {
+            let dir = plugins_dir().unwrap().join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("plugin.toml"),
+                format!(
+                    "id = \"{id}\"\nname = \"{name}\"\nversion = \"1.0.0\"\napi = \"1.0\"\n\
+                     run = [\"p.exe\"]\npermissions = [\"{permission}\"]\n"
+                ),
+            )
+            .unwrap();
+        }
+        let stored: toml::Table = format!(
+            "[\"{LONG}\"]\nenabled = true\napproved = [\"key.events\", \"{long}\"]\n\
+             [\"{OTHER}\"]\nenabled = true\napproved = [\"devices.read\"]\n"
+        )
+        .parse()
+        .unwrap();
+        super::super::store::save(RECORDS, &stored).unwrap();
+
+        let plugins = installed();
+        assert_eq!(plugins.len(), 2, "both are listed");
+        let (affected, other) = (&plugins[0], &plugins[1]);
+        assert!(affected.host_too_long && !affected.wanted());
+        assert_eq!(affected.record.approved, [Permission::KeyEvents]);
+        assert!(affected.manifest.permissions.is_empty());
+        assert!(!other.host_too_long && other.wanted());
+        assert_eq!(other.record.approved, [Permission::DevicesRead]);
+        let shown = cards(&plugins, |_| Trust::Signed, &DevMode::default(), &[]);
+        assert_eq!(
+            shown[0].blocked.as_deref(),
+            Some("Long asks to connect to a host name that is too long, so it can't run. Install a newer version of Long, or remove it.")
+        );
+        assert_eq!(shown[1].blocked, None);
+
+        // Saves: neither record loses anything.
+        set_enabled(OTHER, false).unwrap();
+        assert_eq!(records().unwrap()[LONG], stored[LONG]);
+        set_enabled(LONG, false).unwrap();
+        set_enabled(OTHER, true).unwrap();
+        let after = records().unwrap();
+        assert_eq!(after[OTHER], stored[OTHER]);
+        assert_eq!(after[LONG]["approved"], stored[LONG]["approved"]);
+
+        remove(LONG).unwrap();
+        assert_eq!(records().unwrap().keys().collect::<Vec<_>>(), [OTHER]);
+        let left = installed();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].record.approved, [Permission::DevicesRead]);
+
+        // A section that isn't a table of records is never saved over.
+        super::super::store::save(RECORDS, &1).unwrap();
+        let refused = format!(
+            "Foxglove couldn't read your saved plugin list in {}, so it changed nothing. Open that file in Notepad, delete the \"installed\" entry under [plugins], save, then install your plugins again.",
+            super::super::store::path().unwrap().display()
+        );
+        assert_eq!(set_enabled(OTHER, true), Err(refused.clone()));
+        assert_eq!(remove(OTHER), Err(refused.clone()));
+        let staged = Staged {
+            manifest: left[0].manifest.clone(),
+            dir: plugins_dir().unwrap().join(".staging-1574"),
+            new_permissions: vec![],
+            unsigned: None,
+            allowed_before: false,
+            clash: None,
+        };
+        assert_eq!(commit(staged, true), Err(refused));
+        assert!(plugins_dir().unwrap().join(OTHER).is_dir());
+        assert_eq!(
+            super::super::store::load::<i64>(RECORDS),
+            Ok(Some(1)),
+            "left as it was"
+        );
+        super::super::store::save(RECORDS, &toml::Table::new()).unwrap();
+        let _ = std::fs::remove_dir_all(plugins_dir().unwrap());
+    }
+
+    /// #1570: a settings file that can't be read gets its own way out. A file of this test's
+    /// own: breaking the shared store would fail the tests running beside it.
+    #[test]
+    fn an_unreadable_settings_file_says_how_to_recover() {
+        use super::super::store;
+        let path = store::test_config_dir().join("records-unreadable.toml");
+        std::fs::write(&path, "[plugins\n").unwrap();
+        let why = store::try_load_at::<toml::Value>(&path, RECORDS).unwrap_err();
+        let at = format!("{}: TOML parse error at line 1, column ", path.display());
+        assert!(why.starts_with(&at), "{why}");
+        assert_eq!(
+            records_from(Err(why.clone())),
+            Err(format!(
+                "Foxglove couldn't read its settings file, so it changed nothing ({why}). Close any program that has this file open, then try again. If the message names a line, open the file in Notepad, fix that line, save, then try again."
+            ))
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     const MIC_BUILD: &str = "id = \"org.foxglove.mic-mute\"
@@ -1041,7 +1245,7 @@ permissions = [\"facts.write:mine.*\"]
         set_enabled("org.example.nothing", false).unwrap();
         assert!(super::super::plugin_trust::dev_mode().on);
         super::super::plugin_trust::set_dev_mode(false).unwrap();
-        let mut all = records();
+        let mut all = records().unwrap();
         all.remove("org.example.nothing");
         save_records(&all).unwrap();
     }

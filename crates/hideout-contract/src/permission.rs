@@ -97,8 +97,8 @@ impl Permission {
             Permission::FocusWrite => "choose which keyboard Foxglove shows".into(),
             Permission::Net => "use any network, without the sandbox".into(),
             Permission::NetConnect { host, port } => match port {
-                Some(port) => format!("connect to {host} port {port}"),
-                None => format!("connect to {host}"),
+                Some(port) => format!("connect to {host} on port {port}"),
+                None => format!("connect to {host} on any port"),
             },
             Permission::NetListenUdp(port) => {
                 format!("receive network messages from this PC on port {port}")
@@ -622,6 +622,13 @@ fn watched_name(exe: &str, names: &[&str]) -> String {
         .unwrap_or(stored)
 }
 
+/// How the refusal of a `net.connect` host longer than DNS allows ends (#1574).
+pub const HOST_TOO_LONG: &str = "the host name is too long";
+
+/// The most characters of a `net.connect` host, and of one label (the part between dots) in it.
+const HOST_MAX: usize = 253;
+const HOST_LABEL_MAX: usize = 63;
+
 impl TryFrom<String> for Permission {
     type Error = String;
 
@@ -666,6 +673,11 @@ impl TryFrom<String> for Permission {
                     .all(|(i, l)| label(l) || (i == 0 && l == "*" && host.contains('.')));
                 if !ok || host == "*" {
                     return Err(format!("{text:?}: name one host"));
+                }
+                // DNS's own bounds (#1574): a longer name is no host, and its row could push
+                // the domain and the port out of view.
+                if host.len() > HOST_MAX || host.split('.').any(|l| l.len() > HOST_LABEL_MAX) {
+                    return Err(format!("{text:?}: {HOST_TOO_LONG}"));
                 }
                 // A wildcard covers names, never addresses: `*.0.0.1` or `*.1` would cover
                 // 127.0.0.1 and every x.x.x.1 (contract §6.1, §8.10, #1107 review).
@@ -1193,6 +1205,34 @@ mod tests {
         );
         assert!(!g.unsandboxed(), "scoped network keeps the sandbox");
         assert!(Grant(vec![Permission::Net]).unsandboxed() && Permission::Net.sensitive());
+    }
+
+    #[test]
+    fn a_connect_line_names_the_port_or_says_any() {
+        let said = |s: &str| p(s).unwrap().describe();
+        assert_eq!(said("net.connect:h:80"), "connect to h on port 80");
+        assert_eq!(said("net.connect:h:*"), "connect to h on any port");
+    }
+
+    #[test]
+    fn a_host_longer_than_a_name_can_be_is_refused() {
+        // `n` characters: labels of 63, then what is left.
+        let host = |n: usize| {
+            let mut h = [&"a".repeat(63)[..]; 3].join(".");
+            h.push('.');
+            h.push_str(&"b".repeat(n - h.len()));
+            h
+        };
+        for ok in [host(253), format!("{}.com", "a".repeat(63))] {
+            assert!(p(&format!("net.connect:{ok}:443")).is_ok(), "{ok}");
+        }
+        for long in [host(254), format!("{}.com", "a".repeat(64))] {
+            let text = format!("net.connect:{long}:443");
+            assert_eq!(
+                p(&text),
+                Err(format!("{text:?}: the host name is too long")),
+            );
+        }
     }
 
     /// The app facts, and every pattern inside `apps.*`, are what [`app_fact_pattern`] names;

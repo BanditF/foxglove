@@ -11,7 +11,8 @@
 //! method does (a test in `hideout-router` keeps it so).
 
 use hideout_contract::capability::{check_grantable, has_switch, Capability};
-use hideout_contract::permission::{fact_words, Permission};
+use hideout_contract::module::clean_line;
+use hideout_contract::permission::{fact_words, Permission, FACT_NAME_MAX};
 use hideout_contract::{Error, ErrorId};
 use serde::Serialize;
 
@@ -75,8 +76,13 @@ pub struct Item {
 }
 
 /// The reason lines under "Can't be allowed".
-pub const REASON_NEVER: &str = "Hideout never allows this for this app.";
-pub const REASON_OVERLAP: &str = "Another app already answers these.";
+pub const REASON_NEVER: &str =
+    "Hideout never allows this for this app, so there is nothing to choose.";
+pub const REASON_OVERLAP: &str = "Another app already answers these. To have this app answer \
+     them, first turn them off for the other app on the Apps page.";
+
+/// The most characters of the line of a permission that doesn't parse.
+const UNKNOWN_LINE_MAX: usize = 80;
 
 /// The plain line for `provide:<method>`.
 const PROVIDE_LINES: &[(&str, &str)] = &[
@@ -120,7 +126,7 @@ pub fn is_gpu_broker(method: &str) -> bool {
 const OTHER_LINES: &[(&str, &str)] = &[
     ("key.events", "See every key you press"),
     ("hid.raw", "Talk to your devices directly"),
-    ("net", "Go online"),
+    ("net", "Use any network"),
     ("files", "Read and write your files"),
     ("device.hid:keyboard", "Talk to your keyboard (USB)"),
     ("device.hid:lighting", "Talk to your PC's lighting devices"),
@@ -180,9 +186,48 @@ pub fn held_on_change(raw: &str) -> bool {
         || raw.starts_with("provide:")
 }
 
+/// The line of a permission this hub has no words for. One that doesn't parse can't be
+/// allowed, and is the app's own text: one cleaned line, cut. One that parses is shown whole,
+/// since a cut line could say less than is allowed.
+fn unknown_line(raw: &str) -> String {
+    let line = format!("Unknown: {raw}");
+    if Capability::parse(raw).is_ok() {
+        return line;
+    }
+    clean_line(&line, UNKNOWN_LINE_MAX).unwrap_or_default()
+}
+
 /// Group, plain line and sensitivity of one permission string. An unknown body falls back to
-/// the raw string in the Sensitive group (§6.2's "Unknown: <raw>").
+/// the raw string in the Sensitive group (§6.2's "Unknown: <raw>"). A `channel.open:` line
+/// says "another app" here; a [`Registry`]'s lists name the app when it is installed.
 pub fn describe(raw: &str) -> (Group, String, bool) {
+    describe_naming(raw, &|_| None)
+}
+
+/// [`describe`], with `app_name` giving the name of the installed app an id stands for.
+fn describe_naming(raw: &str, app_name: &dyn Fn(&str) -> Option<String>) -> (Group, String, bool) {
+    match Capability::parse(raw) {
+        Ok(Capability::ChannelOffer(c)) => {
+            let line = format!(
+                "Offer a live stream called \u{201c}{c}\u{201d}: send to and receive from those \
+                 allowed to open it"
+            );
+            return (Group::MakeChanges, line, false);
+        }
+        Ok(Capability::ChannelOpen { module, channel }) => {
+            let app = app_name(&module)
+                .and_then(|n| clean_line(&n, FACT_NAME_MAX))
+                .unwrap_or_else(|| "another app".into());
+            let line = format!(
+                "Open the live stream \u{201c}{channel}\u{201d} from {app}: receive from it and \
+                 send to it"
+            );
+            return (Group::MakeChanges, line, false);
+        }
+        // Whatever it starts with, one that does not parse is the app's own text.
+        Err(_) => return (Group::Sensitive, unknown_line(raw), true),
+        Ok(_) => {}
+    }
     if let Some(m) = raw.strip_prefix("provide:") {
         if is_gpu_broker(m) {
             return (Group::Sensitive, GPU_BROKER_LINE.to_string(), true);
@@ -209,8 +254,7 @@ pub fn describe(raw: &str) -> (Group, String, bool) {
         return (group, (*l).to_string(), is_sensitive(raw));
     }
     if raw.starts_with("facts.") {
-        // Plain words for the pattern (display only; the grant is the raw string). A pattern
-        // that does not parse is never grantable and keeps its raw text.
+        // Plain words for the pattern (display only; the grant is the raw string).
         let line = match Permission::try_from(raw.to_string()) {
             Ok(Permission::FactsRead(p)) => capitalized(&fact_words(true, &p)),
             Ok(Permission::FactsWrite(p)) => capitalized(&fact_words(false, &p)),
@@ -220,7 +264,7 @@ pub fn describe(raw: &str) -> (Group, String, bool) {
     }
     if raw.starts_with("net.connect:") || raw.starts_with("net.listen:") {
         // The permission's own words (#1573), with the host whole: it is the app's text, and a
-        // cut line could say less than is allowed. One that does not parse is "Unknown" below.
+        // cut line could say less than is allowed.
         if let Ok(p) = Permission::try_from(raw.to_string()) {
             return (Group::Sensitive, capitalized(&p.describe()), true);
         }
@@ -229,8 +273,8 @@ pub fn describe(raw: &str) -> (Group, String, bool) {
         let line = format!("Pass references to saved secrets ({scheme})");
         return (Group::Sensitive, line, true);
     }
-    if is_sensitive(raw) || Capability::parse(raw).is_err() {
-        return (Group::Sensitive, format!("Unknown: {raw}"), true);
+    if is_sensitive(raw) {
+        return (Group::Sensitive, unknown_line(raw), true);
     }
     (Group::MakeChanges, raw.to_string(), false)
 }
@@ -520,6 +564,15 @@ impl Registry {
         }
     }
 
+    /// [`describe`] with this registry's installed apps named.
+    fn describe_here(&self, raw: &str) -> (Group, String, bool) {
+        describe_naming(raw, &|id| {
+            self.manifest(id)
+                .map(|m| m.name)
+                .or_else(|| self.manifest_head(id).map(|h| h.name))
+        })
+    }
+
     /// The permission list of `id` as it is now (asked and not allowed: pending and declined).
     pub fn permission_list(&self, id: &str) -> Result<Listing, Failure> {
         let m = self
@@ -557,7 +610,7 @@ impl Registry {
         let mut items: Vec<Item> = raws
             .into_iter()
             .map(|raw| {
-                let (group, line, sensitive) = describe(&raw);
+                let (group, line, sensitive) = self.describe_here(&raw);
                 let (state, reason) = match Capability::parse(&raw) {
                     Err(_) => (ItemState::Never, Some(REASON_NEVER)),
                     Ok(c) if overlap(&c) => (ItemState::Overlap, Some(REASON_OVERLAP)),
@@ -628,7 +681,7 @@ impl Registry {
             .granted
             .iter()
             .map(|raw| {
-                let (group, line, sensitive) = describe(raw);
+                let (group, line, sensitive) = self.describe_here(raw);
                 Item {
                     raw: raw.clone(),
                     state: ItemState::Asked,
