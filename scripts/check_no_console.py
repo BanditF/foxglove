@@ -6,8 +6,9 @@ window for each console program it starts (`cmd /c`, `ping`, `git`, `mklink`) an
 
     python scripts/check_no_console.py [--self-test]
 
-A site passes when `creation_flags`, `CREATE_NO_WINDOW` or a call of a flagging helper (`no_window(`, `quiet(`) appears within WINDOW lines after the
-`Command::new(` line (or on the line itself) and before the next `Command::new(`, or the (file, text) is in ALLOW with its reason.
+A site passes when `creation_flags`, `CREATE_NO_WINDOW` or a call of a flagging helper (`no_window(`, `quiet(`) is in
+its own statement, or on the same `let` binding within WINDOW lines and before the next `Command::new(`
+(comments never count), or the (file, text) is in ALLOW with its reason.
 An ALLOW entry that matches nothing fails too. Exit 0 when clean, 1 with one line per problem.
 """
 import re
@@ -50,19 +51,43 @@ def code(line):
     return line.split('//', 1)[0]
 
 
+LET = re.compile(r'\blet\s+(?:mut\s+)?(\w+)\s*=\s*(?:[\w:]*::)?Command::new\s*\(')
+
+
 def check_text(rel, text):
-    """Problems in one file: (rel, line number, line text) of each unflagged `Command::new`."""
-    lines = text.splitlines()
+    """Problems in one file: (rel, line number, line text) of each unflagged `Command::new`.
+
+    The flag must be in the same statement (chained, or a helper wrapping the call), or, for a plain
+    `let c = Command::new(..);`, on that same binding `c` before the next `Command::new`. Comments
+    never count.
+    """
+    lines = [code(l) for l in text.splitlines()]
+    raw = text.splitlines()
     out = []
     for i, line in enumerate(lines):
-        if not NEW.search(code(line)):
+        if not NEW.search(line):
             continue
-        near = lines[i:i + WINDOW]
-        # A flag after the next Command::new belongs to that one.
-        stop = next((k for k, l in enumerate(near) if k and NEW.search(code(l))), len(near))
-        if any(FLAG.search(l) for l in near[:stop]):
+        end = next((k for k in range(i, min(i + WINDOW, len(lines))) if lines[k].rstrip().endswith(';')), i)
+        if any(FLAG.search(l) for l in lines[i:end + 1]):
             continue
-        out.append((rel, i + 1, line.strip()))
+        m = LET.search(line)
+        if m and lines[i].rstrip().endswith(';'):
+            name = re.escape(m.group(1))
+            near = lines[end + 1:i + WINDOW]
+            stop = next((k for k, l in enumerate(near) if NEW.search(l)), len(near))
+            chained = False  # inside a statement that starts with the binding: `c.args(..)` then `.creation_flags(..)`
+            ok = False
+            for l in near[:stop]:
+                if re.match(r'\s*(?:let\s+(?:mut\s+)?\w+\s*=\s*)?' + name + r'\b', l):
+                    chained = True
+                if FLAG.search(l) and (chained or re.search(r'\b' + name + r'\b', l)):
+                    ok = True
+                    break
+                if l.rstrip().endswith(';'):
+                    chained = False
+            if ok:
+                continue
+        out.append((rel, i + 1, raw[i].strip()))
     return out
 
 
@@ -93,6 +118,12 @@ def self_test():
     assert len(check_text('a.rs', bare)) == 1
     assert check_text('a.rs', commented) == []
     assert [n for _, n, _ in check_text('a.rs', two)] == [1]
+    other = 'let python = || {\n    let mut c = Command::new("python");\n    c.arg("-I");\n    c\n};\nlet mut g = python();\ng.creation_flags(8);\n'
+    assert len(check_text('a.rs', other)) == 1  # a flag on another binding
+    note = 'let mut c = Command::new("x");\n// c.creation_flags(0x08000000)\n'
+    assert len(check_text('a.rs', note)) == 1  # a comment is not a flag
+    chain = 'let mut c = Command::new("x");\nlet r = c\n    .arg(1)\n    .creation_flags(1)\n    .spawn();\n'
+    assert check_text('a.rs', chain) == []  # chained from the binding
     print('check_no_console self-test ok')
 
 
