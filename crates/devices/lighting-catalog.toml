@@ -51,7 +51,7 @@
 # settings, in this same format.
 # `away` = "own", optional: Foxglove leaves the device alone while the display is off (its own
 # firmware decides). Unset ("dark"), its zones go dark then. `sleep` = "own" or "dark",
-# optional, is for sleep only, which Foxglove doesn't act on yet; unset, as `away`. A zone's
+# optional, is the same choice for the PC going to sleep; unset, as `away`. A zone's
 # `away = "white"` keeps that zone lit white while the rest are dark; a zone of your own entry
 # that sets no `away` takes the one this file gives that zone.
 # Windows Dynamic Lighting (HID LampArray) devices need no entry: they're found by their
