@@ -55,6 +55,10 @@ fn grants(out: &[Out], to: ConnId) -> Vec<Value> {
         .collect()
 }
 
+fn widened(out: &[Out], id: &str) -> bool {
+    out.contains(&Out::Widened(id.to_string()))
+}
+
 fn connect(r: &mut Router, id: &str, now: Instant) -> ConnId {
     connect_api(r, id, json!({"foxglove": "1.13"}), now)
 }
@@ -211,20 +215,23 @@ fn only_a_widening_is_announced_and_only_to_that_module() {
     // The same set again: nothing.
     let out = r.set_module_grants(ID, s(&["net"]));
     assert!(grants(&out, a).is_empty() && grants(&out, a2).is_empty());
+    assert!(!widened(&out, ID), "{out:?}");
 
     // One more item: that item only, on each of the module's connections, never to another.
     let out = r.set_module_grants(ID, s(&["net", READ_GAME]));
     assert_eq!(grants(&out, a), [json!({ "added": [READ_GAME] })]);
     assert_eq!(grants(&out, a2), [json!({ "added": [READ_GAME] })]);
     assert!(sends(&out, b).is_empty(), "{out:?}");
+    // The panel host hears it too, for that module only.
+    assert!(widened(&out, ID) && !widened(&out, OTHER), "{out:?}");
 
     // Narrowing (an Allow that names less, a turn-off, the file) announces nothing.
     let out = r.set_module_grants(ID, s(&["net"]));
-    assert!(grants(&out, a).is_empty());
+    assert!(grants(&out, a).is_empty() && !widened(&out, ID));
     let out = r.drop_module_grants(ID, None);
-    assert!(grants(&out, a).is_empty());
+    assert!(grants(&out, a).is_empty() && !widened(&out, ID));
     let out = r.narrow_module_grants(&Default::default());
-    assert!(grants(&out, a).is_empty());
+    assert!(grants(&out, a).is_empty() && !widened(&out, ID));
 
     // A module that is not connected gets nothing queued for later.
     let out = r.set_module_grants("example.absent", s(&["net"]));

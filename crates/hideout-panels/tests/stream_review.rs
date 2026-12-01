@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use egui::{epaint, Pos2, Rect, TextureId, Vec2};
 use hideout_contract::frame::{encode, Frame};
 use hideout_contract::panel::Register;
-use hideout_panels::streams::{StreamAct, StreamCommand, StreamKey};
+use hideout_panels::streams::{look_words, StreamAct, StreamCommand, StreamKey};
 use hideout_panels::{panel_ui, PanelHost, PanelKey, PanelState};
 use serde_json::{json, Value};
 
@@ -250,8 +250,50 @@ fn warm(i: usize) -> Vec<[u8; 4]> {
         .collect()
 }
 
+/// A small box: the same tiles in 160 by 100.
+fn small_canvas() -> Value {
+    let shapes: Vec<Value> = (0..6)
+        .map(|i| {
+            json!({"type": "key", "id": format!("r{i}"), "props":
+                {"x": 4 + (i % 3) * 52, "y": 4 + (i / 3) * 48, "w": 48, "h": 44}})
+        })
+        .collect();
+    json!({"type": "canvas", "id": "map", "props": {"width": 160, "height": 100,
+           "label": "Room map", "stream": "previews", "stale_after_ms": 500},
+           "children": shapes})
+}
+
+/// Takes a granted stream to one of the three refusals.
+fn refuse(h: &mut PanelHost, k: &StreamKey, g: u64, state: &str) {
+    let now = Instant::now();
+    if state == "too-much" {
+        let big = vec![0u8; 5 * 1024 * 1024];
+        h.streams.frame(k, g, &big, now);
+        return;
+    }
+    let no = match state {
+        "not-allowed" => json!({"data": {"not_allowed": true}}),
+        "refused" => json!({}),
+        _ => unreachable!(),
+    };
+    h.streams.ended(k, g, now);
+    h.streams.tick(now + Duration::from_secs(5));
+    for c in h.streams.take_commands() {
+        if let StreamCommand::Open {
+            module, channel, ..
+        } = c
+        {
+            h.streams.granted(&module, &channel, Err(no.clone()));
+        }
+    }
+}
+
 fn canvas_in(state: &str) -> PanelHost {
-    let (mut h, _page, k, g) = one(room_canvas());
+    canvas_of(room_canvas(), state)
+}
+
+fn canvas_of(node: Value, state: &str) -> PanelHost {
+    let (mut h, _page, k, g) = one(node);
     let now = Instant::now();
     let frame = |h: &mut PanelHost, at: Instant| {
         h.streams.frame(
@@ -295,10 +337,7 @@ fn canvas_in(state: &str) -> PanelHost {
             frame(&mut h, now - Duration::from_secs(4));
             h.module_gone(M, "restarting");
         }
-        "refused" => {
-            let big = vec![0u8; 5 * 1024 * 1024];
-            h.streams.frame(&k, g, &big, now);
-        }
+        "not-allowed" | "too-much" | "refused" => refuse(&mut h, &k, g, state),
         _ => unreachable!(),
     }
     h.streams.reduced_motion = state == "reduced";
@@ -315,6 +354,8 @@ fn renders_the_stream_states_for_review() {
         ("stale", "No new frames"),
         ("stopped", "Stopped updating"),
         ("restarting", "App restarting"),
+        ("not-allowed", "Not allowed"),
+        ("too-much", "Over the limits"),
         ("refused", "Couldn't be shown"),
     ];
     let mut hosts: Vec<(PanelHost, &str)> =
@@ -330,7 +371,13 @@ fn renders_the_stream_states_for_review() {
         .collect();
     println!("{looks:?}");
     let page = PanelKey::new(M, "p");
-    let (w, h) = (1280u32, 560u32);
+    // Small boxes side by side: nothing may spill onto the neighbour.
+    let mut small: Vec<(PanelHost, &str)> = states
+        .iter()
+        .filter(|(s, _)| matches!(*s, "live" | "not-allowed" | "too-much" | "refused"))
+        .map(|(s, c)| (canvas_of(small_canvas(), s), *c))
+        .collect();
+    let (w, h) = (1280u32, 940u32);
     let Some(rgba) = rasterise(w, h, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Canvas / image streams: every state (the box keeps its size)");
@@ -352,6 +399,21 @@ fn renders_the_stream_states_for_review() {
                         }
                     }
                 });
+            ui.add_space(16.0);
+            ui.label("Small boxes, 160 by 100");
+            ui.horizontal_top(|ui| {
+                for (i, (host, caption)) in small.iter_mut().enumerate() {
+                    ui.push_id(("small", i), |ui| {
+                        ui.allocate_ui(Vec2::new(160.0, 130.0), |ui| {
+                            ui.set_width(160.0);
+                            ui.vertical(|ui| {
+                                panel_ui(host, ui, &page);
+                                ui.label(*caption);
+                            });
+                        });
+                    });
+                }
+            });
         });
     }) else {
         eprintln!("no system font; review render skipped");
@@ -654,4 +716,219 @@ fn renders_a_scrolled_up_text_stream_with_jump_to_latest() {
     };
     let p = save_png("built-h29-text-scrolled-up.png", w, h, rgba);
     println!("{}", p.display());
+}
+
+/// A refused preview never paints outside its box, whatever the box's size; where there is room
+/// the whole line sits on one chip backing with Open log below it.
+#[test]
+fn a_refused_previews_words_stay_inside_its_box() {
+    let Some(fonts) = fonts() else {
+        eprintln!("no system font; bounds test skipped");
+        return;
+    };
+    let sizes = [(296.0, 148.0), (160.0, 100.0), (80.0, 40.0), (48.0, 20.0)];
+    for state in ["not-allowed", "too-much", "refused"] {
+        for (bw, bh) in sizes {
+            // Only the longest line has no room to show whole in 160 by 100.
+            let roomy = bw >= 296.0 || (bw >= 160.0 && state != "too-much");
+            let at = format!("{state} in {bw} by {bh}");
+            let (mut h, page, k, g) = one(json!({"type": "image", "id": "shot", "props":
+                {"label": "Screen preview", "aspect": bw / bh, "width": bw,
+                 "stream": "screen"}}));
+            refuse(&mut h, &k, g, state);
+            let words = look_words(h.streams.look(&k, true, Instant::now())).unwrap();
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts.clone());
+            ctx.set_visuals(egui::Visuals::dark());
+            let mut rect = Rect::NOTHING;
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                };
+                shapes = ctx
+                    .run(raw, |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            rect = panel_ui(&mut h, ui, &page).rects["shot"];
+                        });
+                    })
+                    .shapes;
+            }
+            let slack = rect.expand(0.5);
+            // A text's whole bounds, and the part of them that is painted.
+            let text = |word: &str| {
+                shapes.iter().find_map(|s| match &s.shape {
+                    epaint::Shape::Text(t) if t.galley.text() == word => {
+                        let all = s.shape.visual_bounding_rect();
+                        Some((all, all.intersect(s.clip_rect)))
+                    }
+                    _ => None,
+                })
+            };
+            for word in [words.as_str(), "!", "Open log"] {
+                if let Some((_, painted)) = text(word) {
+                    assert!(
+                        !painted.is_positive() || slack.contains_rect(painted),
+                        "{at}: {word:?} painted at {painted:?}, outside {rect:?}"
+                    );
+                }
+            }
+            // The backing and the mark stay inside too.
+            let warn = egui::Visuals::dark().warn_fg_color;
+            let fill = egui::Visuals::dark().extreme_bg_color;
+            let mut backings = Vec::new();
+            for s in &shapes {
+                let mine = match &s.shape {
+                    epaint::Shape::Path(p) => p.fill == warn,
+                    epaint::Shape::Rect(r) if r.fill == fill && r.rect != rect => {
+                        backings.push(r.rect);
+                        true
+                    }
+                    _ => false,
+                };
+                let painted = s.shape.visual_bounding_rect().intersect(s.clip_rect);
+                assert!(
+                    !mine || !painted.is_positive() || slack.contains_rect(painted),
+                    "{at}: a mark painted at {painted:?}, outside {rect:?}"
+                );
+            }
+            if bh >= 100.0 {
+                let (all, painted) = text(&words).expect("the words are drawn");
+                assert!(painted.is_positive(), "{at}: the words show");
+                assert!(
+                    backings.iter().any(|b| b.contains(all.min)),
+                    "{at}: the words have a backing"
+                );
+                let (button, shown) = text("Open log").expect("Open log is drawn");
+                assert_eq!(button, shown, "{at}: Open log is whole");
+                assert!(
+                    painted.bottom() <= button.top(),
+                    "{at}: Open log is below the words"
+                );
+            }
+            // A cut line ends with "\u{2026}" on its last row, which shows whole.
+            if bh >= 100.0 {
+                let (galley, pos, clip) = shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        epaint::Shape::Text(t) if t.galley.text() == words => {
+                            Some((t.galley.clone(), t.pos, s.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(galley.elided, !roomy, "{at}: cut only without room");
+                let last = galley.rows.last().unwrap();
+                assert_eq!(
+                    last.glyphs.last().map(|g| g.chr) == Some('\u{2026}'),
+                    !roomy,
+                    "{at}: the ellipsis marks the cut"
+                );
+                let last = last.rect().translate(pos.to_vec2());
+                assert!(
+                    clip.expand(0.5).contains_rect(last),
+                    "{at}: the last row {last:?} is whole in {clip:?}"
+                );
+            }
+            if roomy {
+                let (all, painted) = text(&words).unwrap();
+                assert_eq!(all, painted, "{at}: the whole line shows");
+                assert!(
+                    backings.iter().any(|b| b.contains_rect(all)),
+                    "{at}: the line is on its backing"
+                );
+            }
+        }
+    }
+}
+
+/// Hovering a refused preview's backing shows the whole line, cut or not; Open log still
+/// opens the log.
+#[test]
+fn a_refused_previews_backing_has_the_whole_line_on_hover() {
+    let Some(fonts) = fonts() else {
+        eprintln!("no system font; tooltip test skipped");
+        return;
+    };
+    for state in ["not-allowed", "too-much", "refused"] {
+        for (bw, bh) in [(296.0f32, 148.0f32), (160.0, 100.0)] {
+            let at = format!("{state} in {bw} by {bh}");
+            let (mut h, page, k, g) = one(json!({"type": "image", "id": "shot", "props":
+                {"label": "Screen preview", "aspect": bw / bh, "width": bw,
+                 "stream": "screen"}}));
+            refuse(&mut h, &k, g, state);
+            let words = look_words(h.streams.look(&k, true, Instant::now())).unwrap();
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts.clone());
+            ctx.set_visuals(egui::Visuals::dark());
+            let mut time = 0.0;
+            // One frame, a second after the last: the shapes, the box and the stream controls.
+            let mut run = |events: Vec<egui::Event>| {
+                time += 1.0;
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut rect = Rect::NOTHING;
+                let mut acts = Vec::new();
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let report = panel_ui(&mut h, ui, &page);
+                        rect = report.rects["shot"];
+                        acts.extend(report.stream_acts);
+                    });
+                });
+                (out.shapes, rect, acts)
+            };
+            // How often the whole line is drawn: on the backing, and in the tooltip.
+            let lines = |shapes: &[epaint::ClippedShape]| {
+                shapes
+                    .iter()
+                    .filter(
+                        |s| matches!(&s.shape, epaint::Shape::Text(t) if t.galley.text() == words),
+                    )
+                    .count()
+            };
+            run(vec![]);
+            let (shapes, rect, _) = run(vec![]);
+            assert_eq!(lines(&shapes), 1, "{at}: no tooltip without the pointer");
+            let fill = egui::Visuals::dark().extreme_bg_color;
+            let back = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    epaint::Shape::Rect(r) if r.fill == fill && r.rect != rect => Some(r.rect),
+                    _ => None,
+                })
+                .expect("a backing");
+            run(vec![egui::Event::PointerMoved(back.center())]);
+            run(vec![]);
+            let (shapes, _, _) = run(vec![]);
+            assert_eq!(lines(&shapes), 2, "{at}: the tooltip has the whole line");
+            let button = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    epaint::Shape::Text(t) if t.galley.text() == "Open log" => {
+                        Some(s.shape.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("Open log is drawn");
+            let click = |pressed| egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(vec![egui::Event::PointerMoved(button)]);
+            // Both in one frame: the frames are further apart than a click may last.
+            let acts = run(vec![click(true), click(false)]).2;
+            assert!(
+                acts.iter().any(|a| matches!(a, StreamAct::OpenLog(_))),
+                "{at}: Open log opens the log: {acts:?}"
+            );
+        }
+    }
 }

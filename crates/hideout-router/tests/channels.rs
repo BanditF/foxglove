@@ -582,6 +582,38 @@ fn a_refusal_for_a_channel_waiting_or_turned_off_names_the_allow() {
     }
 }
 
+/// The panel host is told which refusal an Allow undoes, and no provider can say so itself.
+#[test]
+fn the_panel_host_hears_when_a_preview_is_not_allowed() {
+    let refusal = |out: &[Out]| -> Value {
+        out.iter()
+            .find_map(|o| match o {
+                Out::HostChannel { result, .. } => Some(result.clone().expect_err("refused")),
+                _ => None,
+            })
+            .expect("an answer for the panel host")
+    };
+    let (mut r, p, _) = declaring(&[OFFER], &[]);
+    let out = r.open_host_channel(ART, "previews", Instant::now());
+    assert!(sends(&out, p).is_empty(), "{out:?}");
+    assert_eq!(refusal(&out)["data"]["not_allowed"], json!(true), "{out:?}");
+    // Not something an Allow undoes.
+    let out = r.open_host_channel(ART, "other", Instant::now());
+    assert!(refusal(&out)["data"]["not_allowed"].is_null(), "{out:?}");
+
+    // The Allow is announced, and the same open now reaches the provider.
+    let out = r.set_module_grants(ART, vec![OFFER.into()]);
+    assert!(out.contains(&Out::Widened(ART.into())), "{out:?}");
+    let out = r.open_host_channel(ART, "previews", Instant::now());
+    let create = sends(&out, p).remove(0);
+    assert_eq!(create["method"], "channel.create");
+    // A provider's own error never passes for the hub's refusal.
+    let forged = json!({"jsonrpc": "2.0", "id": create["id"], "error":
+        {"code": 1, "message": "no", "data": {"not_allowed": true}}});
+    let out = r.receive(p, &forged.to_string(), Instant::now());
+    assert!(refusal(&out)["data"]["not_allowed"].is_null(), "{out:?}");
+}
+
 const ADOPTED: &str = "example.art";
 const ASKS_OFFER: &str = "permissions = [\"channel.offer:previews\"]\n";
 const AT: &str = "2026-11-28T10:00:00Z";

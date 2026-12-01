@@ -161,7 +161,11 @@ pub enum Out {
     Patch { module: String, params: Value },
     /// `ui.badge` from a module (v1.3, §5.9), for the panel host: its tab's badge.
     Badge { module: String, params: Value },
-    /// The answer to [`Router::open_host_channel`]: `Ok({pipe, nonce})` or the error.
+    /// An Allow gave this app permissions it didn't have: the panel host asks again for the
+    /// previews that were not allowed.
+    Widened(String),
+    /// The answer to [`Router::open_host_channel`]: `Ok({pipe, nonce})` or the error, with
+    /// `data.not_allowed` true when the app isn't allowed to offer the channel.
     HostChannel {
         module: String,
         channel: String,
@@ -1899,6 +1903,7 @@ impl Router {
         if added.is_empty() {
             return;
         }
+        out.push(Out::Widened(id.to_string()));
         conns.retain(|c| {
             self.conns
                 .get(c)
@@ -4647,7 +4652,12 @@ impl Router {
                     self.no_channel(waiter, conn, &module, &channel, out);
                     return;
                 }
-                let r = crate::channels::grant(result, &nonce, &self.provider(conn));
+                let mut r = crate::channels::grant(result, &nonce, &self.provider(conn));
+                // Only the router says a preview isn't allowed ([`Router::no_channel`]).
+                let data = r.as_mut().err().and_then(|e| e.get_mut("data"));
+                if let Some(data) = data.and_then(Value::as_object_mut) {
+                    data.remove("not_allowed");
+                }
                 if r.is_ok() {
                     let handed = Handed {
                         consumer: Consumer::Panels,
@@ -5507,13 +5517,20 @@ impl Router {
                 "{name} has no channel called {channel}. Check the channel name, or update {name}."
             )
         };
+        let host = matches!(waiter, Waiter::Host { .. });
         self.fail(
             waiter,
             code::METHOD_NOT_FOUND,
             "method not found",
             Some(&reason),
             out,
-        )
+        );
+        // The panel host words this refusal apart: an Allow undoes it.
+        if host && not_allowed {
+            if let Some(Out::HostChannel { result: Err(e), .. }) = out.last_mut() {
+                e["data"]["not_allowed"] = json!(true);
+            }
+        }
     }
 
     /// Who a channel handed to the connection `caller` is kept under. `None` for a program the

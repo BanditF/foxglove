@@ -13,8 +13,10 @@
 //!   while the slot is still full replaces it and counts as skipped: frames are never queued.
 //! - **Reopen.** A stream its provider ends while the panel stays visible is reopened after 1, 2
 //!   and 4 s (`STREAM_REOPEN_S`); when the third reopen ends too it is "Stopped updating" until
-//!   Try again (one reopen). A stream over a cap (frame size, 60 frames a second) or whose grant
-//!   failed is refused and never reopened.
+//!   Try again (one reopen). A stream over a cap (frame size, 60 frames a second) stays closed
+//!   until the app starts again. One the app isn't allowed to offer is "Not allowed" until its
+//!   permissions widen ([`Streams::widened`]) or it starts again. An open that fails for another
+//!   reason "couldn't be shown" and stays closed until the app starts again.
 //! - **Text.** Frames append, up to 1 MiB per node (`STREAM_TEXT_BYTES`), oldest whole lines
 //!   dropped first. A patch of the node's `text` replaces what was shown, the appended text
 //!   included, while text appended after the patch arrived stays.
@@ -102,7 +104,12 @@ pub enum Phase {
     Paused,
     /// The third reopen ended too: "Stopped updating" with Try again.
     Stopped,
-    /// Refused or closed for `ui.limits`, or the grant failed: "couldn't be shown", no reopen.
+    /// The app isn't allowed to offer the channel: "Not allowed", asked again when its
+    /// permissions widen.
+    NotAllowed,
+    /// Closed for `ui.limits`: no reopen until the app starts again.
+    TooMuch,
+    /// The open failed for another reason: "couldn't be shown", no reopen.
     Refused,
 }
 
@@ -133,6 +140,10 @@ pub enum Look {
     LastSeen(Duration),
     /// Dimmed, "Stopped updating" and Try again.
     Stopped,
+    /// "Not allowed. To show this preview, allow it on the Apps page." and Open log.
+    NotAllowed,
+    /// "This preview sent more than Hideout shows and was stopped. ..." and Open log.
+    TooMuch,
     /// "This preview couldn't be shown." and Open log.
     Refused,
 }
@@ -159,7 +170,7 @@ pub enum StreamAct {
     Pause(StreamKey),
     Play(StreamKey),
     TryAgain(StreamKey),
-    /// "Open log" on a refused stream: the hub opens its log view.
+    /// "Open log" on a refused or stopped-over-limits stream: the hub opens its log view.
     OpenLog(StreamKey),
     /// Keyboard focus is inside the text node this frame: no announcement for it now.
     FocusInside(StreamKey),
@@ -193,6 +204,9 @@ pub struct Stream {
     back_at: Option<Instant>,
     reopens: usize,
     reopen_at: Option<Instant>,
+    /// The app's permissions widened while this open waited for its answer: a "not allowed"
+    /// answer to it may be out of date, so it is asked again.
+    widened: bool,
     stale_after: Option<Duration>,
     rate: (Option<Instant>, u32),
     /// Text arrived since the last announcement.
@@ -231,6 +245,7 @@ impl Stream {
             back_at: None,
             reopens: 0,
             reopen_at: None,
+            widened: false,
             stale_after,
             rate: (None, 0),
             unannounced: false,
@@ -295,6 +310,8 @@ pub struct Streams {
     /// Opens sent to the router, oldest first, to match its answers by module and channel.
     awaiting: VecDeque<(String, String, StreamKey, u64)>,
     next_gen: u64,
+    /// A stream was put back to be asked again ([`Streams::take_reopen`]).
+    reopen: bool,
     pub reduced_motion: bool,
     text_cap: usize,
 }
@@ -331,6 +348,7 @@ impl Streams {
             out: Vec::new(),
             awaiting: VecDeque::new(),
             next_gen: 1,
+            reopen: false,
             reduced_motion: false,
             text_cap: cap,
         }
@@ -358,6 +376,7 @@ impl Streams {
         s.phase = Phase::Connecting;
         s.opened_at = Some(now);
         s.reopen_at = None;
+        s.widened = false;
         s.rate = (None, 0);
         self.awaiting
             .push_back((s.module.clone(), s.channel.clone(), key.clone(), gen));
@@ -432,7 +451,7 @@ impl Streams {
                     self.open(&k, now);
                 }
             } else if !running(&k) {
-                // A module restart starts afresh: even Stopped or Refused may open again.
+                // A module restart starts afresh: even a Stopped or refused one may open again.
                 if s.phase != Phase::Closed {
                     self.close(&k, Phase::Closed);
                 }
@@ -444,6 +463,28 @@ impl Streams {
                 self.close(&k, Phase::Closed);
             }
         }
+    }
+
+    /// The app `module` was allowed something new (the router's `Out::Widened`): its "Not
+    /// allowed" streams close, so the next [`Streams::sync`] asks again for the ones on screen.
+    /// The router checks the permission at that open, as at every one.
+    pub fn widened(&mut self, module: &str) {
+        for s in self.map.values_mut().filter(|s| s.module == module) {
+            match s.phase {
+                Phase::NotAllowed => {
+                    s.phase = Phase::Closed;
+                    self.reopen = true;
+                }
+                Phase::Connecting => s.widened = true,
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether a stream was put back to be asked again since the last call: the hub then draws
+    /// one more frame, whose [`Streams::sync`] opens it if it is on screen.
+    pub fn take_reopen(&mut self) -> bool {
+        std::mem::take(&mut self.reopen)
     }
 
     /// The router's answer to an open of `module`'s `channel` (`Out::HostChannel`). Returns the
@@ -475,15 +516,23 @@ impl Streams {
                     key.panel.panel,
                     key.node
                 );
-                s.phase = Phase::Refused;
                 s.gen = 0;
+                // The router marks the one refusal an Allow can undo.
+                s.phase = if e["data"]["not_allowed"] != true {
+                    Phase::Refused
+                } else if s.widened {
+                    self.reopen = true;
+                    Phase::Closed
+                } else {
+                    Phase::NotAllowed
+                };
                 None
             }
         }
     }
 
     /// One payload read from `key`'s channel `gen`. Returns `Some(Close)` when the stream broke
-    /// a cap and is refused (the hub closes the pipe), else `None`.
+    /// a cap and is stopped (the hub closes the pipe), else `None`.
     pub fn frame(
         &mut self,
         key: &StreamKey,
@@ -499,7 +548,7 @@ impl Streams {
                 s.module,
                 s.channel
             );
-            s.phase = Phase::Refused;
+            s.phase = Phase::TooMuch;
             s.pending = None;
             s.gen = 0;
             Some(StreamCommand::Close {
@@ -666,6 +715,8 @@ impl Streams {
         let since = |t: Option<Instant>| t.map_or(Duration::ZERO, |t| now.duration_since(t));
         let has = s.picture.is_some() || !s.text.is_empty() || s.last_frame.is_some();
         match s.phase {
+            Phase::NotAllowed => Look::NotAllowed,
+            Phase::TooMuch => Look::TooMuch,
             Phase::Refused => Look::Refused,
             Phase::Paused => Look::Paused,
             _ if !running => {
@@ -780,6 +831,14 @@ pub fn look_words(look: Look) -> Option<String> {
         Look::Paused => Some("Paused".into()),
         Look::LastSeen(d) => Some(ago(d)),
         Look::Stopped => Some("Stopped updating".into()),
+        Look::NotAllowed => {
+            Some("Not allowed. To show this preview, allow it on the Apps page.".into())
+        }
+        Look::TooMuch => Some(
+            "This preview sent more than Hideout shows and was stopped. It comes back when the \
+             app starts again."
+                .into(),
+        ),
         Look::Refused => Some("This preview couldn't be shown.".into()),
     }
 }
@@ -794,6 +853,8 @@ pub fn accessible_description(label: &str, look: Look) -> String {
         }
         Look::LastSeen(d) => format!("not updating, last seen {} seconds ago", d.as_secs()),
         Look::Stopped => "stopped updating".to_string(),
+        // The visible line, word for word.
+        Look::NotAllowed | Look::TooMuch => look_words(look).unwrap_or_default(),
         Look::Refused => "couldn't be shown".to_string(),
         Look::Empty | Look::Connecting | Look::Live => "live preview".to_string(),
     };
