@@ -346,12 +346,12 @@ Foxglove controls them:
   app, with the effect or the app named when Foxglove knows them.
 
 Lights Foxglove sets turn off when the display turns off, and come back when it turns on again.
-Lights you haven't set in Foxglove keep their own look, also while they show only a scene's, a
-preview's or the keyboard's colour. A light an app is using turns off too, and shows the app's
-colours again afterwards if the app is still using it. The case's diamond display turns white
-instead of off, if Foxglove sets it. Locking the PC alone changes nothing. Foxglove also leaves a
-light alone while it is paused, while an app that fights over the device runs, or while Windows
-doesn't let Foxglove drive it.
+Lights you haven't set in Foxglove keep their own look, also while they show only a scene's or a
+preview's colour. A light on **Match keyboard** turns off too, and shows the keyboard's colour
+again afterwards. So does a light an app is using: it shows the app's colours again if the app is
+still using it. The case's diamond display turns white instead of off, if Foxglove sets it.
+Locking the PC alone changes nothing. Foxglove also leaves a light alone while it is paused, while
+an app that fights over the device runs, or while Windows doesn't let Foxglove drive it.
 
 Each device shows what it can do as small chips, such as **Per-zone RGB · 5 zones**,
 **Per-LED RGB · 2 lamps**, or **Screen 160×68 · 1-bit · images & animations**. The controls

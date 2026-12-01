@@ -1188,6 +1188,13 @@ impl Worker {
         let saved = self.stored_colors(f);
         let effect = self.saved_effect(&f.key).is_some();
         let leased = self.leased.contains_key(&f.key);
+        // "Match keyboard" is saved, and the keyboard has reported a colour it can show.
+        let following = self
+            .settings
+            .devices
+            .get(&f.key)
+            .is_some_and(|s| s.match_keyboard)
+            && self.follow.and_then(|k| k.colors(f.zones.len())).is_some();
         let Some(d) = self.drivers.get_mut(&f.key) else {
             return Err("not open".into());
         };
@@ -1203,13 +1210,14 @@ impl Worker {
         }
         // Only what a next start can bring back goes dark: a saved colour, or every zone with
         // a saved effect. A colour only in memory (a scene, a preview) would be lost with the
-        // process, and the zone left black. The exception is a leased board: its known colours
-        // go dark, and a quit writes them back ([`Msg::HandBack`]).
+        // process, and the zone left black. The exceptions are a leased board and one that
+        // follows the keyboard: their known colours go dark, and a quit writes them back
+        // ([`Msg::HandBack`]).
         let known = d.colors();
         colors.retain(|&(i, _)| {
             effect
                 || saved.get(i).is_some_and(Option::is_some)
-                || (leased && known.get(i).is_some_and(Option::is_some))
+                || ((leased || following) && known.get(i).is_some_and(Option::is_some))
         });
         if colors.is_empty() {
             d.hold();
@@ -3359,6 +3367,26 @@ mod tests {
             assert_eq!(take(&sent), case_white_reports(), "{ended_in_the_dark}");
             w.handle(Msg::Dark, false, &mut |_| {});
             assert!(take(&sent).is_empty(), "quitting: nothing goes dark");
+        }
+    }
+
+    /// #1610: a board on "Match keyboard" with nothing saved goes dark with the diamond white,
+    /// and the keyboard's colour comes back at the wake and at a quit.
+    #[test]
+    fn a_board_on_match_keyboard_goes_dark_and_comes_back() {
+        for back in [dark_msg(false), Msg::HandBack] {
+            let (mut w, sent) = worker(Settings::default());
+            w.scan(&case_hid(), &mut nothing(), false, true);
+            w.handle(Msg::Match(CASE.into(), true), false, &mut no_wait());
+            w.handle(Msg::Keyboard(solid(240)), false, &mut no_wait());
+            take(&sent);
+            w.handle(Msg::Dark, false, &mut |_| {});
+            assert_eq!(take(&sent), case_dark_reports());
+            w.handle(back, false, &mut |_| {});
+            assert_eq!(
+                take(&sent),
+                case_reports(&[0, 1, 2, 3, 4].map(|i| (i, [0, 0, 255])))
+            );
         }
     }
 
