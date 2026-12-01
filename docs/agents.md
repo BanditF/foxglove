@@ -2,12 +2,12 @@
 
 Each file in `.claude/agents/` is one role on the team. Instead of a session staying open all
 day, a role is a file, and work runs as one short job per issue that starts from the right file and ends with
-a PR. Standing sessions: **1 · Hub** (the user's contact) and **7 · On-call** (hands on the
-keyboard). Everything else starts on demand.
+a PR. Standing sessions: **1 · Hub** (the user's contact), **2 · Planner** (queue and merges) and
+**7 · On-call** (hands on the keyboard). Everything else starts on demand.
 
 | Role | File | Runs as |
 |---|---|---|
-| Planner: roadmap, briefs, merges | `planner.md` | a session when there is merging or triage to do |
+| Planner: roadmap, briefs, merges | `planner.md` | the standing Planner session |
 | App engineer | `app-engineer.md` | a job session per issue |
 | Firmware engineer | `firmware-engineer.md` | a job session per issue |
 | Art & content | `art.md` | a job session per issue |
@@ -24,9 +24,8 @@ keyboard). Everything else starts on demand.
   in the role file). Opus is for the product designer, security reviews, and one retry of a task
   that already failed once on Sonnet. A brief names the model it wants when it differs from the
   role file.
-- **Standing sessions restart fresh at about 150k context.** Planner, On-call and the Hub check
-  `get_usage` at each check-in; at 150k they write a state note in the notes folder and hand over
-  to a fresh session. Job sessions stay single-issue.
+- **Standing sessions run on auto-compaction.** No restart at a context size. They keep a state
+  note in the notes folder and re-read it after a compaction. Job sessions stay single-issue.
 - **One session per issue.** A retry goes to the same session by `SendMessage`, or the Planner
   writes a root-cause brief. Before starting any session run `gh pr list --state merged --search "<issue>"`
   to avoid redoing merged work. A third session on one issue needs the Hub.
@@ -39,7 +38,7 @@ keyboard). Everything else starts on demand.
 - **The Hub keeps the stall watch armed:** `scripts/ops/stall-watch.ps1` from the `ops-main`
   worktree, as a background command, started again after every wake and every Hub restart.
   The "Stall check:" lines come from its output ([`ops-stall-check.md`](ops-stall-check.md)).
-- **The Hub runs Sonnet at low effort** and relays batched blockers and milestones only; routine
+- **The Hub runs Sonnet at medium effort** and relays batched blockers and milestones only; routine
   status goes to files in the notes folder.
 
 ## Talking to the Hub (Planner and On-call)
@@ -47,7 +46,13 @@ keyboard). Everything else starts on demand.
   merged, blocked, design note or report ready. No one-word interim replies.
 - Never end a turn while your own PR is in the gate or CI: wait on its result (events, bounded),
   merge if green, then continue with the next queue item in the same turn. End a turn only when the
-  queue is empty, you are blocked, or weekly usage hits 92%.
+  queue is empty, you are blocked, or weekly usage hits 99% (the only usage stop).
+
+## Reaching the user
+- **A blocking question goes in the Hub's message text**, not only in a dialog, **plus one push
+  notification.** Push for blocking questions only (the stall alarms above are the other case).
+- **The Planner always holds one item that needs nothing from the user.**
+- **At-PC steps are batched** into the one list on #90, never asked one by one across the day.
 
 ## Feature requests: research & scope gate
 
