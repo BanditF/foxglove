@@ -278,16 +278,16 @@ fn the_finders_result_stays_while_its_off_is_unsaved() {
     assert_eq!(v.title, "Unsaved: stopped until Hideout closes");
     assert_eq!(
         v.lines,
-        ["Stopped until Hideout closes. Hideout was busy and couldn't save Off, so this app may start again the next time Hideout opens. Choose Try again in a moment to save it."]
+        ["Stopped until Hideout closes. Hideout was busy and couldn't save Off, so this app may start again the next time Hideout opens. Choose Turn off in a moment to save it."]
     );
     assert_eq!(
         v.buttons,
         [
-            (Act::SaveOff, "Try again".to_string()),
+            (Act::TurnOff, "Turn off".to_string()),
             (Act::Close, "Close".to_string())
         ]
     );
-    finder.act(Act::SaveOff);
+    finder.act(Act::TurnOff);
     assert!(finder.view().is_some_and(|n| n.seq > v.seq));
     finder.act(Act::Close);
     assert_eq!(finder.view(), None);
@@ -297,7 +297,7 @@ fn the_finders_result_stays_while_its_off_is_unsaved() {
     finder.act(Act::TurnOff);
     assert!(finder.view().is_some());
     drop(lock);
-    finder.act(Act::SaveOff);
+    finder.act(Act::TurnOff);
     assert_eq!(finder.view(), None);
     assert_eq!(fact(&hub), None);
     assert_eq!(sup.pid(ID), None);

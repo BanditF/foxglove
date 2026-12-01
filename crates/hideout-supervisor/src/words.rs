@@ -999,20 +999,12 @@ impl OffUnsaved {
 /// The row, the tab and its card for an app whose Off isn't saved.
 pub const STOPPED_OFF_UNSAVED: &str = "Stopped, Off not saved";
 
-/// The line under that row and on the tab's card (#1561). `folder`: Hideout's own folder.
+/// The line under that row, on the tab's card and under the finder's result (#1561). `folder`:
+/// Hideout's own folder.
 pub fn off_unsaved_line(why: OffUnsaved, folder: &str) -> String {
-    held_line(why, folder, "Turn off")
-}
-
-/// The same under the finder's result, whose button that saves it is [`TRY_AGAIN`].
-pub fn off_unsaved_result_line(why: OffUnsaved, folder: &str) -> String {
-    held_line(why, folder, TRY_AGAIN)
-}
-
-fn held_line(why: OffUnsaved, folder: &str, button: &str) -> String {
     match why {
-        OffUnsaved::Busy => format!("Stopped until Hideout closes. Hideout was busy and couldn't save Off, so this app may start again the next time Hideout opens. Choose {button} in a moment to save it."),
-        OffUnsaved::Unsaved => format!("Stopped until Hideout closes. Hideout couldn't save Off, so this app may start again the next time Hideout opens. Close any program that has hideout.toml in {folder} open. If that file is set to read-only, clear that setting. Then choose {button}."),
+        OffUnsaved::Busy => "Stopped until Hideout closes. Hideout was busy and couldn't save Off, so this app may start again the next time Hideout opens. Choose Turn off in a moment to save it.".into(),
+        OffUnsaved::Unsaved => format!("Stopped until Hideout closes. Hideout couldn't save Off, so this app may start again the next time Hideout opens. Close any program that has hideout.toml in {folder} open. If that file is set to read-only, clear that setting. Then choose Turn off."),
     }
 }
 
@@ -1810,14 +1802,6 @@ mod tests {
         assert_eq!(
             off_unsaved_line(OffUnsaved::Unsaved, r"C:\Hideout"),
             r"Stopped until Hideout closes. Hideout couldn't save Off, so this app may start again the next time Hideout opens. Close any program that has hideout.toml in C:\Hideout open. If that file is set to read-only, clear that setting. Then choose Turn off."
-        );
-        assert_eq!(
-            off_unsaved_result_line(OffUnsaved::Busy, r"C:\Hideout"),
-            "Stopped until Hideout closes. Hideout was busy and couldn't save Off, so this app may start again the next time Hideout opens. Choose Try again in a moment to save it."
-        );
-        assert_eq!(
-            off_unsaved_result_line(OffUnsaved::Unsaved, r"C:\Hideout"),
-            r"Stopped until Hideout closes. Hideout couldn't save Off, so this app may start again the next time Hideout opens. Close any program that has hideout.toml in C:\Hideout open. If that file is set to read-only, clear that setting. Then choose Try again."
         );
         assert_eq!(
             START_AGAIN_BUSY,

@@ -272,14 +272,14 @@ impl Finder {
         }
         let title = bisect::words::held_title(&left.label());
         let folder = self.0.home.display().to_string();
-        let line = crate::words::off_unsaved_result_line(why, &folder);
+        let line = crate::words::off_unsaved_line(why, &folder);
         Some(View {
             kind: Kind::Held,
             said: format!("{title} {line}"),
             title,
             lines: vec![line],
             buttons: vec![
-                (Act::SaveOff, crate::words::TRY_AGAIN.into()),
+                (Act::TurnOff, bisect::words::SAVE_OFF.into()),
                 (Act::Close, bisect::words::CLOSE.into()),
             ],
             seq,
@@ -292,7 +292,7 @@ impl Finder {
     /// A button of that result.
     fn act_held(&self, a: Act) {
         let held = self.0.st.lock().unwrap().held.clone();
-        if a == Act::SaveOff {
+        if a == Act::TurnOff {
             for (id, _) in &held {
                 if self.0.sup.off_unsaved(id).is_some() {
                     // An unsaved off is logged by the supervisor.
@@ -360,7 +360,12 @@ impl Finder {
 
     /// A button of the bar, a card, the result or the tray.
     pub fn act(&self, a: Act) {
-        if matches!(a, Act::SaveOff | Act::Close) {
+        // With no search, Turn off is the held result's.
+        let held = a == Act::TurnOff && {
+            let st = self.0.st.lock().unwrap();
+            st.search.is_none() && !st.held.is_empty()
+        };
+        if held || a == Act::Close {
             self.act_held(a);
             return;
         }
@@ -390,7 +395,7 @@ impl Finder {
                 self.begin();
                 return;
             }
-            Act::SaveOff | Act::Close => false,
+            Act::Close => false,
             Act::TurnOff | Act::GoBack | Act::StartNormally => {
                 let found = match s.phase {
                     Phase::Found { entry } => Some(s.entries[entry].clone()),

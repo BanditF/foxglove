@@ -429,9 +429,7 @@ pub enum Act {
     StartNormally,
     /// Try again.
     TryAgain,
-    /// Try again on a result whose Turn off couldn't be saved (#1561): saves it.
-    SaveOff,
-    /// Close that result.
+    /// Close a result whose Turn off couldn't be saved (#1561).
     Close,
 }
 
@@ -829,6 +827,8 @@ pub mod words {
     }
 
     pub const CLOSE: &str = "Close";
+    /// That result's button that saves the off.
+    pub const SAVE_OFF: &str = "Turn off";
 
     pub fn held_title(module: &str) -> String {
         format!("{module}: stopped until Hideout closes")
