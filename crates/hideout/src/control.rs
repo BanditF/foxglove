@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use hideout_contract::capability::{has_switch, SecretsAccess};
 use hideout_registry::permission::{secret_ref, ItemState, Listing};
-use hideout_registry::Registry;
+use hideout_registry::{Failure, Registry};
 use hideout_supervisor::contain::{Held, Open};
 use hideout_supervisor::instances::running_as;
 use hideout_supervisor::policy::Staged;
@@ -203,6 +203,16 @@ fn saved(home: &Path, id: &str) -> Option<Saved> {
         no_switch,
         cant,
     })
+}
+
+/// Whether the app list can be read and has no app `id`, and the running hub holds no
+/// permission under that name, learnt or kept, and no keyboard permission (#1570). Asked before
+/// a turn-off, which drops what is held. A list that can't be read has not said so.
+fn no_app(home: &Path, hub: &hideout_router::server::Hub, id: &str) -> bool {
+    Registry::open_from_env(home).is_ok_and(|r| !r.inventory.modules.contains_key(id))
+        && hub.read(|r| {
+            r.module_grants(id).is_empty() && !r.keeps_grants(id) && !r.holds_keyboard(id)
+        })
 }
 
 /// The refusal of a revoke whose named `items` can't all be turned off (#1586): a line for each
@@ -405,6 +415,10 @@ pub fn handle(
             if !all_items && items.is_empty() && !keyboard {
                 return usage("revoke needs items, --all or --keyboard");
             }
+            // The turn-off of an unknown app still runs, as a copy of it may: "no such app"
+            // is the reply only when nothing was held and nothing was stopped (#1570).
+            let unknown = no_app(home, hub, id)
+                .then(|| (REFUSED, format!("{}\n", words::pipe_no_app(id, true))));
             // What can't be turned off is refused before anything changes (#1534, #1586), and
             // --all leaves items with no switch as saved.
             let saved = saved(home, id);
@@ -413,6 +427,9 @@ pub fn handle(
             let keyboard_on = keyboard && crate::keyboard_actions::is_on(home, hub, id);
             if !all_items {
                 if items.is_empty() && !keyboard_on {
+                    if let Some(reply) = unknown {
+                        return reply;
+                    }
                     let named = ["the keyboard permission"];
                     let said = words::pipe_not_allowed_revoke(&named, false);
                     return (REFUSED, format!("{said}\n"));
@@ -459,6 +476,16 @@ pub fn handle(
                         return (REFUSED, format!("{said}\n"));
                     }
                     Err(e) => {
+                        // The keyboard permission is turned off all the same: the router
+                        // drops it before anything is written (#1570).
+                        if keyboard_on {
+                            if let Err(why) = crate::keyboard_actions::turn_off(home, hub, id) {
+                                log::warn!("keyboard grant: turn off not saved ({why})");
+                            }
+                        }
+                        if let Some(reply) = unknown.filter(|_| !e.stopped) {
+                            return reply;
+                        }
                         let mut said = not_turned_off_text(&e);
                         if live && !e.stopped {
                             said.push_str(words::PIPE_LIVE_STREAM);
@@ -493,7 +520,7 @@ pub fn handle(
                 }
             }
             if keyboard_on {
-                out.push_str("keyboard grant turned off\n");
+                out.push_str("keyboard permission turned off\n");
             }
             (DONE, out)
         }
@@ -504,6 +531,9 @@ pub fn handle(
             };
             let list = match reg.permission_list(id) {
                 Ok(l) => l,
+                Err(Failure::NotInstalled(_)) => {
+                    return (REFUSED, format!("{}\n", words::pipe_no_app(id, false)));
+                }
                 Err(e) => return (REFUSED, format!("hideout: {id}: {e:?}\n")),
             };
             let Some(code) = code else {
@@ -587,8 +617,10 @@ pub fn handle(
                         match crate::keyboard_actions::dialog_path(home, id)
                             .and_then(|p| crate::keyboard_actions::allow(home, hub, id, &p))
                         {
-                            Ok(()) => s.push_str("allowed   keyboard grant\n"),
-                            Err(e) => s.push_str(&format!("refused   keyboard grant ({e})\n")),
+                            Ok(()) => s.push_str("allowed   keyboard permission\n"),
+                            Err(e) => {
+                                s.push_str(&format!("refused   keyboard permission ({e})\n"))
+                            }
                         }
                     }
                     // A copy that connected before this grant is still refused them (#1561).
@@ -648,10 +680,7 @@ fn queue_grant(
     if let Some(bad) = named.iter().find(|n| !grantable.contains(&n.as_str())) {
         return (
             REFUSED,
-            format!(
-                "hideout: {bad} can't be allowed
-"
-            ),
+            format!("{}\n", words::pipe_cant_be_allowed_grant(bad)),
         );
     }
     let mut named = named;
@@ -2064,6 +2093,201 @@ mod tests {
         assert_eq!(all(&never), (DONE, nothing.to_string()));
     }
 
+    /// #1570: a request that names an app Hideout doesn't have says so, and changes nothing.
+    #[test]
+    fn the_pipe_says_there_is_no_such_app_and_changes_nothing() {
+        let f = fx("noapp", &own());
+        grant_all(&f);
+        let before = (saved_bytes(&f), routed(&f));
+        let refused = |line: &str, revoke| {
+            let said = format!("{}\n", words::pipe_no_app("typo", revoke));
+            assert_eq!(ask(&f.pipe, line), (REFUSED, said), "{line}");
+            assert_eq!((saved_bytes(&f), routed(&f)), before, "{line}");
+        };
+        for line in [
+            "revoke typo hub.notify",
+            "revoke typo --all",
+            "revoke typo --keyboard",
+            "revoke typo hub.notify --keyboard",
+        ] {
+            refused(line, true);
+        }
+        for line in [
+            "grant typo --listed x",
+            "grant typo",
+            "deny typo hub.notify --listed x",
+        ] {
+            refused(line, false);
+        }
+        // A hub as the user runs it, where a grant would be queued.
+        let user = fx_user("noappqueue", &own());
+        let said = format!("{}\n", words::pipe_no_app("typo", false));
+        assert_eq!(ask(&user.pipe, "grant typo --listed x"), (REFUSED, said));
+        assert!(user.queue.for_home(&user.paths.root).is_empty());
+    }
+
+    /// Takes the fixture's app `id` off the saved list; the running hub is not told.
+    fn unlist(f: &Fx, id: &str) {
+        let mut reg = Registry::open_from_env(&f.paths.root).unwrap();
+        assert!(reg.inventory.modules.remove(id).is_some(), "{id}");
+        reg.inventory
+            .save(&f.paths.root.join("inventory.json"))
+            .unwrap();
+    }
+
+    /// The reply of a turn-off that ran for an app that is not on the list: it is the turn-off's
+    /// own, not "no such app".
+    fn ran(f: &Fx, line: &str, starts: &str) {
+        let (c, t) = ask(&f.pipe, line);
+        assert_eq!(c, REFUSED, "{line}: {t}");
+        assert!(t.starts_with(starts), "{line}: {t}");
+    }
+
+    /// The reply of a turn-off that found no such app.
+    fn unknown(f: &Fx, line: &str, id: &str) {
+        let said = format!("{}\n", words::pipe_no_app(id, true));
+        assert_eq!(ask(&f.pipe, line), (REFUSED, said), "{line}");
+    }
+
+    /// #1570: an app that left the list is still turned off while the router holds permissions
+    /// for it.
+    #[test]
+    fn the_pipe_turns_off_what_an_unlisted_app_still_holds() {
+        let f = fx("unlisted", &own());
+        grant_all(&f);
+        unlist(&f, &f.id);
+        assert_eq!(routed(&f), ["devices.read", "hub.notify"]);
+        let line = format!("revoke {} hub.notify", f.id);
+        ran(&f, &line, words::PIPE_NOT_SAVED);
+        assert_eq!(routed(&f), ["devices.read"]);
+        ran(&f, &format!("revoke {} --all", f.id), words::PIPE_NOT_SAVED);
+        assert!(routed(&f).is_empty());
+        unknown(&f, &line, &f.id);
+    }
+
+    /// #1570: so is one the router has not learnt, while an Allow is kept for it.
+    #[test]
+    fn the_pipe_turns_off_what_is_kept_for_an_app_not_learnt_yet() {
+        const ID: &str = "example.lab.notlearnt";
+        let f = fx("kept", &own());
+        f.hub
+            .act(|r| r.set_module_grants(ID, vec!["hub.notify".into()]));
+        assert!(f.hub.read(|r| r.module_grants(ID).is_empty()));
+        assert!(f.hub.read(|r| r.keeps_grants(ID)));
+        let line = format!("revoke {ID} hub.notify");
+        ran(&f, &line, words::PIPE_NOT_SAVED);
+        assert!(!f.hub.read(|r| r.keeps_grants(ID)));
+        unknown(&f, &line, ID);
+    }
+
+    /// #1570: a copy still running after its app left the list, and after the router's grants
+    /// for it were narrowed to none, is still stopped.
+    #[test]
+    fn the_pipe_stops_what_still_runs_of_an_unlisted_app() {
+        let f = fx("unlistedruns", &ping());
+        grant_all(&f);
+        f.sup.turn_on(&f.id).expect("turn on");
+        let pid = f.sup.pid(&f.id).expect("module not started");
+        let process = hideout_supervisor::win::Process::open(pid).unwrap();
+        // Contained from here on, so a turn-off that can't be saved stops what runs.
+        let config = f.paths.root.join("hideout.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+        text.push_str("\n[supervisor]\nappcontainer = true\n");
+        std::fs::write(&config, text).unwrap();
+        unlist(&f, &f.id);
+        f.hub.act(|r| r.narrow_module_grants(&Default::default()));
+        assert!(routed(&f).is_empty());
+        let line = format!("revoke {} hub.notify", f.id);
+        ran(&f, &line, words::PIPE_STOPPED_UNSAVED);
+        // Returns once the copy has ended; it would run for a minute otherwise.
+        let began = std::time::Instant::now();
+        let _ = process.wait();
+        assert!(began.elapsed() < Duration::from_secs(30));
+    }
+
+    /// #1570: a list that can't be read hasn't said the app is unknown.
+    #[test]
+    fn the_pipe_does_not_call_an_app_unknown_when_the_list_cant_be_read() {
+        let f = fx("badlist", &own());
+        std::fs::write(f.paths.root.join("inventory.json"), "{").unwrap();
+        assert!(Registry::open_from_env(&f.paths.root).is_err());
+        ran(&f, "revoke typo hub.notify", words::PIPE_NOT_SAVED);
+    }
+
+    /// The legacy app, the only one with the keyboard permission, listed with a program file of
+    /// its own (never started), then allowed everything and that permission; the reply.
+    fn allow_legacy_keyboard(f: &Fx) -> (i32, String) {
+        let folder = f.base.join("legacy");
+        std::fs::create_dir_all(&folder).unwrap();
+        let exe = f.base.join("foxglove.exe");
+        std::fs::write(&exe, "placeholder, not a program").unwrap();
+        let run = exe.display().to_string().replace('\\', "/");
+        std::fs::write(
+            folder.join("module.toml"),
+            format!(
+                "id = \"foxglove\"\nname = \"Foxglove\"\nversion = \"0.1.0\"\n\
+                 kind = \"adopted\"\nfamily = \"foxglove\"\nhub = \"1.0\"\nrun = ['{run}']\n\
+                 api = {{ foxglove = \"1.0\" }}\npermissions = [\"hub.notify\"]\n"
+            ),
+        )
+        .unwrap();
+        Registry::open(&f.paths.root, true)
+            .unwrap()
+            .register_adopted(&folder, NOW, &|_, _| Ok(()))
+            .unwrap();
+        let listed = Registry::open_from_env(&f.paths.root)
+            .unwrap()
+            .permission_list("foxglove")
+            .unwrap()
+            .code()
+            .to_string();
+        let line = format!("grant foxglove --all-listed --listed {listed} --keyboard");
+        ask(&f.pipe, &line)
+    }
+
+    /// #1570: an app that left the list while only its keyboard permission is held is still
+    /// turned off.
+    #[test]
+    fn the_pipe_turns_off_the_keyboard_permission_of_an_unlisted_app() {
+        let f = fx("unlistedkeys", &own());
+        let (c, t) = allow_legacy_keyboard(&f);
+        assert_eq!(c, DONE, "{t}");
+        unlist(&f, "foxglove");
+        f.hub.act(|r| r.narrow_module_grants(&Default::default()));
+        assert!(f.hub.read(|r| r.module_grants("foxglove").is_empty()));
+        assert!(f.hub.read(|r| r.holds_keyboard("foxglove")));
+        let line = "revoke foxglove --all --keyboard";
+        ran(&f, line, words::PIPE_NOT_SAVED);
+        assert!(!f.hub.read(|r| r.holds_keyboard("foxglove")));
+        unknown(&f, line, "foxglove");
+    }
+
+    /// #1570: the `--keyboard` lines name the keyboard permission.
+    #[test]
+    fn the_pipe_names_the_keyboard_permission() {
+        let f = fx_asking("keyboardwords", &own(), true, &["hub.notify"]);
+        // Only the legacy app has that permission: any other is refused it.
+        let line = format!(
+            "grant {} --all-listed --listed {} --keyboard",
+            f.id,
+            code(&f)
+        );
+        let (_, t) = ask(&f.pipe, &line);
+        assert!(
+            t.lines()
+                .any(|l| l.starts_with("refused   keyboard permission (")),
+            "{t}"
+        );
+        let (c, t) = allow_legacy_keyboard(&f);
+        assert_eq!(c, DONE, "{t}");
+        assert!(
+            t.lines().any(|l| l == "allowed   keyboard permission"),
+            "{t}"
+        );
+        let (c, t) = ask(&f.pipe, "revoke foxglove --keyboard");
+        assert_eq!((c, t.as_str()), (DONE, "keyboard permission turned off\n"));
+    }
+
     /// #1586: `--keyboard` counts only where that permission is on.
     #[test]
     fn the_pipe_says_nothing_of_a_keyboard_permission_that_is_off() {
@@ -2131,7 +2355,9 @@ mod tests {
             &format!("grant {} ui.window net --listed {good}", f.id),
         );
         assert_eq!(c, REFUSED, "{t}");
-        assert!(t.contains("net can't be allowed"), "{t}");
+        let said = words::pipe_cant_be_allowed_grant("net");
+        assert_eq!(t, format!("{said}\n"));
+        assert!(f.queue.for_home(&f.paths.root).is_empty());
 
         let (c, t) = ask(
             &f.pipe,

@@ -2025,6 +2025,13 @@ impl Router {
             .unwrap_or_default()
     }
 
+    /// Whether an Allow of at least one item is kept for module `id`, not learnt yet.
+    pub fn keeps_grants(&self, id: &str) -> bool {
+        self.early_grants
+            .get(id)
+            .is_some_and(|(_, held)| !held.is_empty())
+    }
+
     /// Routes, fact ownership, leases and channels follow the grants now in memory.
     fn revalidate_module_grants(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
