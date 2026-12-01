@@ -8,7 +8,8 @@
 //! which the app watch sends from process and window events. A connection's watches end with
 //! it ([`Router::disconnect`]).
 
-use hideout_contract::module::app_label;
+use hideout_contract::module::{app_label, quoted_line};
+use hideout_contract::permission::FACT_NAME_MAX;
 use hideout_contract::services::{
     error_id, AppWindows, AppsWatch, APP_WINDOW_APPEARED, APP_WINDOW_CLOSED,
 };
@@ -81,13 +82,15 @@ impl Router {
         };
         let key = format!("{RUNNING}{label}");
         if !watches_app(&caps.kept(), &key) {
+            // The caller's text: cleaned, one line, cut and in quotes.
+            let name = quoted_line(&exe, FACT_NAME_MAX).unwrap_or_else(|| "a program".into());
             return refusal(
                 id,
                 &ServiceError::new(
                     code::DENIED,
                     error_id::APPS_DENIED,
                     format!(
-                        "{shown} needs permission apps.watch:{exe} to know when {exe} opens. Allow it in Hideout's permissions for {shown}."
+                        "{shown} needs permission to know when {name} opens. Allow it in Hideout's permissions for {shown}."
                     ),
                 ),
             );

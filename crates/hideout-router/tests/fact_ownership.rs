@@ -366,7 +366,7 @@ fn a_grant_never_writes_a_fact_another_app_registered() {
     // It is told why: this is not a withdrawn grant.
     assert_eq!(
         no["error"]["data"]["reason"],
-        "Another app sets this status."
+        "Another app sets this status, so there is nothing to allow."
     );
     assert!(r.fact("notes.shared.title").is_none());
     assert!(set(&mut r, w, "notes.own", now)["result"].is_object());
@@ -377,6 +377,141 @@ fn a_grant_never_writes_a_fact_another_app_registered() {
     // The owner registers nothing any more: the area is free again for a holder of the grant.
     assert_eq!(register(&mut r, again, &[], now), json!([]));
     assert!(set(&mut r, w, "notes.shared.title", now)["result"].is_object());
+}
+
+/// What must hold (#1570): a refused write says in words what the app wanted to share. It
+/// points at the permissions only where allowing something could help.
+#[test]
+fn an_app_refused_a_fact_write_reads_what_it_wanted_to_share() {
+    let now = Instant::now();
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    let mut e = adopted("example.writer", &[]);
+    e.name = "Example Writer".into();
+    r.add_module(e);
+    let w = module(&mut r, "example.writer", now);
+    for (key, reason) in [
+        (
+            "notes.title",
+            "Example Writer needs permission to share the status called \u{201c}notes.title\u{201d}. Allow it in Hideout's permissions for Example Writer.",
+        ),
+        (
+            "hub.example",
+            "Example Writer can't share the status called \u{201c}hub.example\u{201d}. Hideout sets this itself, so there is nothing to allow.",
+        ),
+        (
+            "device.example.x",
+            "Example Writer can't share the status called \u{201c}device.example.x\u{201d}. Only the app that runs your devices sets this, so there is nothing to allow.",
+        ),
+    ] {
+        let no = set(&mut r, w, key, now);
+        assert_eq!(code(&no), 5, "{no}");
+        assert_eq!(no["error"]["message"], "denied", "{no}");
+        assert_eq!(no["error"]["data"]["reason"], reason, "{key}");
+        assert!(r.fact(key).is_none());
+    }
+}
+
+/// What must hold (#1570): where the caller asks for the write and allowing it would take the
+/// key from its owner (not first-party, no catalog entry), a refused write points at the
+/// permissions, also when that owner registered first, and allowing it then works.
+#[test]
+fn an_app_refused_another_apps_status_is_sent_to_a_permission_that_would_help() {
+    let now = Instant::now();
+    let (mut r, owner) = rig_one(ARETE, r#""facts:notes.*""#, now);
+    assert_eq!(register(&mut r, owner, &["notes.*"], now), json!([]));
+    r.add_module(adopted("example.writer", &[]));
+    r.apply_manifest(&asking("example.writer", "", &["facts.write:notes.*"]));
+    let w = module(&mut r, "example.writer", now);
+    let no = set(&mut r, w, "notes.title", now);
+    assert_eq!(code(&no), 5, "{no}");
+    assert_eq!(no["error"]["message"], "denied", "{no}");
+    assert_eq!(
+        no["error"]["data"]["reason"],
+        "example.writer needs permission to share the status called \u{201c}notes.title\u{201d}. Allow it in Hideout's permissions for example.writer."
+    );
+    r.set_module_grants("example.writer", vec!["facts.write:notes.*".into()]);
+    assert!(set(&mut r, w, "notes.title", now)["result"].is_object());
+    assert_eq!(code(&set(&mut r, owner, "notes.title", now)), 5);
+}
+
+/// What must hold (#1570): "nothing to allow" is said of an owner a grant cannot displace
+/// (first-party, or listed in a catalog), also to a caller that asks for the write, and
+/// allowing it then changes nothing.
+#[test]
+fn an_app_refused_a_status_no_permission_takes_over_is_told_there_is_nothing_to_allow() {
+    const REASON: &str = "Another app sets this status, so there is nothing to allow.";
+    let now = Instant::now();
+    let listed: &[&str] = &[];
+    for (holder, catalog) in [
+        (Holder::FirstParty, None),
+        (Holder::ThirdParty(Source::Catalog), Some(listed)),
+    ] {
+        let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+        r.add_module(entry("example.owner", holder, &[], catalog));
+        r.apply_manifest(&manifest("example.owner", r#""facts:notes.*""#));
+        let owner = module(&mut r, "example.owner", now);
+        assert_eq!(register(&mut r, owner, &["notes.*"], now), json!([]));
+        r.add_module(adopted("example.writer", &[]));
+        r.apply_manifest(&asking("example.writer", "", &["facts.write:notes.*"]));
+        let w = module(&mut r, "example.writer", now);
+        for allowed in [false, true] {
+            if allowed {
+                r.set_module_grants("example.writer", vec!["facts.write:notes.*".into()]);
+            }
+            let no = set(&mut r, w, "notes.title", now);
+            assert_eq!(code(&no), 5, "{allowed}: {no}");
+            assert_eq!(no["error"]["data"]["reason"], REASON, "{allowed}");
+        }
+        assert!(r.fact("notes.title").is_none());
+        assert!(set(&mut r, owner, "notes.title", now)["result"].is_object());
+    }
+}
+
+/// What must hold (#1570): an app that asks for no write covering the key has nothing the
+/// user could allow, even where the owner would give way to one.
+#[test]
+fn an_app_refused_a_status_it_asks_no_permission_for_is_told_there_is_nothing_to_allow() {
+    let now = Instant::now();
+    let asks_nothing: &[&str] = &[];
+    for asks in [asks_nothing, &["facts.write:weather.*"]] {
+        let (mut r, owner) = rig_one(ARETE, r#""facts:notes.*""#, now);
+        assert_eq!(register(&mut r, owner, &["notes.*"], now), json!([]));
+        r.add_module(adopted("example.writer", &[]));
+        r.apply_manifest(&asking("example.writer", "", asks));
+        let w = module(&mut r, "example.writer", now);
+        let no = set(&mut r, w, "notes.title", now);
+        assert_eq!(code(&no), 5, "{asks:?}: {no}");
+        assert_eq!(
+            no["error"]["data"]["reason"],
+            "Another app sets this status, so there is nothing to allow.",
+            "{asks:?}"
+        );
+        assert!(r.fact("notes.title").is_none());
+    }
+}
+
+/// What must hold (#1570): the owner of a one-part name holds its whole area, which a write of
+/// that name doesn't take over: the caller is told there is nothing to allow, and allowing it
+/// changes nothing.
+#[test]
+fn an_app_refused_a_one_part_status_name_is_told_there_is_nothing_to_allow() {
+    const REASON: &str = "Another app sets this status, so there is nothing to allow.";
+    let now = Instant::now();
+    let (mut r, owner) = rig_one(ARETE, r#""facts:notes""#, now);
+    assert_eq!(register(&mut r, owner, &["notes"], now), json!([]));
+    r.add_module(adopted("example.writer", &[]));
+    r.apply_manifest(&asking("example.writer", "", &["facts.write:notes"]));
+    let w = module(&mut r, "example.writer", now);
+    for allowed in [false, true] {
+        if allowed {
+            r.set_module_grants("example.writer", vec!["facts.write:notes".into()]);
+        }
+        let no = set(&mut r, w, "notes", now);
+        assert_eq!(code(&no), 5, "{allowed}: {no}");
+        assert_eq!(no["error"]["data"]["reason"], REASON, "{allowed}");
+    }
+    assert!(r.fact("notes").is_none());
+    assert!(set(&mut r, owner, "notes", now)["result"].is_object());
 }
 
 /// What must hold (#1466): what the user allowed an app to write is never shut out by another

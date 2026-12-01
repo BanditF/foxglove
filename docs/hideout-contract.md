@@ -25,6 +25,10 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.28, clarification** (#1570, refusals in words), hub-side only: the `data.reason` a module
+  gets from a refused `net.open`, `audio.inputs.set_mute`, `apps.watch`, `lighting.lease` or
+  `facts.set` says what it wanted to do and shows no permission's id; a refused `facts.set` now
+  carries one. Codes and `message` are unchanged. No new message, field, manifest key or version.
 - **1.28, clarification** (#1574, a host name has DNS's bounds): a `net.connect:` host is at
   most 253 characters and each of its labels at most 63; a longer one is
   `permission.argument` (§6.1). No new message, field, manifest key or version.
@@ -1724,8 +1728,8 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   so there is nothing to allow." and is never put up for review.
   (#1492) Host services answer a tool with the same words and show no permission's id:
   `apps.watch` is R2 with "start watching another program"; `net.open` is R2 with
-  "connect to “{host}” port {port}" ("connect to an unnamed host port {port}" when no
-  host is left; "listen on port {port} on this PC" for `udp` and `tcp-listen`);
+  "connect to “{host}” on port {port}" ("connect to an unnamed host on port {port}"
+  when no host is left; "listen on port {port} on this PC" for `udp` and `tcp-listen`);
   `audio.inputs.set_mute` is R3, R4 or R5 with "mute and unmute your microphone".
   (#1518) An outside program never reads the app facts (`apps.*`): `apps.watch:` and
   `facts.read:` patterns inside them are never-class, a `facts.read:*` it was allowed leaves
@@ -3194,9 +3198,9 @@ an outside tool); the grant decides.
   - `net` (unrestricted network, §6.1) covers each of the three.
   - Port 0, another `kind`, a missing field, or a listen on any host but `127.0.0.1` answers
     −32602 with `data.id` `net.argument`. A grant that doesn't cover it answers error 5
-    `net.denied`, its `data.reason` naming the permission it needs. A host that doesn't
-    resolve, a refused or timed-out connect, or a port already taken answers error 6 `net.io`
-    with the OS's words.
+    `net.denied`, its `data.reason` saying in words what it needs permission to do. A host
+    that doesn't resolve, a refused or timed-out connect, or a port already taken answers
+    error 6 `net.io` with the OS's words.
 - **`net.send {stream, data}`** writes `data` (base64) to a `tcp` stream (connected or accepted)
   and answers `{}` once written. A stream the caller doesn't hold, a `udp` stream or a listener
   answers −32602 `net.stream`; bad base64 −32602 `net.argument`; a failed write (or one blocked
@@ -3285,8 +3289,9 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
   otherwise, unset included. Calling it again for the same app is the same watch and answers
   the same way.
   - Needs `apps.watch:<name>.exe` for that app, the permission that lets a module read the
-    app's facts (§4.6); without it: error 5 with `data.id` `apps.denied`, naming the
-    permission. An `exe` that is missing, a path, or not `<name>.exe`: −32602 `apps.argument`.
+    app's facts (§4.6); without it: error 5 with `data.id` `apps.denied`, its `data.reason`
+    saying in words which program's opening it needs permission to know of, the name in
+    quotes. An `exe` that is missing, a path, or not `<name>.exe`: −32602 `apps.argument`.
   - Modules only (their own connection or the stdio bridge): the app watch follows the apps
     manifests name, so a tool's watch could never hear anything; a tool gets `apps.denied`.
 - **Events** go only to the connections that watch that app, never broadcast, with `exe` as

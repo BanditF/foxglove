@@ -53,6 +53,9 @@ pub const MAX_LEASES_PER_CALLER: usize = hideout_contract::lease::MAX_PER_CALLER
 /// The consumer name of the hub's own panel host in `channel.create` (§5.4).
 pub const HOST_CONSUMER: &str = "hub.panel-host";
 
+/// Methods whose name tells a user nothing, so an app's refusal says what it wanted to do.
+const METHOD_WORDS: &[(&str, &str)] = &[("lighting.lease", "take over lighting")];
+
 mod activation;
 pub use activation::Triggers;
 
@@ -3534,8 +3537,9 @@ impl Router {
         self.lease_off(id, caps, method).map(Some)
     }
 
-    /// The refusal text for a call the caller has no permission for: names the module the call
-    /// goes to and says where to allow it.
+    /// The refusal text for a call the caller has no permission for: says what the caller
+    /// wanted to do ([`METHOD_WORDS`], else the method and the app it goes to) and where to
+    /// allow it.
     fn needs_permission(
         &self,
         conn: ConnId,
@@ -3551,6 +3555,11 @@ impl Router {
                 .map_or_else(|| id.clone(), |m| m.name.clone()),
             Who::New => String::new(),
         };
+        if let Some((_, does)) = METHOD_WORDS.iter().find(|(m, _)| *m == method) {
+            return format!(
+                "{caller} needs permission to {does}. Allow it in Hideout's permissions for {caller}."
+            );
+        }
         let target = self
             .routes
             .iter()
@@ -4260,6 +4269,16 @@ impl Router {
             && !self.assigned_elsewhere(module, &area)
             && !(rivals
                 && (self.rival_fact(module, &area) || self.written_elsewhere(module, &area)))
+    }
+
+    /// Whether a `facts.write` the user allows another app takes facts from `module`:
+    /// [`Self::may_own_fact`] asks [`Self::written_elsewhere`] only of an app that isn't
+    /// first-party and has no catalog entry.
+    fn gives_way_to_a_write(&self, module: &str) -> bool {
+        self.modules.get(module).is_some_and(|m| {
+            m.catalog_provide.is_none()
+                && !matches!(m.holder, Holder::FirstParty | Holder::ModulesModule)
+        })
     }
 
     /// Whether another app holds a `facts.write` grant that overlaps the facts `area`: what
@@ -5097,10 +5116,11 @@ impl Router {
     }
 
     /// The answer to a fact call the caller may not make. A program outside Hideout gets the
-    /// tool refusal words (R2 to R5) for the key or pattern it asked for; a Hideout app gets
-    /// the bare refusal, as before. `set_by`: who sets the fact, for a write no permission
-    /// covers (Hideout's own facts, and the ones a program outside reads without asking), so
-    /// the words don't send the user to allow it.
+    /// tool refusal words (R2 to R5) for the key or pattern it asked for. A Hideout app is
+    /// told what it wanted to share when a write is refused; a refused read stays bare.
+    /// `set_by`: who sets the fact, for a write no permission covers (Hideout's own facts, and
+    /// the ones a program outside reads without asking), so the words don't send the user to
+    /// allow it.
     fn fact_denied(
         &self,
         conn: ConnId,
@@ -5111,8 +5131,22 @@ impl Router {
     ) -> Value {
         use hideout_contract::capability::{tool_class, ToolClass};
         use hideout_contract::permission::Permission;
-        let Some(Who::Tool { name, .. }) = self.conns.get(&conn).map(|c| &c.who) else {
-            return denied(id, None);
+        let name = match self.conns.get(&conn).map(|c| &c.who) {
+            Some(Who::Tool { name, .. }) => name,
+            Some(who @ Who::Module { .. }) if !read => {
+                let caller = self.shown_name(who);
+                let does = hideout_contract::permission::fact_words(false, pattern);
+                let reason = match set_by {
+                    Some(by) => {
+                        format!("{caller} can't {does}. {by}, so there is nothing to allow.")
+                    }
+                    None => format!(
+                        "{caller} needs permission to {does}. Allow it in Hideout's permissions for {caller}."
+                    ),
+                };
+                return denied(id, Some(&reason));
+            }
+            _ => return denied(id, None),
         };
         let cap = Capability::Kept(if read {
             Permission::FactsRead(pattern.into())
@@ -5270,8 +5304,31 @@ impl Router {
                         None
                     };
                     if foreign && !hub_fact && !outside {
-                        // An app with the grant: not a withdrawn grant, so it is told why.
-                        return denied(id, Some("Another app sets this status."));
+                        // Allowing the app helps only where it asks for a write covering this
+                        // key and isn't allowed it, and every owner of the key gives way to
+                        // that write. A bare name's owner holds its area (`notes.*`), which a
+                        // write of the name alone never takes over.
+                        let allow_helps = module.is_some_and(|m| self.write_off(m, caps, &key))
+                            && self
+                                .fact_owners
+                                .iter()
+                                .filter(|r| {
+                                    module != Some(r.module.as_str())
+                                        && key_matches(&r.pattern, &key)
+                                        && declares(&r.module, &self.held(&r.module))
+                                })
+                                .all(|r| {
+                                    (r.pattern.contains('.') || r.pattern.ends_with('*'))
+                                        && self.gives_way_to_a_write(&r.module)
+                                });
+                        if allow_helps {
+                            return self.fact_denied(conn, id, false, &key, None);
+                        }
+                        // Not a withdrawn grant, so the app is told why.
+                        return denied(
+                            id,
+                            Some("Another app sets this status, so there is nothing to allow."),
+                        );
                     }
                     return self.fact_denied(conn, id, false, &key, set_by);
                 }

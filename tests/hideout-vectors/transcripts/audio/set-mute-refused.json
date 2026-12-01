@@ -31,7 +31,7 @@
           "message": "denied",
           "data": {
             "id": "audio.denied",
-            "reason": "Example Art needs permission audio.inputs.mute to mute the microphone. Allow it in Hideout's permissions for Example Art."
+            "reason": "Example Art needs permission to mute the microphone. Allow it in Hideout's permissions for Example Art."
           }
         }
       }

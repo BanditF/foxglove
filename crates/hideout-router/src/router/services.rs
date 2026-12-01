@@ -84,20 +84,6 @@ fn net_allowed(grant: &hideout_contract::permission::Grant, p: &NetOpen) -> bool
     }
 }
 
-/// The permission a `net.open` of `p` needs, as the dialog writes it. The host is the
-/// caller's text: cleaned, one line and cut.
-fn net_needs(p: &NetOpen) -> String {
-    match p.kind {
-        NetKind::Tcp => format!(
-            "net.connect:{}:{}",
-            clean_line(&p.host, FACT_NAME_MAX).unwrap_or_default(),
-            p.port
-        ),
-        NetKind::Udp => format!("net.listen:udp:{LOOPBACK}:{}", p.port),
-        NetKind::TcpListen => format!("net.listen:tcp:{LOOPBACK}:{}", p.port),
-    }
-}
-
 /// The host of a `net.open` for a refusal: the caller's text, cleaned, cut and in quotes.
 fn host_shown(p: &NetOpen) -> String {
     quoted_line(&p.host, FACT_NAME_MAX).unwrap_or_else(|| "an unnamed host".into())
@@ -105,18 +91,18 @@ fn host_shown(p: &NetOpen) -> String {
 
 /// What an app is told when its grant doesn't cover a `net.open` of `p`.
 fn net_needs_words(caller: &str, p: &NetOpen) -> String {
-    let needs = net_needs(p);
-    format!(
-        "{caller} needs permission {needs} to open {}:{}. Allow it in Hideout's permissions for {caller}.",
-        host_shown(p),
-        p.port
-    )
+    let does = match p.kind {
+        NetKind::Tcp => format!("connect to {} on port {}", host_shown(p), p.port),
+        NetKind::Udp => format!("receive network messages from this PC on port {}", p.port),
+        NetKind::TcpListen => format!("accept connections from this PC on port {}", p.port),
+    };
+    format!("{caller} needs permission to {does}. Allow it in Hideout's permissions for {caller}.")
 }
 
 /// What a `net.open` of `p` does, in the words a program outside Hideout is refused with.
 fn net_does(p: &NetOpen) -> String {
     match p.kind {
-        NetKind::Tcp => format!("connect to {} port {}", host_shown(p), p.port),
+        NetKind::Tcp => format!("connect to {} on port {}", host_shown(p), p.port),
         NetKind::Udp | NetKind::TcpListen => format!("listen on port {} on this PC", p.port),
     }
 }
@@ -233,7 +219,7 @@ fn check(
             if !caps.has(&mute) {
                 let reason = tool(&mute, "mute and unmute your microphone").unwrap_or_else(|| {
                     format!(
-                        "{caller} needs permission audio.inputs.mute to mute the microphone. Allow it in Hideout's permissions for {caller}."
+                        "{caller} needs permission to mute the microphone. Allow it in Hideout's permissions for {caller}."
                     )
                 });
                 return Err(ServiceError::new(
@@ -313,9 +299,9 @@ impl Router {
         }));
     }
 
-    /// What a host service's refusal calls an app: its name. Empty for a program outside
-    /// Hideout, which is answered with the tool refusal words instead.
-    fn shown_name(&self, who: &Who) -> String {
+    /// What a refusal calls an app: its name. Empty for a program outside Hideout, which is
+    /// answered with the tool refusal words instead.
+    pub(super) fn shown_name(&self, who: &Who) -> String {
         match who {
             Who::Module { id, .. } => self
                 .modules
@@ -458,12 +444,11 @@ mod tests {
         assert!(!why.contains('\u{202e}'), "{why:?}");
         assert!(!why.contains(&"h".repeat(FACT_NAME_MAX)), "{why}");
         assert!(
-            why.starts_with("Art needs permission net.connect:a b\u{201d}. Allow \u{201c}h"),
+            why.starts_with("Art needs permission to connect to \u{201c}a b. Allow h"),
             "{why}"
         );
-        assert!(why.contains(" to open \u{201c}a b. Allow h"), "{why}");
         assert!(
-            why.ends_with("\u{201d}:80. Allow it in Hideout's permissions for Art."),
+            why.ends_with("\u{201d} on port 80. Allow it in Hideout's permissions for Art."),
             "{why}"
         );
         let blank = NetOpen {
@@ -473,7 +458,28 @@ mod tests {
         };
         assert_eq!(
             net_needs_words("Art", &blank),
-            "Art needs permission net.connect::80 to open an unnamed host:80. Allow it in Hideout's permissions for Art."
+            "Art needs permission to connect to an unnamed host on port 80. Allow it in Hideout's permissions for Art."
+        );
+    }
+
+    #[test]
+    fn an_app_refused_a_net_open_reads_what_it_wanted_to_do() {
+        let p = |kind, port| NetOpen {
+            kind,
+            host: "127.0.0.1".into(),
+            port,
+        };
+        assert_eq!(
+            net_needs_words("Art", &p(NetKind::Tcp, 4455)),
+            "Art needs permission to connect to \u{201c}127.0.0.1\u{201d} on port 4455. Allow it in Hideout's permissions for Art."
+        );
+        assert_eq!(
+            net_needs_words("Art", &p(NetKind::Udp, 5568)),
+            "Art needs permission to receive network messages from this PC on port 5568. Allow it in Hideout's permissions for Art."
+        );
+        assert_eq!(
+            net_needs_words("Art", &p(NetKind::TcpListen, 8080)),
+            "Art needs permission to accept connections from this PC on port 8080. Allow it in Hideout's permissions for Art."
         );
     }
 }
