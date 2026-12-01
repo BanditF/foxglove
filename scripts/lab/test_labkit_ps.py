@@ -59,6 +59,21 @@ class WayOut(unittest.TestCase):
             app.__exit__(None, None, None)
         app.restore.assert_called_once()
 
+    def test_an_unreadable_log_does_not_leave_the_test_app_running(self):
+        app = labkit.App.__new__(labkit.App)
+        app.proc = mock.MagicMock(**{'poll.return_value': 1})
+        app.exit_report = mock.Mock(side_effect=PermissionError('log locked'))
+        said = []
+        with mock.patch.object(labkit, 'say_if_possible', said.append):
+            try:
+                app.stop()
+            except PermissionError:
+                self.fail('the report ended the stop')
+            except Exception:  # what follows terminate() needs a real app
+                pass
+        self.assertIn('log locked', said[0])
+        app.proc.terminate.assert_called_once()
+
     def test_an_unwritable_console_does_not_leave_the_test_app_running(self):
         app = labkit.App.__new__(labkit.App)
         app.proc = mock.MagicMock(**{'poll.return_value': 1})

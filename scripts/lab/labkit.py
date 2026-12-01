@@ -956,7 +956,11 @@ class App:
         """Stops the test app (by its own process handle); its plugins too. Idempotent."""
         if self.proc.poll() is not None and not getattr(self, 'stopped', False):
             # A console that can't be written must not keep the app and its plugins from being stopped.
-            say_if_possible(f'the test app had already ended: {self.exit_report()}')
+            try:
+                why = self.exit_report()
+            except OSError as e:  # an unreadable log must not end the stop either
+                why = f'no exit report ({e})'
+            say_if_possible(f'the test app had already ended: {why}')
         self.stopped = True
         self.proc.terminate()
         try:
