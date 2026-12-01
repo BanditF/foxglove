@@ -5708,6 +5708,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: Problem::Profile.line().into(),
                 error: true,
             }),
+            saving: None,
         },
         // DF3/DF4: each way a listed folder stops qualifying, and a folder held by another one.
         "df34" => DevView {
@@ -5761,6 +5762,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: Problem::Cloud.line().into(),
                 error: true,
             }),
+            saving: None,
         },
         "inside" => DevView {
             on: true,
@@ -5770,6 +5772,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::inside_line(r"D:\dev\foxglove"),
                 error: false,
             }),
+            saving: None,
         },
         "added" => DevView {
             on: true,
@@ -5779,6 +5782,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::added_line(&["Vulpes".into(), "Gizmo Keys".into()]),
                 error: false,
             }),
+            saving: None,
         },
         _ => DevView {
             on: true,
@@ -5788,6 +5792,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::ADDED.into(),
                 error: false,
             }),
+            saving: None,
         },
     }
 }
@@ -5902,6 +5907,59 @@ fn accesskit_nodes(view: &crate::dev_settings::DevView) -> Seen {
             )
         })
         .collect()
+}
+
+/// #1553: while a save waits, "Saving..." is said once, politely, at its control, and every
+/// saving control keeps its name and its saved position and is off.
+#[test]
+fn a_waiting_save_says_saving_and_turns_the_saving_controls_off() {
+    use crate::dev_settings::{Saving, ADD, RESTART_SWITCH, SAVING};
+    use egui::accesskit::{Live, Role, Toggled};
+    let remove = r"Remove dev folder D:\dev\foxglove";
+    for saving in [
+        None,
+        Some(Saving::Add),
+        Some(Saving::Remove(r"D:\dev\foxglove".into())),
+        Some(Saving::Restart),
+    ] {
+        let mut view = dev_view("problem");
+        view.note = None;
+        view.saving = saving.clone();
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let mut last = None;
+        for _ in 0..3 {
+            last = Some(ctx.run(input(720.0, 900.0, vec![]), |c| {
+                draw_settings_with_dev(c, true, &view);
+            }));
+        }
+        let nodes = last
+            .unwrap()
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        let named = |name: &str| {
+            let found = nodes
+                .iter()
+                .map(|(_, n)| n)
+                .filter(|n| n.role() != Role::TextRun && n.label().or(n.value()) == Some(name));
+            found.collect::<Vec<_>>()
+        };
+        let said = named(SAVING);
+        assert_eq!(said.len(), usize::from(saving.is_some()), "{saving:?}");
+        assert!(said.iter().all(|n| n.live() == Some(Live::Polite)));
+        for name in [remove, ADD, RESTART_SWITCH] {
+            let control = named(name);
+            assert_eq!(control.len(), 1, "{name}: {saving:?}");
+            assert_eq!(
+                control[0].is_disabled(),
+                saving.is_some(),
+                "{name}: {saving:?}"
+            );
+        }
+        assert_eq!(named(RESTART_SWITCH)[0].toggled(), Some(Toggled::False));
+    }
 }
 
 /// What a screen reader gets: the Remove buttons are named with their folder, the switch is a

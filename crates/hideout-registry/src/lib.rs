@@ -307,6 +307,9 @@ pub struct Registry {
     #[cfg(feature = "test-probes")]
     next_release: Option<Box<dyn FnOnce() + Send>>,
     home: PathBuf,
+    /// How long a save waits for a held `hideout.toml` before it is refused as busy
+    /// ([`Registry::with_hub_wait`]).
+    hub_wait: std::time::Duration,
     pub inventory: Inventory,
     pub hub: HubConfig,
     pub trust: TrustSet,
@@ -512,6 +515,7 @@ impl Registry {
             dev_unsigned: dev.unsigned,
             dev_folders: dev.folders,
             probes: dev_folder::DevProbes::default(),
+            hub_wait: hideout_acl::HUB_FILE_WAIT,
             windows_folder: one_run::system_windows_folder(),
             counted_start: None,
             legacy_api: foxglove_plugin_api::API_VERSION,
@@ -865,13 +869,20 @@ impl Registry {
     /// for the whole wait is [`io::ErrorKind::WouldBlock`]; a file that can't be read or parsed
     /// is refused. The config held here is not touched. `change` takes no other lock and calls
     /// no other writer.
+    /// Waits `wait` for a held `hideout.toml` instead of the usual 2 s (zero: try once), so a
+    /// window's save can be refused as busy at once and made again off its thread (#1553).
+    pub fn with_hub_wait(mut self, wait: std::time::Duration) -> Registry {
+        self.hub_wait = wait;
+        self
+    }
+
     fn change_hub_file<T>(
         &self,
         change: impl FnOnce(&mut HubConfig) -> Result<(bool, T), Failure>,
     ) -> Result<T, Failure> {
         hideout_acl::hold_hub_file(
             &self.home.join("hideout.toml"),
-            hideout_acl::HUB_FILE_WAIT,
+            self.hub_wait,
             |text| -> Result<(Option<String>, T), Failure> {
                 let mut disk = match text {
                     Some(text) => HubConfig::parse(text)?,

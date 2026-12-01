@@ -5,7 +5,7 @@
 //! (H5.2, only when the hub gives it a row), then **Developer** (R5, only when the hub gives it
 //! a control), then **About** (the version). The hub binary owns the page and its action; this draws it.
 
-use crate::dev_settings::{self, DevApp, DevClick, DevView};
+use crate::dev_settings::{self, DevApp, DevClick, DevView, Saving};
 use crate::startup_switch::{self, Click, Row};
 use crate::theme::{Rgb, Tokens};
 use eframe::egui::{self, RichText};
@@ -181,6 +181,8 @@ struct DevUi {
     /// The confirm was just opened: Cancel takes the focus once.
     fresh: bool,
     focus: Option<DevFocus>,
+    /// The control that was off while its save was on its way, to give the focus back to.
+    refocus: Option<egui::Id>,
 }
 
 /// The bold face when the shell installed one (a context without the shell's fonts, as in some
@@ -286,6 +288,7 @@ pub(crate) fn open_remove_confirm(ctx: &egui::Context, path: &str) {
                 ask: Some(path.into()),
                 fresh: true,
                 focus: None,
+                refocus: None,
             },
         )
     });
@@ -337,6 +340,14 @@ fn dev_section(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
     section(ui, t, dev_settings::HEADING, |ui| dev_rows(ui, t, v))
 }
 
+/// "Saving…" at the control that waits, announced politely.
+fn saving_label(ui: &mut egui::Ui, t: &Tokens) {
+    let l = ui.label(RichText::new(dev_settings::SAVING).color(c(t.text_muted)));
+    ui.ctx().accesskit_node_builder(l.id, |x| {
+        x.set_live(egui::accesskit::Live::Polite);
+    });
+}
+
 fn dev_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
     let mut click = None;
     if !v.on {
@@ -354,7 +365,12 @@ fn dev_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
     let sid = egui::Id::new("hub.dev.ui");
     let mut st: DevUi = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
     // Taken now, applied at the end of this frame: it was set by a click on the frame before.
-    let pending_focus = st.focus.take();
+    // A control that is off while a save is on its way takes no focus, so it waits for that.
+    let saving = v.saving.as_ref();
+    let pending_focus = match saving {
+        Some(_) => None,
+        None => st.focus.take(),
+    };
     // The folder went (removed elsewhere, or the view changed): its confirm goes with it.
     if st
         .ask
@@ -411,7 +427,16 @@ fn dev_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
                     }
                 }
                 ui.add_space(4.0);
-                let b = ui.button(dev_settings::REMOVE_BUTTON);
+                let b = ui
+                    .horizontal(|ui| {
+                        let remove = egui::Button::new(dev_settings::REMOVE_BUTTON);
+                        let b = ui.add_enabled(saving.is_none(), remove);
+                        if matches!(saving, Some(Saving::Remove(p)) if *p == row.path) {
+                            saving_label(ui, t);
+                        }
+                        b
+                    })
+                    .inner;
                 let name = dev_settings::remove_name(&row.path);
                 ui.ctx().accesskit_node_builder(b.id, |n| {
                     n.set_label(name);
@@ -428,12 +453,15 @@ fn dev_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
     ui.add_space(2.0);
     let mut add_id = None;
     ui.horizontal_wrapped(|ui| {
-        let add = ui.button(dev_settings::ADD);
+        let add = ui.add_enabled(saving.is_none(), egui::Button::new(dev_settings::ADD));
         add_id = Some(add.id);
         if add.clicked() {
             click = Some(DevClick::Add);
         }
-        if let Some(n) = &v.note {
+        if saving == Some(&Saving::Add) {
+            st.refocus = Some(add.id);
+            saving_label(ui, t);
+        } else if let Some(n) = &v.note {
             let colour = if n.error { c(t.danger) } else { c(t.text) };
             let l = ui.add(egui::Label::new(RichText::new(&n.text).color(colour)).wrap());
             // Announced politely, like the other pages' notes.
@@ -446,11 +474,16 @@ fn dev_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
     let mut restart = v.restart;
     // The empty box must read against the page (3:1): the border at full strength.
     let changed = ui
-        .scope(|ui| {
+        .horizontal_wrapped(|ui| {
             ui.visuals_mut().widgets.inactive.bg_stroke =
                 egui::Stroke::new(1.5_f32, c(t.text_muted));
-            ui.checkbox(&mut restart, dev_settings::RESTART_SWITCH)
-                .changed()
+            let switch = egui::Checkbox::new(&mut restart, dev_settings::RESTART_SWITCH);
+            let switch = ui.add_enabled(saving.is_none(), switch);
+            if saving == Some(&Saving::Restart) {
+                st.refocus = Some(switch.id);
+                saving_label(ui, t);
+            }
+            switch.changed()
         })
         .inner;
     if changed {
@@ -493,6 +526,16 @@ fn dev_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
                 ui.ctx().request_repaint();
             }
             None => {}
+        }
+    }
+    if saving.is_none() {
+        if let Some(id) = st.refocus.take() {
+            // Only if the user has not moved on to something else meanwhile.
+            ui.ctx().memory_mut(|m| {
+                if m.focused().is_none() {
+                    m.request_focus(id);
+                }
+            });
         }
     }
     if let Some(f) = pending_focus {

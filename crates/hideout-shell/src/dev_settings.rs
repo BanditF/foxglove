@@ -40,6 +40,9 @@ pub const ALREADY: &str = "That folder is already on the list.";
 pub const REMOVED: &str = "Removed.";
 pub const FAILED: &str = "Hideout couldn't save that. Nothing changed. Try again.";
 
+/// Shown at a control whose save waits for a held settings file (its accessible name too).
+pub const SAVING: &str = "Saving\u{2026}";
+
 /// An Add refused because a list was being saved (#1553): the folder is not listed.
 pub const ADD_BUSY: &str =
     "Hideout was busy, so the folder wasn't added. Add it again in a moment.";
@@ -389,6 +392,16 @@ pub struct Note {
     pub error: bool,
 }
 
+/// The save still waiting for a held settings file: its control says [`SAVING`] and every
+/// saving control is off, at its saved position, until the answer comes (#1553).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Saving {
+    Add,
+    /// The folder being removed.
+    Remove(String),
+    Restart,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct DevView {
     /// Developer mode is on for this PC. Off with no folders listed: nothing is drawn. Off
@@ -398,6 +411,8 @@ pub struct DevView {
     /// The restart switch.
     pub restart: bool,
     pub note: Option<Note>,
+    /// The save still on its way, if any.
+    pub saving: Option<Saving>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -418,6 +433,8 @@ pub enum DevClick {
 pub trait DevControl {
     fn view(&mut self) -> DevView;
     fn click(&mut self, c: DevClick);
+    /// How to ask for a frame once a save made off the window's thread is answered.
+    fn on_answer(&mut self, _wake: crate::settings_writer::Waker) {}
 }
 
 #[cfg(test)]
