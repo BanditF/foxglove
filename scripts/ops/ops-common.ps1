@@ -17,16 +17,20 @@ function Start-OpsJob {
     try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
     if ($TimeLimitSec -gt 0) {
         # A separate hidden process ends this one if it overruns, even inside a native call, and
-        # says so in summary.log (the killed job cannot). No double quotes inside $cmd.
-        $log = (Join-Path (Get-OpsDir) 'summary.log') -replace "'", "''"
-        $cmd = "`$p = Get-Process -Id $PID -ErrorAction SilentlyContinue; if (-not `$p) { exit }; " +
+        # says so in summary.log (the killed job cannot), trying a few times if the file is held.
+        # The path and name go by environment variable, so no character in them (PowerShell also reads
+        # typographic apostrophes as quotes) can break the command. No double quotes inside $cmd.
+        $env:FOXGLOVE_OPS_KILL_LOG = Join-Path (Get-OpsDir) 'summary.log'
+        $env:FOXGLOVE_OPS_KILL_NAME = $Name
+        $cmd ="`$p = Get-Process -Id $PID -ErrorAction SilentlyContinue; if (-not `$p) { exit }; " +
                "Wait-Process -InputObject `$p -Timeout $TimeLimitSec -ErrorAction SilentlyContinue; " +
                "if (`$p.HasExited) { exit }; `$ran = [int]((Get-Date) - `$p.StartTime).TotalSeconds; " +
                "try { Stop-Process -InputObject `$p -Force -ErrorAction Stop } catch { exit }; " +
-               "`$line = '{0} $($Name -replace "'", "''") killed: over the $TimeLimitSec s time limit, stopped after {1} s' -f (Get-Date -Format s), `$ran; " +
-               "Add-Content -Encoding UTF8 -LiteralPath '$log' -Value `$line"
+               "`$line = '{0} {1} killed: over the $TimeLimitSec s time limit, stopped after {2} s' -f (Get-Date -Format s), `$env:FOXGLOVE_OPS_KILL_NAME, `$ran; " +
+               "foreach (`$try in 1..5) { try { Add-Content -Encoding UTF8 -LiteralPath `$env:FOXGLOVE_OPS_KILL_LOG -Value `$line -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 } }"
         $script:OpsWatchdog = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList `
             '-NoProfile', '-NonInteractive', '-Command', ('"' + $cmd + '"')
+        Remove-Item Env:FOXGLOVE_OPS_KILL_LOG, Env:FOXGLOVE_OPS_KILL_NAME -ErrorAction SilentlyContinue
     }
     if (-not $SkipGameCheck) {
         & (Join-Path $PSScriptRoot 'game-check.ps1') -Quiet

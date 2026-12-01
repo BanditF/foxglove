@@ -133,13 +133,17 @@ function Get-LimitReset($o, [string]$Text, [datetime]$At) {
 # session may be appending, and a half-written last line is returned as it stands. Lines are cut at
 # newline bytes, which never occur inside a UTF-8 character, and decoded only after that. A tail
 # never returns a partial first line. No line is dropped for being long; only past -MaxBytes does
-# `capped` come back true (a tail then holds the whole lines inside the limit, a head the cut text).
+# `capped` come back true: a head then holds the cut text, a tail the lines after the first newline
+# inside the limit (so a line starting exactly at the limit is dropped too, and a final line longer
+# than the limit leaves none). `failed` is true when the file could not be read (locked, denied, gone,
+# cut short while being read, out of memory); an empty file is not a failure.
 function Read-TranscriptLines {
     param([string]$Path, [int]$Count, [switch]$Tail, [int]$ChunkBytes = 65536, [long]$MaxBytes = 64MB)
-    $none = @{ lines = [string[]]@(); capped = $false }
+    $none = @{ lines = [string[]]@(); capped = $false; failed = $false }
+    $failed = @{ lines = [string[]]@(); capped = $false; failed = $true }
     $fs = $null
     try {
-        $fs = New-Object IO.FileStream $Path, ([IO.FileMode]::Open), ([IO.FileAccess]::Read), ([IO.FileShare]'ReadWrite, Delete')
+        $fs = New-Object IO.FileStream -ArgumentList $Path, ([IO.FileMode]::Open), ([IO.FileAccess]::Read), ([IO.FileShare]'ReadWrite, Delete') -ErrorAction Stop
         $len = $fs.Length
         $chunks = New-Object 'Collections.Generic.List[byte[]]'
         $read = [long]0; $found = 0; $from = 0; $done = $false
@@ -148,7 +152,7 @@ function Read-TranscriptLines {
             $buf = New-Object byte[] $n
             if ($Tail) { $null = $fs.Seek($len - $read - $n, [IO.SeekOrigin]::Begin) }
             $got = 0
-            while ($got -lt $n) { $r = $fs.Read($buf, $got, $n - $got); if ($r -le 0) { return $none }; $got += $r }
+            while ($got -lt $n) { $r = $fs.Read($buf, $got, $n - $got); if ($r -le 0) { return $failed }; $got += $r }
             if ($Tail) {
                 # Backwards to the Count-th newline, not counting the one that ends the final line.
                 $i = if ($read -eq 0 -and $buf[$n - 1] -eq 10) { $n - 2 } else { $n - 1 }
@@ -184,12 +188,12 @@ function Read-TranscriptLines {
             $text = if ($cut -ge 0) { $text.Substring($cut + 1) } else { '' }
         }
         if ($text.Length -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
-        if ($text.Length -eq 0) { return @{ lines = [string[]]@(); capped = $capped } }
+        if ($text.Length -eq 0) { return @{ lines = [string[]]@(); capped = $capped; failed = $false } }
         foreach ($end in "`n", "`r") { if ($text.EndsWith($end)) { $text = $text.Substring(0, $text.Length - 1) } }
         $lines = [string[]]($text -split "\r?\n")
         if (-not $Tail -and $lines.Count -gt $Count) { $lines = [string[]]$lines[0..($Count - 1)] }
-        @{ lines = $lines; capped = $capped }
-    } catch { $none }
+        @{ lines = $lines; capped = $capped; failed = $false }
+    } catch { $failed }
     finally { if ($fs) { $fs.Dispose() } }
 }
 
@@ -317,10 +321,13 @@ if (-not $work.Count) { $work = @(Get-WorkFiles @($files | Sort-Object LastWrite
 $sessionT = ($work | Select-Object -First 1).LastWriteTime
 $newSession = $work | Where-Object { $_.Directory.Name -ne 'subagents' -and $_.CreationTime -gt $now.AddMinutes(-60) } | Select-Object -First 1
 # Usage-limit stops (the Hub's included: it must be seen even though it never counts as work).
-$script:cutTails = 0   # tails over the read limit, said in the summary line so a miss is never silent
+# Tails over the read limit or not read at all: either can hide a stop, so the summary line says so
+# and is not `ok`.
+$script:cutTails = 0; $script:unreadTails = 0
 $limits = @($recent | Select-Object -First 80 | Where-Object { -not (Test-StallRun $_) } | ForEach-Object {
         $read = Read-TranscriptLines $_.FullName 40 -Tail
         if ($read.capped) { $script:cutTails++ }
+        if ($read.failed) { $script:unreadTails++ }
         $tail = @($read.lines)
         $isAgent = $_.FullName -like '*\subagents\*'
         # A stopped agent never moves again, so it is reported for a shorter time.
@@ -335,6 +342,7 @@ $limits = @($recent | Select-Object -First 80 | Where-Object { -not (Test-StallR
     })
 $facts.limits = $limits
 $facts.cut_tails = $script:cutTails
+$facts.unread_tails = $script:unreadTails
 $commitT = (Get-ChildItem (Join-Path $GitDir 'worktrees\*\index'), (Join-Path $GitDir 'index'), (Join-Path $GitDir 'logs\HEAD') -File -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
 $prMin = if ($prRows.Count) { ($prRows | Measure-Object -Property idle_min -Minimum).Minimum } else { $null }
@@ -368,4 +376,7 @@ $json | Set-Content (Join-Path $ToolsDir 'stall-status.json') -Encoding UTF8
 $alarmPath = Join-Path $ToolsDir 'stall-alarm.txt'
 if ($d.action -eq 'alarm') { ($d.lines -join "`n") | Set-Content $alarmPath -Encoding UTF8 } elseif (Test-Path $alarmPath) { Remove-Item $alarmPath -ErrorAction SilentlyContinue }
 Write-Output $json
-Stop-OpsJob -Status 'ok' -Text "action $($d.action), $(@($d.stalled).Count) stalled$(if ($script:cutTails) { ", $($script:cutTails) transcript tail(s) over the read limit" })"
+$partial = ''
+if ($script:cutTails) { $partial += ", $($script:cutTails) transcript tail(s) over the read limit" }
+if ($script:unreadTails) { $partial += ", $($script:unreadTails) transcript tail(s) not read" }
+Stop-OpsJob -Status $(if ($partial) { 'partial' } else { 'ok' }) -Text "action $($d.action), $(@($d.stalled).Count) stalled$partial"

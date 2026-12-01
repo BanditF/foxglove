@@ -68,6 +68,11 @@ try {
     Check 'stale: not said again within 6 h' ($null -eq (Get-StaleAlarm $k $t.AddMinutes(505)))
     $k = Ticks $k 'c1' $t.AddMinutes(510) 0
     Check 'stale: said again after 6 h' ($null -ne (Get-StaleAlarm $k $t.AddMinutes(510)))
+    $back = $t.AddDays(-30)   # the clock set back after an alarm: alarmed_at is now in the future
+    $b = Update-AwakeState $k 'c1' $back 660
+    Check 'stale: a clock set back is quiet until settled' ($b.awake_sec -eq $k.awake_sec -and $null -eq (Get-StaleAlarm $b $back))
+    $b = Ticks $b 'c1' $back 15
+    Check 'stale: a clock set back does not mute the repeat' ($null -ne (Get-StaleAlarm $b $back.AddMinutes(15)))
     $k = Update-AwakeState $k 'c2' $t.AddMinutes(515) 660
     Check 'stale: a new check starts the count again' ($k.awake_sec -eq 0 -and -not $k.alarmed_at)
     $k = Ticks $null 'c1' $t 60

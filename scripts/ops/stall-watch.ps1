@@ -52,11 +52,15 @@ function Update-AwakeState($Kept, [string]$LastCheck, [datetime]$Now, [double]$M
     $new
 }
 
-# Pure: the message when the check looks dead, else $null. Said again after 6 h.
+# Pure: the message when the check looks dead, else $null. Said again after 6 h. An alarmed_at in
+# the future (the clock was set back) does not hold it back.
 function Get-StaleAlarm($Awake, [datetime]$Now, [double]$StaleMin = 150, [double]$SettleMin = 15) {
     if ($Awake.awake_sec -lt $StaleMin * 60) { return $null }
     if (($Now - [datetime]$Awake.awake_since).TotalMinutes -lt $SettleMin) { return $null }
-    if ($Awake.alarmed_at -and ($Now - [datetime]$Awake.alarmed_at).TotalHours -lt 6) { return $null }
+    if ($Awake.alarmed_at) {
+        $hours = ($Now - [datetime]$Awake.alarmed_at).TotalHours
+        if ($hours -ge 0 -and $hours -lt 6) { return $null }
+    }
     "Stall check:`nh: the check itself has stopped: last check $($Awake.last_check), $([int][Math]::Floor($Awake.awake_sec / 60)) min awake without a new one`nHub: look at the task 'Foxglove Stall Check' (last result, ops\summary.log) and fix it now. If you cannot, send the user one push notification."
 }
 

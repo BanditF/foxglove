@@ -332,7 +332,18 @@ try {
     Check 'read: a half-written last line is returned as it stands' (@((Read-TranscriptLines $f 40 -Tail).lines)[-1] -eq '{"type":"assist')
     $held = New-Object IO.FileStream $f, ([IO.FileMode]::Open), ([IO.FileAccess]::Write), ([IO.FileShare]::ReadWrite)
     try { Check 'read: a file open for writing is read' (@((Read-TranscriptLines $f 40 -Tail).lines).Count -eq 2) } finally { $held.Dispose() }
-    Check 'read: a missing file is empty' (@((Read-TranscriptLines (Join-Path $rd 'none') 5).lines).Count -eq 0)
+    $r = Read-TranscriptLines (Join-Path $rd 'none') 5
+    Check 'read: a missing file is empty and says it was not read' ($r.lines.Count -eq 0 -and $r.failed)
+    $held = New-Object IO.FileStream $f, ([IO.FileMode]::Open), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::None)
+    try {
+        $was = $ErrorActionPreference; $ErrorActionPreference = 'SilentlyContinue'   # as the script runs
+        $rt = Read-TranscriptLines $f 40 -Tail; $rh = Read-TranscriptLines $f 5
+        $ErrorActionPreference = $was
+        Check 'read: a locked file says it was not read' ($rt.failed -and $rh.failed -and $rt.lines.Count -eq 0)
+    } finally { $held.Dispose() }
+    Check 'read: access denied says it was not read' ((Read-TranscriptLines $rd 5 -Tail).failed)
+    [IO.File]::WriteAllText($f, '', $utf8)
+    Check 'read: an empty file is not a failed read' (-not (Read-TranscriptLines $f 40 -Tail).failed -and -not (Read-TranscriptLines $f 5).failed)
 
     # The script: a limit in a very long line, and work older than the 12 h that are opened.
     $sr2 = Join-Path $tmp 'stall2'; $st2 = Join-Path $sr2 'tools'; $sp2 = Join-Path $sr2 'proj'
@@ -347,9 +358,16 @@ try {
     $null = & $ps @sa2
     $j9 = Get-Content -Raw (Join-Path $st2 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: a limit in a line of several MB alarms' ($j9.action -eq 'alarm' -and ($j9.alarm.lines -join ' ') -match 'session long2222' -and $j9.cut_tails -eq 0)
+    $sum = Join-Path $env:FOXGLOVE_OPS_DIR 'summary.log'
+    Check 'stall script: all tails read -> ok' ($j9.unread_tails -eq 0 -and (Get-Content $sum -Tail 1) -match 'stall-check ok: ')
+    $held = New-Object IO.FileStream (Join-Path $sp2 'long2222.jsonl'), ([IO.FileMode]::Open), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::None)
+    try { $null = & $ps @sa2 } finally { $held.Dispose() }
+    $j10 = Get-Content -Raw (Join-Path $st2 'stall-status.json') | ConvertFrom-Json
+    Check 'stall script: a locked transcript is counted, not logged as ok' ($j10.unread_tails -eq 1 -and @($j10.limits).Count -eq 0 -and (Get-Content $sum -Tail 1) -match 'stall-check partial: .*, 1 transcript tail\(s\) not read')
 
     # --- the watchdog: a killed job leaves a summary line; a finished one does not ---
-    $wdOps = Join-Path $tmp "wd o'ps"; $env:FOXGLOVE_OPS_DIR = $wdOps
+    # The folder name holds every character PowerShell reads as a single quote.
+    $wdOps = Join-Path $tmp "wd o'ps $([char]0x2018)$([char]0x2019)$([char]0x201A)$([char]0x201B) `$x"; $env:FOXGLOVE_OPS_DIR = $wdOps
     $job = Join-Path $tmp 'job.ps1'
     Set-Content $job @"
 param([int]`$Sleep)
@@ -370,6 +388,17 @@ Stop-OpsJob -Text 'done'
     & $ps -NoProfile -ExecutionPolicy Bypass -File $job -Sleep 0 | Out-Null
     Start-Sleep -Seconds 6
     Check 'watchdog: a job that finishes leaves no killed line' ((Get-Content -Raw $log) -match 'wd-test ok: done' -and (Get-Content -Raw $log) -notmatch 'killed')
+    Remove-Item $log -ErrorAction SilentlyContinue
+    $held = New-Object IO.FileStream $log, ([IO.FileMode]::OpenOrCreate), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::None)
+    try {
+        $p = Start-Process $ps -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$job`"", '-Sleep', '60'
+        $ended = $p.WaitForExit(30000); if (-not $ended) { $p.Kill() }
+        Start-Sleep -Milliseconds 1500
+    } finally { $held.Dispose() }
+    $until = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $until -and (Get-Item $log).Length -eq 0) { Start-Sleep -Milliseconds 200 }
+    Start-Sleep -Milliseconds 200
+    Check 'watchdog: a held summary.log gets the killed line on a retry' ($ended -and "$(Get-Content -Raw $log)" -match 'wd-test killed: ' -and @(Get-Content $log).Count -eq 1)
     $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
 
     # --- the local-compute queue (#1128), on stubs ---
