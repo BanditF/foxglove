@@ -644,6 +644,13 @@ impl ModulesPage {
                             }
                             false
                         }
+                        // The settings file was held (#1553): the row says so.
+                        Err(why) if a.take_on_busy(&id) => {
+                            log::warn!("Modules page: {id} not turned on, busy ({why})");
+                            let line = hideout_supervisor::words::TURN_ON_BUSY;
+                            self.ask.set_turn_on_failed(&id, line.into());
+                            false
+                        }
                         Err(why) => {
                             log::warn!(
                                 "Modules page: {id} not turned on ({why}); opening its page"
@@ -891,8 +898,13 @@ impl ModulesPage {
             }
             Err(why) => {
                 log::warn!("Modules page: {id} not turned on ({why})");
-                let name = self.name_of(id);
-                let line = hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why);
+                let busy = self.actions.as_deref().is_some_and(|a| a.take_on_busy(id));
+                let line = if busy {
+                    hideout_supervisor::words::TURN_ON_BUSY.into()
+                } else {
+                    let name = self.name_of(id);
+                    hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why)
+                };
                 self.ask.set_turn_on_failed(id, line);
             }
         }
@@ -2407,6 +2419,17 @@ mod tests {
         // No unsaved Off on the row any more: the line goes.
         page.rows();
         assert_eq!(page.ask.turn_on_line("m.nosave"), None);
+        // Turn on refused the same way: the app stays off and its row says so, there.
+        page.set_enabled("m.nosave", false);
+        page.on_click(Click::Primary("m.nosave".into(), Does::TurnOn));
+        let busy = hideout_supervisor::words::TURN_ON_BUSY;
+        assert_eq!(page.ask.turn_on_line("m.nosave"), Some(busy));
+        assert!(!enabled(&page, "m.nosave"));
+        // As after Allow and start: the same line.
+        page.ask.clear_turn_on_failed("m.nosave");
+        page.turn_on_now("m.nosave");
+        assert_eq!(page.ask.turn_on_line("m.nosave"), Some(busy));
+        assert!(!enabled(&page, "m.nosave"));
     }
 
     /// Without a supervisor (a second hub) the confirm removes nothing and the row stays.

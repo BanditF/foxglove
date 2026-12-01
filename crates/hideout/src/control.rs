@@ -264,6 +264,19 @@ pub fn permissions(home: &Path, id: &str) -> (i32, String) {
     }
 }
 
+/// What the command line says when a list was held and nothing was written (#1553).
+const BUSY_LINE: &str = "hideout: Hideout is busy; nothing changed. Try again in a moment.\n";
+
+/// The exit code and the text for a request that failed with `e`.
+fn failed_reply(e: &str) -> (i32, String) {
+    // Both lists' writers name their lock this way when it is held.
+    if e.contains(".lock is held") {
+        (BUSY, BUSY_LINE.into())
+    } else {
+        (exit_for(e), format!("hideout: {e}\n"))
+    }
+}
+
 fn exit_for(e: &str) -> i32 {
     if e == "permission.list_changed" {
         NEEDS_OK
@@ -590,7 +603,7 @@ pub fn handle(
                     "Not allowed: the list changed since you read it (permission.list_changed). Read it again.\n"
                         .into(),
                 ),
-                Err(e) => (exit_for(&e), format!("hideout: {e}\n")),
+                Err(e) => failed_reply(&e),
             }
         }
         other => usage(&format!("unknown step {other}")),
@@ -785,7 +798,7 @@ pub fn request_to(pipe: &str, line: &str, expect: foxglove_plugin::owner::Expect
     let mut c = match open_verified(pipe, expect, WAIT) {
         Ok(c) => c,
         Err(Probe::Foreign { why, .. }) if why.starts_with("every instance busy") => {
-            return (BUSY, "hideout: the hub is busy; nothing changed\n".into());
+            return (BUSY, BUSY_LINE.into());
         }
         Err(Probe::Foreign { why, .. }) => {
             return (
@@ -2365,5 +2378,23 @@ mod tests {
         let f = fx("ident", &ping());
         let (c, t) = ask(&f.pipe, "frobnicate x");
         assert_eq!(c, USAGE, "{t}");
+    }
+
+    /// #1553: a held list is answered with the busy line and exit 4; any other failure keeps
+    /// its own text.
+    #[test]
+    fn a_held_list_says_hideout_is_busy() {
+        let busy = "hideout: Hideout is busy; nothing changed. Try again in a moment.\n";
+        for e in [
+            "hideout.toml.lock is held",
+            "Io(\"inventory.lock is held\")",
+        ] {
+            assert_eq!(super::failed_reply(e), (super::BUSY, busy.to_string()));
+        }
+        let other = super::failed_reply("Io(disk full)");
+        assert_eq!(
+            other,
+            (super::REFUSED, "hideout: Io(disk full)\n".to_string())
+        );
     }
 }
