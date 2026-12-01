@@ -24,9 +24,10 @@ Build first: cargo build --release -p plugin-mic-mute -p foxglove-cli -p foxglov
 """
 import argparse, json, os, re, shutil, subprocess, time
 from pathlib import Path
-from labkit import (App, tool_arg, Checks, MICROPHONE_SAID, REPO, TARGET, hue_is, lights_changing, lights_put_back, locked,
+from labkit import (App, tool_arg, Checks, MICROPHONE_SAID, REPO, TARGET, given_back, leased_colour, lights_changing,
+                    lights_put_back, locked,
                     microphone_way_back, put_lights_back, require_real_keyboard, require_real_mic, require_underglow_reading,
-                    rgb, same, temp_config, underglow_way_back, wait)
+                    rgb, temp_config, underglow_way_back, wait)
 
 PLUGIN = 'org.foxglove.mic-mute'
 F15, F16, F17 = 0x7006A, 0x7006B, 0x7006C
@@ -77,6 +78,14 @@ def key_check(name, tap, usage, want):
     tapped = tap(usage)
     ok, e = wait(comms, lambda e: e['muted'] == want, 5)
     return check(f'{name} (Core Audio)', tapped and ok, e)
+
+
+def undone(name, seen, judge):
+    """A check on what unmuting takes away: judged only after muting was `seen` to bring it."""
+    if not seen:
+        return check(name, False, 'muting was not seen to change this, so how it reads now proves nothing: fix the '
+                     'earlier line and run again', blocked=True)
+    return check(name, *judge())
 
 
 original_audio = audio('get')
@@ -139,19 +148,26 @@ try:
         base = ink()
 
         set_mute(True)
-        check('Core Audio mute: mic.state muted', *wait(facts, lambda f: f.get('mic.state') == 'muted', 5))
-        check('muted: red high-priority underglow on both halves', *wait(read, hue_is(0), RIGHT_LAG))
+        said_muted = check('Core Audio mute: mic.state muted', *wait(facts, lambda f: f.get('mic.state') == 'muted', 5))
+        red = leased_colour(check, 'muted: red high-priority underglow on both halves', read, original_lights, 0,
+                            RIGHT_LAG)
         ok, level = wait(ink, lambda v: v > 0.5, 5)
-        check('muted: the bright MUTED screen on the Info screen', ok, f'{level:.0%} lit (before {base:.0%})')
+        screen = check('muted: the bright MUTED screen on the Info screen', ok, f'{level:.0%} lit (before {base:.0%})')
         check('muted: the MUTED frame is on the screen (D7 06)', on_screen(), 'panel_dump readback')
 
         set_mute(False)
-        check('Core Audio unmute: mic.state unmuted', *wait(facts, lambda f: f.get('mic.state') == 'unmuted', 5))
-        ok, level = wait(ink, lambda v: v < 0.5, 3, poll=0.1)
-        check('unmuted: MUTED leaves the panel (LIVE)', ok, f'{level:.0%} lit')
-        check('unmuted: the lights go back', *wait(read, lambda s: same(s, original_lights), RIGHT_LAG))
+        undone('Core Audio unmute: mic.state unmuted', said_muted,
+               lambda: wait(facts, lambda f: f.get('mic.state') == 'unmuted', 5))
+
+        def left_muted():
+            ok, level = wait(ink, lambda v: v < 0.5, 3, poll=0.1)
+            return ok, f'{level:.0%} lit'
+
+        undone('unmuted: MUTED leaves the panel (LIVE)', screen, left_muted)
+        given_back(check, 'unmuted: the lights go back', red, read, original_lights, RIGHT_LAG)
         time.sleep(5)
-        check('LIVE shows for a few seconds, then the panel is back', abs(ink() - base) < 0.1, f'{ink():.0%} lit, {base:.0%} before')
+        undone('LIVE shows for a few seconds, then the panel is back', screen,
+               lambda: (abs(ink() - base) < 0.1, f'{ink():.0%} lit, {base:.0%} before'))
 
         if locked():
             check('keys (toggle, mute, unmute)', False, 'the PC is locked, so Windows delivers no hotkeys', blocked=True)

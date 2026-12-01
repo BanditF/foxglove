@@ -21,8 +21,8 @@ Build first: cargo build --release -p plugin-focus-timer -p foxglove-cli -p foxg
 """
 import argparse, re, shutil, subprocess, time
 from pathlib import Path
-from labkit import (App, tool_arg, Checks, REPO, TARGET, hue_is, kill, locked, ps, require_real_keyboard, rgb, same,
-                    temp_config, underglow_kept, wait)
+from labkit import (App, tool_arg, Checks, REPO, TARGET, given_back, kill, leased_colour, locked, ps,
+                    require_real_keyboard, rgb, temp_config, underglow_kept, wait)
 
 PLUGIN = 'org.foxglove.focus-timer'
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -50,11 +50,14 @@ dump = cfg / 'panel.pbm'
 check = Checks()
 
 
-def key_check(name, tap, usage, facts, took):
+def key_check(name, tap, usage, facts, took, known=bool):
     """One timer key, judged by what the timer does: the keyboard answering "ok" to the tap does
     not say the key reached the PC (#1564). A timer that already reads as the key would leave it
     proves nothing, so nothing is tapped then."""
     before = facts()
+    if not known(before):
+        return check(name, False, f'the timer could not be read before the key ({before}), so nothing was tapped: fix '
+                     'the earlier failure and run again', blocked=True)
     if took(before):
         return check(name, False, f'the timer already reads as the key would leave it ({before}), so nothing was '
                      'tapped: fix the earlier failure and run again', blocked=True)
@@ -63,15 +66,44 @@ def key_check(name, tap, usage, facts, took):
     return check(name, sent and ok, f'tap sent {sent}; {f}')
 
 
-def crash_checks(pids, facts, remaining, read):
+def carried_on(facts, remaining, left, killed_at):
+    """Whether the restarted plugin counts down from the old one's deadline: (ok, detail). A
+    reading counts once a later, lower one shows a running timer (a fact the old process left does
+    not tick). A new period would read at least 25:00 less the time since the kill."""
+    first = []
+
+    def ticking(f):
+        r = remaining(f) if f else None
+        if r is None:
+            return False
+        if not first:
+            first.append(r)
+        return r < first[0]
+
+    ok, f = wait(facts, ticking, 15)
+    ok = ok and remaining(f) <= left and remaining(f) < FRESH - (time.time() - killed_at) - 2
+    return ok, f'{left} before -> {f}'
+
+
+def crash_checks(pids, facts, remaining, read, original):
     """The plugin is killed: Foxglove restarts it, and the new one carries the countdown on and takes
-    the lease again. BLOCKED when nothing crashed: not running, or still running after the kill."""
+    the lease again. BLOCKED when nothing crashed: not running, or still running after the kill. The
+    countdown is BLOCKED unless it was read running, far enough into its period, before the kill."""
     names = ('crash: Foxglove restarts the plugin',
              'crash: the countdown carries on from its deadline (no reset)',
              'crash: the restarted plugin leases red again')
-    crashed, left = pids(), remaining()
-    ok, now = False, []
+
+    def reading():
+        f = facts()
+        return f, remaining(f) if f else None
+
+    crashed, ok, now = pids(), False, []
     if crashed:
+        before, left = reading()
+        if left is not None and left > FRESH - SETTLE and before.get('focus.paused') == 'false':
+            time.sleep(left - (FRESH - SETTLE))  # a period just begun reads like a reset one
+            before, left = reading()
+        killed_at = time.time()
         kill('focus-timer')
         ok, now = wait(pids, lambda p: p and not set(p) & set(crashed), 15)
     if not crashed or set(now) & set(crashed):
@@ -86,12 +118,17 @@ def crash_checks(pids, facts, remaining, read):
         for name in names[1:]:
             check(name, False, 'the plugin did not come back')
         return
-    ok, f = wait(facts, lambda f: remaining(f) is not None and remaining(f) < (left or 0), 15)
-    check(names[1], ok, f'{left} before -> {f}')
-    check(names[2], *wait(read, hue_is(0), RIGHT_LAG))
+    if left is None or left > FRESH - SETTLE or before.get('focus.paused') != 'false':
+        check(names[1], False, f'the timer was not read running, {SETTLE} s or more into its period, before the kill '
+              f'({before}), so a reset could not be told apart: fix the earlier failure and run again', blocked=True)
+    else:
+        check(names[1], *carried_on(facts, remaining, left, killed_at))
+    leased_colour(check, names[2], read, original, 0, RIGHT_LAG)
 
 
 RIGHT_LAG = 10
+FRESH = 25 * 60  # a new focus period, in seconds
+SETTLE = 15  # how far into its period the countdown must be at the kill
 original = rgb(lab, {**__import__('os').environ})
 print('lights before:', original, flush=True)
 
@@ -143,24 +180,31 @@ with underglow_kept(check, args.app, lab, original) as changing, App(args.app, c
     n = frames(4)
     check('Info screen ticks every second', n >= 3, f'{n} distinct frames in 4 s')
     check('the countdown frame is on the left screen (D7 06)', on_screen(), 'panel_dump readback')
-    check('focus lease shows red on both halves', *wait(read, hue_is(0), RIGHT_LAG))
+    red = leased_colour(check, 'focus lease shows red on both halves', read, original, 0, RIGHT_LAG)
 
     if locked():
         check('keys (F13 pause, F14 reset)', False, 'the PC is locked, so Windows delivers no hotkeys', blocked=True)
     else:
-        key_check('keyboard taps F13 (D7 02 &kp F13) and the timer pauses', tap, 0x70068, facts,
-                  lambda f: f.get('focus.paused') == 'true')
-        check('paused: the lease is given back (lights as before the plugin)',
-              *wait(read, lambda s: same(s, original), RIGHT_LAG))
-        a = remaining(); n = frames(3); b = remaining()
-        check('paused: time and panel hold still', a == b and n <= 1, f'remaining {a} -> {b}, {n} frames in 3 s')
-        if key_check('F13 again resumes', tap, 0x70068, facts, lambda f: f.get('focus.paused') == 'false'):
-            check('resumed: red again', *wait(read, hue_is(0), RIGHT_LAG))
+        pausable = lambda f: 'focus.paused' in f
+        paused = key_check('keyboard taps F13 (D7 02 &kp F13) and the timer pauses', tap, 0x70068, facts,
+                           lambda f: f.get('focus.paused') == 'true', pausable)
+        given_back(check, 'paused: the lease is given back (lights as before the plugin)', red, read,
+                   original, RIGHT_LAG, due=paused)  # a timer not paused rightly keeps its lease
+        if paused:
+            a = remaining(); n = frames(3); b = remaining()
+            check('paused: time and panel hold still', a is not None and a == b and n == 1,
+                  f'remaining {a} -> {b}, {n} frames in 3 s')
+        else:
+            check('paused: time and panel hold still', False, 'the key was not seen to pause the timer: fix the '
+                  'earlier line and run again', blocked=True)
+        if key_check('F13 again resumes', tap, 0x70068, facts, lambda f: f.get('focus.paused') == 'false', pausable):
+            leased_colour(check, 'resumed: red again', read, original, 0, RIGHT_LAG)
         time.sleep(3)
         key_check('keyboard taps F14 and a new focus period starts', tap, 0x70069, facts,
-                  lambda f: (remaining(f) or 0) >= 25 * 60 - 3)
+                  lambda f: (remaining(f) or 0) >= FRESH - 3,
+                  lambda f: str(f.get('focus.remaining', '')).isdigit())
 
     pids = lambda: ps('(Get-Process focus-timer -ErrorAction SilentlyContinue).Id').split()
-    crash_checks(pids, facts, remaining, read)
+    crash_checks(pids, facts, remaining, read, original)
 
 check.finish()

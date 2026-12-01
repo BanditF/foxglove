@@ -204,6 +204,8 @@ class Blocked(unittest.TestCase):
         self.assertTrue(resume.startswith('FAIL '), resume)
         counts, = [x for x in lines if 'resumed timer counts down' in x]
         self.assertTrue(counts.startswith('FAIL '), 'nothing resumed: ' + counts)
+        still, = [x for x in lines if pa.KEY_CHECKS[1] in x]
+        self.assertTrue(still.startswith('BLOCKED ') and 'not seen to pause' in still, still)
         self.assertEqual(exits, [1])
 
     def paused_before_the_key(self, from_read):

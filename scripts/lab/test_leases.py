@@ -55,12 +55,14 @@ class FakeBoard:
 
     def close(self, owner):
         self.closes.append(owner)
-        if self.broken == 'stuck':
+        if self.broken in ('stuck', 'close-ignored'):
             return
         self.leases = [l for l in self.leases if l[0] != owner]
         self.refresh()
 
     def refresh(self):
+        if self.broken == 'ignores':
+            return
         if not self.leases:
             self.state = [dict(h) for h in BEFORE]
             return
@@ -71,6 +73,12 @@ class FakeBoard:
 @contextlib.contextmanager
 def FakeApp(exe, cfg, real_keyboard=False):
     yield types.SimpleNamespace(env={'FOXGLOVE_CONFIG_DIR': str(cfg)})
+
+
+NAMES = ('A low green shows', 'B normal blue shows over A low', 'A high red shows over B normal',
+         'B low yellow does not take over from red', 'A releases red: B normal blue is back',
+         "B's connection closes: A low green is back", 'last lease ends: the lights are as before',
+         '...and still as before 5 s later')
 
 
 def run_leases(broken=None, reading=None):
@@ -155,6 +163,47 @@ class Leases(unittest.TestCase):
         board, code, out = run_leases(reading=[])
         self.assertEqual((code, board.issued, board.restored, board.left), (2, [], [], []))
         self.assertIn('BLOCKED the underglow is read before the run changes it: RGB_STATE []', out)
+
+    def before(self, hue, broken=None):
+        """A run on an underglow that already reads exactly as the lease of `hue`: (exit, verdicts in NAMES' order)."""
+        state = [{'on': True, 'hue': hue, 'sat': 100, 'brt': 100, 'effect': 0}] * 2
+        with m.patch.object(sys.modules[__name__], 'BEFORE', state):
+            _, code, out = run_leases(broken)
+        said = [next((v for v in ('PASS', 'FAIL', 'BLOCKED') for line in out.splitlines()
+                      if line.startswith(f'{v} {name}:')), None) for name in NAMES]
+        return code, said
+
+    def test_before_blue_a_close_that_releases_nothing_fails(self):
+        code, said = self.before(240, 'stuck')
+        self.assertEqual((code, said[1], said[5]), (1, 'PASS', 'FAIL'))
+
+    def test_before_red_a_board_that_ignores_priority_fails(self):
+        code, said = self.before(0, 'latest-wins')
+        self.assertEqual((code, said[2:5]), (1, ['PASS', 'FAIL', 'FAIL']))
+
+    def test_before_red_a_working_board_proves_every_step_from_the_one_before(self):
+        self.assertEqual(self.before(0), (0, ['PASS'] * 8))
+
+    def test_before_green_the_first_and_last_steps_cannot_be_proven(self):
+        self.assertEqual(self.before(120), (2, ['BLOCKED'] + ['PASS'] * 5 + ['BLOCKED'] * 2))
+
+    def test_a_last_close_that_releases_nothing_is_not_passed_on_a_green_underglow(self):
+        close = FakeBoard.close
+
+        def only_b(board, owner):
+            if owner == B:
+                close(board, owner)
+        with m.patch.object(FakeBoard, 'close', only_b):
+            code, said = self.before(120)
+        self.assertEqual((code, said[5:]), (2, ['PASS', 'BLOCKED', 'BLOCKED']))
+
+    def test_before_yellow_a_board_that_ignores_leases_fails_the_yellow_line(self):
+        code, said = self.before(60, 'ignores')
+        self.assertEqual((code, said[3], said[6]), (1, 'FAIL', 'BLOCKED'))
+
+    def test_red_read_but_never_proven_blocks_the_yellow_line(self):
+        code, said = self.before(0, 'ignores')
+        self.assertEqual((code, said[0], said[2:4]), (1, 'FAIL', ['BLOCKED', 'BLOCKED']))
 
     def test_a_broken_board_fails(self):
         _, code, out = run_leases('latest-wins')

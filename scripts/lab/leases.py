@@ -7,10 +7,11 @@ Both halves are read back with RGB_STATE; the right half takes seconds to follow
 The leases end by themselves. When the run does not see the lights as before, they are put back
 (labkit.put_lights_back; a run that is killed says how to put them back).
 
-    python scripts/lab/leases.py --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL)
+    python scripts/lab/leases.py --app app/target/lab/release/foxglove.exe      (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
 import argparse, sys, time
-from labkit import (App, tool_arg, Checks, TARGET, connect, hue_is, lights_changing, lights_put_back, put_lights_back,
+from labkit import (App, tool_arg, Checks, TARGET, connect, given_back, hue_is, leased_colour, lights_changing,
+                    lights_put_back, put_lights_back,
                     require_real_keyboard, require_underglow_reading, rgb, same, temp_config, underglow_boards,
                     underglow_way_back, wait)
 
@@ -40,25 +41,45 @@ try:
 
         lights_changing(underglow_way_back(before))
         changed = True
+
+        last = [before]  # the reading of the step before: each colour is proven as a change from it
+
+        def seen():
+            last[0] = read()
+            return last[0]
+
+        def shows(name, hue):
+            return leased_colour(check, name, seen, last[0], hue, RIGHT_LAG)
+
         lease(a, 120, 'low')
-        check('A low green shows', *wait(read, hue_is(120), RIGHT_LAG))
+        shows('A low green shows', 120)
         lease(b, 240, 'normal')
-        check('B normal blue shows over A low', *wait(read, hue_is(240), RIGHT_LAG))
+        shows('B normal blue shows over A low', 240)
         red = lease(a, 0, 'high')
-        check('A high red shows over B normal', *wait(read, hue_is(0), RIGHT_LAG))
+        on_top = shows('A high red shows over B normal', 0)
         lease(b, 60, 'low')
-        ok, s = wait(read, hue_is(60), 4)
-        check('B low yellow does not take over from red', not ok and hue_is(0)(s), s)
+        name = 'B low yellow does not take over from red'
+        yellow, s = wait(seen, hue_is(60), 4)
+        if yellow or not hue_is(0)(s):  # anything but red here is wrong, whatever was seen before
+            check(name, False, s)
+        elif on_top:
+            check(name, True, s)
+        else:
+            check(name, False, 'red was not proven on top, so there was nothing to take over: fix the earlier line '
+                  f'and run again ({s})', blocked=True)
         a.call('lighting.release', {'lease': red})
-        check('A releases red: B normal blue is back', *wait(read, hue_is(240), RIGHT_LAG))
+        shows('A releases red: B normal blue is back', 240)
         b.close()
-        check("B's connection closes: A low green is back", *wait(read, hue_is(120), RIGHT_LAG))
+        green = shows("B's connection closes: A low green is back", 120)
+        # reading as before ends the case only if A's green was proven and reads unlike before
+        proof = green and not same(last[0], before)
         a.close()
-        ok, s = wait(read, lambda s: same(s, before), RIGHT_LAG)
-        check('last lease ends: the lights are as before', ok, s)
+        given_back(check, 'last lease ends: the lights are as before', proof, read, before, RIGHT_LAG)
+        wait(read, lambda s: same(s, before), RIGHT_LAG)  # whatever the checks could prove
         time.sleep(5)
         s = read()
-        confirmed = check('...and still as before 5 s later', same(s, before), s)
+        confirmed = same(s, before)
+        check('...and still as before 5 s later', confirmed, s, blocked=confirmed and not proof)
 finally:
     if changed and confirmed:  # seen as before, and still so: nothing to write
         lights_put_back(underglow_way_back(before))

@@ -1316,6 +1316,53 @@ def wait(read, pred, seconds, poll=0.5):
         time.sleep(poll)
 
 
+def colour_taken(read, original, hue, seconds, tolerance=5):
+    """Waits for a plugin's colour on both halves and says whether the reading proves a lease:
+    (proven, unprovable, last reading). A half that read as that colour before the run and reads
+    exactly the same now proves nothing."""
+    shows = hue_is(hue, tolerance)
+
+    def unmoved(s):
+        return any(now == was and shows([was, was]) for now, was in zip(s, original))
+
+    ok, s = wait(read, lambda s: len(original) == 2 and shows(s) and not unmoved(s), seconds)
+    return ok, not ok and shows(s), s
+
+
+def leased_colour(check, name, read, original, hue, seconds, tolerance=5):
+    """colour_taken as a check; True only when the colour was proven."""
+    ok, unprovable, s = colour_taken(read, original, hue, seconds, tolerance)
+    if unprovable:
+        check(name, False, f'the underglow already read as hue {hue} before this and has not changed, so this '
+              'would pass with no lease: fix any earlier line or set another colour on the Lights page, and run '
+              f'again ({s})', blocked=True)
+    else:
+        check(name, ok, s)
+    return ok
+
+
+def given_back(check, name, taken, read, original, seconds, due=True):
+    """The underglow reads as before the run again. Lights that still differ fail. Reading as before
+    says something only after the colour was seen to be `taken`: lights that never changed read so
+    too. `due`: the step that gives them back was seen to happen; without it a lease may rightly
+    still hold them, so nothing is read."""
+    if not due:
+        check(name, False, 'the step that gives the lights back was not seen to happen, so how they read now proves '
+              'nothing: fix the earlier line and run again', blocked=True)
+        return False
+    ok, s = wait(read, lambda s: same(s, original), seconds)
+    if len(original) != 2 or (not taken and len(s) != 2):
+        check(name, False, f'no reading of both halves to compare (before {original}, now {s}): check that the '
+              'keyboard answers and run again', blocked=True)
+    elif ok and not taken:
+        check(name, False, 'the lights were not seen to change, so reading as before proves nothing: fix the earlier '
+              f'line or set another colour on the Lights page, and run again ({s})', blocked=True)
+    else:
+        check(name, ok, s)
+        return ok
+    return False
+
+
 class AppGone(RuntimeError):
     """The app's end of the API pipe is gone: the app ended (see App.exit_report)."""
 
