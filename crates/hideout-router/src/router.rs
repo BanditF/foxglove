@@ -592,6 +592,9 @@ pub struct Router {
     /// Each module's `[[actions]]` ids, when known: a button's `action` must name one
     /// (`ui.action`, spec v1.4).
     actions: HashMap<String, Vec<String>>,
+    /// Each module's `[[launch]]` ids, as `actions`: a button's `launch` must name one
+    /// (`ui.launch`, spec v1.29). The hub never starts anything from here.
+    launches: HashMap<String, Vec<String>>,
     /// Fact key prefixes the hub's panel host watches (`""` = every fact).
     hub_watch: Vec<String>,
     /// Each module's `[[settings]]` from its manifest, for the settings a v1 plugin keeps in
@@ -784,6 +787,7 @@ impl Router {
             next_call: 1,
             queue: VecDeque::new(),
             actions: HashMap::new(),
+            launches: HashMap::new(),
             hub_watch: Vec::new(),
             settings_decl: HashMap::new(),
             secrets_decl: HashMap::new(),
@@ -980,7 +984,8 @@ impl Router {
     /// Fills a known module's entry from its manifest (§4.7, §4.10): the name people read, the
     /// declared panel ids (a `ui.register` panel not declared is `ui.undeclared`; a legacy
     /// `plugin.toml` declares none), `activation.on = call`, and the `[[actions]]` ids
-    /// (`ui.action`). A module the router doesn't know is left alone.
+    /// (`ui.action`) and `[[launch]]` ids (`ui.launch`). A module the router doesn't know is
+    /// left alone.
     pub fn apply_manifest(&mut self, m: &hideout_contract::module::Module) {
         let Some(e) = self.modules.get_mut(&m.id) else {
             return;
@@ -991,6 +996,8 @@ impl Router {
         self.set_triggers(&m.id, Triggers::from_on(&m.activation_on));
         let actions = m.actions.iter().map(|a| a.decl.id.clone()).collect();
         self.set_actions(&m.id, actions);
+        let launches = m.launches.iter().map(|l| l.id.clone()).collect();
+        self.launches.insert(m.id.clone(), launches);
         self.settings_decl.insert(m.id.clone(), m.settings.clone());
         let secrets = m.secrets.iter().map(|s| s.name.clone()).collect();
         self.secrets_decl.insert(m.id.clone(), secrets);
@@ -2956,6 +2963,7 @@ impl Router {
         self.tokens.remove(id);
         self.faults.remove(id);
         self.actions.remove(id);
+        self.launches.remove(id);
         self.settings_decl.remove(id);
         self.secrets_decl.remove(id);
         self.secrets_told.remove(id);
@@ -4710,8 +4718,9 @@ impl Router {
         };
         let declared = self.modules.get(module).and_then(|m| m.panels.clone());
         let actions = self.actions.get(module).map(Vec::as_slice);
+        let launches = self.launches.get(module).map(Vec::as_slice);
         let (accepted, rejected) =
-            panel::register_with(&reg, declared.as_deref(), actions, &LIMITS);
+            panel::register_known(&reg, declared.as_deref(), actions, launches, &LIMITS);
         out.push(Out::Panels {
             module: module.into(),
             instance: reg.instance.clone(),

@@ -10,6 +10,7 @@ use crate::stream_view::{self, StreamDraw};
 use crate::streams::{StreamAct, StreamKey, Streams};
 use crate::view::ViewState;
 use egui::{Color32, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use hideout_contract::module::Slot;
 use hideout_contract::panel::Node;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -52,6 +53,14 @@ pub enum Go {
     Open { module: String, target: String },
     /// `action`: one of the module's `[[actions]]`.
     Action { module: String, action: String },
+    /// `launch` (v1.29): one of the module's `[[launch]]` entries, from the user's own press of
+    /// a button on its `page` panel. Already queued as [`HubCall::Launch`].
+    Launch {
+        module: String,
+        launch: String,
+        panel: String,
+        node: String,
+    },
 }
 
 /// Draws the panel `key` into `ui`. Unknown keys draw nothing.
@@ -114,8 +123,10 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
         {
             view.refocus = None;
         }
+        let page = panel.slot == Slot::Page;
         let mut d = Draw {
             key,
+            page,
             view,
             facts,
             assets,
@@ -144,8 +155,15 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
         host.emit(i);
     }
     for g in &go {
-        if let Go::Action { module, action } = g {
-            host.invoke(module, action);
+        match g {
+            Go::Action { module, action } => host.invoke(module, action),
+            Go::Launch {
+                module,
+                launch,
+                panel,
+                node,
+            } => host.launch_pressed(module, launch, panel, node),
+            Go::Open { .. } => {}
         }
     }
     report.go = go;
@@ -261,6 +279,8 @@ pub fn ellipsize(text: &str, max: usize) -> String {
 
 struct Draw<'a> {
     key: &'a PanelKey,
+    /// The panel is the module's `page`: the only place a `launch` button works.
+    page: bool,
     view: &'a mut ViewState,
     facts: &'a HashMap<String, Value>,
     assets: &'a Assets,
@@ -523,6 +543,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         "button" => {
             let action = s(&p, "action").map(String::from);
             let opens = s(&p, "opens").map(String::from);
+            let launch = s(&p, "launch").map(String::from);
             // `disabled` (#1117): drawn greyed, never clicked, never sends. The module says why beside it.
             let off = p.get("disabled").and_then(Value::as_bool).unwrap_or(false);
             ui.horizontal(|ui| {
@@ -571,14 +592,32 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                     return;
                 }
                 let module = d.key.module.clone();
+                // Only a keyboard press moves the focus (a mouse click leaves it).
+                let refocus = s(&p, "focus_after").filter(|_| button.has_focus() || pressed);
+                if let Some(launch) = launch {
+                    // Only the user's own click or key on the button itself, on the app's page,
+                    // while it is enabled: never a press made for them (`pressed`), and no
+                    // `click` event.
+                    if !(d.page && button.clicked() && !off && ui.is_enabled()) {
+                        return;
+                    }
+                    if let Some(to) = refocus {
+                        d.view.refocus = Some(to.to_string());
+                        d.view.refocus_frame = ui.ctx().cumulative_frame_nr();
+                    }
+                    d.go.push(Go::Launch {
+                        module,
+                        launch,
+                        panel: d.key.panel.clone(),
+                        node: n.id.clone(),
+                    });
+                    return;
+                }
                 match (action, opens) {
                     (Some(action), _) => d.go.push(Go::Action { module, action }),
                     (None, Some(target)) => d.go.push(Go::Open { module, target }),
                     (None, None) => {
-                        // Only a keyboard press moves the focus (a mouse click leaves it).
-                        if let (Some(to), true) =
-                            (s(&p, "focus_after"), button.has_focus() || pressed)
-                        {
+                        if let Some(to) = refocus {
                             d.view.refocus = Some(to.to_string());
                             d.view.refocus_frame = ui.ctx().cumulative_frame_nr();
                         }
