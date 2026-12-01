@@ -7,7 +7,7 @@
 use hideout_contract::messages::Visibility;
 use hideout_contract::module::Slot;
 use hideout_contract::panel::{Node, Register, ICONS, TONES};
-use hideout_panels::{panel_ui, tile_ui, PanelHost, PanelKey};
+use hideout_panels::{panel_ui, tile_ui, PanelHost, PanelKey, PanelState};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -179,6 +179,34 @@ fn a_stopped_tile_offers_open_only() {
         "the body's button is not drawn"
     );
     assert!(!report.open);
+}
+
+/// An app that is off with its Off not saved (#1553) greys as stopped, whichever of the two
+/// facts arrives first; a saved Off reads "Off".
+#[test]
+fn an_unsaved_off_greys_as_stopped() {
+    let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "t", "slot": "tile", "title": "T", "icon": "mic",
+         "tree": {"type": "button", "id": "go", "props": {"label": "Go"}}}]}))
+    .unwrap();
+    let banner = |host: &PanelHost| {
+        let p = host.panel(&PanelKey::new("m", "t")).unwrap();
+        (p.state.clone(), p.state.banner("Art").unwrap())
+    };
+    let stopped = (
+        PanelState::Greyed("stopped".into()),
+        "Art: Stopped, Off not saved.".to_string(),
+    );
+    let off = (PanelState::Greyed("off".into()), "Art: Off.".to_string());
+    let mut host = PanelHost::default();
+    host.register("m", "Art", None, &params);
+    host.set_fact("module.m.off", json!("busy"));
+    host.set_fact("module.m.state", json!("off"));
+    assert_eq!(banner(&host), stopped);
+    host.set_fact("module.m.off", Value::Null);
+    assert_eq!(banner(&host), off);
+    host.set_fact("module.m.off", json!("unsaved"));
+    assert_eq!(banner(&host), stopped);
 }
 
 #[test]

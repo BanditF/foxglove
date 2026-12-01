@@ -1627,7 +1627,11 @@ impl Hub {
     /// (§2.4) it reads "Starting". A held app (#1517) won't register, so nothing is under way.
     fn unregistered_look(&self, module: &str, tab_title: &str, popped: bool) -> Look {
         let held = self.held(module);
-        let state = if !held {
+        // Off, and not saved (#1553): stopped, held or not.
+        let unsaved = self.off_unsaved(module).is_some();
+        let state = if unsaved {
+            TabState::Stopped(hideout_panels::state_words("stopped").into())
+        } else if !held {
             TabState::Busy(hideout_panels::state_words("starting").into())
         } else if self.panels.module_state(module) == Some("off") {
             TabState::Off
@@ -1636,7 +1640,7 @@ impl Hub {
         };
         Look {
             // A tab just opened has no title yet.
-            title: if held && tab_title.is_empty() {
+            title: if (held || unsaved) && tab_title.is_empty() {
                 self.panels.module_name(module)
             } else {
                 tab_title.to_string()
@@ -1681,6 +1685,21 @@ impl Hub {
                 .fact(&format!("module.{module}.failed"))
                 .and_then(|v| v.as_str())
                 .is_some_and(|f| matches!(f, "launch" | "missing" | "version"))
+    }
+
+    /// Why the app's Off isn't saved, while it is off and `module.<id>.off` is set (#1553).
+    fn off_unsaved(&self, module: &str) -> Option<hideout_supervisor::words::OffUnsaved> {
+        use hideout_supervisor::words::OffUnsaved;
+        if self.panels.module_state(module) != Some("off") {
+            return None;
+        }
+        self.panels.off_unsaved(module).map(|v| {
+            if v == OffUnsaved::Busy.id() {
+                OffUnsaved::Busy
+            } else {
+                OffUnsaved::Unsaved
+            }
+        })
     }
 
     /// Safe mode holds the module back (`module.<id>.held`, #1517): a button that would start

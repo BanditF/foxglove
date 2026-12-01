@@ -80,6 +80,9 @@ pub fn state_words(state: &str) -> &'static str {
         "install-failed" => "Couldn't install or update",
         "revoked" => "Withdrawn",
         "off" => "Off",
+        // Not a state id: what an app that is off greys as while its Off isn't saved (#1553),
+        // hideout-supervisor's words.
+        "stopped" => "Stopped, Off not saved",
         _ => "Not running",
     }
 }
@@ -727,6 +730,14 @@ impl PanelHost {
             .and_then(Value::as_str)
     }
 
+    /// Why `module`'s Off isn't saved ("busy" or "unsaved"), while `module.<id>.off` is set
+    /// (#1553). Such an app is never drawn or worded Off.
+    pub fn off_unsaved(&self, module: &str) -> Option<&str> {
+        self.facts
+            .get(&format!("module.{module}.off"))
+            .and_then(Value::as_str)
+    }
+
     /// The restart countdown at `now`, while `module.<id>.restart` is set (§7.8).
     pub fn restart(&self, module: &str, now: Instant) -> Option<Restart> {
         let f = self.facts.get(&format!("module.{module}.restart"))?;
@@ -1068,6 +1079,11 @@ impl PanelHost {
     /// [`PanelHost::module_gone`] at a given time ("Last seen" counts from it). A greyed panel
     /// takes the newer state.
     pub fn module_gone_at(&mut self, module: &str, state: &str, now: Instant) {
+        let state = if state == "off" && self.off_unsaved(module).is_some() {
+            "stopped"
+        } else {
+            state
+        };
         let mut was_live = false;
         for p in self.panels.iter_mut().filter(|p| p.key.module == module) {
             match &p.state {
@@ -1320,6 +1336,23 @@ impl PanelHost {
                     Some(s) => {
                         let s = s.to_string();
                         self.module_gone(m, &s);
+                    }
+                }
+                true
+            }
+            // Panels already greyed as off take the other word when this changes (#1553).
+            Some((m, "off")) => {
+                if self.module_state(m) == Some("off") {
+                    let as_ = if self.off_unsaved(m).is_some() {
+                        "stopped"
+                    } else {
+                        "off"
+                    };
+                    for p in self.panels.iter_mut().filter(|p| p.key.module == m) {
+                        if matches!(&p.state, PanelState::Greyed(s) if s == "off" || s == "stopped")
+                        {
+                            p.state = PanelState::Greyed(as_.into());
+                        }
                     }
                 }
                 true
