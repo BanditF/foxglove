@@ -186,6 +186,9 @@ themselves." No setup, so no empty state: it works on first start. No microphone
   No **Try again**: an Allow reaches the running app only at its next start. The app asks again
   only when an OBS window appears. With OBS closed it still says "OBS isn't open". This state
   comes before "Needs password"; other errors stay "Can't reach OBS".
+  With a `--port` other than 4455, which the app file doesn't list, the tile instead says "Port
+  <port> can't be allowed. Use port 4455" with **How to fix**, and the section "How to fix it"
+  and the log line say how to go back to 4455 and remove `--port` from OBS's run line.
 - **Try again** (on "Needs password" only) reads the password again, once per press. Read:
   "Connecting…" and the app connects ("OBS isn't open" if OBS is closed). Refused: "Can't read
   the password. Allow “Keep its own secrets” for OBS on the Apps page, then quit Hideout and

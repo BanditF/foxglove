@@ -322,24 +322,25 @@ fn try_again_connects_once_the_password_is_saved() {
 /// The states a refused connection must never be taken for.
 const NOT_THE_REASON: [&str; 2] = ["Can't reach OBS", "Needs password"];
 
-/// What must hold (#1534): an app that isn't allowed to connect says so, with how to allow it.
+/// What must hold (#1534): an app that isn't allowed to connect says so, with what to do. The
+/// stand-in's port is not the one the app files list, so that is "How to fix it" (#1570).
 #[test]
-fn an_app_not_allowed_to_connect_says_how_to_allow_it() {
+fn an_app_not_allowed_to_connect_says_how_to_fix_it() {
     let Fixture {
         hideout, hub, port, ..
     } = fixture(&["net.connect:"]);
     start_app(&hub, port);
 
     let page = hideout.goes_to("Can't connect to OBS", &NOT_THE_REASON);
-    assert!(page.contains("How to allow it"), "{page}");
+    assert!(page.contains("How to fix it"), "{page}");
     assert!(page.contains("choose Quit Hideout"), "{page}");
     assert!(!page.contains("Try again"), "{page}");
 }
 
 /// What must hold (#1534): when a connected app loses the permission, it goes straight to saying
-/// how to allow it.
+/// what to do.
 #[test]
-fn a_connection_that_is_no_longer_allowed_says_how_to_allow_it() {
+fn a_connection_that_is_no_longer_allowed_says_how_to_fix_it() {
     let Fixture {
         hideout,
         hub,
@@ -357,6 +358,6 @@ fn a_connection_that_is_no_longer_allowed_says_how_to_allow_it() {
     hub.act(|r| r.set_module_grants(ID, without));
 
     let page = hideout.goes_to("Can't connect to OBS", &NOT_THE_REASON);
-    assert!(page.contains("How to allow it"), "{page}");
-    assert!(page.contains("start at step 6"), "{page}");
+    assert!(page.contains("How to fix it"), "{page}");
+    assert!(page.contains("Set Server Port to 4455."), "{page}");
 }

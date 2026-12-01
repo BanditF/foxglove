@@ -25,7 +25,8 @@
 //!   only when an OBS window appears.
 //!
 //! The scene name goes on the panel under the symbol. Options: `--port N` (4455; the manifest's
-//! permission has to match), `--no-lights`, `--no-panel`.
+//! permission has to match), `--no-lights`, `--no-panel`. The app files list only 4455, so in
+//! Hideout a refused connection on another port says how to get back to 4455 ("How to fix").
 
 #[cfg(test)]
 mod hub_test;
@@ -410,7 +411,7 @@ fn port_of(args: &[String]) -> u16 {
     args.windows(2)
         .find(|w| w[0] == "--port")
         .and_then(|w| w[1].parse().ok())
-        .unwrap_or(4455)
+        .unwrap_or(module_ui::LISTED_PORT)
 }
 
 /// The app, once connected: until Foxglove goes away.
@@ -591,7 +592,8 @@ fn burst(
 mod port_tests {
     use super::*;
 
-    /// With `--port 4460`, the tile, the steps and the log line name 4460.
+    /// With `--port 4460`, which Hideout can't allow, a refused connection says to go back to
+    /// 4455; the other steps name 4460.
     #[test]
     fn the_copy_names_the_port_given() {
         let args: Vec<String> = ["--port", "4460"].map(String::from).to_vec();
@@ -601,13 +603,14 @@ mod port_tests {
         let refused = module_ui::panels(&Link::CantConnect, port);
         assert_eq!(
             refused[0]["tree"]["children"][1]["props"]["text"],
-            "Allow “Connect to 127.0.0.1 on port 4460” in Hideout"
+            "Port 4460 can't be allowed. Use port 4455"
         );
         let page = refused[1].to_string();
         assert!(
-            page.contains("Tick “Connect to 127.0.0.1 on port 4460”."),
+            !page.contains("Tick “Connect to 127.0.0.1 on port 4460”"),
             "{page}"
         );
+        assert!(page.contains("Set Server Port to 4455."), "{page}");
         for link in [Link::Unreachable, Link::NeedsPassword] {
             let page = module_ui::panels(&link, port)[1].to_string();
             assert!(page.contains("Set Server Port to 4460."), "{page}");

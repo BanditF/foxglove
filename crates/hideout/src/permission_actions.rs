@@ -16,6 +16,7 @@ use hideout_registry::permission::{
 use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_shell::egui;
+use hideout_shell::modules_list::offers_turn_off;
 use hideout_shell::permission_dialog::{
     file_of, first_run_header, header, keep_allow_first, keep_changed_open, keep_history,
     keep_off_note, keep_void_line, update_no_switch_body, Allowed, FirstRun, Group, HeaderKind,
@@ -738,6 +739,22 @@ pub(crate) fn waits_for_restart(runs: RunMode, granted: &[String]) -> bool {
     runs == RunMode::Contained && matches!(plan_for(granted), Plan::Outside(_))
 }
 
+/// The line for a copy that [`waits_for_restart`], by what its Apps-page row offers: the
+/// steps to start it again where the row has Turn off, else that it is starting again (an
+/// update's swap, a planned restart). `None` in any other state, where neither is so.
+fn access_line(hub: &Hub, id: &str) -> Option<fn(Option<&str>) -> String> {
+    use hideout_supervisor::words;
+    let fact = |key: &str| hub.read(|r| r.fact(&format!("module.{id}.{key}")).cloned());
+    let state = fact("state");
+    let state = state.as_ref().and_then(|v| v.as_str());
+    let counted = fact("restart").is_some_and(|v| !v.is_null());
+    match state {
+        _ if offers_turn_off(state, counted) => Some(words::allowed_access_later),
+        Some("updating" | "restarting") => Some(words::allowed_access_restarting),
+        _ => None,
+    }
+}
+
 /// Whether `note` is one of the lines about what a running app gets later (#1561, #1570),
 /// whatever name it uses: the only notes that are written again as things change.
 fn is_later_line(note: &str) -> bool {
@@ -746,6 +763,7 @@ fn is_later_line(note: &str) -> bool {
         words::allowed_secrets_later,
         words::allowed_secrets_with_update,
         words::allowed_access_later,
+        words::allowed_access_restarting,
     ]
     .iter()
     .any(|line| {
@@ -1130,11 +1148,11 @@ impl PermUi {
     }
 
     /// Says when a running copy gets what an Allow gave it, only on an entry with no other
-    /// line. Any network or your files under a contained copy: at its next start (#1570),
-    /// which covers saved secrets too. Else saved secrets (#1561), only where the router says
-    /// a copy that connected before the Allow doesn't get them yet: with its update when a
-    /// swap restarts it, by itself or on the **Review** that `review` says this Allow was;
-    /// else at its next start.
+    /// line. Any network or your files under a contained copy: at its next start (#1570,
+    /// worded by [`access_line`]), which covers saved secrets too. Else saved secrets (#1561),
+    /// only where the router says a copy that connected before the Allow doesn't get them
+    /// yet: with its update when a swap restarts it, by itself or on the **Review** that
+    /// `review` says this Allow was; else at its next start.
     fn note_later(&mut self, id: &str, review: bool) {
         use hideout_supervisor::words;
         let with_update = match self.staged(id) {
@@ -1146,7 +1164,8 @@ impl PermUi {
             let granted: Vec<String> = e.view.granted.iter().map(|i| i.raw.clone()).collect();
             e.id == id && e.enabled && waits_for_restart(e.runs, &granted)
         });
-        if !restart && !secrets_not_yet(&self.hub, id) {
+        let access = restart.then(|| access_line(&self.hub, id)).flatten();
+        if access.is_none() && !secrets_not_yet(&self.hub, id) {
             return;
         }
         let name = self.name_of(id);
@@ -1156,12 +1175,10 @@ impl PermUi {
         if e.note.as_ref().is_some_and(|n| !is_later_line(n)) {
             return;
         }
-        let line = if restart {
-            words::allowed_access_later
-        } else if with_update {
-            words::allowed_secrets_with_update
-        } else {
-            words::allowed_secrets_later
+        let line = match access {
+            Some(line) => line,
+            None if with_update => words::allowed_secrets_with_update,
+            None => words::allowed_secrets_later,
         };
         e.note = Some(line(name.as_deref()));
     }
@@ -3232,6 +3249,30 @@ mod tests {
         e.runs = RunMode::Contained;
         f.ui.note_later(ID, false);
         assert_eq!(note(&f), Some(words::allowed_access_later(Some("Vulpes"))));
+        // The line follows what the app's row offers.
+        let later = Some(words::allowed_access_later(Some("Vulpes")));
+        let starting = Some(words::allowed_access_restarting(Some("Vulpes")));
+        let counted = serde_json::json!({"delay_s": 4, "crash": 2, "of": 5});
+        let none = serde_json::Value::Null;
+        for (state, restart, line) in [
+            ("running", &none, &later),
+            ("starting", &none, &later),
+            ("restarting", &counted, &later),
+            ("restarting", &none, &starting),
+            ("update-busy", &none, &None),
+            ("update-waiting", &none, &None),
+            ("updating", &none, &starting),
+        ] {
+            let state_fact = serde_json::Value::from(state);
+            for (key, value) in [("state", state_fact), ("restart", restart.clone())] {
+                f.ui.hub
+                    .act(|r| r.publish(&format!("module.{ID}.{key}"), value));
+            }
+            let e = f.ui.entries.iter_mut().find(|e| e.id == ID).unwrap();
+            e.note = None;
+            f.ui.note_later(ID, false);
+            assert_eq!(&note(&f), line, "{state} {restart}");
+        }
         // Read again with no such copy: the line is gone.
         f.ui.refresh();
         assert_eq!(note(&f), None);

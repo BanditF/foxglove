@@ -741,6 +741,8 @@ pub fn every_string() -> Vec<String> {
         PIPE_ACCESS_LATER.into(),
         allowed_access_later(Some("Art")),
         allowed_access_later(None),
+        allowed_access_restarting(Some("Art")),
+        allowed_access_restarting(None),
         allowed_secrets_later(Some("Art")),
         allowed_secrets_later(None),
         allowed_secrets_with_update(Some("Art")),
@@ -927,8 +929,8 @@ pub const PIPE_SECRETS_WITH_UPDATE: &str =
 
 /// The control pipe's line for [`allowed_access_later`]'s case (#1570).
 pub const PIPE_ACCESS_LATER: &str =
-    "the running app gets this when it starts again: to start it again now, turn it off and then \
-     turn it on again on the Apps page";
+    "the running app gets this when it starts again: to start it again now, on the Apps page \
+     open More actions on its row, choose Turn off, then choose Turn on";
 
 /// The line after an Allow in the same case (the Apps page, an app's page).
 pub fn allowed_secrets_later(name: Option<&str>) -> String {
@@ -952,8 +954,15 @@ pub fn allowed_access_later(name: Option<&str>) -> String {
     let name = name.unwrap_or("This app");
     format!(
         "Allowed. {name} is running, so it gets this when it starts again. To start it again \
-         now, choose Turn off, then Turn on, on the Apps page."
+         now, on the Apps page open More actions on its row, choose Turn off, then choose Turn on."
     )
+}
+
+/// [`allowed_access_later`]'s case while the app's row offers no Turn off because a new copy
+/// is starting anyway (an update's swap, a planned restart).
+pub fn allowed_access_restarting(name: Option<&str>) -> String {
+    let name = name.unwrap_or("This app");
+    format!("Allowed. {name} is starting again, so it gets this once it has started.")
 }
 
 /// The name a line may use for the app `id` (#1561): the one given, unless it is empty or only
@@ -1801,7 +1810,11 @@ mod tests {
             ),
             (
                 allowed_access_later(no),
-                "Allowed. This app is running, so it gets this when it starts again. To start it again now, choose Turn off, then Turn on, on the Apps page.".into(),
+                "Allowed. This app is running, so it gets this when it starts again. To start it again now, on the Apps page open More actions on its row, choose Turn off, then choose Turn on.".into(),
+            ),
+            (
+                allowed_access_restarting(no),
+                "Allowed. This app is starting again, so it gets this once it has started.".into(),
             ),
             (
                 allowed_secrets_with_update(no),
@@ -1833,11 +1846,15 @@ mod tests {
         );
         assert_eq!(
             allowed_access_later(Some("Art")),
-            "Allowed. Art is running, so it gets this when it starts again. To start it again now, choose Turn off, then Turn on, on the Apps page."
+            "Allowed. Art is running, so it gets this when it starts again. To start it again now, on the Apps page open More actions on its row, choose Turn off, then choose Turn on."
+        );
+        assert_eq!(
+            allowed_access_restarting(Some("Art")),
+            "Allowed. Art is starting again, so it gets this once it has started."
         );
         assert_eq!(
             PIPE_ACCESS_LATER,
-            "the running app gets this when it starts again: to start it again now, turn it off and then turn it on again on the Apps page"
+            "the running app gets this when it starts again: to start it again now, on the Apps page open More actions on its row, choose Turn off, then choose Turn on"
         );
         assert_eq!(
             allowed_secrets_with_update(Some("Art")),
@@ -2382,6 +2399,7 @@ mod tests {
             allowed_secrets_later(Some("Foxglove")),
             PIPE_ACCESS_LATER.into(),
             allowed_access_later(Some("Foxglove")),
+            allowed_access_restarting(Some("Foxglove")),
             not_saved_keeps_read(Some("Foxglove")),
             not_saved_live_stream(true, Some("Foxglove")),
             PIPE_NOT_SAVED.into(),

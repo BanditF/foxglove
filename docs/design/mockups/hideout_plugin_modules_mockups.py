@@ -215,7 +215,7 @@ STATE_ROWS = [
         ("following", T(ORGB, value="Following", sub="OpenRGB on this PC", tone="active")),
         ("first run", T(ORGB, value="Waiting for OpenRGB", sub="Add Foxglove in OpenRGB", tone="attention", button="How to connect")),
         ("quiet", T(ORGB, value="Waiting for OpenRGB", sub="Last colours 3 min ago", tone="off")),
-        ("port busy", T(ORGB, value="Port 5568 is busy", sub="Another app uses it", tone="attention", button="Try again")),
+        ("port busy", T(ORGB, value="Port 5568 is busy", sub="Another program uses it. Close it, then choose Try again.", tone="attention", button="Try again")),
     ]),
 ]
 
@@ -344,7 +344,7 @@ def pages():
     y += 76
     y = section(d, x, y, "How to connect")
     steps = ["In OBS, open Tools > WebSocket Server Settings.", "Tick Enable WebSocket server.",
-             "Leave Server Port at 4455.", "If Enable Authentication is ticked, copy the", "password, then click Enter password below."]
+             "Set Server Port to 4455.", "If Enable Authentication is ticked, copy the", "password, then click Enter password below."]
     nums = [1, 2, 3, 4, None]
     for n, s in zip(nums, steps):
         if n:

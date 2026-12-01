@@ -700,6 +700,17 @@ impl Restarts {
     }
 }
 
+/// Whether the menu of an app that is on offers [`TURN_OFF`] in `state`: also while it is on
+/// but not running yet, and while it restarts after a crash (`counted`: it has a restart
+/// fact). Not while a swap or a planned restart is under way.
+pub fn offers_turn_off(state: Option<&str>, counted: bool) -> bool {
+    match state {
+        None | Some("running" | "starting" | "waiting" | "idle") => true,
+        Some("restarting") => counted,
+        _ => false,
+    }
+}
+
 /// The row for a module from its facts (`fact` takes the full fact name). `restart` is
 /// [`Restarts::left`]'s answer for it. A waiting module's root isn't named without the list
 /// ([`row_in`]).
@@ -990,14 +1001,7 @@ pub fn row_changed(
         .and_then(|p| Held::of(p.does));
     let main = main.filter(|_| held.is_none());
     let on = m.enabled && state.as_deref().is_none_or(|s| s == "running");
-    // Turn off is also in the menu of an app that is on but not running yet. Not while a swap
-    // or a planned restart (no restart fact) is under way.
-    let can_turn_off = m.enabled
-        && match state.as_deref() {
-            None | Some("running" | "starting" | "waiting" | "idle") => true,
-            Some("restarting") => restart.is_some(),
-            _ => false,
-        };
+    let can_turn_off = m.enabled && offers_turn_off(state.as_deref(), restart.is_some());
     let check_note = checks
         .then(|| match check.as_deref() {
             Some("checking") => Some(words::checking_source(&m.name)),
