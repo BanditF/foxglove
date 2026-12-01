@@ -38,7 +38,9 @@ pub fn review_dir() -> PathBuf {
 /// The build target's `tmp` folder.
 fn target_tmp() -> PathBuf {
     match option_env!("CARGO_TARGET_TMPDIR") {
-        Some(dir) => PathBuf::from(dir),
+        // Rebuilt from its parts: a `CARGO_TARGET_DIR` written with `/` keeps them, and
+        // programs such as `cmd` read those as switches.
+        Some(dir) => Path::new(dir).components().collect(),
         // Unit tests are built without that variable. Their program is
         // `<target>\<profile>\deps\<name>`.
         None => std::env::current_exe()
