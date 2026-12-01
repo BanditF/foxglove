@@ -35,12 +35,31 @@ const ALLOW_STEPS: &str = "If you already allowed it, start at step 6.\n\
     6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
     This doesn't close OBS or stop a stream or recording.\n\
     7. Open Hideout again.";
+
+#[cfg(test)]
+thread_local! {
+    /// A port counted as listed on this thread besides [`LISTED_PORT`]: hub_test.rs's stand-in.
+    pub static ALSO_LISTED: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the app files list `net.connect` for `port`, so Hideout can allow it.
+fn listed(port: u16) -> bool {
+    #[cfg(test)]
+    {
+        if ALSO_LISTED.get() == Some(port) {
+            return true;
+        }
+    }
+    port == LISTED_PORT
+}
+
 /// The log's line for [`Link::CantConnect`], for the `port` in use.
 pub fn cant_connect_log(port: u16) -> String {
-    if port != LISTED_PORT {
+    if !listed(port) {
         return format!(
             "not allowed to connect to OBS on port {port}: Hideout can only allow port \
-             {LISTED_PORT} for it; set OBS's Server Port to {LISTED_PORT} and remove --port {port}"
+             {LISTED_PORT} for it; set OBS's Server Port to {LISTED_PORT} and remove --port \
+             {port} from the run line in OBS's app file"
         );
     }
     format!(
@@ -70,7 +89,7 @@ fn fix_steps(port: u16) -> String {
         "OBS was started with port {port}, but Hideout can only allow port {LISTED_PORT} for it.\n\
          1. In OBS, open Tools > WebSocket Server Settings.\n\
          2. Set Server Port to {LISTED_PORT}.\n\
-         3. Remove “--port {port}” from OBS's run line.\n\
+         3. In Hideout, open OBS's app file and remove “--port {port}” from its run line.\n\
          4. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
          This doesn't close OBS or stop a stream or recording.\n\
          5. Open Hideout again."
@@ -152,7 +171,7 @@ pub fn tile(link: &Link, port: u16) -> Tile {
             ..Tile::default()
         },
         Link::CantConnect => {
-            let (sub, button) = if port == LISTED_PORT {
+            let (sub, button) = if listed(port) {
                 let sub = format!("Allow “Connect to 127.0.0.1 on port {port}” in Hideout");
                 (sub, "How to allow")
             } else {
@@ -226,7 +245,7 @@ pub fn panels(link: &Link, port: u16) -> Vec<Value> {
     };
     match link {
         Link::NotAllowed => page.push(allow("How to allow it", ALLOW_STEPS)),
-        Link::CantConnect if port == LISTED_PORT => {
+        Link::CantConnect if listed(port) => {
             page.push(allow("How to allow it", &connect_steps(port)))
         }
         Link::CantConnect => page.push(allow("How to fix it", &fix_steps(port))),
@@ -483,7 +502,7 @@ mod tests {
             "OBS was started with port 4460, but Hideout can only allow port 4455 for it.\n\
              1. In OBS, open Tools > WebSocket Server Settings.\n\
              2. Set Server Port to 4455.\n\
-             3. Remove “--port 4460” from OBS's run line.\n\
+             3. In Hideout, open OBS's app file and remove “--port 4460” from its run line.\n\
              4. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
              again. This doesn't close OBS or stop a stream or recording.\n\
              5. Open Hideout again."
@@ -492,7 +511,8 @@ mod tests {
         assert_eq!(
             cant_connect_log(4460),
             "not allowed to connect to OBS on port 4460: Hideout can only allow port 4455 for \
-             it; set OBS's Server Port to 4455 and remove --port 4460"
+             it; set OBS's Server Port to 4455 and remove --port 4460 from the run line in OBS's \
+             app file"
         );
     }
 

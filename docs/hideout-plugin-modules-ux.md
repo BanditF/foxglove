@@ -188,7 +188,8 @@ themselves." No setup, so no empty state: it works on first start. No microphone
   comes before "Needs password"; other errors stay "Can't reach OBS".
   With a `--port` other than 4455, which the app file doesn't list, the tile instead says "Port
   <port> can't be allowed. Use port 4455" with **How to fix**, and the section "How to fix it"
-  and the log line say how to go back to 4455 and remove `--port` from OBS's run line.
+  and the log line say how to go back to 4455 and remove `--port` from the run line in OBS's app
+  file.
 - **Try again** (on "Needs password" only) reads the password again, once per press. Read:
   "Connecting…" and the app connects ("OBS isn't open" if OBS is closed). Refused: "Can't read
   the password. Allow “Keep its own secrets” for OBS on the Apps page, then quit Hideout and
