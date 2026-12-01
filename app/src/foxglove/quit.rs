@@ -81,6 +81,8 @@ pub fn quit_with<T>(why: &str, hand_back: impl FnOnce(&str), exit: impl FnOnce()
 
 /// The app's hand-backs before it exits, within [`BUDGET`]. Logs how it went.
 pub fn hand_back(why: &str) {
+    // A suspend from here on writes no PC light (#1610).
+    super::lights_dark::quitting();
     let start = Instant::now();
     let chains: Vec<Chain> = vec![
         (
