@@ -96,6 +96,19 @@ fn assert_shell_tables(home: &Path) {
     assert!(p.rest.contains_key("windows"));
 }
 
+fn table(text: &str) -> toml::Table {
+    toml::from_str(text).unwrap()
+}
+
+/// What the file holds besides the shell's own keys.
+fn others(path: &Path) -> toml::Table {
+    let mut t = table(&std::fs::read_to_string(path).unwrap());
+    for key in ["theme", "window", "tray", "keys", "windows"] {
+        t.remove(key);
+    }
+    t
+}
+
 fn busy<T: std::fmt::Debug>(r: Result<T, Failure>) -> bool {
     matches!(r, Err(Failure::Io(e))
         if e.kind() == io::ErrorKind::WouldBlock && e.to_string().contains("hideout.toml.lock"))
@@ -194,11 +207,6 @@ fn a_file_that_cant_be_read_or_parsed_is_refused_and_not_written_over() {
     for (name, bad) in [
         ("unparsed", &b"theme = ["[..]),
         ("unread", &[0xff, 0xfe, 0x00][..]),
-        // Settings text, but one of the shell's own values isn't one it knows.
-        (
-            "unknown-value",
-            &b"theme = \"purple\"\n[modules.foxglove]\nenabled = false\n"[..],
-        ),
     ] {
         let f = fx(name);
         let prefs = changed(&f.home);
@@ -214,4 +222,46 @@ fn a_file_that_cant_be_read_or_parsed_is_refused_and_not_written_over() {
         assert_shell_tables(&f.home);
         assert_eq!(saved_on(&f.home), Some(false), "{name}");
     }
+}
+
+#[test]
+fn a_shell_value_that_cant_be_read_is_replaced_and_everything_else_is_kept() {
+    let kept = "safe_mode = true\n\n[modules.foxglove]\nenabled = false\nratio = 0.5\n\n\
+                [[sources]]\nid = \"main\"\n";
+    let bad = format!("theme = \"purple\"\ntray = 3\n{kept}");
+    let f = fx("unknown-value");
+    let prefs = changed(&f.home);
+    let path = file(&f.home);
+    std::fs::write(&path, &bad).unwrap();
+    assert!(
+        Prefs::load(&path).1.is_some(),
+        "not preferences it can read"
+    );
+
+    prefs.save(&path).unwrap();
+    assert_shell_tables(&f.home);
+    assert_eq!(others(&path), table(kept));
+
+    // A key of its own that the shell holds nothing for goes, whatever the file had.
+    std::fs::write(&path, &bad).unwrap();
+    Prefs::default().save(&path).unwrap();
+    let (p, err) = Prefs::load(&path);
+    assert_eq!(err, None);
+    assert_eq!(p.theme, ThemeChoice::System);
+    assert!(p.tray.is_empty());
+    assert_eq!(others(&path), table(kept));
+}
+
+#[test]
+fn a_save_with_no_file_writes_only_the_shells_own_tables() {
+    let f = fx("no-file");
+    let prefs = changed(&f.home);
+    assert!(prefs.rest.contains_key("modules"), "held since it was read");
+    let path = file(&f.home);
+    std::fs::remove_file(&path).unwrap();
+
+    prefs.save(&path).unwrap();
+    assert_shell_tables(&f.home);
+    assert_eq!(others(&path), toml::Table::new());
+    assert_eq!(saved_on(&f.home), None, "the app isn't turned back on");
 }
