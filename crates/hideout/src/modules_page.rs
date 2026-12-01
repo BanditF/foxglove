@@ -27,6 +27,10 @@ pub trait Actions {
     fn go_back(&self, id: &str);
     fn turn_off(&self, id: &str) -> Result<(), String>;
     fn turn_on(&self, id: &str) -> Result<(), String>;
+    /// Whether the last refused turn on of `id` was a held settings file. Says so once.
+    fn take_on_busy(&self, _id: &str) -> bool {
+        false
+    }
     /// A hand-over begins: the row is saved as on without starting it and held, so a hub that
     /// restarts before the app started brings it up. Fakes may do nothing.
     fn begin_hand_over(&self, _id: &str) -> Result<(), String> {
@@ -215,6 +219,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     }
     fn turn_on(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::turn_on(self, id)
+    }
+    fn take_on_busy(&self, id: &str) -> bool {
+        hideout_supervisor::driver::Supervisor::take_on_busy(self, id)
     }
     fn begin_hand_over(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::begin_hand_over(self, id)
@@ -580,12 +587,32 @@ impl ModulesPage {
                     false
                 }
                 (Does::TurnOff, Some(a)) => {
-                    match a.turn_off(&id) {
-                        Ok(()) => self.ask.clear_turn_on_failed(&id),
-                        // The supervisor logs why.
-                        Err(_) => self.ask.set_turn_off_unsaved(&id),
+                    self.ask.clear_turn_on_failed(&id);
+                    // An Off that isn't saved stays on in the list (#1553): the row draws it as
+                    // stopped from the supervisor's fact, and the supervisor logs why.
+                    if a.turn_off(&id).is_ok() {
+                        self.set_enabled(&id, false);
                     }
-                    self.set_enabled(&id, false);
+                    false
+                }
+                (Does::StartAgainOn, Some(a)) => {
+                    self.ask.clear_turn_on_failed(&id);
+                    match a.turn_on(&id) {
+                        Ok(()) => self.after_start(&id, Ok(())),
+                        Err(_) if self.perm.as_ref().is_some_and(|p| p.needs_ok(&id)) => {
+                            if let Some(p) = self.perm.as_mut() {
+                                p.open(&id, crate::permission_actions::Opener::TurnOn);
+                            }
+                        }
+                        Err(why) => {
+                            if a.take_on_busy(&id) {
+                                let line = hideout_supervisor::words::START_AGAIN_BUSY;
+                                self.ask.set_turn_on_failed(&id, line.into());
+                            } else {
+                                self.after_start(&id, Err(why));
+                            }
+                        }
+                    }
                     false
                 }
                 (Does::TurnOn, Some(a)) => {
@@ -1260,7 +1287,17 @@ impl ModulesPage {
         }
         for r in &mut rows {
             r.removal = self.ask.state(&r.id);
+            // A refused Start again says nothing once the Off is saved or the app runs.
+            let busy = hideout_supervisor::words::START_AGAIN_BUSY;
+            if r.off_unsaved.is_none() && self.ask.turn_on_line(&r.id) == Some(busy) {
+                self.ask.clear_turn_on_failed(&r.id);
+            }
             r.turn_on_note = self.ask.turn_on_line(&r.id).map(String::from);
+            if r.off_unsaved.is_some() {
+                let folder = hideout_shell::paths::HubPaths::from_env()
+                    .map_or_else(String::new, |p| p.root.display().to_string());
+                hideout_shell::modules_list::off_unsaved_words(r, &folder);
+            }
         }
         // While an app's standalone copy is being closed, a Turn on would start it beside that
         // copy: the button comes back when the hand-over is done (#1561).
@@ -1736,6 +1773,9 @@ mod tests {
                 return Err("inventory not written".into());
             }
             Ok(())
+        }
+        fn take_on_busy(&self, id: &str) -> bool {
+            id == "m.nosave"
         }
         fn begin_hand_over(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("begin {id}"));
@@ -2287,12 +2327,12 @@ mod tests {
         assert_eq!(state(&mut page, "m.late"), Some(Some(Removal::Failed)));
     }
 
-    /// A Turn off that can't be saved says so under that row, not under one that was saved
-    /// (#1561); the line goes with the next Turn on, and with the app leaving the list.
+    /// #1553: a Turn off that fails draws nothing as Off (the supervisor's fact says what the
+    /// row is), and a Start again refused for a held settings file says so.
     #[test]
-    fn an_unsaved_turn_off_says_so_under_the_row() {
+    fn a_failed_turn_off_leaves_the_app_on_in_the_list() {
         use hideout_shell::modules_list::{Click, Does};
-        use hideout_supervisor::words::NOT_SAVED_APP;
+        use hideout_supervisor::words::START_AGAIN_BUSY;
         let inst = |id: &str| Installed {
             adopted: false,
             id: id.into(),
@@ -2303,9 +2343,8 @@ mod tests {
             dev_folder: None,
         };
         let log = Log::default();
-        let fresh = Fresh::default();
         let mut page = ModulesPage {
-            installed: vec![inst("m.stuck"), inst("m.fine"), inst("m.broken")],
+            installed: vec![inst("m.stuck"), inst("m.fine"), inst("m.nosave")],
             facts: None,
             actions: Some(Box::new(log.clone())),
             safe_by_closes: false,
@@ -2316,32 +2355,24 @@ mod tests {
             grant: None,
             perm: None,
             finder: None,
-            fresh: Some(fresh.clone()),
+            fresh: None,
             discover: None,
         };
-        let line = |p: &mut ModulesPage, id: &str| {
-            let rows = p.rows().0;
-            let row = rows.into_iter().find(|r| r.id == id).unwrap();
-            row.turn_on_note
+        let enabled = |p: &ModulesPage, id: &str| -> bool {
+            p.installed.iter().any(|m| m.id == id && m.enabled)
         };
         page.on_click(Click::Primary("m.stuck".into(), Does::TurnOff));
         page.on_click(Click::Primary("m.fine".into(), Does::TurnOff));
         assert_eq!(*log.0.borrow(), ["turn-off m.stuck", "turn-off m.fine"]);
-        assert_eq!(line(&mut page, "m.stuck").as_deref(), Some(NOT_SAVED_APP));
-        assert_eq!(line(&mut page, "m.fine"), None);
-        page.on_click(Click::Primary("m.stuck".into(), Does::TurnOn));
-        assert_eq!(line(&mut page, "m.stuck"), None);
-        // A Turn on that fails too: the line about the Turn off doesn't outlive it.
-        page.on_click(Click::Primary("m.broken".into(), Does::TurnOff));
-        assert_eq!(line(&mut page, "m.broken").as_deref(), Some(NOT_SAVED_APP));
-        page.on_click(Click::Primary("m.broken".into(), Does::TurnOn));
-        assert_eq!(line(&mut page, "m.broken"), None);
-        // A new list without the app: the page drops its line.
-        page.on_click(Click::Primary("m.stuck".into(), Does::TurnOff));
-        assert!(page.ask.turn_on_line("m.stuck").is_some());
-        assert!(fresh.put(vec![inst("m.fine")]));
-        page.rows();
+        assert!(enabled(&page, "m.stuck"));
+        assert!(!enabled(&page, "m.fine"));
         assert_eq!(page.ask.turn_on_line("m.stuck"), None);
+        page.on_click(Click::Primary("m.nosave".into(), Does::StartAgainOn));
+        assert_eq!(log.0.borrow().last().unwrap(), "turn-on m.nosave");
+        assert_eq!(page.ask.turn_on_line("m.nosave"), Some(START_AGAIN_BUSY));
+        // No unsaved Off on the row any more: the line goes.
+        page.rows();
+        assert_eq!(page.ask.turn_on_line("m.nosave"), None);
     }
 
     /// Without a supervisor (a second hub) the confirm removes nothing and the row stays.

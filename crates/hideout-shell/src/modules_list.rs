@@ -3202,12 +3202,14 @@ mod tests {
             dev_folder: None,
             adopted: true,
         };
-        let fact = |k: &str| match k.strip_prefix("module.m.one.")? {
-            "state" => Some(Value::from("off")),
-            "off" => Some(Value::from(why)),
-            "revoked" if others => Some(serde_json::json!({"version": "1.0.0"})),
-            "earlier" if others => Some(Value::from("checking")),
-            _ => None,
+        let fact = |k: &str| -> Option<Value> {
+            match k.strip_prefix("module.m.one.")? {
+                "state" => Some(Value::from("off")),
+                "off" => Some(Value::from(why)),
+                "revoked" if others => Some(serde_json::json!({"version": "1.0.0"})),
+                "earlier" if others => Some(Value::from("checking")),
+                _ => None,
+            }
         };
         row_changed(&app, &[], &fact, None, others)
     }
