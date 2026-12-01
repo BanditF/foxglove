@@ -2155,10 +2155,7 @@ mod tests {
             "{t}"
         );
         let (c, t) = ask(&f.pipe, "revoke foxglove --keyboard");
-        assert_eq!(
-            (c, t.as_str()),
-            (DONE, "keyboard permission turned off\n")
-        );
+        assert_eq!((c, t.as_str()), (DONE, "keyboard permission turned off\n"));
     }
 
     /// #1586: `--keyboard` counts only where that permission is on.
