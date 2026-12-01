@@ -1115,7 +1115,7 @@ fn renders_the_turn_off_rows_for_review() {
         eprintln!("no system font; state review skipped");
         return;
     };
-    save_png_in_target("built-modules-turn-off-rows.png", w, 660, px);
+    save_png("built-modules-turn-off-rows.png", w, 660, px);
     let mut parts = Vec::new();
     for (one, (.., label)) in rows.chunks(1).zip(cases) {
         // The menu button's node, from a context of its own: ids don't differ between contexts.
@@ -1140,7 +1140,7 @@ fn renders_the_turn_off_rows_for_review() {
         parts.push((w, h, px));
     }
     let (w, h, img) = stack(parts);
-    save_png_in_target("built-modules-turn-off-menus.png", w, h, img);
+    save_png("built-modules-turn-off-menus.png", w, h, img);
 }
 
 /// The tray sheet: for each state the icon (4x) and the menu's status line and tooltip.
