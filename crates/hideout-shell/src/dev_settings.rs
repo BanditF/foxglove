@@ -44,9 +44,10 @@ pub const FAILED: &str = "Hideout couldn't save that. Nothing changed. Try again
 pub const ADD_BUSY: &str =
     "Hideout was busy, so the folder wasn't added. Add it again in a moment.";
 
-/// The restart switch refused the same way: it stays where it was saved.
+/// The restart switch refused the same way: it stays where it was saved. The line shows apart
+/// from the switch, so it names it.
 pub const RESTART_BUSY: &str =
-    "Hideout was busy, so this switch didn't change. Try again in a moment.";
+    "Hideout was busy, so Restart apps after a rebuild stayed as it was. Try again in a moment.";
 
 /// A Remove refused because a list was being saved (#1553): nothing changed.
 pub const REMOVE_BUSY: &str = "Hideout was busy, so this folder is still on the list and its apps keep what you allowed. Remove it again in a moment.";
@@ -503,7 +504,7 @@ mod tests {
         );
         assert_eq!(
             RESTART_BUSY,
-            "Hideout was busy, so this switch didn't change. Try again in a moment."
+            "Hideout was busy, so Restart apps after a rebuild stayed as it was. Try again in a moment."
         );
         assert_eq!(
             REMOVE_BUSY,

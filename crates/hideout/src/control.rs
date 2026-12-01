@@ -264,14 +264,19 @@ pub fn permissions(home: &Path, id: &str) -> (i32, String) {
     }
 }
 
-/// What the command line says when a list was held and nothing was written (#1553).
+/// What the command line says when its request never reached Hideout, so nothing changed.
 const BUSY_LINE: &str = "hideout: Hideout is busy; nothing changed. Try again in a moment.\n";
 
-/// The exit code and the text for a request that failed with `e`.
+/// A grant or deny refused because a list was held (#1553). An earlier step of it may have
+/// saved something else, such as a changed build, so this speaks for the answer only.
+const UNSAVED_BUSY_LINE: &str =
+    "hideout: Hideout is busy; your answer wasn't saved. Try again in a moment.\n";
+
+/// The exit code and the text for a grant or deny that failed with `e`.
 fn failed_reply(e: &str) -> (i32, String) {
     // Both lists' writers name their lock this way when it is held.
     if e.contains(".lock is held") {
-        (BUSY, BUSY_LINE.into())
+        (BUSY, UNSAVED_BUSY_LINE.into())
     } else {
         (exit_for(e), format!("hideout: {e}\n"))
     }
@@ -2380,16 +2385,58 @@ mod tests {
         assert_eq!(c, USAGE, "{t}");
     }
 
-    /// #1553: a held list is answered with the busy line and exit 4; any other failure keeps
-    /// its own text.
+    /// What a grant or deny says while a list is held.
+    const UNSAVED_BUSY: &str =
+        "hideout: Hideout is busy; your answer wasn't saved. Try again in a moment.\n";
+
+    /// #1553: a grant and a Deny through the pipe while the list of apps is held answer busy
+    /// and save no answer; the grant sent again then saves.
+    #[test]
+    fn an_answer_while_the_list_is_held_is_not_saved() {
+        let f = fx_asking("heldlist", &own(), true, &["hub.notify", "net"]);
+        let good = code(&f);
+        let before = state(&f);
+        let list = f.paths.root.join("inventory.json");
+        let held = hideout_registry::inventory::Inventory::hold(&list).unwrap();
+        for line in [
+            format!("grant {} --all-listed --listed {good}", f.id),
+            format!("deny {} net --listed {good}", f.id),
+        ] {
+            let (c, t) = ask(&f.pipe, &line);
+            assert_eq!((c, t.as_str()), (BUSY, UNSAVED_BUSY), "{line}");
+        }
+        assert_eq!(state(&f), before);
+        drop(held);
+        grant_all(&f);
+    }
+
+    /// #1553: a held list is answered as busy with exit 4, claiming only that the answer wasn't
+    /// saved; any other failure keeps its own text. The errors are the real locks' own.
     #[test]
     fn a_held_list_says_hideout_is_busy() {
-        let busy = "hideout: Hideout is busy; nothing changed. Try again in a moment.\n";
-        for e in [
-            "hideout.toml.lock is held",
-            "Io(\"inventory.lock is held\")",
-        ] {
-            assert_eq!(super::failed_reply(e), (super::BUSY, busy.to_string()));
+        use hideout_registry::inventory::Inventory;
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-ctl-{}-locks", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = dir.join("inventory.json");
+        let held = Inventory::hold(&list).unwrap();
+        let apps = Inventory::hold(&list).err().unwrap();
+        drop(held);
+        let config = dir.join("hideout.toml");
+        let now = std::time::Duration::ZERO;
+        let settings = hideout_acl::hold_hub_file(&config, now, |_| -> std::io::Result<_> {
+            let again = hideout_acl::hold_hub_file(&config, now, |_| -> std::io::Result<_> {
+                Ok((None, ()))
+            });
+            Ok((None, again.unwrap_err()))
+        })
+        .unwrap();
+        for e in [apps, settings] {
+            // As a grant or deny hands it on.
+            let e = format!("{:?}", hideout_registry::Failure::Io(e));
+            let said = super::failed_reply(&e);
+            assert_eq!(said, (super::BUSY, UNSAVED_BUSY.to_string()), "{e}");
         }
         let other = super::failed_reply("Io(disk full)");
         assert_eq!(
