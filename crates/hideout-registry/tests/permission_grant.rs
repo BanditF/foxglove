@@ -598,6 +598,10 @@ fn a_no_that_not_asking_would_undo_outlasts_an_update_that_stops_asking() {
         assert_eq!(m.declined_permissions, KEPT, "{name}");
         assert!(m.granted.is_empty(), "{name}");
         assert!(m.pending_permissions.is_empty(), "{name}");
+        // The list says the app no longer asks for them (#1570).
+        let list = f.reg.permission_list(ID).unwrap();
+        assert_eq!(list.items.len(), KEPT.len(), "{name}");
+        assert!(list.items.iter().all(|i| i.kept), "{name}");
         // It survives a reopen, and asking again is not a new question.
         let again = Registry::open(&f.home, true).unwrap();
         assert_eq!(again.inventory.modules[ID], f.reg.inventory.modules[ID]);
@@ -605,6 +609,9 @@ fn a_no_that_not_asking_would_undo_outlasts_an_update_that_stops_asking() {
         let m = &f.reg.inventory.modules[ID];
         assert_eq!(m.declined_permissions, KEPT, "{name}");
         assert!(m.pending_permissions.is_empty(), "{name}");
+        let list = f.reg.permission_list(ID).unwrap();
+        assert_eq!(list.items.len(), KEPT.len(), "{name}");
+        assert!(list.items.iter().all(|i| !i.kept), "{name}");
     }
 }
 

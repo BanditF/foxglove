@@ -364,6 +364,7 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
                 new: false,
                 before: before && has_switch(&i.raw),
                 asked: false,
+                kept: i.kept,
             }
         })
         .collect();
@@ -4251,6 +4252,7 @@ appcontainer = true
             new: false,
             before: false,
             asked: false,
+            kept: false,
         };
         assert!(item.sensitive);
         let said = item.said();

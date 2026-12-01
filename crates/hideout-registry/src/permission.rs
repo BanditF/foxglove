@@ -73,6 +73,8 @@ pub struct Item {
     pub reason: Option<&'static str>,
     /// Needs the extra "I understand" in the dialog.
     pub sensitive: bool,
+    /// Off from an earlier version: the installed manifest no longer asks for it (#1570).
+    pub kept: bool,
 }
 
 /// The reason lines under "Can't be allowed".
@@ -624,6 +626,7 @@ impl Registry {
                 } else {
                     Group::CantBeAllowed
                 };
+                let kept = !manifest.permissions.iter().any(|c| c.to_string() == raw);
                 Item {
                     raw,
                     state,
@@ -631,6 +634,7 @@ impl Registry {
                     line,
                     reason,
                     sensitive: sensitive && state == ItemState::Asked,
+                    kept,
                 }
             })
             .collect();
@@ -689,6 +693,7 @@ impl Registry {
                     line,
                     reason: None,
                     sensitive,
+                    kept: false,
                 }
             })
             .collect();
