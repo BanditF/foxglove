@@ -3,13 +3,17 @@
 //! "How to allow" while Hideout doesn't let it connect to OBS or read the saved password
 //! (#1534). An Allow reaches the app when Hideout next starts it, so "How to allow it" ends
 //! with quitting Hideout and opening it again. "Try again", on the "Needs password" page only,
-//! reads the password again: it is never read on a timer.
+//! reads the password again: it is never read on a timer. On a port other than
+//! [`LISTED_PORT`], a refused connection says "How to fix" instead.
 
 use foxglove_plugin::ui::{self, Button, Press, Tile};
 use serde_json::{json, Value};
 
 use crate::obs::Status;
 
+/// OBS's usual port, and the one the app files list `net.connect` for: the only one Hideout
+/// can allow.
+pub const LISTED_PORT: u16 = 4455;
 /// The node of the page's "Try again" button.
 pub const RETRY: &str = "retry";
 /// "Try again" while Hideout doesn't let this app read the password.
@@ -31,19 +35,66 @@ const ALLOW_STEPS: &str = "If you already allowed it, start at step 6.\n\
     6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
     This doesn't close OBS or stop a stream or recording.\n\
     7. Open Hideout again.";
-/// The log's line for [`Link::CantConnect`].
-pub const CANT_CONNECT_LOG: &str =
-    "not allowed to connect to OBS: allow \"Connect to 127.0.0.1 port 4455\" for OBS in Hideout, \
-     then quit Hideout and open it again";
-const CONNECT_STEPS: &str = "If you already allowed it, start at step 6.\n\
-    1. In Hideout, open Apps.\n\
-    2. Under “OBS · Permissions”, press Change….\n\
-    3. Tick “Connect to 127.0.0.1 port 4455”.\n\
-    4. Tick “I understand” under it.\n\
-    5. Press the Allow button at the bottom.\n\
-    6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
-    This doesn't close OBS or stop a stream or recording.\n\
-    7. Open Hideout again.";
+
+#[cfg(test)]
+thread_local! {
+    /// A port counted as listed on this thread besides [`LISTED_PORT`]: hub_test.rs's stand-in.
+    pub static ALSO_LISTED: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the app files list `net.connect` for `port`, so Hideout can allow it.
+fn listed(port: u16) -> bool {
+    #[cfg(test)]
+    {
+        if ALSO_LISTED.get() == Some(port) {
+            return true;
+        }
+    }
+    port == LISTED_PORT
+}
+
+/// The log's line for [`Link::CantConnect`], for the `port` in use.
+pub fn cant_connect_log(port: u16) -> String {
+    if !listed(port) {
+        return format!(
+            "not allowed to connect to OBS on port {port}: Hideout can only allow port \
+             {LISTED_PORT} for it; set OBS's Server Port to {LISTED_PORT} and remove --port \
+             {port} from the run line in OBS's app file"
+        );
+    }
+    format!(
+        "not allowed to connect to OBS: allow \"Connect to 127.0.0.1 on port {port}\" for OBS \
+         in Hideout, then quit Hideout and open it again"
+    )
+}
+
+/// How to allow the connection to `port`, the one in use.
+fn connect_steps(port: u16) -> String {
+    format!(
+        "If you already allowed it, start at step 6.\n\
+         1. In Hideout, open Apps.\n\
+         2. Under “OBS · Permissions”, press Change….\n\
+         3. Tick “Connect to 127.0.0.1 on port {port}”.\n\
+         4. Tick “I understand” under it.\n\
+         5. Press the Allow button at the bottom.\n\
+         6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
+         This doesn't close OBS or stop a stream or recording.\n\
+         7. Open Hideout again."
+    )
+}
+
+/// How to get back to [`LISTED_PORT`] from a `port` Hideout can't allow.
+fn fix_steps(port: u16) -> String {
+    format!(
+        "OBS was started with port {port}, but Hideout can only allow port {LISTED_PORT} for it.\n\
+         1. In OBS, open Tools > WebSocket Server Settings.\n\
+         2. Set Server Port to {LISTED_PORT}.\n\
+         3. In Hideout, open OBS's app file and remove “--port {port}” from its run line.\n\
+         4. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
+         This doesn't close OBS or stop a stream or recording.\n\
+         5. Open Hideout again."
+    )
+}
 
 /// Where the link to OBS stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,7 +154,8 @@ pub fn retry(read: Read, obs_open: Option<bool>) -> Result<Link, &'static str> {
     }
 }
 
-pub fn tile(link: &Link) -> Tile {
+/// The tile for `link`; `port` is where OBS is expected.
+pub fn tile(link: &Link, port: u16) -> Tile {
     match link {
         Link::Closed => Tile {
             value: "OBS isn't open".into(),
@@ -118,13 +170,22 @@ pub fn tile(link: &Link) -> Tile {
             button: Some(Button::new("How to", Press::Opens("page#connect"))),
             ..Tile::default()
         },
-        Link::CantConnect => Tile {
-            value: "Can't connect to OBS".into(),
-            tone: "attention",
-            sub: Some("Allow “Connect to 127.0.0.1 port 4455” in Hideout".into()),
-            button: Some(Button::new("How to allow", Press::Opens("page#allow"))),
-            ..Tile::default()
-        },
+        Link::CantConnect => {
+            let (sub, button) = if listed(port) {
+                let sub = format!("Allow “Connect to 127.0.0.1 on port {port}” in Hideout");
+                (sub, "How to allow")
+            } else {
+                let sub = format!("Port {port} can't be allowed. Use port {LISTED_PORT}");
+                (sub, "How to fix")
+            };
+            Tile {
+                value: "Can't connect to OBS".into(),
+                tone: "attention",
+                sub: Some(sub),
+                button: Some(Button::new(button, Press::Opens("page#allow"))),
+                ..Tile::default()
+            }
+        }
         Link::NeedsPassword => Tile {
             value: "Needs password".into(),
             tone: "attention",
@@ -163,8 +224,8 @@ pub fn tile(link: &Link) -> Tile {
 }
 
 /// The tile and the page, for `ui.register`. Scene names are cut to fit the tile's text cap.
-pub fn panels(link: &Link) -> Vec<Value> {
-    let mut t = tile(link);
+pub fn panels(link: &Link, port: u16) -> Vec<Value> {
+    let mut t = tile(link, port);
     if let Some(sub) = &mut t.sub {
         if sub.len() > 60 {
             let mut end = 57;
@@ -179,18 +240,18 @@ pub fn panels(link: &Link) -> Vec<Value> {
     // Announced when it changes, and where focus goes after "Try again".
     now["children"][0]["props"]["live"] = json!(true);
     let mut page = vec![now];
-    let allow = |steps| {
-        ui::section(
-            "allow",
-            "How to allow it",
-            vec![ui::markdown("allow-steps", steps)],
-        )
+    let allow = |title: &str, steps: &str| {
+        ui::section("allow", title, vec![ui::markdown("allow-steps", steps)])
     };
     match link {
-        Link::NotAllowed => page.push(allow(ALLOW_STEPS)),
-        Link::CantConnect => page.push(allow(CONNECT_STEPS)),
-        Link::Unreachable => page.push(connect("\n\nHideout connects by itself.", None)),
+        Link::NotAllowed => page.push(allow("How to allow it", ALLOW_STEPS)),
+        Link::CantConnect if listed(port) => {
+            page.push(allow("How to allow it", &connect_steps(port)))
+        }
+        Link::CantConnect => page.push(allow("How to fix it", &fix_steps(port))),
+        Link::Unreachable => page.push(connect(port, "\n\nHideout connects by itself.", None)),
         Link::NeedsPassword => page.push(connect(
+            port,
             "\n5. Come back to this page and press Try again.",
             Some(try_again()),
         )),
@@ -219,11 +280,11 @@ pub fn panels(link: &Link) -> Vec<Value> {
 }
 
 /// "How to connect", with its last line and, while a password is missing, "Try again".
-fn connect(last: &str, button: Option<Value>) -> Value {
+fn connect(port: u16, last: &str, button: Option<Value>) -> Value {
     let steps = format!(
         "1. In OBS, open Tools > WebSocket Server Settings.\n\
          2. Tick Enable WebSocket server.\n\
-         3. Leave Server Port at 4455.\n\
+         3. Set Server Port to {port}.\n\
          4. If Enable Authentication is ticked, copy the password, then enter it in \
          Settings below.{last}"
     );
@@ -260,7 +321,7 @@ mod tests {
             }
             n["children"].as_array()?.iter().find_map(|c| find(c, id))
         }
-        find(&panels(link)[1]["tree"], id).cloned()
+        find(&panels(link, 4455)[1]["tree"], id).cloned()
     }
 
     #[test]
@@ -273,17 +334,17 @@ mod tests {
             "broadcast-status.json",
             (&m.id, &m.name, &declared, &actions),
             vec![
-                ("Off air", panels(&on(false, false, false))),
-                ("Recording", panels(&on(false, true, false))),
-                ("Recording paused", panels(&on(false, true, true))),
-                ("Live", panels(&on(true, false, false))),
-                ("Live and recording", panels(&on(true, true, false))),
-                ("OBS closed", panels(&Link::Closed)),
-                ("Can't reach", panels(&Link::Unreachable)),
-                ("Needs password", panels(&Link::NeedsPassword)),
-                ("Not allowed", panels(&Link::NotAllowed)),
-                ("Can't connect", panels(&Link::CantConnect)),
-                ("Connecting", panels(&Link::Connecting)),
+                ("Off air", panels(&on(false, false, false), 4455)),
+                ("Recording", panels(&on(false, true, false), 4455)),
+                ("Recording paused", panels(&on(false, true, true), 4455)),
+                ("Live", panels(&on(true, false, false), 4455)),
+                ("Live and recording", panels(&on(true, true, false), 4455)),
+                ("OBS closed", panels(&Link::Closed, 4455)),
+                ("Can't reach", panels(&Link::Unreachable, 4455)),
+                ("Needs password", panels(&Link::NeedsPassword, 4455)),
+                ("Not allowed", panels(&Link::NotAllowed, 4455)),
+                ("Can't connect", panels(&Link::CantConnect, 4455)),
+                ("Connecting", panels(&Link::Connecting, 4455)),
             ],
         );
     }
@@ -324,11 +385,11 @@ mod tests {
 
     #[test]
     fn not_allowed_says_how_to_allow_it() {
-        let t = tile(&Link::NotAllowed);
+        let t = tile(&Link::NotAllowed, 4455);
         assert_eq!(t.value, "Can't read the password");
         let sub = "Allow “Keep its own secrets” for OBS in Hideout";
         assert_eq!(
-            panels(&Link::NotAllowed)[0]["tree"]["children"][1]["props"]["text"],
+            panels(&Link::NotAllowed, 4455)[0]["tree"]["children"][1]["props"]["text"],
             sub
         );
         assert_eq!(t.tone, "attention");
@@ -358,7 +419,7 @@ mod tests {
              Hideout, then quit Hideout and open it again"
         );
         assert!(node(&Link::NotAllowed, "connect").is_none());
-        let t = tile(&Link::Connecting);
+        let t = tile(&Link::Connecting, 4455);
         assert_eq!(
             (t.value.as_str(), t.tone, t.sub, t.button),
             ("Connecting…", "neutral", None, None)
@@ -367,13 +428,13 @@ mod tests {
 
     #[test]
     fn a_refused_connection_says_how_to_allow_it() {
-        let t = tile(&Link::CantConnect);
+        let t = tile(&Link::CantConnect, 4455);
         assert_eq!(t.value, "Can't connect to OBS");
         assert_eq!(t.tone, "attention");
         // Whole on the tile, which cuts a longer line.
-        let sub = "Allow “Connect to 127.0.0.1 port 4455” in Hideout";
+        let sub = "Allow “Connect to 127.0.0.1 on port 4455” in Hideout";
         assert_eq!(
-            panels(&Link::CantConnect)[0]["tree"]["children"][1]["props"]["text"],
+            panels(&Link::CantConnect, 4455)[0]["tree"]["children"][1]["props"]["text"],
             sub
         );
         assert_eq!(
@@ -387,7 +448,7 @@ mod tests {
             "If you already allowed it, start at step 6.\n\
              1. In Hideout, open Apps.\n\
              2. Under “OBS · Permissions”, press Change….\n\
-             3. Tick “Connect to 127.0.0.1 port 4455”.\n\
+             3. Tick “Connect to 127.0.0.1 on port 4455”.\n\
              4. Tick “I understand” under it.\n\
              5. Press the Allow button at the bottom.\n\
              6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
@@ -398,9 +459,60 @@ mod tests {
         assert!(node(&Link::CantConnect, RETRY).is_none());
         assert!(node(&Link::CantConnect, "connect").is_none());
         assert_eq!(
-            CANT_CONNECT_LOG,
-            "not allowed to connect to OBS: allow \"Connect to 127.0.0.1 port 4455\" for OBS in \
+            cant_connect_log(4455),
+            "not allowed to connect to OBS: allow \"Connect to 127.0.0.1 on port 4455\" for OBS in \
              Hideout, then quit Hideout and open it again"
+        );
+    }
+
+    #[test]
+    fn the_app_files_list_the_port_hideout_can_allow() {
+        let listed = format!("\"net.connect:127.0.0.1:{LISTED_PORT}\"");
+        for file in [
+            include_str!("../module.toml"),
+            include_str!("../plugin.toml"),
+        ] {
+            assert!(file.contains(&listed), "{file}");
+            assert_eq!(file.matches("\"net.connect:").count(), 1, "{file}");
+        }
+    }
+
+    #[test]
+    fn another_port_says_how_to_get_back_to_the_listed_one() {
+        let t = tile(&Link::CantConnect, 4460);
+        assert_eq!(t.value, "Can't connect to OBS");
+        assert_eq!(t.tone, "attention");
+        assert_eq!(
+            t.button,
+            Some(Button::new("How to fix", Press::Opens("page#allow")))
+        );
+        let page = panels(&Link::CantConnect, 4460);
+        assert_eq!(
+            page[0]["tree"]["children"][1]["props"]["text"],
+            "Port 4460 can't be allowed. Use port 4455"
+        );
+        // Whole on the tile with the longest port.
+        let longest = tile(&Link::CantConnect, u16::MAX).sub.unwrap();
+        assert!(longest.len() <= 44, "{longest}");
+        let section = &page[1]["tree"]["children"][1];
+        assert_eq!(section["id"], "allow");
+        assert_eq!(section["props"]["title"], "How to fix it");
+        assert_eq!(
+            section["children"][0]["props"]["text"],
+            "OBS was started with port 4460, but Hideout can only allow port 4455 for it.\n\
+             1. In OBS, open Tools > WebSocket Server Settings.\n\
+             2. Set Server Port to 4455.\n\
+             3. In Hideout, open OBS's app file and remove “--port 4460” from its run line.\n\
+             4. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
+             again. This doesn't close OBS or stop a stream or recording.\n\
+             5. Open Hideout again."
+        );
+        assert_eq!(section["children"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            cant_connect_log(4460),
+            "not allowed to connect to OBS on port 4460: Hideout can only allow port 4455 for \
+             it; set OBS's Server Port to 4455 and remove --port 4460 from the run line in OBS's \
+             app file"
         );
     }
 

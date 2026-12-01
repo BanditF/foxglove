@@ -25,7 +25,8 @@
 //!   only when an OBS window appears.
 //!
 //! The scene name goes on the panel under the symbol. Options: `--port N` (4455; the manifest's
-//! permission has to match), `--no-lights`, `--no-panel`.
+//! permission has to match), `--no-lights`, `--no-panel`. The app files list only 4455, so in
+//! Hideout a refused connection on another port says how to get back to 4455 ("How to fix").
 
 #[cfg(test)]
 mod hub_test;
@@ -93,12 +94,14 @@ struct Face {
     link: Link,
     /// Whether OBS has a window open; `None` when the app watch can't say.
     obs_open: Option<bool>,
+    /// The port OBS is expected on, which the steps and the permission's line name.
+    port: u16,
 }
 
 impl Face {
     /// Shows where the link to OBS stands on Hideout's tile and page.
     fn show(&mut self, link: Link) {
-        self.panels.show(module_ui::panels(&link));
+        self.panels.show(module_ui::panels(&link, self.port));
         self.link = link;
     }
 }
@@ -267,7 +270,8 @@ impl Out {
             Some(false) => Link::Closed,
             _ => Link::CantConnect,
         });
-        log_once(module_ui::CANT_CONNECT_LOG, last_error);
+        let port = lock(&self.face).port;
+        log_once(&module_ui::cant_connect_log(port), last_error);
     }
 
     /// A held screen stays until the next one replaces it or the plugin stops (#281); READY
@@ -382,11 +386,7 @@ fn session(
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let port = args
-        .windows(2)
-        .find(|w| w[0] == "--port")
-        .and_then(|w| w[1].parse().ok())
-        .unwrap_or(4455);
+    let port = port_of(&args);
     let lights = !args.iter().any(|a| a == "--no-lights");
     let panel = !args.iter().any(|a| a == "--no-panel");
     let plugin: Arc<Plugin> = match Plugin::connect("broadcast-status", env!("CARGO_PKG_VERSION")) {
@@ -406,12 +406,21 @@ fn main() {
     run(plugin, port, lights, art);
 }
 
+/// The port given with `--port`, else OBS's usual one.
+fn port_of(args: &[String]) -> u16 {
+    args.windows(2)
+        .find(|w| w[0] == "--port")
+        .and_then(|w| w[1].parse().ok())
+        .unwrap_or(module_ui::LISTED_PORT)
+}
+
 /// The app, once connected: until Foxglove goes away.
 fn run(plugin: Arc<Plugin>, port: u16, lights: bool, art: Option<screens::Art>) {
     let face = Arc::new(Mutex::new(Face {
         panels: Panels::new(plugin.clone()),
         link: Link::Closed,
         obs_open: None,
+        port,
     }));
     let mut out = Out {
         lights,
@@ -577,4 +586,36 @@ fn burst(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    /// With `--port 4460`, which Hideout can't allow, a refused connection says to go back to
+    /// 4455; the other steps name 4460.
+    #[test]
+    fn the_copy_names_the_port_given() {
+        let args: Vec<String> = ["--port", "4460"].map(String::from).to_vec();
+        let port = port_of(&args);
+        assert_eq!(port, 4460);
+        assert_eq!(port_of(&[]), 4455);
+        let refused = module_ui::panels(&Link::CantConnect, port);
+        assert_eq!(
+            refused[0]["tree"]["children"][1]["props"]["text"],
+            "Port 4460 can't be allowed. Use port 4455"
+        );
+        let page = refused[1].to_string();
+        assert!(
+            !page.contains("Tick “Connect to 127.0.0.1 on port 4460”"),
+            "{page}"
+        );
+        assert!(page.contains("Set Server Port to 4455."), "{page}");
+        for link in [Link::Unreachable, Link::NeedsPassword] {
+            let page = module_ui::panels(&link, port)[1].to_string();
+            assert!(page.contains("Set Server Port to 4460."), "{page}");
+            assert!(!page.contains("4455"), "{page}");
+        }
+        assert!(module_ui::cant_connect_log(port).contains("on port 4460"));
+    }
 }

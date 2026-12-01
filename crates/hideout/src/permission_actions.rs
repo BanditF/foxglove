@@ -16,6 +16,7 @@ use hideout_registry::permission::{
 use hideout_registry::Registry;
 use hideout_router::server::Hub;
 use hideout_shell::egui;
+use hideout_shell::modules_list::offers_turn_off;
 use hideout_shell::permission_dialog::{
     file_of, first_run_header, header, keep_allow_first, keep_changed_open, keep_history,
     keep_off_note, keep_void_line, update_no_switch_body, Allowed, FirstRun, Group, HeaderKind,
@@ -29,7 +30,7 @@ use hideout_shell::permission_dialog_ui::{
 };
 use hideout_shell::theme::Tokens;
 use hideout_shell::tool_dialog::{tool_dialog_ui, ToolAnswer, ToolDialog};
-use hideout_supervisor::contain::Held;
+use hideout_supervisor::contain::{plan_for, Held, Plan};
 use hideout_supervisor::instances::{running_as, RunMode};
 use hideout_supervisor::policy::Staged;
 
@@ -732,13 +733,37 @@ fn secrets_not_yet(hub: &Hub, id: &str) -> bool {
     hub.read(|r| r.secrets_access(id)) == Some(SecretsAccess::NotYet)
 }
 
-/// Whether `note` is one of the two lines about saved secrets (#1561), whatever name it uses:
-/// the only notes that are written again as things change.
-fn is_secrets_line(note: &str) -> bool {
+/// Whether a copy that runs inside Windows' limits is allowed what only a start outside them
+/// gives (any network, your files): it gets that when it starts again (#1570).
+pub(crate) fn waits_for_restart(runs: RunMode, granted: &[String]) -> bool {
+    runs == RunMode::Contained && matches!(plan_for(granted), Plan::Outside(_))
+}
+
+/// The line for a copy that [`waits_for_restart`], by what its Apps-page row offers: the
+/// steps to start it again where the row has Turn off, else that it is starting again (an
+/// update's swap, a planned restart). `None` in any other state, where neither is so.
+fn access_line(hub: &Hub, id: &str) -> Option<fn(Option<&str>) -> String> {
+    use hideout_supervisor::words;
+    let fact = |key: &str| hub.read(|r| r.fact(&format!("module.{id}.{key}")).cloned());
+    let state = fact("state");
+    let state = state.as_ref().and_then(|v| v.as_str());
+    let counted = fact("restart").is_some_and(|v| !v.is_null());
+    match state {
+        _ if offers_turn_off(state, counted) => Some(words::allowed_access_later),
+        Some("updating" | "restarting") => Some(words::allowed_access_restarting),
+        _ => None,
+    }
+}
+
+/// Whether `note` is one of the lines about what a running app gets later (#1561, #1570),
+/// whatever name it uses: the only notes that are written again as things change.
+fn is_later_line(note: &str) -> bool {
     use hideout_supervisor::words;
     [
         words::allowed_secrets_later,
         words::allowed_secrets_with_update,
+        words::allowed_access_later,
+        words::allowed_access_restarting,
     ]
     .iter()
     .any(|line| {
@@ -1084,12 +1109,12 @@ impl PermUi {
             self.entries.clear();
             return;
         };
-        // A line about saved secrets is not carried over: it is written again below.
+        // A line about what an app gets later is not carried over: it is written again below.
         let notes: Vec<(String, Option<String>)> = self
             .entries
             .iter()
             .map(|e| {
-                let note = e.note.clone().filter(|n| !is_secrets_line(n));
+                let note = e.note.clone().filter(|n| !is_later_line(n));
                 (e.id.clone(), note)
             })
             .collect();
@@ -1115,38 +1140,45 @@ impl PermUi {
                 })
             })
             .collect();
-        // The line about saved secrets is written again as things stand now (#1561).
+        // That line is written again as things stand now (#1561).
         let ids: Vec<String> = self.entries.iter().map(|e| e.id.clone()).collect();
         for id in ids {
-            self.note_secrets_later(&id, false);
+            self.note_later(&id, false);
         }
     }
 
-    /// Says when a running copy that connected before an Allow gets its saved secrets (#1561):
-    /// only where the router says it doesn't get them yet, and only on an entry with no other
-    /// line. It gets them with its update when a swap restarts it, by itself or on the
-    /// **Review** that `review` says this Allow was; else at its next start.
-    fn note_secrets_later(&mut self, id: &str, review: bool) {
+    /// Says when a running copy gets what an Allow gave it, only on an entry with no other
+    /// line. Any network or your files under a contained copy: at its next start (#1570,
+    /// worded by [`access_line`]), which covers saved secrets too. Else saved secrets (#1561),
+    /// only where the router says a copy that connected before the Allow doesn't get them
+    /// yet: with its update when a swap restarts it, by itself or on the **Review** that
+    /// `review` says this Allow was; else at its next start.
+    fn note_later(&mut self, id: &str, review: bool) {
         use hideout_supervisor::words;
         let with_update = match self.staged(id) {
             Some(Staged::OnItsOwn) => true,
             Some(Staged::OnReview) => review,
             None => false,
         };
-        if !secrets_not_yet(&self.hub, id) {
+        let restart = self.entries.iter().any(|e| {
+            let granted: Vec<String> = e.view.granted.iter().map(|i| i.raw.clone()).collect();
+            e.id == id && e.enabled && waits_for_restart(e.runs, &granted)
+        });
+        let access = restart.then(|| access_line(&self.hub, id)).flatten();
+        if access.is_none() && !secrets_not_yet(&self.hub, id) {
             return;
         }
         let name = self.name_of(id);
         let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
             return;
         };
-        if e.note.as_ref().is_some_and(|n| !is_secrets_line(n)) {
+        if e.note.as_ref().is_some_and(|n| !is_later_line(n)) {
             return;
         }
-        let line = if with_update {
-            words::allowed_secrets_with_update
-        } else {
-            words::allowed_secrets_later
+        let line = match access {
+            Some(line) => line,
+            None if with_update => words::allowed_secrets_with_update,
+            None => words::allowed_secrets_later,
         };
         e.note = Some(line(name.as_deref()));
     }
@@ -1285,7 +1317,7 @@ impl PermUi {
                 }
                 self.refresh();
                 // Review... with no update waiting (Access > Change...) restarts nothing.
-                self.note_secrets_later(&d.id, how.then() == Then::Review);
+                self.note_later(&d.id, how.then() == Then::Review);
                 Some(Done {
                     id: d.id,
                     code,
@@ -1470,7 +1502,7 @@ impl PermUi {
         }
         self.refresh();
         for d in &done {
-            self.note_secrets_later(&d.id, false);
+            self.note_later(&d.id, false);
         }
         if !left.is_empty() {
             f.sections = left;
@@ -3178,6 +3210,72 @@ mod tests {
         let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
         let later = hideout_supervisor::words::allowed_secrets_later(Some("Vulpes"));
         assert_eq!(entry.note.as_ref(), Some(&later));
+    }
+
+    /// #1570: an Allow of any network under a contained running copy says to start it again,
+    /// and the line goes once that copy no longer runs.
+    #[test]
+    fn an_allow_under_a_contained_app_says_when_it_gets_it() {
+        use hideout_supervisor::words;
+        let net = ["net".to_string()];
+        let files = ["files".to_string()];
+        assert!(waits_for_restart(RunMode::Contained, &net));
+        assert!(waits_for_restart(RunMode::Contained, &files));
+        assert!(!waits_for_restart(
+            RunMode::Contained,
+            &["secrets".to_string()]
+        ));
+        for runs in [RunMode::Ordinary, RunMode::NotRunning, RunMode::Unknown] {
+            assert!(!waits_for_restart(runs, &net), "{runs:?}");
+        }
+
+        let mut f = fx("access-later", &["net"]);
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.as_mut().unwrap();
+        d.set_checked("net", true);
+        for i in &mut d.items {
+            i.confirmed = i.checked;
+        }
+        let a = d.allowed();
+        f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        let note = |f: &Fx| {
+            let entry = f.ui.entries.iter().find(|e| e.id == ID).unwrap();
+            entry.note.clone()
+        };
+        // Nothing runs here, so there is nothing to say.
+        assert_eq!(note(&f), None);
+        let e = f.ui.entries.iter_mut().find(|e| e.id == ID).unwrap();
+        e.enabled = true;
+        e.runs = RunMode::Contained;
+        f.ui.note_later(ID, false);
+        assert_eq!(note(&f), Some(words::allowed_access_later(Some("Vulpes"))));
+        // The line follows what the app's row offers.
+        let later = Some(words::allowed_access_later(Some("Vulpes")));
+        let starting = Some(words::allowed_access_restarting(Some("Vulpes")));
+        let counted = serde_json::json!({"delay_s": 4, "crash": 2, "of": 5});
+        let none = serde_json::Value::Null;
+        for (state, restart, line) in [
+            ("running", &none, &later),
+            ("starting", &none, &later),
+            ("restarting", &counted, &later),
+            ("restarting", &none, &starting),
+            ("update-busy", &none, &None),
+            ("update-waiting", &none, &None),
+            ("updating", &none, &starting),
+        ] {
+            let state_fact = serde_json::Value::from(state);
+            for (key, value) in [("state", state_fact), ("restart", restart.clone())] {
+                f.ui.hub
+                    .act(|r| r.publish(&format!("module.{ID}.{key}"), value));
+            }
+            let e = f.ui.entries.iter_mut().find(|e| e.id == ID).unwrap();
+            e.note = None;
+            f.ui.note_later(ID, false);
+            assert_eq!(&note(&f), line, "{state} {restart}");
+        }
+        // Read again with no such copy: the line is gone.
+        f.ui.refresh();
+        assert_eq!(note(&f), None);
     }
 
     /// #1561: an Allow of saved secrets under a copy that connected without them says when

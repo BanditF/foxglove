@@ -182,10 +182,17 @@ impl Hideout {
 
 /// Starts a copy of the app on a new connection, as Hideout does when it starts it.
 fn start_app(hub: &Hub, port: u16) -> ConnId {
+    start_app_listing(hub, port, None)
+}
+
+/// [`start_app`], with `also_listed` counted by this copy as a port the app files list.
+fn start_app_listing(hub: &Hub, port: u16, also_listed: Option<u16>) -> ConnId {
     let (from_hub, to_app) = io::pipe().unwrap();
     let (from_app, to_hub) = io::pipe().unwrap();
     let conn = hub.attach(Origin::Bridged(ID.into()), from_app, to_app);
     std::thread::spawn(move || {
+        // The app's loop, which words a refused connection, runs on this thread.
+        crate::module_ui::ALSO_LISTED.set(also_listed);
         let plugin = Plugin::connect_over(from_hub, to_hub, "broadcast-status", "1.0.0")
             .expect("the app connects");
         crate::run(plugin, port, false, None);
@@ -205,15 +212,24 @@ struct Fixture {
 
 /// `left_out`: how the permissions the app doesn't have from the start begin.
 fn fixture(left_out: &[&str]) -> Fixture {
+    fixture_listing(left_out, true)
+}
+
+/// [`fixture`]; `stand_in_listed`: whether the app files list the stand-in's port instead of
+/// the one they ship with.
+fn fixture_listing(left_out: &[&str], stand_in_listed: bool) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     stand_in_obs(listener);
 
-    // The app's manifest, with OBS on that port.
-    let manifest = include_str!("../module.toml").replace("4455", &port.to_string());
+    // The app's manifest: with OBS on that port, or as shipped.
+    let shipped = crate::module_ui::LISTED_PORT;
+    let listed = if stand_in_listed { port } else { shipped };
+    let manifest =
+        include_str!("../module.toml").replace(&shipped.to_string(), &listed.to_string());
     let manifest = Module::parse(&manifest, &Context::default()).unwrap();
     let all: Vec<String> = [
-        &format!("net.connect:127.0.0.1:{port}"),
+        &format!("net.connect:127.0.0.1:{listed}"),
         "apps.watch:obs64.exe",
         "facts.write:broadcast.*",
         "secrets",
@@ -322,22 +338,24 @@ fn try_again_connects_once_the_password_is_saved() {
 /// The states a refused connection must never be taken for.
 const NOT_THE_REASON: [&str; 2] = ["Can't reach OBS", "Needs password"];
 
-/// What must hold (#1534): an app that isn't allowed to connect says so, with how to allow it.
+/// What must hold (#1534): an app that isn't allowed to connect says so, with what to do. The
+/// app files are as shipped and the stand-in's port is not the one they list, so that is "How
+/// to fix it" (#1570).
 #[test]
-fn an_app_not_allowed_to_connect_says_how_to_allow_it() {
+fn an_app_not_allowed_to_connect_says_how_to_fix_it() {
     let Fixture {
         hideout, hub, port, ..
-    } = fixture(&["net.connect:"]);
+    } = fixture_listing(&["net.connect:"], false);
     start_app(&hub, port);
 
     let page = hideout.goes_to("Can't connect to OBS", &NOT_THE_REASON);
-    assert!(page.contains("How to allow it"), "{page}");
+    assert!(page.contains("How to fix it"), "{page}");
     assert!(page.contains("choose Quit Hideout"), "{page}");
     assert!(!page.contains("Try again"), "{page}");
 }
 
 /// What must hold (#1534): when a connected app loses the permission, it goes straight to saying
-/// how to allow it.
+/// how to allow it. The stand-in's port counts as the one the app files list (#1570).
 #[test]
 fn a_connection_that_is_no_longer_allowed_says_how_to_allow_it() {
     let Fixture {
@@ -347,7 +365,7 @@ fn a_connection_that_is_no_longer_allowed_says_how_to_allow_it() {
         all,
     } = fixture(&[]);
     hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
-    start_app(&hub, port);
+    start_app_listing(&hub, port, Some(port));
     hideout.shows("Off air");
 
     let without = all

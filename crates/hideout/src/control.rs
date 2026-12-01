@@ -363,6 +363,12 @@ fn not_turned_off_text(e: &hideout_supervisor::driver::NotTurnedOff) -> String {
     format!("{out}\nhideout: {e}\n")
 }
 
+/// Whether `id` runs inside Windows' limits and was just allowed what only a start outside
+/// them gives.
+fn waits_for_restart(home: &Path, id: &str, granted: &[String]) -> bool {
+    crate::permission_actions::waits_for_restart(running_as(home, id), granted)
+}
+
 /// What a grant says of saved secrets a running copy doesn't get yet (#1561). A grant here
 /// is no **Review**, so only an update that swaps by itself restarts the app for it.
 fn secrets_reply(staged: Option<Staged>) -> &'static str {
@@ -623,8 +629,15 @@ pub fn handle(
                             }
                         }
                     }
+                    // A contained copy gets any network or your files at its next start, which
+                    // brings saved secrets too (#1570).
+                    let restart = *step == "grant" && waits_for_restart(home, id, &o.granted);
+                    if restart {
+                        s.push_str(&format!("{}\n", words::PIPE_ACCESS_LATER));
+                    }
                     // A copy that connected before this grant is still refused them (#1561).
                     if *step == "grant"
+                        && !restart
                         && hub.read(|r| r.secrets_access(id)) == Some(SecretsAccess::NotYet)
                     {
                         let staged = sup.and_then(|s| s.staged_update(id));
@@ -1962,6 +1975,92 @@ mod tests {
             assert_eq!(c, DONE, "{t}");
             assert_eq!(t.contains(&said), running, "{t}");
         }
+    }
+
+    /// An AppContainer profile of this test run's own and the job of the one process in it.
+    /// Dropping ends the process and removes the profile.
+    struct Suspended {
+        profile: String,
+        job: hideout_supervisor::win::Job,
+    }
+
+    impl Drop for Suspended {
+        fn drop(&mut self) {
+            self.job.kill(1);
+            hideout_supervisor::sandbox::delete_profile(&self.profile);
+        }
+    }
+
+    /// A process that really runs in an AppContainer, and its record: started suspended and
+    /// never resumed, so none of its code runs.
+    fn contained_copy() -> (Suspended, hideout_supervisor::instances::Record) {
+        use hideout_supervisor::sandbox::Container;
+        use hideout_supervisor::win::{Caps, Job};
+        // Profiles and jobs are named for the whole PC: no test run shares them (#1207).
+        let run = std::process::id();
+        let profile = format!("example.lab.ac-ctl-{run}");
+        let job = Job::create(
+            &Job::name_for("test", &profile, run.into()),
+            Caps::default(),
+        )
+        .unwrap();
+        let copy = Suspended { profile, job };
+        let system = PathBuf::from(windir()).join("System32");
+        let exe = system.join("PING.EXE");
+        let child = Container::for_module(&copy.profile, &[])
+            .unwrap()
+            .spawn(&copy.job, &exe, &[], &system, &[], None)
+            .unwrap();
+        let record = serde_json::from_value(serde_json::json!({
+            "instance": 1, "pid": child.pid, "started": child.process.started().unwrap(),
+            "token": "t", "exe": exe, "sha256": "00",
+            "image": child.process.native_image().unwrap(),
+        }))
+        .unwrap();
+        (copy, record)
+    }
+
+    /// #1570: a grant of any network under a contained running copy says it gets it at its next
+    /// start, which brings saved secrets too; a grant that needs no new start doesn't.
+    #[test]
+    fn the_pipe_says_when_a_contained_app_gets_its_new_access() {
+        use hideout_supervisor::instances::{Instances, RunMode};
+        let asked = ["hub.notify", "net", "secrets"];
+        let f = fx_asking("accesslater", &own(), true, &asked);
+        let (_copy, record) = contained_copy();
+        let records = Instances {
+            modules: [(f.id.clone(), record)].into_iter().collect(),
+            ..Instances::default()
+        };
+        records.save(&f.paths.root).unwrap();
+        assert_eq!(running_as(&f.paths.root, &f.id), RunMode::Contained);
+        let later = format!("{}\n", words::PIPE_ACCESS_LATER);
+        let grant = |items: &str| {
+            let line = format!("grant {} {items} --listed {}", f.id, code(&f));
+            let (c, t) = ask(&f.pipe, &line);
+            assert_eq!(c, DONE, "{t}");
+            t
+        };
+
+        let t = grant("hub.notify");
+        assert!(!t.contains(&later), "{t}");
+
+        // The copy connects without its saved secrets.
+        let reg = Registry::open_from_env(&f.paths.root).unwrap();
+        f.hub.act(|r| {
+            r.load_registry(&reg);
+            let c = r.connect(hideout_router::Origin::Bridged(f.id.clone()));
+            let hello = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"api":"1.3","version":"1.0.0",
+                    "client":{"name":"ctl","version":"1.0.0"}}});
+            r.receive(c, &hello.to_string(), std::time::Instant::now())
+        });
+        let t = grant("net secrets");
+        assert!(t.contains(&later), "{t}");
+        // The one line covers the saved secrets, which the copy is still refused.
+        let access = f.hub.read(|r| r.secrets_access(&f.id));
+        assert!(access == Some(SecretsAccess::NotYet), "{t}");
+        assert!(!t.contains(words::PIPE_SECRETS_LATER), "{t}");
     }
 
     /// #1561: the reply names the update only when it restarts the app by itself.

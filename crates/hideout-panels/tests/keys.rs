@@ -3,7 +3,7 @@
 //! once in `take_keys_changed` for the hub to save and register.
 use egui::{Key, Modifiers};
 use hideout_contract::module::{Context, Module};
-use hideout_panels::keys::{taken_here, Chord, Press, NEEDS_MODIFIER};
+use hideout_panels::keys::{taken_elsewhere, taken_here, Chord, Press, NEEDS_MODIFIER};
 use hideout_panels::PanelHost;
 
 fn manifest(id: &str) -> Module {
@@ -160,7 +160,7 @@ fn a_typed_chord_is_refused_and_another_apps_key_note_outlives_a_capture() {
     host.set_key_note(
         "m.a",
         "toggle",
-        Some("Another app uses Ctrl+Alt+F12.".into()),
+        Some("Another program uses Ctrl+Alt+F12.".into()),
     );
     host.start_capture("m.a", "toggle");
     host.capture_press(Press::Typed("On this keyboard, Ctrl+Alt+Q types @.".into()));
@@ -172,6 +172,15 @@ fn a_typed_chord_is_refused_and_another_apps_key_note_outlives_a_capture() {
     host.capture_press(Press::Cancel);
     assert_eq!(
         host.key_note("m.a", "toggle"),
-        Some("Another app uses Ctrl+Alt+F12.")
+        Some("Another program uses Ctrl+Alt+F12.")
+    );
+}
+
+/// What must hold (#1570): a chord another program holds is worded with what to do.
+#[test]
+fn a_key_taken_elsewhere_says_to_pick_another() {
+    assert_eq!(
+        taken_elsewhere("Ctrl+Alt+M"),
+        "Another program uses Ctrl+Alt+M. Pick another with Change."
     );
 }
