@@ -2,6 +2,9 @@
 //! Lab mode (#1001, docs/hideout-lab.md): a first-party plugin folder under
 //! `<config>\lab-modules\` loads as it ships, and nothing about trust changes.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use hideout_contract::capability::{Holder, Source};
@@ -35,7 +38,7 @@ icon = "timer"
 const NOW: &str = "2026-11-10T12:00:00Z";
 
 fn home(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-registry-lab-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -2,6 +2,9 @@
 //! Accepted catalogs saved per source and loaded at open; a source fetched once through a
 //! stand-in (#1049, contract §2.3, §12.4, §13.4). No network: the fetcher is a closure.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +19,7 @@ const URL: &str = "https://catalog.example.invalid/c/catalog.json";
 const ID: &str = "example.test.art";
 
 fn home(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-registry-catalogs")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

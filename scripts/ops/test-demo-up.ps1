@@ -103,7 +103,11 @@ try {
         Remove-Item $log -ErrorAction SilentlyContinue
         $o = & $ps @common -Adopt 2>&1 | Out-String
         Check 'moved path + running hub: PROBLEM with the manual step, nothing adopted' ($LASTEXITCODE -eq 1 -and $o -match 'PROBLEM.*hub is running.*Manual step.*-Down' -and -not (Test-Path $log))
-    } finally { Stop-Process -Id $hp.Id -ErrorAction SilentlyContinue; Remove-Item (Join-Path $home1 'hub.pid') -ErrorAction SilentlyContinue }
+    } finally {
+        Stop-Process -Id $hp.Id -ErrorAction SilentlyContinue
+        $null = $hp.WaitForExit(5000)   # its exe in $tmp stays locked until it is gone
+        Remove-Item (Join-Path $home1 'hub.pid') -ErrorAction SilentlyContinue
+    }
 
     # -Launch with the mock: starts exactly the hub (the mock), writes the pid file
     $home2 = Join-Path $tmp 'demo2'

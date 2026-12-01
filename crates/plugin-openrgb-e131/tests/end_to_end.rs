@@ -2,6 +2,9 @@
 //! localhost takes a low-priority lease on a mock keyboard, new colours change it in place, and
 //! the lease ends when the sender ends its stream or goes silent.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::sync::Arc;

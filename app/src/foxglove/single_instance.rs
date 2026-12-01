@@ -189,7 +189,8 @@ mod tests {
     fn a_second_claim_signals_the_first() {
         use std::sync::mpsc;
         // The folder is passed in, not set in the environment other tests change.
-        let dir = std::env::temp_dir().join(format!("foxglove-single-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-single-{}", std::process::id()));
         assert!(
             imp::claim(Some(dir.as_os_str()), true),
             "the first claim wins"

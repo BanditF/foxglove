@@ -8,6 +8,9 @@
 // build with `lab-switches` reads: the installed build (no feature) has no such test.
 #![cfg(feature = "lab-switches")]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -46,7 +49,8 @@ impl Drop for Reaper {
 /// A hub folder with `id` installed (developer mode) and enabled: `run = ping.exe -n 60`.
 fn home_with(id: &str) -> (PathBuf, PathBuf) {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-adopt-{}-{id}", std::process::id()));
+    let base =
+        crate::scratch::temp_dir().join(format!("hideout-adopt-{}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let folder = base.join("src");
     std::fs::create_dir_all(&folder).unwrap();

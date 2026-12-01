@@ -36,13 +36,13 @@ it runs only with FOXGLOVE_APP_OK=1 (On-call), never on the user's desktop other
 
     FOXGLOVE_APP_OK=1 python scripts/lab/hideout_footprint.py --app <hideout.exe>   (exit 0 PASS, 1 FAIL, 2 BLOCKED)
 """
-import argparse, ctypes, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, ctypes, json, os, shutil, subprocess, sys, time
 from ctypes import wintypes
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import footprint_compare as fc
-from labkit import tool_arg, Checks, REPO, require_app_ok, ps
+from labkit import tool_arg, Checks, REPO, require_app_ok, ps, temp_folder
 
 SETS = REPO / 'tests' / 'hil' / 'hideout-footprint-sets.json'
 BASELINE = REPO / 'tests' / 'hil' / 'hideout-footprint-baseline.json'
@@ -174,7 +174,7 @@ def measure(exe, folders, settle_s, window_s, state='hidden'):
     """Runs the hub on a temp HIDEOUT_CONFIG_DIR with `folders` installed as modules, hidden to the
     tray or shown (`state`); returns (metrics, top threads, loop-wake causes, config folder).
     Raises RuntimeError if the hub is gone before the end of the window or won't hide."""
-    cfg = Path(tempfile.mkdtemp(prefix='hideout-footprint-')) / 'config'
+    cfg = temp_folder('hideout-footprint-') / 'config'
     cfg.mkdir()
     for f in folders:
         src = Path(f) if Path(f).is_absolute() else REPO / f

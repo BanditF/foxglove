@@ -47,8 +47,8 @@ FOXGLOVE_LAB_REAL_WINDOWS=1; BLOCKED otherwise, #1528).
 """
 import argparse, json, os, re, subprocess, threading, time
 import soak_health
-from labkit import (App, tool_arg, Checks, REPO, TARGET, Windows, connect, log_lines, require_app_ok, require_real_keyboard,
-                    require_real_windows, require_user_idle, temp_config, wait)
+from labkit import (App, tool_arg, Checks, REPO, TARGET, Windows, connect, log_lines, remove_temp_folders, require_app_ok,
+                    require_real_keyboard, require_real_windows, require_user_idle, temp_config, wait)
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument('--app', required=True, type=tool_arg('--app'), help='the Foxglove lab build under test')
@@ -125,6 +125,7 @@ with App(args.app, cfg, real_keyboard=True, real_windows=True) as app:
             app.restore()
         finally:
             print('RESULT FAIL', flush=True)
+            remove_temp_folders()  # os._exit runs no atexit
             os._exit(1)
     watchdog = threading.Timer(args.cap_min * 60, hard_stop)
     watchdog.daemon = True

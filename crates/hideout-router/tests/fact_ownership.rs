@@ -4,6 +4,9 @@
 //! or catalog-assigned area nor one a rival adopted module also qualifies for, and `facts.set`
 //! needs `facts.write:` or the declared `facts:` provide. Window-free.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -588,7 +591,8 @@ fn a_registration_whose_write_is_off_holds_nothing_against_another_app() {
 fn asked_and_off_holds_after_an_update_and_a_reload() {
     use hideout_registry::Registry;
     const AT: &str = "2026-11-28T10:00:00Z";
-    let tmp = std::env::temp_dir().join(format!("hideout-router-asked-{}", std::process::id()));
+    let tmp =
+        crate::scratch::temp_dir().join(format!("hideout-router-asked-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let (home, install, folder) = (tmp.join("home"), tmp.join("install"), tmp.join("manifest"));
     for d in [&home, &install, &folder] {

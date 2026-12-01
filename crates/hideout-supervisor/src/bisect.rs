@@ -1060,7 +1060,8 @@ mod tests {
 
     #[test]
     fn the_file_round_trips_and_a_broken_one_is_no_search() {
-        let home = std::env::temp_dir().join(format!("hideout-bisect-file-{}", std::process::id()));
+        let home =
+            crate::scratch::temp_dir().join(format!("hideout-bisect-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(Search::load(&home), None);
         let mut s = Search::new(six()).unwrap();

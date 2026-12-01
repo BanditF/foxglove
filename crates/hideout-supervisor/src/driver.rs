@@ -4257,7 +4257,7 @@ mod left_tests {
 
     #[test]
     fn nothing_is_launched_beside_an_earlier_copy() {
-        let home = std::env::temp_dir().join(format!("hideout-left-{}", std::process::id()));
+        let home = crate::scratch::temp_dir().join(format!("hideout-left-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let router = hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
@@ -4281,7 +4281,7 @@ mod left_tests {
     /// #1588: while a save asks a listed job for its processes, the caller check still answers.
     #[test]
     fn the_caller_check_does_not_wait_for_a_save_to_look_at_listed_jobs() {
-        let home = std::env::temp_dir().join(format!("hideout-look-{}", std::process::id()));
+        let home = crate::scratch::temp_dir().join(format!("hideout-look-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let router = hideout_router::Router::new(Default::default(), Box::new(|_, a| a.to_vec()));
@@ -4337,7 +4337,7 @@ mod prepared_tests {
     }
 
     fn file(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("hideout-prepared-{}", std::process::id()));
+        let d = crate::scratch::temp_dir().join(format!("hideout-prepared-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join(name);
         std::fs::write(&p, name.as_bytes()).unwrap();

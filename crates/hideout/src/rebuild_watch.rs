@@ -944,7 +944,8 @@ mod tests {
         /// half-written file with a held write handle is "busy" until it is closed.
         #[test]
         fn a_real_rebuild_is_reported_once_when_it_is_finished() {
-            let dir = std::env::temp_dir().join(format!("hideout-rebuild-{}", std::process::id()));
+            let dir =
+                crate::scratch::temp_dir().join(format!("hideout-rebuild-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let t = Target {
@@ -1020,8 +1021,8 @@ mod tests {
 
         #[test]
         fn stop_is_not_delayed_by_an_event_flood() {
-            let dir =
-                std::env::temp_dir().join(format!("hideout-rebuild-flood-{}", std::process::id()));
+            let dir = crate::scratch::temp_dir()
+                .join(format!("hideout-rebuild-flood-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let t = Target {
@@ -1051,8 +1052,8 @@ mod tests {
 
         #[test]
         fn a_huge_file_is_unreadable_and_a_big_one_hashes_in_chunks() {
-            let dir =
-                std::env::temp_dir().join(format!("hideout-rebuild-big-{}", std::process::id()));
+            let dir = crate::scratch::temp_dir()
+                .join(format!("hideout-rebuild-big-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let big = dir.join("module.toml");
@@ -1084,8 +1085,8 @@ mod tests {
 
         #[test]
         fn a_writer_holding_the_file_is_busy() {
-            let dir =
-                std::env::temp_dir().join(format!("hideout-rebuild-busy-{}", std::process::id()));
+            let dir = crate::scratch::temp_dir()
+                .join(format!("hideout-rebuild-busy-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let p = dir.join("a.exe");

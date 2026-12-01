@@ -94,7 +94,7 @@ impl Drop for Plugin {
 /// folder, so the build folder's permissions stay as they are.
 pub fn start(id: &str, port: u16, keyboard: Arc<Keyboard>) -> Plugin {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_openrgb-e131"));
-    let dir = std::env::temp_dir().join(format!("{id}-{}", std::process::id()));
+    let dir = crate::scratch::temp_dir().join(format!("{id}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&exe, dir.join(exe.file_name().unwrap())).unwrap();
     let spec = PluginSpec {

@@ -4,6 +4,9 @@
 //! A windowless `ping.exe` copy stands in for the app; every process is ended with the test.
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::collections::BTreeMap;
@@ -41,7 +44,7 @@ fn hub(home: &Path) -> Hub {
 }
 
 fn home_with(tag: &str) -> (PathBuf, PathBuf) {
-    let base = std::env::temp_dir().join(format!("hideout-kfr-{}-{tag}", std::process::id()));
+    let base = crate::scratch::temp_dir().join(format!("hideout-kfr-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let install = base.join("install");
     std::fs::create_dir_all(&install).unwrap();

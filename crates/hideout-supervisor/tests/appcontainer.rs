@@ -14,6 +14,9 @@
 // build with `lab-switches` reads: the installed build (no feature) has no such test.
 #![cfg(feature = "lab-switches")]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::path::PathBuf;
@@ -33,7 +36,8 @@ const NOW: &str = "2026-11-10T00:00:00Z";
 /// hub's AppContainer setting. Returns the hub folder and the file outside the module's folder.
 fn lab_home(id: &str, contain: bool) -> (PathBuf, PathBuf) {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-ac-{}-{contain}", std::process::id()));
+    let base =
+        crate::scratch::temp_dir().join(format!("hideout-ac-{}-{contain}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let folder = base.join("src");
     std::fs::create_dir_all(&folder).unwrap();
@@ -180,7 +184,7 @@ fn without_the_setting_it_runs_outside() {
 fn the_router_pipe_admits_a_container_only_once_allowed() {
     let id = uid("example.lab.ac-pipe");
     let id = id.as_str();
-    let base = std::env::temp_dir().join(format!("hideout-ac-pipe-{}", std::process::id()));
+    let base = crate::scratch::temp_dir().join(format!("hideout-ac-pipe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let exe = base.join("probe.exe");
@@ -273,7 +277,7 @@ fn the_router_pipe_admits_a_container_only_once_allowed() {
 fn a_contained_app_can_get_no_right_on_its_job() {
     let id = uid("example.lab.ac-job");
     let id = id.as_str();
-    let base = std::env::temp_dir().join(format!("hideout-ac-job-{}", std::process::id()));
+    let base = crate::scratch::temp_dir().join(format!("hideout-ac-job-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let exe = base.join("probe.exe");

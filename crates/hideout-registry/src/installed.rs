@@ -72,7 +72,8 @@ mod tests {
 
     #[test]
     fn the_inventory_ids_are_read_without_a_registry() {
-        let dir = std::env::temp_dir().join(format!("hideout-installed-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-installed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // No inventory yet: nothing installed.

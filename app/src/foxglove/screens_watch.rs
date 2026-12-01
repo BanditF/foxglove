@@ -165,7 +165,7 @@ mod imp {
 
         #[test]
         fn directory_watch_reports_creation_and_can_be_cancelled_while_idle() {
-            let dir = std::env::temp_dir().join(format!("foxglove-watch-{}", unique()));
+            let dir = crate::scratch::temp_dir().join(format!("foxglove-watch-{}", unique()));
             let path = dir.join("screens.ini");
             let (tx, rx) = mpsc::channel();
             let watcher = settings(

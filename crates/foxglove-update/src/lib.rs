@@ -3,6 +3,11 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 pub type PublicKey = [u8; 32];
 type VerifyingKey = PublicKey;
 mod version;
+
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use ring::{digest, signature};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -363,7 +368,8 @@ mod tests {
 
     #[test]
     fn installer_hash_and_size_are_checked() {
-        let dir = std::env::temp_dir().join(format!("foxglove-update-test-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-update-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.msi");
         std::fs::write(&path, b"abc").unwrap();

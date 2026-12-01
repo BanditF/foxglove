@@ -122,6 +122,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_fallback_takes_only_an_absolute_folder_that_is_there() {
+        // The real %TEMP%: a path to look at, nothing made.
         let here = std::env::temp_dir();
         assert_eq!(
             folder_from(Some(here.clone().into_os_string())),

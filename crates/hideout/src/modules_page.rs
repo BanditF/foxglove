@@ -1675,7 +1675,8 @@ mod tests {
 
     #[test]
     fn installed_reads_an_empty_folder_as_nothing() {
-        let dir = std::env::temp_dir().join(format!("hideout-modpage-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-modpage-{}", std::process::id()));
         assert!(installed(&dir).is_empty());
     }
 
@@ -2979,7 +2980,8 @@ mod tests {
     fn the_apps_page_scrolls_to_the_programs_at_its_bottom() {
         use hideout_shell::egui;
         use hideout_shell::Page;
-        let home = std::env::temp_dir().join(format!("hideout-mp-{}-scroll", std::process::id()));
+        let home =
+            crate::scratch::temp_dir().join(format!("hideout-mp-{}-scroll", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         hideout_registry::Registry::open(&home, false).unwrap();
@@ -3109,7 +3111,8 @@ mod tests {
     }
 
     fn empty_folder(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("hideout-mp-{}-{name}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-mp-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

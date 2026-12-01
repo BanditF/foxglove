@@ -8,6 +8,9 @@
 // build with `lab-switches` reads: the installed build (no feature) has no such test.
 #![cfg(feature = "lab-switches")]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -26,7 +29,7 @@ const NOW: &str = "2026-11-19T00:00:00Z";
 
 fn home_with(id: &str, enabled: bool) -> PathBuf {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-rm-{}-{id}", std::process::id()));
+    let base = crate::scratch::temp_dir().join(format!("hideout-rm-{}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let folder = base.join("src");
     std::fs::create_dir_all(&folder).unwrap();

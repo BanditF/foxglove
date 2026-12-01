@@ -1,4 +1,8 @@
 //! The release workflow's `manifest` call (#1185): latest.json carries `exe_sha256`.
+
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::process::Command;
 
 /// A console child with no console window of its own (a test never puts a window on the desktop).
@@ -12,7 +16,7 @@ fn quiet(c: &mut Command) -> &mut Command {
 }
 
 fn run(name: &str, extra: &[&str]) -> (bool, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::scratch::temp_dir().join(format!(
         "foxglove-manifest-cli-{}-{}",
         std::process::id(),
         name

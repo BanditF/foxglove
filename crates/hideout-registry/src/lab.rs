@@ -267,7 +267,7 @@ mod tests {
     #[cfg(not(feature = "lab-switches"))]
     #[test]
     fn the_installed_build_ignores_every_switch() {
-        let home = std::env::temp_dir().join("hideout-off-build-lab-test");
+        let home = crate::scratch::temp_dir().join("hideout-off-build-lab-test");
         std::env::set_var(LAB_ENV, "1");
         std::env::set_var("HIDEOUT_CONFIG_DIR", &home);
         std::env::set_var("HIDEOUT_DEV_MODE", "1");

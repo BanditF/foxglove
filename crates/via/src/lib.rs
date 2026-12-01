@@ -39,6 +39,10 @@ pub mod protocol;
 pub mod qmk;
 pub mod vial;
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 pub use catalog::Catalog;
 pub use definition::Definition;
 pub use device::{Source, Summary, ViaDevice};

@@ -121,7 +121,8 @@ mod tests {
 
     #[test]
     fn finds_set_folders() {
-        let dir = std::env::temp_dir().join(format!("foxglove-sources-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-sources-{}", std::process::id()));
         let set = dir.join("Bandit_x");
         std::fs::create_dir_all(&set).unwrap();
         std::fs::write(set.join("meta.txt"), "Width: 68\n").unwrap();

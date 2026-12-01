@@ -59,6 +59,10 @@ mod signin_signal;
 #[cfg(windows)]
 mod signin_watch;
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 /// What runs beside the shell: kept alive for the life of the process.
 #[cfg(windows)]
 struct Started {
@@ -819,7 +823,8 @@ mod tests {
     /// other command line falls through to the hub.
     #[test]
     fn capture_without_a_lab_hub_fails_fast() {
-        let dir = std::env::temp_dir().join(format!("hideout-main-cap-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-main-cap-{}", std::process::id()));
         let paths = hideout_shell::paths::HubPaths::in_folder(&dir);
         let args = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
         let out = dir.join("x.png");
@@ -851,7 +856,8 @@ mod tests {
     /// its own so the router pipe and lock are its own.
     #[test]
     fn the_first_supervisor_line_lands_in_the_log() {
-        let dir = std::env::temp_dir().join(format!("hideout-main-log-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-main-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::env::set_var("HIDEOUT_CONFIG_DIR", &dir);
         std::env::set_var("USERNAME", format!("hideouttest{}", std::process::id()));
@@ -882,7 +888,8 @@ mod tests {
     #[test]
     fn three_unclean_closes_in_five_minutes_start_in_safe_mode() {
         use hideout_supervisor::closes;
-        let dir = std::env::temp_dir().join(format!("hideout-main-safe-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-main-safe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let toml_safe = || {
@@ -938,7 +945,8 @@ mod tests {
     fn a_search_reads_each_exit_and_the_3_in_5_rule_is_off() {
         use hideout_supervisor::bisect::{entries, Candidate, Exit, Phase, Search};
         use hideout_supervisor::closes;
-        let dir = std::env::temp_dir().join(format!("hideout-main-bisect-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-main-bisect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut reg = hideout_registry::Registry::open_from_env(&dir).unwrap();

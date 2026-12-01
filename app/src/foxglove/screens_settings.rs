@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn reads_the_old_ini_and_round_trips_through_toml() {
         let path =
-            std::env::temp_dir().join(format!("foxglove-screens-{}.ini", std::process::id()));
+            crate::scratch::temp_dir().join(format!("foxglove-screens-{}.ini", std::process::id()));
         std::fs::write(
             &path,
             "[screens]

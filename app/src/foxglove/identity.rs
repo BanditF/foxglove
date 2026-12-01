@@ -396,7 +396,7 @@ mod tests {
             assert!(ASSETS.contains(&name.as_str()), "{name} not in ASSETS");
         }
         assert_eq!(missing_assets(&dir), Vec::<&str>::new());
-        let empty = std::env::temp_dir().join("foxglove-identity-no-assets");
+        let empty = crate::scratch::temp_dir().join("foxglove-identity-no-assets");
         assert_eq!(missing_assets(&empty), ASSETS.to_vec());
     }
 

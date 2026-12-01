@@ -266,8 +266,8 @@ struct Fx {
 
 impl Fx {
     fn new(tag: &str, id: &str, manifest: impl Fn(&Path) -> String) -> Fx {
-        let base =
-            std::env::temp_dir().join(format!("hideout-firstrun-{}-{tag}", std::process::id()));
+        let base = crate::scratch::temp_dir()
+            .join(format!("hideout-firstrun-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let install = base.join("install");
         std::fs::create_dir_all(&install).unwrap();

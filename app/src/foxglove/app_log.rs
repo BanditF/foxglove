@@ -656,7 +656,8 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("foxglove-log-{name}-{}", std::process::id()));
+        let d =
+            crate::scratch::temp_dir().join(format!("foxglove-log-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

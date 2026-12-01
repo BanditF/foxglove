@@ -129,7 +129,7 @@ mod tests {
             uri(pick("com.example.x", None, Kind::Glyph)),
             "bytes://plugins/_default/glyph.svg"
         );
-        let dir = std::env::temp_dir().join(format!("foxglove-icons-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("foxglove-icons-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
         // No icon-light.svg: the light theme falls back to icon.svg; no glyph: the default one.

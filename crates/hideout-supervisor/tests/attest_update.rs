@@ -3,6 +3,9 @@
 //! signed with the update key, and keeps a bound grant only for a program in the same folder.
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -40,7 +43,8 @@ fn signed_with(version: &str, seed: u8, exe: Option<&str>) -> (Vec<u8>, Vec<u8>,
 fn home(name: &str, exe_in: Option<&Path>) -> (PathBuf, PathBuf, String) {
     let id = format!("example.lab.attest{name}");
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base = std::env::temp_dir().join(format!("hideout-attest-{}-{name}", std::process::id()));
+    let base =
+        crate::scratch::temp_dir().join(format!("hideout-attest-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let install = base.join("install");
     let folder = base.join("manifest");
@@ -125,7 +129,8 @@ fn an_unsigned_or_wrongly_signed_release_cannot_make_a_verified_update() {
 #[test]
 fn another_folder_or_a_void_grant_is_refused_and_changes_nothing() {
     // The program now runs from another folder than the one allowed.
-    let other = std::env::temp_dir().join(format!("hideout-attest-other-{}", std::process::id()));
+    let other =
+        crate::scratch::temp_dir().join(format!("hideout-attest-other-{}", std::process::id()));
     std::fs::create_dir_all(&other).unwrap();
     let (home_a, _exe, id) = home("folder", None);
     let sup_a = sup(&home_a);

@@ -482,7 +482,7 @@ fn the_start_menu_resolves_inside_the_test_sandbox() {
     assert!(cleanup_start_menu(&exe, &menu).unwrap());
     assert!(!start_menu_dir().unwrap().join(SHORTCUT).exists());
     let outside = Shortcut {
-        dir: std::env::temp_dir().join("foxglove-not-the-sandbox"),
+        dir: crate::scratch::temp_dir().join("foxglove-not-the-sandbox"),
     };
     let wrote = std::panic::catch_unwind(|| outside.create(&exe, ""));
     assert!(wrote.is_err(), "a write outside the sandbox panics");

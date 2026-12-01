@@ -4,6 +4,9 @@
 //! writable again) when the launch is refused. Windowless.
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 use std::sync::mpsc;
 
@@ -19,7 +22,7 @@ const ID: &str = "dev.unregistered";
 /// One folder per test: the tests run side by side in one process, and a shared folder let one
 /// test's clean-up delete the other's files (#1400).
 fn home(test: &str) -> PathBuf {
-    let home = std::env::temp_dir()
+    let home = crate::scratch::temp_dir()
         .join(format!(
             "hideout-prepared-pin-{}-{test}",
             std::process::id()

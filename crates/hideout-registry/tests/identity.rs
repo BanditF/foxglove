@@ -2,6 +2,9 @@
 //! The dormant `Identity` record (trust model S1): old inventory files load unchanged, the new
 //! field round-trips, and fields or classes from a newer version never break loading.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use hideout_registry::inventory::{Identity, IdentityClass, Inventory};
 
 /// An inventory as written before `identity` existed, byte for byte.
@@ -34,7 +37,7 @@ const OLD: &str = r#"{
 }"#;
 
 fn temp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-identity-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -767,7 +767,7 @@ mod tests {
             folder_suffix(Path::new("c:/lab/cfg"))
         );
         // An existing folder hashes by its canonical path, with or without `\\?\`.
-        let dir = std::env::temp_dir().join(format!("hideout-key-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("hideout-key-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let canon = std::fs::canonicalize(&dir).unwrap();
         let upper = PathBuf::from(dir.to_string_lossy().to_uppercase() + "\\");

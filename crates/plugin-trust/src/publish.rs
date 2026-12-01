@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn entry_from_a_packed_plugin() {
-        let dir = std::env::temp_dir().join(format!("plugin-publish-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("plugin-publish-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("plugin.toml"),

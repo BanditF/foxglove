@@ -2468,7 +2468,8 @@ mod tests {
             eprintln!("skipped: WE_SHIM_EXE not set");
             return;
         };
-        let trace = std::env::temp_dir().join(format!("we-s2-trace-{}.jsonl", std::process::id()));
+        let trace =
+            crate::scratch::temp_dir().join(format!("we-s2-trace-{}.jsonl", std::process::id()));
         let _ = std::fs::remove_file(&trace);
         std::env::set_var("WE_SHIM_TRACE", &trace);
         let store = own_store();
@@ -2503,7 +2504,8 @@ mod tests {
         let system =
             std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
         let cmd = system.join("cmd.exe");
-        let dir = std::env::temp_dir().join(format!("foxglove-we-reach-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-we-reach-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let proof = dir.join("ran.txt");

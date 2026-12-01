@@ -170,7 +170,8 @@ mod tests {
     const MIN: u64 = 60_000;
 
     fn temp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("hideout-closes-{tag}-{}", std::process::id()));
+        let d =
+            crate::scratch::temp_dir().join(format!("hideout-closes-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

@@ -6,6 +6,9 @@
 //! Window-free; no module process is started (the module is never turned on).
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::collections::HashMap;
@@ -24,8 +27,8 @@ const READ: &str = "facts.read:sensor.*";
 
 fn running_hub(name: &str) -> (PathBuf, PathBuf, Hub, common::Reaped) {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-    let base =
-        std::env::temp_dir().join(format!("hideout-late-grant-{}-{name}", std::process::id()));
+    let base = crate::scratch::temp_dir()
+        .join(format!("hideout-late-grant-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let folder = base.join("sensors");
     std::fs::create_dir_all(&folder).unwrap();

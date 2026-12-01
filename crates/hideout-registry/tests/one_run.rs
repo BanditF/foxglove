@@ -4,6 +4,9 @@
 //! folder) gets an OK for one run only, with nothing bound or remembered by any caller.
 //! Window-free; the program files are text placeholders and are never started.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use hideout_registry::inventory::RunState;
@@ -17,7 +20,7 @@ const LATER: &str = "2026-11-25T20:40:00Z";
 const ID: &str = "foxglove";
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-one-run-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

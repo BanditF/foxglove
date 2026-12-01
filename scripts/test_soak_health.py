@@ -380,7 +380,7 @@ class Soak(unittest.TestCase):
             App=lambda *a, **kw: app, tool_arg=lambda name: str, Checks=Checks, REPO=root, TARGET=root,
             Windows=mock.MagicMock(), connect=lambda *a, **kw: mock.Mock(call=call), log_lines=log_lines,
             require_app_ok=lambda: None, require_real_keyboard=lambda: None, require_real_windows=lambda: None,
-            require_user_idle=lambda s: None, temp_config=lambda prefix: cfg,
+            require_user_idle=lambda s: None, temp_config=lambda prefix: cfg, remove_temp_folders=lambda: None,
             wait=lambda read, done, seconds, poll=1: (lambda v: (bool(done(v)), v))(read()))
         with mock.patch.dict(sys.modules, {'labkit': fake}), mock.patch('subprocess.run', run), \
                 mock.patch('time.sleep'), mock.patch('threading.Timer'), \

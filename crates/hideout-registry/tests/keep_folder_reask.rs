@@ -4,6 +4,9 @@
 //! keyboard record is void, the rest stays, and a second open changes nothing.
 //! Window-free; temp folders only.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 
 use hideout_registry::inventory::Inventory;
@@ -17,7 +20,7 @@ const ID: &str = "foxglove";
 const ALL: [&str; 3] = ["hub.notify", "net", "ui.window"];
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-keep-reask-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

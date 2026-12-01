@@ -6,6 +6,9 @@
 //! and ended by the test; nothing appears on the desktop.
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
@@ -83,7 +86,8 @@ fn stand_in_holds_a_hidden_window() {
 fn the_sdk_hears_a_stand_in_app_open_and_close() {
     let label = format!("hideout-apps-watch-{}", std::process::id());
     let exe = format!("{label}.exe");
-    let dir = std::env::temp_dir().join(format!("hideout-apps-watch-t{}", std::process::id()));
+    let dir =
+        crate::scratch::temp_dir().join(format!("hideout-apps-watch-t{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let stand_in = dir.join(&exe);
     std::fs::copy(std::env::current_exe().unwrap(), &stand_in).unwrap();

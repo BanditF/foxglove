@@ -4,6 +4,9 @@
 //! nothing outside the hub's own `modules\<id>` is deleted, and adopting it again asks again.
 //! Window-free; the "install" is a fake exe in a temp folder.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -16,7 +19,7 @@ const ID: &str = "foxglove";
 const HASH: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-remove-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

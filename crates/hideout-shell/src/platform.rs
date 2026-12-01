@@ -1341,7 +1341,7 @@ mod tests {
 
     #[test]
     fn maps_a_file_read_only() {
-        let dir = std::env::temp_dir().join(format!("hideout-map-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("hideout-map-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let full = dir.join("font.bin");
         std::fs::write(&full, b"glyphs").unwrap();

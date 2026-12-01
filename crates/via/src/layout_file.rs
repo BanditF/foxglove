@@ -156,7 +156,8 @@ mod tests {
     use super::*;
 
     fn dir() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("foxglove-layout-file-{}", std::process::id()));
+        let d =
+            crate::scratch::temp_dir().join(format!("foxglove-layout-file-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

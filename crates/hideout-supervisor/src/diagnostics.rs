@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn the_log_tail_is_the_last_50_lines() {
-        let dir = std::env::temp_dir().join(format!("hideout-diag-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("hideout-diag-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("m.log");
         let text: String = (0..80).map(|n| format!("l{n}\n")).collect();

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Registry behaviour beyond the vectors: the launch check, grants and state (#933).
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use hideout_contract::capability::Capability;
@@ -27,7 +30,7 @@ fn root_key() -> String {
 }
 
 fn home(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-registry-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

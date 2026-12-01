@@ -2,6 +2,9 @@
 //! Every save of the list is a read, change and write under `inventory.lock` (#1553): a writer
 //! opened earlier changes only what it meant to. Window-free; the "install" is a fake exe.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,7 +21,7 @@ const ID: &str = "vulpes";
 const SERVICE_ID: &str = "example.service";
 
 fn folder_of(name: &str) -> PathBuf {
-    std::env::temp_dir()
+    crate::scratch::temp_dir()
         .join("hideout-list-save-tests")
         .join(format!("{}-{name}", std::process::id()))
 }

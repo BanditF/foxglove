@@ -2447,7 +2447,7 @@ fn an_unreadable_hub_image_counts_as_present() {
     ))));
     assert!(super::present_from(Ok(true)));
     assert!(!super::present_from(Ok(false)));
-    let nowhere = std::env::temp_dir().join("foxglove-no-such-hub-image.exe");
+    let nowhere = crate::scratch::temp_dir().join("foxglove-no-such-hub-image.exe");
     assert!(!super::image_present(&nowhere));
 }
 

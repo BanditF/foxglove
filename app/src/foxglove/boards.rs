@@ -1194,7 +1194,8 @@ mod tests {
 
     #[test]
     fn a_user_profile_adds_a_board_or_replaces_a_built_in_one() {
-        let dir = std::env::temp_dir().join(format!("foxglove-boards-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-boards-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("mine.toml"),

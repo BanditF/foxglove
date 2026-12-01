@@ -7,6 +7,9 @@
 // build with `lab-switches` reads: the installed build (no feature) has no such test.
 #![cfg(feature = "lab-switches")]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 mod common;
 
 use std::path::PathBuf;
@@ -21,7 +24,7 @@ use hideout_supervisor::instances::Instances;
 const ID: &str = "example.lab.kiln";
 
 fn lab_home() -> PathBuf {
-    let home = std::env::temp_dir()
+    let home = crate::scratch::temp_dir()
         .join(format!("hideout-lab-needs-hub-{}", std::process::id()))
         .join("home");
     let _ = std::fs::remove_dir_all(&home);

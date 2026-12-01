@@ -419,7 +419,8 @@ mod tests {
     #[test]
     fn the_watch_sees_a_running_app_and_its_exit() {
         use std::os::windows::process::CommandExt;
-        let dir = std::env::temp_dir().join(format!("hideout-appwatch-t{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-appwatch-t{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let label = format!("hideout-appwatch-probe-{}", std::process::id());
         let exe = dir.join(format!("{label}.exe"));

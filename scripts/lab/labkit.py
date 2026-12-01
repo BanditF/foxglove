@@ -4,7 +4,7 @@ Every check runs a Foxglove lab build (LAB_BUILD_COMMAND, #1449) on a temp FOXGL
 user's real settings are never touched. Whatever Foxglove the user had running is stopped first and
 started again after, by path.
 """
-import ctypes, json, os, re, shutil, subprocess, sys, tempfile, time
+import atexit, ctypes, json, os, re, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -244,10 +244,53 @@ def users_keyboard():
         return ''
 
 
+_temp_folders = []
+
+
+def temp_folder(prefix):
+    """A new folder under %TEMP% for this run, removed when the script ends, also after a failed
+    check or an exception. A script that is killed leaves it."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix))
+    if not _temp_folders:
+        atexit.register(remove_temp_folders)  # what a script registers later runs before this
+    _temp_folders.append(folder)
+    return folder
+
+
+def remove_temp_folders(within=5.0):
+    """Removes what temp_folder made (for a script that ends without atexit: os._exit). A process
+    that has just ended may hold a file for a moment, so a failure is tried again for up to `within`
+    seconds a folder; one that is still there then is said. A test app's logs are copied to
+    lab-reports first: a failed run is read from them."""
+    while _temp_folders:
+        folder = _temp_folders.pop()
+        logs = folder / 'config' / 'logs'
+        if logs.is_dir():
+            kept = REPO / 'lab-reports' / f'{folder.name}-logs'
+            try:
+                shutil.copytree(logs, kept, dirs_exist_ok=True)
+                print(f"the test app's logs: {kept}", flush=True)
+            except OSError as e:
+                print(f"the test app's logs were not kept ({e})", flush=True)
+        until = time.monotonic() + within
+        while True:
+            try:
+                shutil.rmtree(folder)
+            except FileNotFoundError:
+                if folder.exists() and time.monotonic() < until:
+                    continue  # something inside went while it was being removed
+            except OSError as e:
+                if time.monotonic() < until:
+                    time.sleep(0.2)
+                    continue
+                print(f'temp folder left behind: {folder} ({e})', flush=True)
+            break
+
+
 def temp_config(prefix, store=''):
     """A temp config folder with the user's keymap metadata (so behaviors resolve) and `store` as
-    its foxglove.toml."""
-    cfg = Path(tempfile.mkdtemp(prefix=prefix)) / 'config'
+    its foxglove.toml; removed with the run (temp_folder)."""
+    cfg = temp_folder(prefix) / 'config'
     cfg.mkdir()
     for k in REAL_CONFIG.glob('keymap-*.studio'):
         shutil.copy(k, cfg)
@@ -260,7 +303,7 @@ def we_stand_in(we):
     manifests (foxglove.json, project.json, keyboard/) from `we`'s projects, an empty config.json
     and no program. A test app never reads the installed folder or runs its program; given this
     folder as FOXGLOVE_WALLPAPER_ENGINE_DIR it reads these copies and has nothing to run."""
-    out = Path(tempfile.mkdtemp(prefix='foxglove-we-stand-in-')) / 'wallpaper_engine'
+    out = temp_folder('foxglove-we-stand-in-') / 'wallpaper_engine'
     projects = out / 'projects' / 'myprojects'
     projects.mkdir(parents=True)
     (out / 'config.json').write_text('{}', encoding='utf-8')

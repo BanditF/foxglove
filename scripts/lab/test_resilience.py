@@ -7,7 +7,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,7 +72,9 @@ class LabRun:
         return subprocess.CompletedProcess(cmd, 0)
 
 
-TMP_REPO = Path(tempfile.mkdtemp(prefix='resilience-test-repo-'))
+# Removed after the tests, or at exit if the import below fails.
+_TMP_REPO = tempfile.TemporaryDirectory(prefix='resilience-test-repo-', ignore_cleanup_errors=True)
+TMP_REPO = Path(_TMP_REPO.name)
 PASS_REPORT = {'cases': [{'status': 'PASS', 'steps': [{'actual': 'lab ok'}]}]}
 
 # resilience.py runs its row at import and ends in check.finish() (a sys.exit): run row 1 once,
@@ -95,7 +96,7 @@ IMPORT_OUT = _out.getvalue()
 
 def tearDownModule():
     HOOKLESS.stop()
-    shutil.rmtree(TMP_REPO, ignore_errors=True)
+    _TMP_REPO.cleanup()
 
 
 class Resilience(unittest.TestCase):

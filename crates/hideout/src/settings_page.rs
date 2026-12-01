@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn the_page_is_settings_at_the_bottom() {
-        let p = SettingsPage::new(std::env::temp_dir(), "0.0.0");
+        let p = SettingsPage::new(crate::scratch::temp_dir(), "0.0.0");
         assert_eq!(
             (p.id(), p.title(), p.icon()),
             ("hub.settings", "Settings", "gear")
@@ -118,7 +118,8 @@ mod tests {
 
     #[test]
     fn forget_seen_apps_clears_the_list_file() {
-        let home = std::env::temp_dir().join(format!("hideout-settings-{}", std::process::id()));
+        let home =
+            crate::scratch::temp_dir().join(format!("hideout-settings-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let file = home.join(hideout_appwatch::SEEN_FILE);
         std::fs::write(&file, "example-app\n").unwrap();

@@ -1869,7 +1869,7 @@ anything = true
 
     #[test]
     fn read_head_reads_module_toml_only() {
-        let dir = std::env::temp_dir().join(format!("hideout-head-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("hideout-head-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(read_head(&dir).is_err());
         std::fs::write(dir.join("module.toml"), NEWER).unwrap();

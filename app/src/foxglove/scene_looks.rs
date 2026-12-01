@@ -1280,7 +1280,8 @@ mod tests {
         );
         assert_eq!(Art::default().item(file, file), None);
         // The wallpaper's own file, when it is there, comes before the art folder.
-        let dir = std::env::temp_dir().join(format!("foxglove-art-own-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-art-own-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let own = dir.join("right.bin");
         std::fs::write(&own, b"NVA1").unwrap();

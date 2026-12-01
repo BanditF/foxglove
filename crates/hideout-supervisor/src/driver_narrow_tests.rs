@@ -25,7 +25,7 @@ struct App {
 impl App {
     fn new(tag: &str) -> Arc<App> {
         let name = format!("hideout-narrow-{}-{tag}", std::process::id());
-        let base = std::env::temp_dir().join(name);
+        let base = crate::scratch::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&base);
         for d in ["home", "install", "manifest"] {
             std::fs::create_dir_all(base.join(d)).unwrap();

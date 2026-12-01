@@ -389,7 +389,8 @@ key = \"F13\"
 
     #[test]
     fn reads_plugin_toml_or_the_old_kit_toml() {
-        let dir = std::env::temp_dir().join(format!("plugin-manifest-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("plugin-manifest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(read_in(&dir).is_err());
         std::fs::write(dir.join("kit.toml"), "old").unwrap();

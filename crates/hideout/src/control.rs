@@ -900,7 +900,8 @@ mod tests {
     /// [`fx_with`] for an app that asks for `permissions`.
     fn fx_asking(name: &str, run: &[String], auto_confirm: bool, permissions: &[&str]) -> Fx {
         std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
-        let base = std::env::temp_dir().join(format!("hideout-ctl-{}-{name}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-ctl-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let folder = base.join("manifest");
         std::fs::create_dir_all(&folder).unwrap();

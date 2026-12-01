@@ -6,6 +6,10 @@
 //! later cannot change who the connection was. The file that is hashed is shown to be the file
 //! the process image was mapped from; otherwise there is no identity.
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use hideout_contract::permission::tool_runs_scripts;
@@ -258,8 +262,8 @@ mod tests {
     #[cfg(windows)]
     impl Subject {
         fn new(tag: &str) -> Subject {
-            let root =
-                std::env::temp_dir().join(format!("hideout-tool-{tag}-{}", std::process::id()));
+            let root = crate::scratch::temp_dir()
+                .join(format!("hideout-tool-{tag}-{}", std::process::id()));
             std::fs::create_dir_all(root.join("app")).unwrap();
             let root = canonical(&root).unwrap();
             let s = Subject { root, child: None };
@@ -281,6 +285,7 @@ mod tests {
             use std::os::windows::process::CommandExt;
             let child = std::process::Command::new(self.at(name))
                 .args(["--ignored", "--exact", "tests::waits_to_be_ended"])
+                // The real %TEMP%: a working folder, nothing made.
                 .current_dir(std::env::temp_dir())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -402,7 +407,7 @@ mod tests {
     /// A file over the size cap, or one that takes longer than the time bound, is not hashed.
     #[test]
     fn hashing_is_bounded_in_size_and_time() {
-        let p = std::env::temp_dir().join(format!("hideout-hash-{}.bin", std::process::id()));
+        let p = crate::scratch::temp_dir().join(format!("hideout-hash-{}.bin", std::process::id()));
         std::fs::write(&p, vec![7u8; 200_000]).unwrap();
         let big = std::time::Duration::from_secs(60);
         let mut f = std::fs::File::open(&p).unwrap();

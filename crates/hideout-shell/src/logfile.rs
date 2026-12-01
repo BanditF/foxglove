@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn writes_and_rotates() {
-        let dir = std::env::temp_dir().join(format!("hideout-log-{}", std::process::id()));
+        let dir = crate::scratch::temp_dir().join(format!("hideout-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let log = FileLog::open(&dir, log::LevelFilter::Info).unwrap();
         let rec = |msg: &str| {

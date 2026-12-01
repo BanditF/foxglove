@@ -2,6 +2,9 @@
 //! Grants follow the origin of an install, not its id (trust model F1/F2, slice S0): a changed
 //! source, anchor, kind or sideload folder voids what was carried. Window-free, mock-only.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +19,7 @@ const ASKED: [&str; 3] = ["hub.notify", "key.events", "ui.window"];
 const NOTES: &str = "example.private.notes";
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-origin-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -25,7 +28,7 @@ fn temp(name: &str) -> PathBuf {
 }
 
 fn sideload_folder(name: &str, version: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-origin-tests")
         .join(format!("{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

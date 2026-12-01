@@ -1,4 +1,8 @@
 //! No device enumeration or OS keyboard injection in these tests.
+
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use anyhow::Result;
 use foxglove_lab::{
     behaviors::Catalog,
@@ -25,7 +29,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::scratch::temp_dir().join(format!(
             "foxglove-lab-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

@@ -406,7 +406,8 @@ mod tests {
     /// answers with an image (as the paint callback does), the PNGs on disk.
     #[test]
     fn a_capture_round_trips_over_the_pipe() {
-        let dir = std::env::temp_dir().join(format!("hideout-capture-rt-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("hideout-capture-rt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pipe = format!(r"\\.\pipe\hideout-capture-test-{}", std::process::id());

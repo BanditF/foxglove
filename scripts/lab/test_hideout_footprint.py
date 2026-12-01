@@ -25,11 +25,11 @@ class LogSize(unittest.TestCase):
 
 class LogSince(unittest.TestCase):
     def test_reads_text_from_offset(self):
-        with tempfile.NamedTemporaryFile(mode="wb", suffix=".log", delete=False) as f:
-            f.write(b"first line\nsecond line\nthird line")
-            path = f.name
-        offset = len(b"first line\n")
-        self.assertEqual(hf.log_since(path, offset), "second line\nthird line")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "reads.log"
+            path.write_bytes(b"first line\nsecond line\nthird line")
+            offset = len(b"first line\n")
+            self.assertEqual(hf.log_since(str(path), offset), "second line\nthird line")
 
     def test_missing_file_returns_empty_string(self):
         with tempfile.TemporaryDirectory() as d:

@@ -1,5 +1,8 @@
 //! The plugin runner against a real child process (the test-plugin binary).
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -13,7 +16,7 @@ fn spec(mode: &str) -> PluginSpec {
 
 fn spec_in(mode: &str, sandbox: bool) -> PluginSpec {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_test-plugin"));
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::scratch::temp_dir().join(format!(
         "plugin-host-runner-{mode}-{sandbox}-{}",
         std::process::id()
     ));
@@ -165,7 +168,7 @@ fn a_sandboxed_plugin_runs_but_cannot_read_user_files() {
     // `probe <file>` exits 7 if it can read the file, 0 if it can't.
     let mut probe = spec_in("probe", true);
     let secret =
-        std::env::temp_dir().join(format!("plugin-host-secret-{}.txt", std::process::id()));
+        crate::scratch::temp_dir().join(format!("plugin-host-secret-{}.txt", std::process::id()));
     std::fs::write(&secret, "secret").unwrap();
     probe.run.push(secret.to_string_lossy().into());
     let exited = |s: &PluginState| matches!(s, PluginState::Restarting { reason, .. } if reason.contains("exited ("));

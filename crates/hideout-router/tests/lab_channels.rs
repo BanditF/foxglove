@@ -7,6 +7,9 @@
 //! was refused and the stream failed with "Room map has no channel called map".
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -21,7 +24,7 @@ const MODULE_TOML: &str = include_str!("../../../examples/hideout-room-map/modul
 
 #[test]
 fn the_room_map_from_lab_mode_opens_its_declared_channel() {
-    let home = std::env::temp_dir()
+    let home = crate::scratch::temp_dir()
         .join("hideout-router-lab-channels")
         .join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&home);

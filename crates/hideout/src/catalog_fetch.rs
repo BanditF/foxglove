@@ -255,7 +255,7 @@ mod tests {
     }
 
     fn home(name: &str) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(format!(
+        let base = crate::scratch::temp_dir().join(format!(
             "hideout-catalog-fetch-{name}-{}",
             std::process::id()
         ));
@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn without_a_source_nothing_is_fetched_and_check_says_couldnt() {
         let base =
-            std::env::temp_dir().join(format!("hideout-catalog-none-{}", std::process::id()));
+            crate::scratch::temp_dir().join(format!("hideout-catalog-none-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let asked = Arc::new(Mutex::new(0usize));

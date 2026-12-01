@@ -2,6 +2,9 @@
 //! The `adopted` kind (§3, §7.4, #1115): register, shallow verify, launch check and remove
 //! (unregister only). The "install" is a fake exe in a temp folder outside the hub's home.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use hideout_registry::inventory::ADOPTED;
@@ -11,7 +14,7 @@ const NOW: &str = "2026-11-11T12:00:00Z";
 const ID: &str = "vulpes";
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-adopted-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -33,7 +33,7 @@ impl Page for FakePage {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("hideout-shell-{name}-{}", std::process::id()));
+    let d = crate::scratch::temp_dir().join(format!("hideout-shell-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
 }
@@ -480,24 +480,12 @@ fn rasterise_in(
     )
 }
 
+/// Writes into `HIDEOUT_REVIEW_DIR`, else into `<target>\tmp\review`, never a folder other
+/// builds share.
 fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
     let dir = std::env::var_os("HIDEOUT_REVIEW_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("hideout-review"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let img = image::RgbaImage::from_raw(w, h, rgba).unwrap();
-    img.save(dir.join(name)).unwrap();
-}
-
-/// [`save_png`] that, without `HIDEOUT_REVIEW_DIR`, writes inside the build's own target
-/// folder, never a folder other builds share.
-fn save_png_in_target(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
-    if std::env::var_os("HIDEOUT_REVIEW_DIR").is_some() {
-        return save_png(name, w, h, rgba);
-    }
-    // <target>\<profile>\deps\<this test program>
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.ancestors().nth(3).unwrap().join("tmp").join("review");
+        .unwrap_or_else(crate::scratch::review_dir);
     std::fs::create_dir_all(&dir).unwrap();
     let img = image::RgbaImage::from_raw(w, h, rgba).unwrap();
     img.save(dir.join(name)).unwrap();
@@ -3317,7 +3305,7 @@ fn renders_the_not_limited_states_for_review() {
                 eprintln!("no system font; render test skipped");
                 return;
             };
-            save_png_in_target(
+            save_png(
                 &format!("built-not-limited-dialog-{state}-{tag}.png"),
                 w,
                 h,
@@ -3340,7 +3328,7 @@ fn renders_the_not_limited_states_for_review() {
             });
         })
         .unwrap();
-        save_png_in_target(&format!("built-not-limited-section-{tag}.png"), w, h, rgba);
+        save_png(&format!("built-not-limited-section-{tag}.png"), w, h, rgba);
     }
 }
 

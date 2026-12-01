@@ -13,6 +13,10 @@
 //! from it) has no package identity of its own, yet its writes are redirected (measured 11/07 in
 //! a Claude shell). `scripts/appdata_redirect.py` is the Python twin of this crate.
 
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 
 /// Foxglove's own package family's name part: its own container (if Windows ever gave it one)
@@ -206,7 +210,8 @@ mod tests {
     /// The probe leaves nothing behind, and a missing file or folder is no redirect.
     #[test]
     fn probe_and_check_clean_up_and_tolerate_missing_paths() {
-        let dir = std::env::temp_dir().join(format!("fg-redirect-test-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("fg-redirect-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let _ = probe(&dir);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);

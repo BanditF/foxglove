@@ -3,6 +3,9 @@
 
 #![cfg(windows)]
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -13,7 +16,7 @@ use foxglove_plugin_host::{Client, Context, Limits, NoDevices};
 /// Runs `sandbox-probe <mode>` and returns its exit code.
 fn probe(mode: &str, sandbox: bool) -> i32 {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_sandbox-probe"));
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::scratch::temp_dir().join(format!(
         "sandbox-probe-{mode}-{sandbox}-{}",
         std::process::id()
     ));

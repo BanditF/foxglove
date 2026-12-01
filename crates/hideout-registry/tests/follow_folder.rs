@@ -3,6 +3,9 @@
 //! slice 3): a new hash of the same file in the same local folder is kept and recorded; any
 //! other change voids as before; only the dialog can set it. Window-free.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +18,7 @@ const LATER: &str = "2026-11-17T20:40:00Z";
 const ID: &str = "foxglove";
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = crate::scratch::temp_dir()
         .join("hideout-follow-tests")
         .join(format!("{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -450,6 +453,7 @@ fn network_paths_are_never_local() {
     ] {
         assert!(!on_local_fixed_drive(p), "{p}");
     }
+    // The real %TEMP%: a path to look at, nothing made.
     let here = hideout_registry::keyboard::canonical_path(&std::env::temp_dir()).unwrap();
     assert!(on_local_fixed_drive(&format!(r"{here}\x.exe")), "{here}");
 }

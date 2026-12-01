@@ -2,6 +2,9 @@
 //! keyboard and a mock OBS (an obs-websocket v5 server on a free port), with the password in
 //! a test secret store. OBS starts after the plugin: it waits for Foxglove to say so.
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -136,7 +139,8 @@ impl Obs {
 #[test]
 fn streaming_is_red_and_live_and_a_lost_obs_lets_go() {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_broadcast-status"));
-    let dir = std::env::temp_dir().join(format!("broadcast-status-test-{}", std::process::id()));
+    let dir =
+        crate::scratch::temp_dir().join(format!("broadcast-status-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&exe, dir.join(exe.file_name().unwrap())).unwrap();
     let id = "test.broadcast-status";

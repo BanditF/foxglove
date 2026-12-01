@@ -12,6 +12,7 @@ $s = Join-Path $here 'stall-watch.ps1'
 $status = Join-Path $tmp 'stall-status.json'
 function Run { & $ps -NoProfile -ExecutionPolicy Bypass -File $s -ToolsDir $tmp -MaxHours 0.0001 -RecheckSec 1 2>&1 | Out-String }
 function Alarm([string]$line) { Set-Content $status "{`"action`":`"alarm`",`"alarm`":{`"lines`":[`"$line`"]},`"last_check`":`"t1`"}" -Encoding UTF8 }
+$watch = $null
 try {
     . $s
     $now = Get-Date
@@ -43,12 +44,12 @@ try {
     # Written while the watch waits: the watch ends on its own and prints it.
     Remove-Item $status
     $out = Join-Path $tmp 'out.txt'
-    $p = Start-Process $ps -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$s`"", '-ToolsDir', "`"$tmp`"", '-MaxHours', '0.02', '-RecheckSec', '2'
+    $watch = Start-Process $ps -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$s`"", '-ToolsDir', "`"$tmp`"", '-MaxHours', '0.02', '-RecheckSec', '2'
     Start-Sleep -Seconds 3
-    $waiting = -not $p.HasExited
+    $waiting = -not $watch.HasExited
     Alarm 'g: stopped on a usage limit: session xyz'
-    $ended = $p.WaitForExit(30000)
-    if (-not $ended) { $p.Kill() }
+    $ended = $watch.WaitForExit(30000)
+    if (-not $ended) { $watch.Kill() }
     Check 'watch: waits, then wakes on a new alarm' ($waiting -and $ended -and (Get-Content -Raw $out) -match 'session xyz')
 
     # Launcher text: register -WhatIf changes nothing and the script parses.
@@ -58,6 +59,10 @@ try {
     $w = & $ps -NoProfile -ExecutionPolicy Bypass -File $r -WhatIf 2>&1 | Out-String
     Check 'register -WhatIf names the launcher' ($w -match 'would write .*stall-check-hidden\.vbs')
 }
-finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+finally {
+    # A watch still running holds files in $tmp.
+    if ($watch -and -not $watch.HasExited) { $watch.Kill(); $null = $watch.WaitForExit(5000) }
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+}
 if ($fails) { Write-Host "$fails FAILED"; exit 1 }
 Write-Host 'all passed'

@@ -2148,7 +2148,8 @@ mod tests {
     }
 
     fn fx_from(tag: &str, text: impl Fn(&Path) -> String) -> Fx {
-        let base = std::env::temp_dir().join(format!("hideout-pact-{}-{tag}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-pact-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let install = base.join("install");
         std::fs::create_dir_all(&install).unwrap();
@@ -4425,7 +4426,8 @@ appcontainer = true
         mpsc::Receiver<hideout_router::Out>,
         hideout_router::ToolId,
     ) {
-        let home = std::env::temp_dir().join(format!("hideout-pact-{}-{tag}", std::process::id()));
+        let home =
+            crate::scratch::temp_dir().join(format!("hideout-pact-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         Registry::open(&home, false).unwrap();
@@ -4757,7 +4759,8 @@ appcontainer = true
     #[cfg(windows)]
     #[test]
     fn a_path_through_a_link_is_never_called_missing() {
-        let home = std::env::temp_dir().join(format!("hideout-pact-{}-link", std::process::id()));
+        let home =
+            crate::scratch::temp_dir().join(format!("hideout-pact-{}-link", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("real")).unwrap();
         let link = home.join("link");

@@ -767,7 +767,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_started_hub_keeps_secrets_under_its_folders_names() {
-        let base = std::env::temp_dir().join(format!("hideout-rs-started-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-started-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         add_vault(&home, &base.join("app"), "0.1.0");
@@ -792,7 +793,8 @@ mod tests {
     /// added again after a removal that deleted nothing reads none of the old values.
     #[test]
     fn saved_secrets_belong_to_one_hub_folder_and_one_addition() {
-        let base = std::env::temp_dir().join(format!("hideout-rs-secrets-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-secrets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         let id = VAULT;
@@ -860,7 +862,8 @@ mod tests {
     #[test]
     fn a_form_asks_about_secrets_again_when_its_app_is_added_anew() {
         use hideout_shell::hideout_panels::{Inbound, PanelFeed, PanelHost};
-        let base = std::env::temp_dir().join(format!("hideout-rs-stale-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-stale-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         add_vault(&home, &base.join("app"), "0.1.0");
@@ -946,7 +949,8 @@ mod tests {
     #[test]
     fn a_form_asks_about_secrets_again_after_a_try_at_setting_aside() {
         use hideout_shell::hideout_panels::PanelHost;
-        let base = std::env::temp_dir().join(format!("hideout-rs-aside-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-aside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         add_vault(&home, &base.join("app"), "0.1.0");
@@ -1014,7 +1018,8 @@ mod tests {
     #[test]
     fn a_form_asks_about_secrets_again_after_the_adopt_marker() {
         use hideout_shell::hideout_panels::PanelHost;
-        let base = std::env::temp_dir().join(format!("hideout-rs-marker-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-marker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         add_vault(&home, &base.join("app"), "0.1.0");
@@ -1071,7 +1076,8 @@ mod tests {
     #[test]
     fn a_form_asks_about_secrets_again_after_a_failed_read() {
         use hideout_shell::hideout_panels::{Inbound, PanelFeed};
-        let base = std::env::temp_dir().join(format!("hideout-rs-unread-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-unread-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         add_vault(&home, &base.join("app"), "0.1.0");
@@ -1155,7 +1161,8 @@ mod tests {
     #[test]
     fn a_removal_and_an_install_reach_the_router_and_the_modules_page() {
         use hideout_shell::hideout_panels::{Inbound, PanelFeed};
-        let home = std::env::temp_dir().join(format!("hideout-rs-watch-{}", std::process::id()));
+        let home =
+            crate::scratch::temp_dir().join(format!("hideout-rs-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let entry = |id: &str| {
@@ -1244,7 +1251,8 @@ mod tests {
         use std::time::{Duration, Instant};
         const ID: &str = "example.side.weather";
         const KEY: &str = "weather.temp";
-        let base = std::env::temp_dir().join(format!("hideout-rs-asked-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-asked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         let src = base.join("src");
@@ -1349,7 +1357,8 @@ mod tests {
     #[test]
     fn a_normal_hub_lists_and_starts_a_module_installed_after_the_start() {
         use hideout_shell::hideout_panels::PanelFeed;
-        let base = std::env::temp_dir().join(format!("hideout-rs-late-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-late-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         let install = |id: &str, name: &str, on: bool| {
@@ -1485,7 +1494,8 @@ mod tests {
     fn a_module_installed_after_the_start_gets_its_app_followed() {
         use std::os::windows::process::CommandExt;
         use std::time::Duration;
-        let base = std::env::temp_dir().join(format!("hideout-rs-apps-{}", std::process::id()));
+        let base =
+            crate::scratch::temp_dir().join(format!("hideout-rs-apps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         let label = format!("hideout-late-probe-{}", std::process::id());

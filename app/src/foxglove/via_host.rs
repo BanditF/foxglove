@@ -949,7 +949,8 @@ pub(crate) mod tests {
     /// layout's name.
     #[test]
     fn a_qmk_keyboard_json_loads_and_says_so() {
-        let dir = std::env::temp_dir().join(format!("foxglove-via-qmk-{}", std::process::id()));
+        let dir =
+            crate::scratch::temp_dir().join(format!("foxglove-via-qmk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("keyboard.json");
         std::fs::write(
