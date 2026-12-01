@@ -130,6 +130,8 @@ fn real_settings_folder(dir: &Path, real: &Path) -> bool {
 /// volumes and mutes; one log line when that isn't everything. Until this is called nothing is
 /// allowed (`foxglove_panel::audio_reach`).
 pub fn start() -> Reach {
+    // First: a second start of this folder may look for it at once.
+    keep_pid();
     let real_mic = real_mic_asked(cfg!(test), std::env::var_os(REAL_MIC).as_deref());
     let reach = audio_reach::set(audio_reach::decide(lab_run(), real_mic));
     #[cfg(not(test))]
@@ -144,6 +146,7 @@ pub fn start() -> Reach {
     }
     start_devices();
     start_desktop();
+    say_hidden_notice();
     reach
 }
 
@@ -159,6 +162,176 @@ fn start_desktop() {
         ] {
             eprintln!("{line}");
         }
+    }
+}
+
+/// The file a test copy writes its process id to, in its own settings folder (#1537).
+const PID_FILE: &str = "running.pid";
+
+/// Where a run's [`PID_FILE`] is: beside a lab run's settings file. None in a normal run, whose
+/// folder never gets one.
+fn pid_file(lab: bool, settings: Option<&Path>) -> Option<PathBuf> {
+    if !lab {
+        return None;
+    }
+    Some(settings?.parent()?.join(PID_FILE))
+}
+
+/// This run's [`pid_file`]; none in a test build, whose tests pass their own.
+fn own_pid_file() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    pid_file(lab_run(), super::store::path().as_deref())
+}
+
+/// Writes `pid` to `file`, removing an earlier copy's file first. If the removal and the write
+/// both fail, the old id stays: a second start checks an id before it prints it ([`the_writer`]).
+fn write_pid(file: &Path, pid: u32) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(file);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, pid.to_string())
+}
+
+/// The process id in `file`, if it can be read as one.
+fn read_pid(file: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.trim().parse().ok().filter(|pid| *pid != 0)
+}
+
+/// Removes `file` if it still holds `pid`: another copy's stays.
+fn remove_pid(file: &Path, pid: u32) {
+    if read_pid(file) == Some(pid) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// Writes this lab run's process id. Without the file a second start points at the log instead.
+fn keep_pid() {
+    if let Some(file) = own_pid_file() {
+        if let Err(e) = write_pid(&file, std::process::id()) {
+            eprintln!("Foxglove: can't write {PID_FILE}: {e}");
+        }
+    }
+}
+
+/// Removes this run's process id on a clean exit (`quit::hand_back`).
+pub fn forget_pid() {
+    if let Some(file) = own_pid_file() {
+        remove_pid(&file, std::process::id());
+    }
+}
+
+/// What Windows says about a live process: its program's path and when it was created (a file
+/// time).
+#[cfg(any(windows, test))]
+struct Process {
+    image: String,
+    created: u64,
+}
+
+/// `pid`, read from a file last written at the file time `written`, if it still names the copy
+/// that wrote it: a live process (`found`) of this program (`own_image`), created no later than
+/// that. A later one only reuses the id.
+#[cfg(any(windows, test))]
+fn the_writer(pid: u32, written: u64, found: Option<&Process>, own_image: &str) -> Option<u32> {
+    let found = found?;
+    (found.image.eq_ignore_ascii_case(own_image) && found.created <= written).then_some(pid)
+}
+
+/// The live process with id `pid`; none when it has exited or can't be asked about.
+#[cfg(windows)]
+fn process(pid: u32) -> Option<Process> {
+    use ::windows::core::PWSTR;
+    use ::windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+    use ::windows::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let mut code = 0u32;
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: queries into locals of the stated sizes; the handle is closed exactly once.
+    let (live, image, times) = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let live = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let image = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let times = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+        let _ = CloseHandle(handle);
+        (live, image, times)
+    };
+    if !live || image.is_err() || times.is_err() {
+        return None;
+    }
+    Some(Process {
+        image: String::from_utf16_lossy(&buf[..len as usize]),
+        created: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+    })
+}
+
+/// The id in `file`, once Windows confirms it is [`the_writer`]'s.
+#[cfg(windows)]
+fn confirmed_pid(file: &Path) -> Option<u32> {
+    use std::os::windows::fs::MetadataExt;
+    // The time before the id: a file replaced in between then fails the check.
+    let written = std::fs::metadata(file).ok()?.last_write_time();
+    let pid = read_pid(file)?;
+    let own = process(std::process::id())?;
+    the_writer(pid, written, process(pid).as_ref(), &own.image)
+}
+
+/// The process id of the copy running on this run's settings folder: its file's, if confirmed.
+#[cfg(windows)]
+pub fn running_pid() -> Option<u32> {
+    confirmed_pid(&own_pid_file()?)
+}
+
+/// The notice's line that stops the copy with process id `pid` (#1537).
+pub(super) fn stop_line(pid: u32) -> String {
+    format!("To stop it, run: Stop-Process -Id {pid}")
+}
+
+/// What a test copy with no tray icon says at its start (#1537): how to stop it, and how to see
+/// it next time. None for a normal run, a test build and a copy with a tray icon.
+fn hidden_notice(
+    lab: bool,
+    windows: bool,
+    tray: bool,
+    test_build: bool,
+    pid: u32,
+) -> Option<[String; 4]> {
+    if !lab || tray || test_build {
+        return None;
+    }
+    let [what, next, run] = if windows {
+        [
+            "Foxglove test copy is running with no tray icon, so it can't be quit from the tray.",
+            "To add the tray icon next time, run this line before you start it:",
+            r#"$env:FOXGLOVE_LAB_REAL_TRAY = "1""#,
+        ]
+    } else {
+        [
+            "Foxglove test copy is running with no window and no tray icon.",
+            "To see it next time, run these two lines before you start it:",
+            r#"$env:FOXGLOVE_LAB_REAL_WINDOWS = "1"; $env:FOXGLOVE_LAB_REAL_TRAY = "1""#,
+        ]
+    };
+    Some([what.into(), stop_line(pid), next.into(), run.into()])
+}
+
+/// Says [`hidden_notice`], once, at start.
+fn say_hidden_notice() {
+    let pid = std::process::id();
+    if let Some(lines) = hidden_notice(lab_run(), windows(), tray(), cfg!(test), pid) {
+        super::app_log::notice(&lines);
     }
 }
 
@@ -519,6 +692,184 @@ mod tests {
         let overlay = src("overlay_window.rs");
         assert!(overlay.contains("tray_start()\n"));
         assert!(overlay.contains("&& crate::foxglove::lab_run::windows(),"));
+    }
+
+    /// #1537: only a test copy with no tray icon says how to stop it, in these words.
+    #[test]
+    fn a_copy_with_no_tray_icon_says_how_to_stop_it() {
+        for windows in [false, true] {
+            assert_eq!(hidden_notice(false, windows, false, false, 12345), None);
+            assert_eq!(hidden_notice(false, windows, true, false, 12345), None);
+            assert_eq!(hidden_notice(true, windows, false, true, 12345), None);
+            assert_eq!(hidden_notice(true, windows, true, false, 12345), None);
+        }
+        assert_eq!(
+            hidden_notice(true, false, false, false, 12345).unwrap(),
+            [
+                "Foxglove test copy is running with no window and no tray icon.",
+                "To stop it, run: Stop-Process -Id 12345",
+                "To see it next time, run these two lines before you start it:",
+                r#"$env:FOXGLOVE_LAB_REAL_WINDOWS = "1"; $env:FOXGLOVE_LAB_REAL_TRAY = "1""#,
+            ]
+        );
+        assert_eq!(
+            hidden_notice(true, true, false, false, 12345).unwrap(),
+            [
+                "Foxglove test copy is running with no tray icon, so it can't be quit from the tray.",
+                "To stop it, run: Stop-Process -Id 12345",
+                "To add the tray icon next time, run this line before you start it:",
+                r#"$env:FOXGLOVE_LAB_REAL_TRAY = "1""#,
+            ]
+        );
+        // The command in the stop line is `Stop-Process -Id <digits>`, nothing after it.
+        for pid in [4, u32::MAX] {
+            let line = stop_line(pid);
+            let (_, command) = line.split_once("run: ").expect("a command");
+            let id = command
+                .strip_prefix("Stop-Process -Id ")
+                .expect("the shape");
+            assert!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+            assert_eq!(id.parse(), Ok(pid));
+        }
+    }
+
+    /// #1537: a lab run keeps its process id in its own folder; the real settings folder never
+    /// gets the file.
+    #[test]
+    fn only_a_lab_run_keeps_its_process_id() {
+        let base =
+            crate::scratch::temp_dir().join(format!("foxglove-lab-pid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("Foxglove").join("config");
+        let real_settings = real.parent().unwrap().join("foxglove.toml");
+        for normal in [None, Some(real.as_path())] {
+            let lab = lab_run_as(normal, Some(&real));
+            assert_eq!(pid_file(lab, Some(&real_settings)), None);
+        }
+        assert_eq!(pid_file(true, None), None);
+        let dir = base.join("lab");
+        let lab = lab_run_as(Some(&dir), Some(&real));
+        let file = pid_file(lab, Some(&dir.join("foxglove.toml"))).expect("a lab run's");
+        assert_eq!(file, dir.join("running.pid"));
+        assert_eq!(read_pid(&file), None, "not written yet");
+        write_pid(&file, 12345).unwrap();
+        assert_eq!(read_pid(&file), Some(12345));
+        // A new copy's id replaces it, and only its own exit removes it.
+        write_pid(&file, 7).unwrap();
+        assert_eq!(read_pid(&file), Some(7));
+        remove_pid(&file, 12345);
+        assert_eq!(read_pid(&file), Some(7));
+        remove_pid(&file, 7);
+        assert!(!file.exists());
+        for junk in ["", "0", "-4", "12 34", "x"] {
+            std::fs::write(&file, junk).unwrap();
+            assert_eq!(read_pid(&file), None, "{junk:?}");
+        }
+        // A test build writes none of its own.
+        start();
+        assert_eq!(own_pid_file(), None);
+        // The one quit path every clean exit takes removes it.
+        let quit = include_str!("quit.rs");
+        assert!(quit.contains("super::lab_run::forget_pid();"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1537: a test build writes no id and says no notice, so the source says `start` does.
+    #[test]
+    fn the_start_keeps_its_id_and_says_the_notice() {
+        let src = include_str!("lab_run.rs").replace("\r\n", "\n");
+        let body = &src[src.find("pub fn start() -> Reach {").expect("the start")..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        assert!(body.contains("\n    keep_pid();\n"));
+        assert!(body.contains("\n    say_hidden_notice();\n"));
+    }
+
+    /// #1537: an id is trusted only for a live process of this program that is old enough to
+    /// have written the file.
+    #[test]
+    fn only_the_writer_of_the_file_is_named() {
+        let own = r"C:\Apps\Foxglove\foxglove.exe";
+        let process = |image: &str, created| Process {
+            image: image.into(),
+            created,
+        };
+        assert_eq!(the_writer(7, 100, None, own), None, "dead");
+        let other = process(r"C:\Windows\notepad.exe", 50);
+        assert_eq!(the_writer(7, 100, Some(&other), own), None, "other image");
+        let newer = process(own, 101);
+        assert_eq!(the_writer(7, 100, Some(&newer), own), None, "newer process");
+        for good in [
+            process(own, 50),
+            process(own, 100),
+            process(&own.to_uppercase(), 50),
+        ] {
+            assert_eq!(the_writer(7, 100, Some(&good), own), Some(7));
+        }
+    }
+
+    /// #1537: Windows confirms an id this process wrote. It asks about this process only.
+    #[cfg(windows)]
+    #[test]
+    fn windows_confirms_this_process_as_the_writer() {
+        let base =
+            crate::scratch::temp_dir().join(format!("foxglove-lab-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = base.join(PID_FILE);
+        assert_eq!(confirmed_pid(&file), None, "no file");
+        write_pid(&file, std::process::id()).unwrap();
+        assert_eq!(confirmed_pid(&file), Some(std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1537: no console is ever made; the parent's is joined in one helper only, reached only
+    /// through the notice's decision. Source checks: no test may touch a real console.
+    #[test]
+    fn the_notice_makes_no_console() {
+        fn sources(dir: &Path, found: &mut Vec<(PathBuf, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    found.push((path, text.replace("\r\n", "\n")));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert!(found.len() > 50, "{}", found.len());
+        // Each name is put together here, so that this file doesn't hold it.
+        let alloc = concat!("Alloc", "Console");
+        let attach = concat!("Attach", "Console(");
+        let helper = concat!("write_on_parent_", "console(");
+        let says = concat!("app_log::", "notice");
+        for (path, text) in &found {
+            assert!(!text.contains(alloc), "{path:?}");
+            if !path.ends_with("app_log.rs") {
+                assert!(!text.contains(attach), "{path:?}");
+                assert!(!text.contains(helper), "{path:?}");
+                // Only the start and the second start say a notice.
+                let may = path.ends_with("lab_run.rs") || path.ends_with("single_instance.rs");
+                assert!(may || !text.contains(says), "{path:?}");
+            }
+        }
+        let log = include_str!("app_log.rs").replace("\r\n", "\n");
+        assert_eq!(log.matches(attach).count(), 1);
+        let body = &log[log.find(&format!("pub fn {helper}")).expect("the helper")..];
+        let end = body.find("\n    }\n").expect("its end");
+        assert!(body[..end].contains(attach), "joined inside the helper");
+        // The start says it only with the decision's lines.
+        let src = include_str!("lab_run.rs").replace("\r\n", "\n");
+        let decided = concat!(
+            "if let Some(lines) = hidden_notice(lab_run(), windows(), tray(), cfg!(test), pid) {\n",
+            "        super::app_log::no",
+            "tice(&lines);"
+        );
+        assert!(src.contains(decided));
     }
 
     /// A lab run never serves the user's own local API name: the listener is told this is one.

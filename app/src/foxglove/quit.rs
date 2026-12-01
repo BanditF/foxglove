@@ -123,6 +123,8 @@ pub fn hand_back(why: &str) {
             open.join(", ")
         )
     });
+    // A test copy's process id goes with a clean exit (#1537).
+    super::lab_run::forget_pid();
 }
 
 #[cfg(test)]
