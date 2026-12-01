@@ -4271,6 +4271,16 @@ impl Router {
                 && (self.rival_fact(module, &area) || self.written_elsewhere(module, &area)))
     }
 
+    /// Whether a `facts.write` the user allows another app takes facts from `module`:
+    /// [`Self::may_own_fact`] asks [`Self::written_elsewhere`] only of an app that isn't
+    /// first-party and has no catalog entry.
+    fn gives_way_to_a_write(&self, module: &str) -> bool {
+        self.modules.get(module).is_some_and(|m| {
+            m.catalog_provide.is_none()
+                && !matches!(m.holder, Holder::FirstParty | Holder::ModulesModule)
+        })
+    }
+
     /// Whether another app holds a `facts.write` grant that overlaps the facts `area`: what
     /// the user allowed is never shut out by a bare declaration (#1466).
     fn written_elsewhere(&self, module: &str, area: &str) -> bool {
@@ -5294,7 +5304,23 @@ impl Router {
                         None
                     };
                     if foreign && !hub_fact && !outside {
-                        // An app with the grant: not a withdrawn grant, so it is told why.
+                        // Allowing the app helps only where it isn't allowed this key yet and
+                        // every owner of the key gives way to a write the user allows.
+                        let allow_helps = !no_grant
+                            && !grant.can_write_fact(&key)
+                            && self
+                                .fact_owners
+                                .iter()
+                                .filter(|r| {
+                                    module != Some(r.module.as_str())
+                                        && key_matches(&r.pattern, &key)
+                                        && declares(&r.module, &self.held(&r.module))
+                                })
+                                .all(|r| self.gives_way_to_a_write(&r.module));
+                        if allow_helps {
+                            return self.fact_denied(conn, id, false, &key, None);
+                        }
+                        // Not a withdrawn grant, so the app is told why.
                         return denied(
                             id,
                             Some("Another app sets this status, so there is nothing to allow."),

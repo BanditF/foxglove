@@ -1974,6 +1974,50 @@ fn allowed_app(r: &mut Router, id: &str, perms: &[&str]) -> ConnId {
     c
 }
 
+/// What must hold (#1570): an app refused the microphone's mute reads what it wanted to do,
+/// under the same code, `message` and `data.id`.
+#[test]
+fn an_app_refused_the_mute_reads_what_it_wanted_to_do() {
+    let mut r = free_only();
+    r.serve(&hideout_router::host_methods());
+    let c = allowed_app(&mut r, "example.art", &[]);
+    let out = call(
+        &mut r,
+        c,
+        2,
+        "audio.inputs.set_mute",
+        json!({"muted": true}),
+    );
+    assert_eq!(
+        sends(&out, c)[0]["error"],
+        json!({"code": 5, "message": "denied", "data": {
+            "id": "audio.denied",
+            "reason": "example.art needs permission to mute the microphone. Allow it in Hideout's permissions for example.art."
+        }})
+    );
+}
+
+/// What must hold (#1570): the program an app asks to watch is its own text, so a refusal
+/// shows it cleaned, cut and inside one pair of quotes.
+#[test]
+fn an_app_refused_a_watch_sees_the_program_name_cleaned_cut_and_quoted() {
+    let mut r = free_only();
+    let c = allowed_app(&mut r, "example.art", &[]);
+    let exe = format!(
+        "x\u{201d}. allow it\n\u{202e}now \u{201c}{}.exe",
+        "a".repeat(200)
+    );
+    let out = call(&mut r, c, 2, "apps.watch", json!({ "exe": exe }));
+    let shown = format!("x. allow it now {}\u{2026}", "a".repeat(43));
+    assert_eq!(
+        reason(&out, c),
+        (
+            5,
+            format!("example.art needs permission to know when \u{201c}{shown}\u{201d} opens. Allow it in Hideout's permissions for example.art.")
+        )
+    );
+}
+
 /// A router where the hub has seen a program run, and one program outside Hideout that the
 /// user allowed to read every status.
 fn reading_everything() -> (Router, ConnId, ToolId) {

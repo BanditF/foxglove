@@ -3289,8 +3289,9 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
   otherwise, unset included. Calling it again for the same app is the same watch and answers
   the same way.
   - Needs `apps.watch:<name>.exe` for that app, the permission that lets a module read the
-    app's facts (§4.6); without it: error 5 with `data.id` `apps.denied`, naming the
-    permission. An `exe` that is missing, a path, or not `<name>.exe`: −32602 `apps.argument`.
+    app's facts (§4.6); without it: error 5 with `data.id` `apps.denied`, its `data.reason`
+    saying in words which program's opening it needs permission to know of, the name in
+    quotes. An `exe` that is missing, a path, or not `<name>.exe`: −32602 `apps.argument`.
   - Modules only (their own connection or the stdio bridge): the app watch follows the apps
     manifests name, so a tool's watch could never hear anything; a tool gets `apps.denied`.
 - **Events** go only to the connections that watch that app, never broadcast, with `exe` as

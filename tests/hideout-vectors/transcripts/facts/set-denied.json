@@ -28,7 +28,10 @@
         "id": 1,
         "error": {
           "code": 5,
-          "message": "denied"
+          "message": "denied",
+          "data": {
+            "reason": "Example Art needs permission to share the status called “other.thing”. Allow it in Hideout's permissions for Example Art."
+          }
         }
       }
     },
@@ -53,7 +56,10 @@
         "id": 2,
         "error": {
           "code": 5,
-          "message": "denied"
+          "message": "denied",
+          "data": {
+            "reason": "Example Art can't share the status called “device.battery”. Only the app that runs your devices sets this, so there is nothing to allow."
+          }
         }
       }
     }

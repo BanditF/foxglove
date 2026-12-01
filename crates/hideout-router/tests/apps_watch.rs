@@ -171,7 +171,7 @@ fn the_sdk_hears_a_stand_in_app_open_and_close() {
             assert_eq!(data["id"], "apps.denied");
             assert_eq!(
                 data["reason"],
-                format!("Example Other needs permission to know when {exe} opens. Allow it in Hideout's permissions for Example Other.")
+                format!("Example Other needs permission to know when \u{201c}{exe}\u{201d} opens. Allow it in Hideout's permissions for Example Other.")
             );
         }
         r => panic!("{r:?}"),

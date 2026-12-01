@@ -411,6 +411,59 @@ fn an_app_refused_a_fact_write_reads_what_it_wanted_to_share() {
     }
 }
 
+/// What must hold (#1570): where allowing the caller would take the key from its owner (not
+/// first-party, no catalog entry), a refused write points at the permissions, also when that
+/// owner registered first, and allowing it then works.
+#[test]
+fn an_app_refused_another_apps_status_is_sent_to_a_permission_that_would_help() {
+    let now = Instant::now();
+    let (mut r, owner) = rig_one(ARETE, r#""facts:notes.*""#, now);
+    assert_eq!(register(&mut r, owner, &["notes.*"], now), json!([]));
+    r.add_module(adopted("example.writer", &[]));
+    let w = module(&mut r, "example.writer", now);
+    let no = set(&mut r, w, "notes.title", now);
+    assert_eq!(code(&no), 5, "{no}");
+    assert_eq!(no["error"]["message"], "denied", "{no}");
+    assert_eq!(
+        no["error"]["data"]["reason"],
+        "example.writer needs permission to share the status called \u{201c}notes.title\u{201d}. Allow it in Hideout's permissions for example.writer."
+    );
+    r.set_module_grants("example.writer", vec!["facts.write:notes.*".into()]);
+    assert!(set(&mut r, w, "notes.title", now)["result"].is_object());
+    assert_eq!(code(&set(&mut r, owner, "notes.title", now)), 5);
+}
+
+/// What must hold (#1570): "nothing to allow" is said of an owner a grant cannot displace
+/// (first-party, or listed in a catalog), and allowing the caller then changes nothing.
+#[test]
+fn an_app_refused_a_status_no_permission_takes_over_is_told_there_is_nothing_to_allow() {
+    const REASON: &str = "Another app sets this status, so there is nothing to allow.";
+    let now = Instant::now();
+    let listed: &[&str] = &[];
+    for (holder, catalog) in [
+        (Holder::FirstParty, None),
+        (Holder::ThirdParty(Source::Catalog), Some(listed)),
+    ] {
+        let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+        r.add_module(entry("example.owner", holder, &[], catalog));
+        r.apply_manifest(&manifest("example.owner", r#""facts:notes.*""#));
+        let owner = module(&mut r, "example.owner", now);
+        assert_eq!(register(&mut r, owner, &["notes.*"], now), json!([]));
+        r.add_module(adopted("example.writer", &[]));
+        let w = module(&mut r, "example.writer", now);
+        for allowed in [false, true] {
+            if allowed {
+                r.set_module_grants("example.writer", vec!["facts.write:notes.*".into()]);
+            }
+            let no = set(&mut r, w, "notes.title", now);
+            assert_eq!(code(&no), 5, "{allowed}: {no}");
+            assert_eq!(no["error"]["data"]["reason"], REASON, "{allowed}");
+        }
+        assert!(r.fact("notes.title").is_none());
+        assert!(set(&mut r, owner, "notes.title", now)["result"].is_object());
+    }
+}
+
 /// What must hold (#1466): what the user allowed an app to write is never shut out by another
 /// app's bare declaration. The declaring app's registration is refused, before or after.
 #[test]
