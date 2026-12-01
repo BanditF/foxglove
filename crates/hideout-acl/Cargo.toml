@@ -5,5 +5,9 @@ edition = "2021"
 description = "Current-user-only ACLs for Hideout (contract section 2.3): security descriptors for pipes and the hub's config folder, and a DACL reader. Clean-room MIT."
 license = "MIT"
 
+[features]
+# Tests only: lets a test see, and hold, a wait for a held settings file.
+test-probes = []
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }

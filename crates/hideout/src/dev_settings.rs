@@ -173,11 +173,14 @@ impl RegistryDev {
         // Quitting waits for this.
         let unfinished = Unfinished::process().begin();
         let spawned = std::thread::Builder::new()
-            .name("hideout-dev-writer".into())
+            .name(WRITER.into())
             .spawn(move || {
                 let _unfinished = unfinished;
+                // Locals drop in reverse order, also in a panic: the channel is answered or
+                // closed by the time the frame that reads it is asked for.
+                let _wake = WakeOnDrop(wake);
+                let answer = answer;
                 let _ = answer.send(lists.run(&save, HUB_FILE_WAIT));
-                wake();
             });
         match spawned {
             Ok(_) => {
@@ -198,7 +201,7 @@ impl RegistryDev {
             Ok(ran) => ran,
             Err(TryRecvError::Empty) => return,
             // The thread died with no answer: nothing is claimed saved.
-            Err(TryRecvError::Disconnected) => Ran::said(words::FAILED, true),
+            Err(TryRecvError::Disconnected) => Ran::said(words::UNFINISHED, true),
         };
         self.waiting = None;
         self.show(ran.note);
@@ -234,6 +237,18 @@ impl RegistryDev {
             },
             Instant::now(),
         ));
+    }
+}
+
+/// The name of the thread that makes a save which found the settings file held.
+const WRITER: &str = "hideout-dev-writer";
+
+/// Asks for a frame when dropped.
+struct WakeOnDrop(Waker);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        (self.0)();
     }
 }
 
@@ -770,44 +785,117 @@ mod tests {
         assert!(c.view().restart);
     }
 
+    /// The settings file held by another writer, on its own thread, until [`Holder::release`].
+    #[cfg(windows)]
+    struct Holder(mpsc::Sender<()>, std::thread::JoinHandle<()>);
+
+    #[cfg(windows)]
+    impl Holder {
+        fn new(home: &Path) -> Holder {
+            let (held, is_held) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
+            let file = home.join("hideout.toml");
+            let t = std::thread::spawn(move || {
+                hideout_acl::hold_hub_file(&file, HUB_FILE_WAIT, |_| {
+                    held.send(()).unwrap();
+                    let _ = released.recv();
+                    Ok::<_, std::io::Error>((None, ()))
+                })
+                .unwrap();
+            });
+            is_held.recv().unwrap();
+            Holder(release, t)
+        }
+
+        fn release(self) {
+            self.0.send(()).unwrap();
+            self.1.join().unwrap();
+        }
+    }
+
+    /// Only ends a test that would otherwise hang; no passing test comes near it.
+    #[cfg(windows)]
+    const STUCK: Duration = Duration::from_secs(60);
+
+    /// The waits for `home`'s settings file: who the system queued behind the holder. The
+    /// writer thread is held at that point, its wait not yet timed, until [`Queued::go`].
+    #[cfg(windows)]
+    struct Queued {
+        who: Receiver<Option<String>>,
+        go: mpsc::Sender<()>,
+    }
+
+    #[cfg(windows)]
+    impl Queued {
+        fn watch(home: &Path) -> Queued {
+            let (queued, who) = mpsc::channel();
+            let (go, gone) = mpsc::channel::<()>();
+            let (queued, gone) = (std::sync::Mutex::new(queued), std::sync::Mutex::new(gone));
+            let file = home.join("hideout.toml");
+            hideout_acl::hub_file_probes::on_queued(&file, move || {
+                let name = std::thread::current().name().map(String::from);
+                let writer = name.as_deref() == Some(WRITER);
+                let _ = queued.lock().map(|q| q.send(name));
+                // A wait on any other thread is recorded and let through, to fail the test.
+                if writer {
+                    let _ = gone.lock().map(|g| g.recv_timeout(STUCK));
+                }
+            });
+            Queued { who, go }
+        }
+
+        /// Blocks until a save waits for the held file: on the writer thread, never the page's.
+        fn writer_waits(&self) {
+            let who = self.who.recv_timeout(STUCK).expect("no save waited");
+            assert_eq!(who.as_deref(), Some(WRITER), "the click waited");
+        }
+
+        fn go(&self) {
+            self.go.send(()).unwrap();
+        }
+    }
+
+    /// Lets the waiting save run out its wait with the file still held, and returns once it has
+    /// answered: it took the whole wait.
+    #[cfg(windows)]
+    fn refused_after_the_wait(queued: &Queued, wakes: &Receiver<()>) {
+        let from = Instant::now();
+        queued.go();
+        wakes.recv_timeout(STUCK).expect("no answer");
+        // Less one tick of the system clock, which a timed wait may end early by.
+        let least = HUB_FILE_WAIT - Duration::from_millis(100);
+        assert!(from.elapsed() >= least, "{:?}", from.elapsed());
+    }
+
     /// #1553: Add and the restart switch, refused for a held settings file, say so and change
     /// nothing; the same click again saves.
     #[cfg(windows)]
     #[test]
     fn a_busy_add_or_switch_says_so_and_changes_nothing() {
-        use std::os::windows::fs::OpenOptionsExt;
         let (mut c, next, home) = ctl("addbusy", true);
-        let dir = temp("addbusy-dir");
-        *next.borrow_mut() = Some(dir);
-        std::fs::create_dir_all(&home).unwrap();
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(home.join("hideout.toml.lock"))
-            .unwrap();
+        *next.borrow_mut() = Some(temp("addbusy-dir"));
+        let held = Holder::new(&home);
+        let queued = Queued::watch(&home);
         let wakes = wakes(&mut c);
-        let asked = Instant::now();
         c.click(DevClick::Add);
-        assert!(asked.elapsed() < HUB_FILE_WAIT, "{:?}", asked.elapsed());
+        queued.writer_waits();
         let v = c.view();
         assert_eq!((v.saving, v.note), (Some(Saving::Add), None));
         assert!(v.folders.is_empty());
         // A second save is not taken while one is on its way.
         c.click(DevClick::Restart(false));
         assert_eq!(c.view().saving, Some(Saving::Add));
-        wakes.recv().unwrap();
+        refused_after_the_wait(&queued, &wakes);
         let v = c.view();
         assert_eq!(v.saving, None);
         let note = v.note.unwrap();
         assert_eq!((note.text.as_str(), note.error), (words::ADD_BUSY, true));
         c.click(DevClick::Restart(false));
+        queued.writer_waits();
         let v = c.view();
         assert_eq!((v.saving, v.note), (Some(Saving::Restart), None));
         assert!(v.restart, "the switch is where it was saved");
-        wakes.recv().unwrap();
+        refused_after_the_wait(&queued, &wakes);
         let v = c.view();
         assert_eq!(v.saving, None);
         assert!(wakes.try_recv().is_err(), "one repaint for each answer");
@@ -819,7 +907,7 @@ mod tests {
         assert!(v.restart, "the switch is where it was saved");
         assert!(v.folders.is_empty());
         assert!(listed(&home).is_empty());
-        drop(held);
+        held.release();
         c.click(DevClick::Add);
         c.click(DevClick::Restart(false));
         assert!(!c.view().restart);
@@ -831,25 +919,18 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_busy_remove_says_so_and_keeps_the_folder() {
-        use std::os::windows::fs::OpenOptionsExt;
         let (mut c, next, home) = ctl("rmbusy", true);
         *next.borrow_mut() = Some(temp("rmbusy-dir"));
         c.click(DevClick::Add);
         let path = c.view().folders[0].path.clone();
-        // The settings file's lock, held with no sharing, so the Remove is answered busy.
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(home.join("hideout.toml.lock"))
-            .unwrap();
+        let held = Holder::new(&home);
+        let queued = Queued::watch(&home);
         let wakes = wakes(&mut c);
         c.click(DevClick::Remove(path.clone()));
+        queued.writer_waits();
         assert_eq!(c.view().saving, Some(Saving::Remove(path.clone())));
-        wakes.recv().unwrap();
-        drop(held);
+        refused_after_the_wait(&queued, &wakes);
+        held.release();
         let v = c.view();
         assert_eq!(v.saving, None);
         let note = v.note.unwrap();
@@ -866,29 +947,60 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_save_that_waited_is_said_saved_only_once_it_is() {
-        use std::os::windows::fs::OpenOptionsExt;
         let (mut c, next, home) = ctl("waited", true);
         *next.borrow_mut() = Some(temp("waited-dir"));
-        std::fs::create_dir_all(&home).unwrap();
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(home.join("hideout.toml.lock"))
-            .unwrap();
+        let held = Holder::new(&home);
+        let queued = Queued::watch(&home);
         let wakes = wakes(&mut c);
         c.click(DevClick::Add);
+        queued.writer_waits();
         let v = c.view();
         assert_eq!((v.saving, v.note), (Some(Saving::Add), None));
-        drop(held);
-        wakes.recv().unwrap();
+        assert!(listed(&home).is_empty());
+        assert!(wakes.try_recv().is_err());
+        held.release();
+        queued.go();
+        wakes.recv_timeout(STUCK).expect("no answer");
         let v = c.view();
         assert_eq!(v.saving, None);
         assert!(!v.note.unwrap().error);
         assert_eq!(v.folders.len(), 1);
         assert_eq!(listed(&home).len(), 1);
+    }
+
+    /// Panics when the writer thread asks about a folder; elsewhere every folder is local.
+    #[cfg(windows)]
+    struct PanicsOnWriter;
+
+    #[cfg(windows)]
+    impl hideout_registry::sync_root::SyncProbe for PanicsOnWriter {
+        fn check(&self, _: &str) -> hideout_registry::sync_root::SyncAnswer {
+            assert_ne!(std::thread::current().name(), Some(WRITER), "made to fail");
+            hideout_registry::sync_root::SyncAnswer::Local
+        }
+    }
+
+    /// #1553: a writer thread that dies still asks for the frame that ends "Saving...", which
+    /// says the save did not finish.
+    #[cfg(windows)]
+    #[test]
+    fn a_writer_that_dies_ends_saving_as_not_finished() {
+        let (c, next, home) = ctl("died", true);
+        let mut c = c.with_probes(DevProbes {
+            sync: Arc::new(PanicsOnWriter),
+            ..DevProbes::default()
+        });
+        *next.borrow_mut() = Some(temp("died-dir"));
+        let held = Holder::new(&home);
+        let wakes = wakes(&mut c);
+        c.click(DevClick::Add);
+        wakes.recv_timeout(STUCK).expect("no repaint");
+        let v = c.view();
+        assert_eq!(v.saving, None);
+        let note = v.note.unwrap();
+        assert_eq!((note.text.as_str(), note.error), (words::UNFINISHED, true));
+        held.release();
+        assert!(listed(&home).is_empty());
     }
 
     #[test]

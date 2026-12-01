@@ -20,7 +20,7 @@ use hideout_panels::{PanelFeed, PanelHost, PanelKey, PanelState, TrayAction, Tra
 use hideout_supervisor::words::{self, Recovery};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A page in the sidebar. The hub binary supplies them; the shell names none (contract §2.2).
 /// The command palette's empty line.
@@ -297,26 +297,36 @@ impl Shared {
         }
     }
 
-    /// Remembers the window's place on its monitor and writes `hideout.toml` here, waiting for
-    /// a held file: only once the window is hidden (close to tray, quit). It takes with it what
-    /// the writer thread still holds, so it writes with or without a place to remember.
-    fn save_placement(&self) {
+    /// The preferences, with the window's place on its monitor remembered in them when it has
+    /// one to remember.
+    fn placed_prefs(&self) -> Option<MutexGuard<'_, Prefs>> {
         let rect = platform::main_window_rect();
-        let Ok(mut p) = self.prefs.lock() else { return };
+        let mut p = self.prefs.lock().ok()?;
         if let Some(rect) = rect {
             placement::remember(&mut p.window, rect, &platform::monitors());
         }
+        Some(p)
+    }
+
+    /// Close to tray: the window goes first, then the save, which never waits here. Hideout runs
+    /// on, so a held file leaves it to the writer thread (#1553).
+    fn close_to_tray(&self) {
+        self.hidden.store(true, Ordering::Release);
+        platform::hide_main_window();
+        if let Some(p) = self.placed_prefs() {
+            self.save_prefs(&p);
+        }
+    }
+
+    /// Quit's save: made here, waiting for a held file, so only once no window is on screen. It
+    /// takes with it what the writer thread still holds, so it writes with or without a place to
+    /// remember.
+    fn save_before_quit(&self) {
+        let Some(p) = self.placed_prefs() else { return };
         let file = self.paths.prefs_file();
         if let Err(e) = self.writer.save_now(&p, &file) {
             log::warn!("saving {}: {e}", file.display());
         }
-    }
-
-    /// Hides the window, then saves, so a held file never leaves a window that doesn't answer.
-    fn hide_and_save(&self) {
-        self.hidden.store(true, Ordering::Release);
-        platform::hide_main_window();
-        self.save_placement();
     }
 
     /// Quit Hideout from the tray: at once when no page has unsaved work (they close quietly),
@@ -342,7 +352,10 @@ impl Shared {
 
     fn quit(&self) -> ! {
         flyout::hide_now();
-        self.hide_and_save();
+        // Pop-outs too: no window may sit on screen not answering during the waits below.
+        self.hidden.store(true, Ordering::Release);
+        platform::hide_own_windows();
+        self.save_before_quit();
         finish_saves();
         log::info!("quit from the tray");
         // A clean end (#1033): it doesn't count toward safe mode.
@@ -4507,7 +4520,7 @@ impl eframe::App for Hub {
         // Closing the window keeps the hub in the tray; Quit is in the tray menu.
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.shared.hide_and_save();
+            self.shared.close_to_tray();
             log::info!("window closed to the tray");
         }
         // The writer thread logged any refusal; the tables go with the next save or quit.

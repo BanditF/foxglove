@@ -7063,3 +7063,102 @@ fn the_dialog_lists_items_with_no_switch_as_plain_text() {
         }
     }
 }
+
+/// #1553: the focus move after a Remove that had to wait never takes the focus from where the
+/// user went meanwhile; left alone, it is made once the save ends.
+#[test]
+fn a_remove_that_waited_moves_the_focus_only_if_nothing_else_has_it() {
+    use crate::dev_settings::{self as w, DevRow, Saving};
+    let view = |list: &[&str], saving: Option<Saving>| crate::dev_settings::DevView {
+        on: true,
+        restart: true,
+        folders: list
+            .iter()
+            .map(|p| DevRow {
+                path: (*p).into(),
+                apps: vec![],
+                problem: None,
+                also_inside: None,
+            })
+            .collect(),
+        saving,
+        ..Default::default()
+    };
+    for moved in [false, true] {
+        let mut d = DevDriver::new("empty");
+        d.view = view(&[r"D:\a", r"D:\b"], None);
+        d.frames(3, vec![]);
+        d.press(&w::remove_name(r"D:\a"));
+        d.press_only(w::CONFIRM_OK);
+        d.view = view(&[r"D:\a", r"D:\b"], Some(Saving::Remove(r"D:\a".into())));
+        d.frames(3, vec![]);
+        if moved {
+            d.frames(1, vec![key(Key::Tab, Modifiers::NONE)]);
+            d.frames(2, vec![]);
+        }
+        let went = d.focused();
+        let next = w::remove_name(r"D:\b");
+        assert_eq!(went.is_some(), moved, "{went:?}");
+        assert_ne!(went.as_ref(), Some(&next));
+        d.view = view(&[r"D:\b"], None);
+        d.frames(3, vec![]);
+        let want = if moved { went } else { Some(next) };
+        assert_eq!(d.focused(), want, "moved: {moved}");
+    }
+}
+
+/// #1553: close to tray with the settings file held. Nothing waits on the window's thread, and
+/// the writer thread still makes the save once the file is free.
+#[cfg(windows)]
+#[test]
+fn close_to_tray_leaves_a_held_save_to_the_writer_thread() {
+    use std::sync::mpsc;
+    // Only ends a test that would otherwise hang.
+    let stuck = std::time::Duration::from_secs(60);
+    let dir = temp_dir("tray-held");
+    std::fs::create_dir_all(&dir).unwrap();
+    let shared = hub_raw(&dir, None, vec![]).shared.clone();
+    let file = shared.paths.prefs_file();
+    shared
+        .prefs
+        .lock()
+        .unwrap()
+        .keys
+        .insert("a.b/toggle".into(), "tray".into());
+
+    let (held, is_held) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let holding = file.clone();
+    let holder = std::thread::spawn(move || {
+        hideout_acl::hold_hub_file(&holding, hideout_acl::HUB_FILE_WAIT, |_| {
+            held.send(()).unwrap();
+            let _ = released.recv();
+            Ok::<_, std::io::Error>((None, ()))
+        })
+        .unwrap();
+    });
+    is_held.recv().unwrap();
+    let (queued, who) = mpsc::channel();
+    let (go, gone) = mpsc::channel::<()>();
+    let (queued, gone) = (Mutex::new(queued), Mutex::new(gone));
+    hideout_acl::hub_file_probes::on_queued(&file, move || {
+        let name = std::thread::current().name().map(String::from);
+        let _ = queued.lock().map(|q| q.send(name));
+        let _ = gone.lock().map(|g| g.recv_timeout(stuck));
+    });
+    let (woke, wakes) = mpsc::channel();
+    shared.writer.set_waker(Arc::new(move || {
+        let _ = woke.send(());
+    }));
+
+    shared.close_to_tray();
+    let name = who.recv_timeout(stuck).expect("no save waited");
+    assert_eq!(name.as_deref(), Some("hideout-prefs-writer"));
+    assert!(shared.hidden.load(Ordering::Acquire));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    go.send(()).unwrap();
+    wakes.recv_timeout(stuck).expect("no answer");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("a.b/toggle"), "{saved}");
+}

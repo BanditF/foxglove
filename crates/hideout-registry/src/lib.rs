@@ -864,11 +864,6 @@ impl Registry {
         Ok(())
     }
 
-    /// Holds `hideout.toml.lock` ([`hideout_acl::hold_hub_file`]) while `change` gets the file
-    /// as it is then, and saves what `change` left if it answers `true`. A lock held elsewhere
-    /// for the whole wait is [`io::ErrorKind::WouldBlock`]; a file that can't be read or parsed
-    /// is refused. The config held here is not touched. `change` takes no other lock and calls
-    /// no other writer.
     /// Waits `wait` for a held `hideout.toml` instead of the usual 2 s (zero: try once), so a
     /// window's save can be refused as busy at once and made again off its thread (#1553).
     pub fn with_hub_wait(mut self, wait: std::time::Duration) -> Registry {
@@ -876,6 +871,11 @@ impl Registry {
         self
     }
 
+    /// Holds `hideout.toml.lock` ([`hideout_acl::hold_hub_file`]) while `change` gets the file
+    /// as it is then, and saves what `change` left if it answers `true`. A lock held elsewhere
+    /// for the whole wait is [`io::ErrorKind::WouldBlock`]; a file that can't be read or parsed
+    /// is refused. The config held here is not touched. `change` takes no other lock and calls
+    /// no other writer.
     fn change_hub_file<T>(
         &self,
         change: impl FnOnce(&mut HubConfig) -> Result<(bool, T), Failure>,

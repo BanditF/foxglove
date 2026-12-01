@@ -181,6 +181,8 @@ struct DevUi {
     /// The confirm was just opened: Cancel takes the focus once.
     fresh: bool,
     focus: Option<DevFocus>,
+    /// `focus` had to wait for a save: it moves only if nothing else has the focus by then.
+    waited: bool,
     /// The control that was off while its save was on its way, to give the focus back to.
     refocus: Option<egui::Id>,
 }
@@ -288,6 +290,7 @@ pub(crate) fn open_remove_confirm(ctx: &egui::Context, path: &str) {
                 ask: Some(path.into()),
                 fresh: true,
                 focus: None,
+                waited: false,
                 refocus: None,
             },
         )
@@ -368,9 +371,13 @@ fn dev_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
     // A control that is off while a save is on its way takes no focus, so it waits for that.
     let saving = v.saving.as_ref();
     let pending_focus = match saving {
-        Some(_) => None,
+        Some(_) => {
+            st.waited |= st.focus.is_some();
+            None
+        }
         None => st.focus.take(),
     };
+    let waited = saving.is_none() && std::mem::take(&mut st.waited);
     // The folder went (removed elsewhere, or the view changed): its confirm goes with it.
     if st
         .ask
@@ -544,7 +551,11 @@ fn dev_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView) -> Option<DevClick> {
             .or_else(|| f.fallback.as_deref().and_then(row))
             .or(add_id);
         if let Some(to) = to {
-            ui.ctx().memory_mut(|m| m.request_focus(to));
+            ui.ctx().memory_mut(|m| {
+                if !waited || m.focused().is_none() {
+                    m.request_focus(to);
+                }
+            });
         }
     }
     ui.data_mut(|d| d.insert_temp(sid, st));

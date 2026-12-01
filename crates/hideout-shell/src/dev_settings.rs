@@ -38,6 +38,10 @@ pub fn mode_off_more() -> &'static str {
 pub const ADDED: &str = "Added. Apps you allow from here keep what you allowed over rebuilds.";
 pub const ALREADY: &str = "That folder is already on the list.";
 pub const REMOVED: &str = "Removed.";
+/// A save that ended with no answer (its thread stopped): it may or may not have been written,
+/// so nothing is claimed beyond "not finished".
+pub const UNFINISHED: &str =
+    "Hideout couldn't finish saving that. Check what this page shows, then try again.";
 pub const FAILED: &str = "Hideout couldn't save that. Nothing changed. Try again.";
 
 /// Shown at a control whose save waits for a held settings file (its accessible name too).

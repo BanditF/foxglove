@@ -14,6 +14,8 @@
 //! On other platforms the folder helpers only create the folder.
 
 mod hub_file;
+#[cfg(feature = "test-probes")]
+pub use hub_file::probes as hub_file_probes;
 pub use hub_file::{hold_hub_file, HUB_FILE_WAIT};
 #[cfg(windows)]
 pub mod signin_event;

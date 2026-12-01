@@ -17,6 +17,39 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// How long a writer waits for another one before it answers busy.
 pub const HUB_FILE_WAIT: Duration = Duration::from_secs(2);
 
+/// Tests only: a view of the waits for a held settings file, so a test can prove a save really
+/// waited instead of timing it.
+#[cfg(feature = "test-probes")]
+pub mod probes {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    type Probe = Arc<dyn Fn() + Send + Sync>;
+
+    static QUEUED: Mutex<BTreeMap<PathBuf, Probe>> = Mutex::new(BTreeMap::new());
+
+    fn all() -> MutexGuard<'static, BTreeMap<PathBuf, Probe>> {
+        QUEUED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// From now on `probe` runs on a thread whose wait for `file` the system has queued behind
+    /// another holder (never for a try that waits no time). The wait's time starts once `probe`
+    /// returns, so a probe that blocks holds the waiter there. It must not panic: the queued
+    /// request lives on that thread's stack.
+    pub fn on_queued(file: &Path, probe: impl Fn() + Send + Sync + 'static) {
+        all().insert(super::beside(file, ".lock"), Arc::new(probe));
+    }
+
+    #[cfg(windows)]
+    pub(super) fn queued(lock_file: &Path) {
+        let probe = all().get(lock_file).cloned();
+        if let Some(probe) = probe {
+            probe();
+        }
+    }
+}
+
 /// Holds `file`'s lock, reads `file` (`None`: there is none yet), asks `change` for the next
 /// text and replaces the file with it. A `change` that returns no text writes nothing.
 ///
@@ -177,6 +210,10 @@ fn wait_for_lock(file: &File, wait: Duration, path: &Path) -> io::Result<()> {
     let e = io::Error::last_os_error();
     if e.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
         return Err(refused(e));
+    }
+    #[cfg(feature = "test-probes")]
+    if !wait.is_zero() {
+        probes::queued(path);
     }
     let ms = u32::try_from(wait.as_millis()).map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1));
     // SAFETY: the event is open.

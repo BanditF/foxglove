@@ -206,6 +206,23 @@ pub fn hide_main_window() {
     }
 }
 
+/// Hides every window of the calling thread that is on screen: from the UI thread, the main
+/// window, the pop-outs and the flyout (Quit, before it waits for its saves, #1553).
+pub fn hide_own_windows() {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
+    unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
+        if IsWindowVisible(h).as_bool() {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+        true.into()
+    }
+    // SAFETY: `each` reads no data, and runs only during the call.
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(0));
+    }
+}
+
 /// False only while the main window exists and is hidden. Windows sends no `WM_PAINT` to a
 /// hidden window, so winit's `request_redraw` brings no frame then (#935, see `wake`).
 pub fn main_window_drawable() -> bool {

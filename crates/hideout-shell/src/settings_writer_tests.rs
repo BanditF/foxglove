@@ -6,7 +6,6 @@ use crate::prefs::ThemeChoice;
 use hideout_acl::hold_hub_file;
 use std::sync::atomic::AtomicUsize;
 use std::thread::JoinHandle;
-use std::time::Instant;
 
 fn temp(name: &str) -> PathBuf {
     let dir = crate::scratch::temp_dir().join(format!(
@@ -41,6 +40,34 @@ impl Holder {
     fn release(self) {
         self.0.send(()).unwrap();
         self.1.join().unwrap();
+    }
+}
+
+/// Only ends a test that would otherwise hang; no passing test comes near it.
+const STUCK: Duration = Duration::from_secs(60);
+
+const WRITER: &str = "hideout-prefs-writer";
+
+/// The waits for the held file at `path`: each thread the system queues is reported by name and
+/// held there, its wait not yet timed, until it is let go.
+struct Queued(Receiver<(String, Sender<()>)>);
+
+impl Queued {
+    fn watch(path: &Path) -> Queued {
+        let (queued, who) = mpsc::channel();
+        let queued = Mutex::new(queued);
+        hideout_acl::hub_file_probes::on_queued(path, move || {
+            let name = std::thread::current().name().unwrap_or("").to_string();
+            let (go, gone) = mpsc::channel();
+            let _ = locked(&queued).send((name, go));
+            let _ = gone.recv_timeout(STUCK);
+        });
+        Queued(who)
+    }
+
+    /// Blocks until a thread waits for the file: its name, and what lets it go on.
+    fn next(&self) -> (String, Sender<()>) {
+        self.0.recv_timeout(STUCK).expect("no save waited")
     }
 }
 
@@ -88,10 +115,13 @@ fn a_held_file_is_pending_at_once_then_answered_busy_once_with_one_repaint() {
     let path = temp("busy");
     let (w, wakes, count) = writer();
     let holder = Holder::new(&path);
-    let asked = Instant::now();
+    let queued = Queued::watch(&path);
     assert_eq!(w.save(&with_key("A"), &path).unwrap(), Saved::Pending);
-    let took = asked.elapsed();
-    assert!(took < Duration::from_millis(50), "{took:?}");
+    // The one wait is the writer thread's: the save above was answered without one.
+    let (who, go) = queued.next();
+    assert_eq!(who, WRITER);
+    assert!(w.answers().is_empty());
+    go.send(()).unwrap();
     wakes.recv().unwrap();
     let answers = w.answers();
     assert_eq!(answers.len(), 1);
@@ -125,16 +155,34 @@ fn queued_saves_write_only_the_last_snapshot() {
 #[test]
 fn a_save_made_here_is_never_replaced_by_one_still_waiting() {
     let path = temp("inline");
-    let (w, _wakes, _count) = writer();
+    let (w, _wakes, count) = writer();
     let holder = Holder::new(&path);
+    let queued = Queued::watch(&path);
     assert_eq!(w.save(&with_key("old"), &path).unwrap(), Saved::Pending);
-    // Quit while the thread still waits: this save waits too, and wins in either order.
+    let (who, old) = queued.next();
+    assert_eq!(who, WRITER);
     std::thread::scope(|s| {
-        let quit = s.spawn(|| w.save_now(&with_key("new"), &path));
+        // The file is let go: the writer thread's queued wait is granted it.
         holder.release();
+        // Quit's save, asked for while the older one has the file: it queues behind it.
+        let quit = std::thread::Builder::new()
+            .name("quit".into())
+            .spawn_scoped(s, || w.save_now(&with_key("new"), &path))
+            .unwrap();
+        let (who, new) = queued.next();
+        assert_eq!(who, "quit");
+        old.send(()).unwrap();
+        // The older save ends while the newer one is still held back: it wrote nothing.
+        assert!(w.unfinished.wait(STUCK));
+        assert!(!path.exists(), "the older snapshot was written");
+        new.send(()).unwrap();
         quit.join().unwrap().unwrap();
     });
-    assert!(w.unfinished.wait(HUB_FILE_WAIT * 2));
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        0,
+        "a superseded save answers nothing"
+    );
     assert_eq!(saved_key(&path).as_deref(), Some("new"));
 }
 

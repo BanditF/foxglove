@@ -67,6 +67,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+hideout-acl = { path = "../hideout-acl", features = ["test-probes"] }
 # A real turn-off beside a preferences save (tests/prefs_hold.rs, #1553).
 hideout-registry = { path = "../hideout-registry", default-features = false }
 # Headless review PNGs of the tab strip (the test rasterises egui's meshes itself).

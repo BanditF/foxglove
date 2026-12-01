@@ -130,7 +130,7 @@ impl PrefsWriter {
         }
     }
 
-    /// Saves here, waiting for the file (quit and close to tray, after the window is hidden).
+    /// Saves here, waiting for the file (quit only, once no window is on screen).
     /// It supersedes whatever the writer thread still has.
     pub fn save_now(&self, prefs: &Prefs, path: &Path) -> io::Result<()> {
         self.number();
