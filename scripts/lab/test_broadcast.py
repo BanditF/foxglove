@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import labkit  # noqa: E402
+import obs_mock  # noqa: E402
 
 
 def _load_secret():
@@ -73,6 +74,34 @@ class HueIs(unittest.TestCase):
         state = [{'on': False, 'hue': 0, 'sat': 100, 'brt': 80, 'effect': 0},
                  {'on': True, 'hue': 0, 'sat': 100, 'brt': 80, 'effect': 0}]
         self.assertFalse(pred(state))
+
+
+class MockRun(unittest.TestCase):
+    """BLOCKED only when the plugin runs and never connected to the mock."""
+
+    def setUp(self):
+        tree = ast.parse((Path(__file__).resolve().parent / 'broadcast.py').read_text(encoding='utf-8'))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'waits_for_obs')
+        ns = {}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<broadcast>', 'exec'), ns)  # noqa: S102
+        self.waits = ns['waits_for_obs']
+
+    def test_a_plugin_that_never_tried_waits_for_obs(self):
+        self.assertTrue(self.waits(False, {'connected': 'false'}, 0))
+
+    def test_anything_else_is_judged(self):
+        self.assertFalse(self.waits(True, {'connected': 'true'}, 1))
+        self.assertFalse(self.waits(False, {'connected': 'false'}, 1), 'connected, Identify or not')
+        self.assertFalse(self.waits(False, {}, 0), 'no facts: the plugin did not run')
+
+    def test_the_mock_counts_a_connection_that_never_identifies(self):
+        mock = obs_mock.ObsMock('test')
+        self.assertEqual(mock.connections, 0)
+        mock.server = MagicMock()  # no real socket: one connection, then the server closes
+        mock.server.accept.side_effect = [(MagicMock(), None), OSError('closed')]
+        with patch.object(obs_mock.threading, 'Thread'):
+            mock._accept()
+        self.assertEqual((mock.connections, mock.log), (1, []))
 
 
 if __name__ == '__main__':

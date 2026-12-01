@@ -48,6 +48,49 @@ shutil.copy(REPO / 'crates/plugin-focus-timer/plugin.toml', stage)
 shutil.copy(release / 'focus-timer.exe', stage)
 dump = cfg / 'panel.pbm'
 check = Checks()
+
+
+def key_check(name, tap, usage, facts, took):
+    """One timer key, judged by what the timer does: the keyboard answering "ok" to the tap does
+    not say the key reached the PC (#1564). A timer that already reads as the key would leave it
+    proves nothing, so nothing is tapped then."""
+    before = facts()
+    if took(before):
+        return check(name, False, f'the timer already reads as the key would leave it ({before}), so nothing was '
+                     'tapped: fix the earlier failure and run again', blocked=True)
+    sent = tap(usage)
+    ok, f = wait(facts, took, 3)
+    return check(name, sent and ok, f'tap sent {sent}; {f}')
+
+
+def crash_checks(pids, facts, remaining, read):
+    """The plugin is killed: Foxglove restarts it, and the new one carries the countdown on and takes
+    the lease again. BLOCKED when nothing crashed: not running, or still running after the kill."""
+    names = ('crash: Foxglove restarts the plugin',
+             'crash: the countdown carries on from its deadline (no reset)',
+             'crash: the restarted plugin leases red again')
+    crashed, left = pids(), remaining()
+    ok, now = False, []
+    if crashed:
+        kill('focus-timer')
+        ok, now = wait(pids, lambda p: p and not set(p) & set(crashed), 15)
+    if not crashed or set(now) & set(crashed):
+        why = (f'focus-timer {crashed} still runs after the kill, so nothing crashed: end it in Task Manager '
+               'and run again' if crashed else
+               'focus-timer was not running, so there was nothing to crash: fix the earlier failure and run again')
+        for name in names:
+            check(name, False, why, blocked=True)
+        return
+    check(names[0], ok, f'{crashed} -> {now}')
+    if not ok:
+        for name in names[1:]:
+            check(name, False, 'the plugin did not come back')
+        return
+    ok, f = wait(facts, lambda f: remaining(f) is not None and remaining(f) < (left or 0), 15)
+    check(names[1], ok, f'{left} before -> {f}')
+    check(names[2], *wait(read, hue_is(0), RIGHT_LAG))
+
+
 RIGHT_LAG = 10
 original = rgb(lab, {**__import__('os').environ})
 print('lights before:', original, flush=True)
@@ -105,28 +148,19 @@ with underglow_kept(check, args.app, lab, original) as changing, App(args.app, c
     if locked():
         check('keys (F13 pause, F14 reset)', False, 'the PC is locked, so Windows delivers no hotkeys', blocked=True)
     else:
-        check('keyboard taps F13', tap(0x70068), 'D7 02 &kp F13')
-        ok, f = wait(facts, lambda f: f.get('focus.paused') == 'true', 3)
-        check('F13 pauses', ok, f)
+        key_check('keyboard taps F13 (D7 02 &kp F13) and the timer pauses', tap, 0x70068, facts,
+                  lambda f: f.get('focus.paused') == 'true')
         check('paused: the lease is given back (lights as before the plugin)',
               *wait(read, lambda s: same(s, original), RIGHT_LAG))
         a = remaining(); n = frames(3); b = remaining()
         check('paused: time and panel hold still', a == b and n <= 1, f'remaining {a} -> {b}, {n} frames in 3 s')
-        tap(0x70068)
-        ok, f = wait(facts, lambda f: f.get('focus.paused') == 'false', 3)
-        check('F13 again resumes, red again', ok and wait(read, hue_is(0), RIGHT_LAG)[0], f)
+        if key_check('F13 again resumes', tap, 0x70068, facts, lambda f: f.get('focus.paused') == 'false'):
+            check('resumed: red again', *wait(read, hue_is(0), RIGHT_LAG))
         time.sleep(3)
-        check('keyboard taps F14', tap(0x70069), 'D7 02 &kp F14')
-        ok, f = wait(facts, lambda f: (remaining(f) or 0) >= 25 * 60 - 3, 3)
-        check('F14 starts a new focus period', ok, f)
+        key_check('keyboard taps F14 and a new focus period starts', tap, 0x70069, facts,
+                  lambda f: (remaining(f) or 0) >= 25 * 60 - 3)
 
     pids = lambda: ps('(Get-Process focus-timer -ErrorAction SilentlyContinue).Id').split()
-    crashed, left = pids(), remaining()
-    kill('focus-timer')
-    ok, now = wait(pids, lambda p: p and p != crashed, 15)
-    check('crash: Foxglove restarts the plugin', ok, f'{crashed} -> {now}')
-    ok, f = wait(facts, lambda f: remaining(f) is not None and remaining(f) < (left or 0), 15)
-    check('crash: the countdown carries on from its deadline (no reset)', ok, f'{left} before -> {f}')
-    check('crash: the restarted plugin leases red again', *wait(read, hue_is(0), RIGHT_LAG))
+    crash_checks(pids, facts, remaining, read)
 
 check.finish()

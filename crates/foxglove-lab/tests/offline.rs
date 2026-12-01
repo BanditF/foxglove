@@ -295,6 +295,16 @@ fn invoke_status_failure_skips_later_steps_and_timeout_fails() {
 }
 
 #[test]
+fn silence_after_a_wrong_layer_report_keeps_the_report() {
+    let fake = Fake::default();
+    fake.layers.borrow_mut().push_back(0b10);
+    let r = run(&fake, &case("[{expect_layer={top=0,within_ms=20}}]"));
+    assert_eq!(r.status, Status::Fail);
+    assert!(r.message.contains("mask=0x2"), "{}", r.message);
+    assert!(!r.message.contains("no layer report"), "{}", r.message);
+}
+
+#[test]
 fn connection_and_rgb_match_scripted_replies() {
     let fake = Fake::default();
     let mut hello = reply(&[0xd5, 0x81, 1]);

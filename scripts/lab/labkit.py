@@ -81,11 +81,16 @@ utf8(sys.stdout)
 utf8(sys.stderr)
 
 
-def ps(script):
-    """A PowerShell snippet's output, decoded as the UTF-8 it is told to write."""
+PS_TIMEOUT_S = 60
+
+
+def ps(script, timeout=PS_TIMEOUT_S):
+    """A PowerShell snippet's output, decoded as the UTF-8 it is told to write. One still running
+    after `timeout` seconds is ended and raises subprocess.TimeoutExpired: no empty answer that
+    would read as "nothing is running"."""
     script = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' + script
     return subprocess.run(['powershell', '-NoProfile', '-Command', script], capture_output=True, text=True,
-                          encoding='utf-8', errors='replace').stdout
+                          encoding='utf-8', errors='replace', timeout=timeout).stdout
 
 
 def locked():
@@ -536,6 +541,14 @@ def give_back(paths):
     return started
 
 
+def said_before_timeout(e):
+    """The lines a PowerShell had written when its time limit ended it."""
+    said = e.stdout or ''
+    if isinstance(said, bytes):
+        said = said.decode('utf-8', errors='replace')
+    return [line for line in said.splitlines() if line.strip()]
+
+
 def running_apps(paths):
     """Those of `paths` that a process named exactly foxglove runs from now."""
     found = ps("(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Path").lower()
@@ -812,7 +825,10 @@ def outside(box, rect, margin=40):
 
 
 def kill(name):
-    ps(f'Get-Process {name} -ErrorAction SilentlyContinue | Stop-Process -Force')
+    try:
+        ps(f'Get-Process {name} -ErrorAction SilentlyContinue | Stop-Process -Force')
+    except subprocess.TimeoutExpired:  # said, not raised: the run still gives the user's app back
+        say_if_possible(f'{name} may still be running: stopping it took over {PS_TIMEOUT_S} s; end it in Task Manager')
 
 
 class Checks:
@@ -880,9 +896,14 @@ class App:
         # Then a wait on those processes' own exit (an event, at most 20 s) in place of a fixed 2 s:
         # the test app must not start while the user's still holds the keyboard's HID handles.
         # A lab build left running (#1449) is stopped with the rest and not kept for later.
-        stopped = ps("$p = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue); "
-                     "$p | % { $_.Path }; $p | Stop-Process -Confirm:$false; "
-                     "$p | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue")
+        try:
+            stopped = ps("$p = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue); "
+                         "$p | % { $_.Path }; $p | Stop-Process -Confirm:$false; "
+                         "$p | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue")
+        except subprocess.TimeoutExpired as e:
+            give_back(said_before_timeout(e))  # the paths are written before anything is stopped
+            say_if_possible("stopping the user's Foxglove timed out: check that it runs, then run again")
+            raise
         # One path a line: a path may have spaces in it.
         self.previous = without_lab_builds([p for p in stopped.splitlines() if p.strip()])
         for p in self.plugins:
@@ -926,13 +947,20 @@ class App:
         return exit_report(self.proc.poll(), log_lines(self.cfg, 'Foxglove'))
 
     def __exit__(self, *exc):
-        self.stop()
-        self.restore()
+        try:
+            self.stop()
+        finally:
+            self.restore()
 
     def stop(self):
         """Stops the test app (by its own process handle); its plugins too. Idempotent."""
         if self.proc.poll() is not None and not getattr(self, 'stopped', False):
-            print('the test app had already ended:', self.exit_report(), flush=True)
+            # A console that can't be written must not keep the app and its plugins from being stopped.
+            try:
+                why = self.exit_report()
+            except OSError as e:  # an unreadable log must not end the stop either
+                why = f'no exit report ({e})'
+            say_if_possible(f'the test app had already ended: {why}')
         self.stopped = True
         self.proc.terminate()
         try:
@@ -1209,6 +1237,17 @@ def rgb(lab, env):
     line = next((l for l in out.splitlines() if l.startswith('RGB_STATE')), '')
     return [dict(on=h[0] == 'true', hue=int(h[1]), sat=int(h[2]), brt=int(h[3]), effect=int(h[4]))
             for h in re.findall(r'on: (\w+), hue: (\d+), sat: (\d+), brightness: (\d+), effect: (\d+)', line)]
+
+
+def colour_effects(lab, env):
+    """The underglow effects the keyboard says it draws in the chosen colour (RGB_STATE byte 29,
+    #626), one bit per effect number; 0 for firmware that says none; None when `foxglove-lab
+    status` didn't answer with it."""
+    out = subprocess.run([str(tool(lab)), '--allow-app', 'status'], capture_output=True, text=True, encoding='utf-8',
+                         errors='replace', env=env, cwd=REPO, timeout=60).stdout
+    line = next((l for l in out.splitlines() if l.startswith('RGB_STATE')), '')
+    m = re.search(r'colour_effects: (?:None|Some\((\d+)\))', line)
+    return None if not m else int(m[1] or 0)
 
 
 def underglow_boards(devices):

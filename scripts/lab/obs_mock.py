@@ -44,6 +44,7 @@ class ObsMock:
         self.state = {'streaming': False, 'recording': False, 'paused': False, 'scene': 'Scene'}
         self.clients, self.lock, self.log = [], threading.Lock(), []
         self.server = None
+        self.connections = 0  # accepted, whether or not Identify ever came
 
     def start(self):
         self.server = socket.socket()
@@ -102,6 +103,7 @@ class ObsMock:
                 sock, _ = self.server.accept()
             except OSError:
                 return
+            self.connections += 1
             threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
 
     def _serve(self, sock):

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import types
 import unittest
 import unittest.mock as mock
 from pathlib import Path
@@ -224,6 +225,19 @@ class Resilience(unittest.TestCase):
         out = self.typing('the sink never got the focus', '')
         self.assertIn('the sink never got the focus', out)
         self.assertEqual(self.traces(), before)
+
+
+class Quoted(unittest.TestCase):
+    def test_a_rust_debug_string_comes_back_as_typed(self):
+        self.assertEqual(resilience.unquoted(r'q\"p\\f\nj\u{7f}'), 'q"p\\f\nj\x7f')
+
+    def test_a_quote_mark_does_not_cut_the_text_read(self):
+        found = []
+        with mock.patch.object(resilience.keytrace, 'verdict', lambda read, *a: found.append(read) or []), \
+                mock.patch.object(resilience, 'REPO', TMP_REPO):
+            resilience.traced(types.SimpleNamespace(events=[], others=[], others_injected=0, error=None),
+                              [r'expected "qpfj", actual "qp\"fj"'])
+        self.assertEqual(found, ['qp"fj'])
 
 
 if __name__ == '__main__':
