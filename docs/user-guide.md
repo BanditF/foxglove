@@ -765,14 +765,14 @@ The test copy doesn't open your keyboard, change lights or volume, control Wallp
 notifications, or ask online for updates or the published plugin catalog.
 
 **Set both steps 3 and 4.** Without them the copy can run unseen, and starting it again won't show
-it. To stop an unseen copy:
-
-1. Run the `Stop-Process` line the PowerShell window printed.
+it. To stop an unseen copy, run the `Stop-Process` line the PowerShell window printed.
 
 If that window is closed, run `notepad "$env:TEMP\foxglove-try\logs\foxglove.log"` to open the
 copy's log. Find the last line with `Stop-Process -Id` and a number. Run `Get-Process -Id` with
 that number. Run that `Stop-Process` line only if `Get-Process` shows `foxglove`. The running
-copy may have written no such line (tray icon or older build).
+copy may have written no such line (tray icon or older build). If there's none, quit your usual
+Foxglove from its tray icon, end `foxglove.exe` in Task Manager's **Details** tab, then start
+your usual Foxglove from the Start menu.
 
 Set `FOXGLOVE_CONFIG_DIR` only in that PowerShell window. Set for your Windows account, it
 makes every start of Foxglove a hidden test copy.

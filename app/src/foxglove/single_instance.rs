@@ -58,6 +58,7 @@ fn second_start_line(lab: bool, tray: bool, pid: Option<u32>) -> Option<Vec<Stri
                 "Run Get-Process -Id with that number.",
                 "Run that Stop-Process line only if Get-Process shows foxglove.",
                 "The running copy may have written no such line (tray icon or older build).",
+                "If there's none, quit your usual Foxglove, end foxglove.exe in Task Manager's Details tab, then start your usual Foxglove again.",
             ]
             .map(String::from),
         ),
@@ -251,6 +252,7 @@ mod tests {
                 "Run Get-Process -Id with that number.",
                 "Run that Stop-Process line only if Get-Process shows foxglove.",
                 "The running copy may have written no such line (tray icon or older build).",
+                "If there's none, quit your usual Foxglove, end foxglove.exe in Task Manager's Details tab, then start your usual Foxglove again.",
             ]
         );
         // The second start still asks the first to show, then says the notice or the old line.

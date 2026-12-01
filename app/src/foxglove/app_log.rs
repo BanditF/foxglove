@@ -485,6 +485,9 @@ pub fn notice_at_exit(lines: &[String]) {
 /// open fails, the retries run on a thread of their own (#741) so start-up goes on; lines wait
 /// in memory until a log opens.
 pub fn start() {
+    // Asked before this opens anything: a stale handle value could be reused by the log file
+    // and then read as a launcher's.
+    LAUNCHER_STDERR.store(imp::launcher_stderr(), Ordering::Relaxed);
     super::health::register("app_log", health_rows); // #741
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).open = true;
     let main = dir();
@@ -533,8 +536,6 @@ pub fn start() {
         imp::since_boot_secs(),
         &args,
     ));
-    // Asked before `capture_stderr` makes handles of its own.
-    LAUNCHER_STDERR.store(imp::launcher_stderr(), Ordering::Relaxed);
     let console = imp::capture_stderr();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
