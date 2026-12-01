@@ -622,6 +622,9 @@ fn watched_name(exe: &str, names: &[&str]) -> String {
         .unwrap_or(stored)
 }
 
+/// How the refusal of a `net.connect` host longer than DNS allows ends (#1574).
+pub const HOST_TOO_LONG: &str = "the host name is too long";
+
 /// The most characters of a `net.connect` host, and of one label (the part between dots) in it.
 const HOST_MAX: usize = 253;
 const HOST_LABEL_MAX: usize = 63;
@@ -674,7 +677,7 @@ impl TryFrom<String> for Permission {
                 // DNS's own bounds (#1574): a longer name is no host, and its row could push
                 // the domain and the port out of view.
                 if host.len() > HOST_MAX || host.split('.').any(|l| l.len() > HOST_LABEL_MAX) {
-                    return Err(format!("{text:?}: the host name is too long"));
+                    return Err(format!("{text:?}: {HOST_TOO_LONG}"));
                 }
                 // A wildcard covers names, never addresses: `*.0.0.1` or `*.1` would cover
                 // 127.0.0.1 and every x.x.x.1 (contract §6.1, §8.10, #1107 review).

@@ -208,6 +208,10 @@ fn items_in_neither_set_stay_pending_and_never_items_are_refused() {
         .unwrap();
     assert_eq!(never.state, ItemState::Never);
     assert_eq!(never.group, Group::CantBeAllowed);
+    assert_eq!(
+        never.reason,
+        Some("Hideout never allows this for this app, so there is nothing to choose.")
+    );
     let out = f
         .reg
         .approve_listed(
@@ -405,6 +409,13 @@ fn a_provide_that_overlaps_another_adopted_grant_is_listed_as_overlap() {
     let mine = f.reg.permission_list(ID).unwrap();
     assert_eq!(mine.items[0].state, ItemState::Overlap);
     assert_eq!(mine.items[0].group, Group::CantBeAllowed);
+    assert_eq!(
+        mine.items[0].reason,
+        Some(
+            "Another app already answers these. To have this app answer them, first turn them \
+             off for the other app on the Apps page."
+        )
+    );
 }
 
 #[test]
@@ -875,8 +886,8 @@ fn a_fact_permission_is_listed_in_plain_words_not_as_a_raw_key() {
         describe("facts.read:*").1,
         "See every status any app shares"
     );
-    // A pattern that does not parse is never allowable; it keeps its raw text.
-    assert_eq!(describe("facts.read:a b").1, "facts.read:a b");
+    // A pattern that does not parse is never allowable; it is the unknown line.
+    assert_eq!(describe("facts.read:a b").1, "Unknown: facts.read:a b");
 }
 
 #[test]
@@ -997,13 +1008,30 @@ fn a_host_name_too_long_is_unknown_and_its_line_is_cut() {
     assert_eq!(line, format!("{kept}\u{2026}"));
 }
 
+/// A stored string that does not parse is the unknown line whatever it starts with: cleaned,
+/// and cut at 80.
+#[test]
+fn an_unreadable_facts_or_provide_row_is_unknown_cleaned_and_cut() {
+    for start in ["facts.read:", "provide:"] {
+        let raw = format!("{start}a\nb\u{202e}{}", "c".repeat(100));
+        let (group, line, sensitive) = describe(&raw);
+        assert_eq!((group, sensitive), (Group::Sensitive, true), "{raw:?}");
+        assert!(line.starts_with(&format!("Unknown: {start}a")), "{line:?}");
+        assert!(!line.contains(['\n', '\u{202e}']), "{line:?}");
+        assert_eq!(line.chars().count(), 80, "{line:?}");
+        assert!(line.ends_with('\u{2026}'), "{line:?}");
+    }
+}
+
 #[test]
 fn a_live_stream_permission_is_said_in_words() {
     assert_eq!(
         describe("channel.offer:x"),
         (
             Group::MakeChanges,
-            "Offer a live stream called \u{201c}x\u{201d}".to_string(),
+            "Offer a live stream called \u{201c}x\u{201d}: send to and receive from those allowed \
+             to open it"
+                .to_string(),
             false
         )
     );
@@ -1011,7 +1039,9 @@ fn a_live_stream_permission_is_said_in_words() {
         describe("channel.open:ghost/x"),
         (
             Group::MakeChanges,
-            "Watch the live stream \u{201c}x\u{201d} from another app".to_string(),
+            "Open the live stream \u{201c}x\u{201d} from another app: receive from it and send \
+             to it"
+                .to_string(),
             false
         )
     );
@@ -1024,8 +1054,8 @@ fn the_list_and_the_allowed_rows_name_an_installed_streams_app() {
     let mine = format!("channel.open:{ID}/x");
     let mut f = fx("stream-lines", &[&mine, "channel.open:ghost/x"]);
     let want = [
-        "Watch the live stream \u{201c}x\u{201d} from Example",
-        "Watch the live stream \u{201c}x\u{201d} from another app",
+        "Open the live stream \u{201c}x\u{201d} from Example: receive from it and send to it",
+        "Open the live stream \u{201c}x\u{201d} from another app: receive from it and send to it",
     ];
     let list = f.reg.permission_list(ID).unwrap();
     let mut lines: Vec<&str> = list.items.iter().map(|i| i.line.as_str()).collect();

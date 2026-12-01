@@ -208,17 +208,25 @@ pub fn describe(raw: &str) -> (Group, String, bool) {
 fn describe_naming(raw: &str, app_name: &dyn Fn(&str) -> Option<String>) -> (Group, String, bool) {
     match Capability::parse(raw) {
         Ok(Capability::ChannelOffer(c)) => {
-            let line = format!("Offer a live stream called \u{201c}{c}\u{201d}");
+            let line = format!(
+                "Offer a live stream called \u{201c}{c}\u{201d}: send to and receive from those \
+                 allowed to open it"
+            );
             return (Group::MakeChanges, line, false);
         }
         Ok(Capability::ChannelOpen { module, channel }) => {
             let app = app_name(&module)
                 .and_then(|n| clean_line(&n, FACT_NAME_MAX))
                 .unwrap_or_else(|| "another app".into());
-            let line = format!("Watch the live stream \u{201c}{channel}\u{201d} from {app}");
+            let line = format!(
+                "Open the live stream \u{201c}{channel}\u{201d} from {app}: receive from it and \
+                 send to it"
+            );
             return (Group::MakeChanges, line, false);
         }
-        _ => {}
+        // Whatever it starts with, one that does not parse is the app's own text.
+        Err(_) => return (Group::Sensitive, unknown_line(raw), true),
+        Ok(_) => {}
     }
     if let Some(m) = raw.strip_prefix("provide:") {
         if is_gpu_broker(m) {
@@ -246,8 +254,7 @@ fn describe_naming(raw: &str, app_name: &dyn Fn(&str) -> Option<String>) -> (Gro
         return (group, (*l).to_string(), is_sensitive(raw));
     }
     if raw.starts_with("facts.") {
-        // Plain words for the pattern (display only; the grant is the raw string). A pattern
-        // that does not parse is never grantable and keeps its raw text.
+        // Plain words for the pattern (display only; the grant is the raw string).
         let line = match Permission::try_from(raw.to_string()) {
             Ok(Permission::FactsRead(p)) => capitalized(&fact_words(true, &p)),
             Ok(Permission::FactsWrite(p)) => capitalized(&fact_words(false, &p)),
@@ -257,7 +264,7 @@ fn describe_naming(raw: &str, app_name: &dyn Fn(&str) -> Option<String>) -> (Gro
     }
     if raw.starts_with("net.connect:") || raw.starts_with("net.listen:") {
         // The permission's own words (#1573), with the host whole: it is the app's text, and a
-        // cut line could say less than is allowed. One that does not parse is "Unknown" below.
+        // cut line could say less than is allowed.
         if let Ok(p) = Permission::try_from(raw.to_string()) {
             return (Group::Sensitive, capitalized(&p.describe()), true);
         }
@@ -266,7 +273,7 @@ fn describe_naming(raw: &str, app_name: &dyn Fn(&str) -> Option<String>) -> (Gro
         let line = format!("Pass references to saved secrets ({scheme})");
         return (Group::Sensitive, line, true);
     }
-    if is_sensitive(raw) || Capability::parse(raw).is_err() {
+    if is_sensitive(raw) {
         return (Group::Sensitive, unknown_line(raw), true);
     }
     (Group::MakeChanges, raw.to_string(), false)

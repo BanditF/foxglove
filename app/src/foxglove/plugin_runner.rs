@@ -36,7 +36,7 @@ pub fn sync() {
     // Taken from all of them the first time: the plugins installed before #381.
     let g = super::plugin_install::grandfather(&all);
     let key_missing = super::plugin_trust::signing_key_missing();
-    let enabled: Vec<_> = all.into_iter().filter(|k| k.record.enabled).collect();
+    let enabled: Vec<_> = all.into_iter().filter(|k| k.wanted()).collect();
     // Before every launch: still signed with its files unchanged (#159), or an unsigned build
     // the user allowed in developer mode (#381). A running plugin launched unsigned is checked
     // again against developer mode, so turning it off stops it; it stays installed. While the

@@ -113,7 +113,13 @@ pub fn cards(
         .map(|p| {
             let trust = trust(&p.manifest.id);
             let unsigned = matches!(trust, Trust::Unsigned(_) | Trust::Grandfathered(_));
-            let blocked = plugin_trust::verdict(&trust, dev).err();
+            let refused = plugin_trust::verdict(&trust, dev).err();
+            let can_allow = unsigned && dev.on && refused.is_some() && !p.host_too_long;
+            let blocked = if p.host_too_long {
+                Some(host_too_long_line(&p.manifest.name))
+            } else {
+                refused
+            };
             let listed = catalog.iter().find(|e| e.id == p.manifest.id);
             let description = if p.manifest.description.is_empty() {
                 listed.map(|e| e.description.clone()).unwrap_or_default()
@@ -133,7 +139,7 @@ pub fn cards(
                 installed: Some(p.clone()),
                 state: None,
                 unsigned,
-                can_allow: unsigned && dev.on && blocked.is_some(),
+                can_allow,
                 blocked,
             }
         })
@@ -938,6 +944,7 @@ run = [\"p.exe\"]
                 enabled: true,
                 approved,
             },
+            host_too_long: false,
         }
     }
 
