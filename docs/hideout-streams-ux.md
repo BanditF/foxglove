@@ -90,7 +90,9 @@ channel grant flow itself (H4.3, no user-facing step), module windows (§5.7), s
 | No new frames | open channel, no frame for longer than the node's expected gap (spec gap 3); also "back on screen" past 2 s | last frame **dimmed**, chip "Last seen <n> s ago" | none (it recovers by itself) |
 | Stopped updating | the provider closed the channel while the module runs and the panel is visible; the hub's 3 reopens (1, 2, 4 s) failed | last frame dimmed, chip "Stopped updating" + **Try again** | Try again (one reopen) |
 | Module restarting / updating / stopped / off | `module.<id>.state` ≠ `running` | last frame dimmed, chip "Last seen <n> s ago"; the crash bar or stopped card above says why | the bar's or card's |
-| Couldn't be shown | the stream was refused or closed with `ui.limits` (too many streams, frame too big, over 60 a second), or the grant failed | no frame; warning mark, "This preview couldn't be shown." + **Open log** | Open log |
+| Not allowed | the open was refused because the app isn't allowed to offer the channel | no frame; warning mark, "Not allowed. To show this preview, allow it on the Apps page." + **Open log** | allow it on the Apps page (asked again by itself); Open log |
+| Over the limits | closed with `ui.limits` (frame too big, over 60 a second) | no frame; warning mark, "This preview sent more than Hideout shows and was stopped. It comes back when the app starts again." + **Open log** | Open log; the app starting again |
+| Couldn't be shown | the open failed for any other reason | no frame; warning mark, "This preview couldn't be shown." + **Open log** | Open log |
 
 Rules:
 - **What a frozen frame looks like.** Full colour when the user chose it (Paused) or when it is
@@ -173,7 +175,8 @@ Rules:
   their shape text, in declared order. An image stream is an image named by its label; frames
   never change the name.
 - **State words are the accessible description:** "live preview", "paused", "not updating, last
-  seen 12 seconds ago", "couldn't be shown". A change of description is not announced; the crash
+  seen 12 seconds ago", "couldn't be shown", or the Not allowed and Over the limits lines word
+  for word. A change of description is not announced; the crash
   bar's one announcement (supervisor plan) covers module states.
 - **Pause:** Tab reaches the node; Space or Enter toggles Pause/Play; the button's name is "Pause
   Room map" / "Play Room map".
@@ -189,11 +192,13 @@ Rules:
 | Connecting (after 1 s) | "Connecting…" |
 | Stale chip | "Last seen <n> s ago" / "Last seen <n> min ago" (the stale view's words) |
 | Ended chip | "Stopped updating" · Try again |
-| Refused | "This preview couldn't be shown." · Open log |
+| Not allowed | "Not allowed. To show this preview, allow it on the Apps page." · Open log |
+| Over the limits | "This preview sent more than Hideout shows and was stopped. It comes back when the app starts again." · Open log |
+| Other refusal | "This preview couldn't be shown." · Open log |
 | Live dot (reduced motion only) | "Live" |
 | Paused | "Paused" · Play (button names "Pause <label>", "Play <label>") |
 | Text | "Jump to latest" · "Copy" / "Copied" · "Earlier text was trimmed." |
-| Screen reader | "<label>, live preview" / "paused" / "not updating, last seen <n> seconds ago" / "couldn't be shown" · "New text in <label>" |
+| Screen reader | "<label>, live preview" / "paused" / "not updating, last seen <n> seconds ago" / "couldn't be shown" / "<label>, <the Not allowed or Over the limits line>" · "New text in <label>" |
 
 Never shown: channel, pipe, nonce, frame, seq, fps (outside developer mode), `ui.limits`,
 `channel.pipe`, error 6, byte counts.
@@ -207,7 +212,7 @@ Acceptance, in the lab hub with the sample room map (canvas, image and text stre
 - Kill the module: the amber crash bar once; each stream box dims with "Last seen"; on restart the
   streams reopen without a click.
 - The provider closes a channel: three reopens, then "Stopped updating" + Try again.
-- Over-cap stream (a 61 fps or 5 MiB frame sample): "This preview couldn't be shown." + Open log;
+- Over-cap stream (a 61 fps or 5 MiB frame sample): the Over the limits line + Open log;
   the page's other streams keep running.
 - A frame of a new size letterboxes; the page does not move (screenshot diff of the page around the
   box).

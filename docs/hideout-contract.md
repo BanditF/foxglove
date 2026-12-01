@@ -1320,8 +1320,9 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
   `ui.limits` at `ui.register` (the other panels register), or refuses that `ui.patch`, and no
   channel opens for it. Frame size and rate are checked on the channel: a frame over 4 MiB, or a
   61st frame inside one second, makes the hub close that channel. It logs `ui.limits` with the
-  reason, the node shows "This preview couldn't be shown." with Open log, and the stream is not
-  reopened (§5.4), not even when the panel turns `visible` again, until the module's next
+  reason, the node shows "This preview sent more than Hideout shows and was stopped. It comes
+  back when the app starts again." with Open log (a text node shows the line only), and the stream
+  is not reopened (§5.4), not even when the panel turns `visible` again, until the module's next
   instance registers (a restart or a swap). The module is not told by message; its end of the
   channel closes. Nothing is counted as a crash.
 - **Stream text cap (v1.5):** text a stream appends to one `text` or `markdown` node is capped

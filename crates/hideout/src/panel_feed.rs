@@ -59,8 +59,8 @@ struct Shared {
     tx: mpsc::Sender<Inbound>,
     waker: Arc<Mutex<Option<Waker>>>,
     tags: Arc<Mutex<HashMap<u64, Tag>>>,
-    /// The router's answers to the panel host's stream opens (`Out::HostChannel`), in order.
-    grants: Arc<Mutex<Vec<Grant>>>,
+    /// What the router said about the panel host's streams, in order.
+    stream_news: Arc<Mutex<Vec<StreamNews>>>,
     notifier: Notifier,
     next_tray: Arc<AtomicU64>,
 }
@@ -81,8 +81,13 @@ fn toast(n: Notice) {
     );
 }
 
-/// One `Out::HostChannel`: module, channel, `{pipe, nonce}` or the error.
-type Grant = (String, String, Result<Value, Value>);
+/// A router event for the streams.
+enum StreamNews {
+    /// `Out::HostChannel`: module, channel, `{pipe, nonce}` or the error.
+    Answer(String, String, Result<Value, Value>),
+    /// `Out::Widened`: the module was allowed something new.
+    Widened(String),
+}
 
 impl Shared {
     fn wake(&self) {
@@ -131,7 +136,7 @@ pub fn feed_with(hub: Hub, notifier: Notifier) -> (RouterSide, HubFeed) {
         tx,
         waker: Arc::new(Mutex::new(None)),
         tags: Arc::new(Mutex::new(HashMap::new())),
-        grants: Arc::new(Mutex::new(Vec::new())),
+        stream_news: Arc::new(Mutex::new(Vec::new())),
         notifier,
         next_tray: Arc::new(AtomicU64::new(FIRST_TRAY_TAG)),
     };
@@ -229,14 +234,21 @@ impl RouterSide {
 
     /// One router event (the supervisor has seen it too).
     pub fn on_router(&self, out: &Out) {
-        if let Out::HostChannel {
-            module,
-            channel,
-            result,
-        } = out
-        {
-            let g = (module.clone(), channel.clone(), result.clone());
-            self.0.grants.lock().unwrap().push(g);
+        let news = match out {
+            Out::HostChannel {
+                module,
+                channel,
+                result,
+            } => Some(StreamNews::Answer(
+                module.clone(),
+                channel.clone(),
+                result.clone(),
+            )),
+            Out::Widened(module) => Some(StreamNews::Widened(module.clone())),
+            _ => None,
+        };
+        if let Some(news) = news {
+            self.0.stream_news.lock().unwrap().push(news);
             self.0.wake();
             return;
         }
@@ -582,9 +594,18 @@ impl PanelFeed for HubFeed {
         let io = self
             .io
             .get_or_insert_with(|| StreamIo::new(Arc::new(move || shared.wake())));
-        let grants = std::mem::take(&mut *self.shared.grants.lock().unwrap());
-        for (module, channel, result) in grants {
-            io.granted(streams, &module, &channel, result);
+        let news = std::mem::take(&mut *self.shared.stream_news.lock().unwrap());
+        for n in news {
+            match n {
+                StreamNews::Answer(module, channel, result) => {
+                    io.granted(streams, &module, &channel, result);
+                }
+                StreamNews::Widened(module) => streams.widened(&module),
+            }
+        }
+        // This frame's `sync` ran already: one more opens what was put back (no timer).
+        if streams.take_reopen() {
+            self.shared.wake();
         }
         streams.reduced_motion = system_reduced_motion();
         let (_, opens) = io.pump(streams, now);

@@ -295,7 +295,20 @@ fn canvas_in(state: &str) -> PanelHost {
             frame(&mut h, now - Duration::from_secs(4));
             h.module_gone(M, "restarting");
         }
-        "refused" => {
+        "not-allowed" => {
+            h.streams.ended(&k, g, now);
+            h.streams.tick(now + Duration::from_secs(5));
+            for c in h.streams.take_commands() {
+                if let StreamCommand::Open {
+                    module, channel, ..
+                } = c
+                {
+                    let no = json!({"data": {"not_allowed": true}});
+                    h.streams.granted(&module, &channel, Err(no));
+                }
+            }
+        }
+        "too-much" => {
             let big = vec![0u8; 5 * 1024 * 1024];
             h.streams.frame(&k, g, &big, now);
         }
@@ -315,7 +328,8 @@ fn renders_the_stream_states_for_review() {
         ("stale", "No new frames"),
         ("stopped", "Stopped updating"),
         ("restarting", "App restarting"),
-        ("refused", "Couldn't be shown"),
+        ("not-allowed", "Not allowed"),
+        ("too-much", "Over the limits"),
     ];
     let mut hosts: Vec<(PanelHost, &str)> =
         states.iter().map(|(s, c)| (canvas_in(s), *c)).collect();
@@ -330,7 +344,7 @@ fn renders_the_stream_states_for_review() {
         .collect();
     println!("{looks:?}");
     let page = PanelKey::new(M, "p");
-    let (w, h) = (1280u32, 560u32);
+    let (w, h) = (1280u32, 780u32);
     let Some(rgba) = rasterise(w, h, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Canvas / image streams: every state (the box keeps its size)");

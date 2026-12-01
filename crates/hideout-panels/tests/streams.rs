@@ -14,7 +14,7 @@ use hideout_panels::streams::{
     TRIMMED_LINE,
 };
 use hideout_panels::{PanelHost, PanelKey};
-use serde_json::json;
+use serde_json::{json, Value};
 
 const M: &str = "example.room";
 
@@ -203,7 +203,7 @@ fn s_colour(h: &PanelHost, k: &StreamKey) -> [u8; 4] {
 }
 
 #[test]
-fn over_the_rate_or_size_cap_is_refused_and_not_reopened() {
+fn over_the_rate_or_size_cap_is_stopped_until_the_app_starts_again() {
     let (mut h, room) = host();
     let t0 = Instant::now();
     h.set_visible(std::slice::from_ref(&room));
@@ -222,7 +222,7 @@ fn over_the_rate_or_size_cap_is_refused_and_not_reopened() {
         matches!(closed, Some(StreamCommand::Close { .. })),
         "61 a second"
     );
-    assert_eq!(h.streams.look(&m, true, t0), Look::Refused);
+    assert_eq!(h.streams.look(&m, true, t0), Look::TooMuch);
     h.streams.ended(&m, g, t0);
     h.streams.tick(t0 + Duration::from_secs(10));
     assert!(h.streams.take_commands().is_empty(), "never reopened");
@@ -230,7 +230,172 @@ fn over_the_rate_or_size_cap_is_refused_and_not_reopened() {
     let s = key(&room, "shot");
     let big = vec![0u8; 4 * 1024 * 1024 + 13];
     assert!(h.streams.frame(&s, gen_of(&opened, &s), &big, t0).is_some());
-    assert_eq!(h.streams.look(&s, true, t0), Look::Refused);
+    assert_eq!(h.streams.look(&s, true, t0), Look::TooMuch);
+
+    // An Allow doesn't bring it back, visible or not.
+    h.streams.widened(M);
+    assert!(!h.streams.take_reopen());
+    h.sync_streams(t0);
+    assert!(h.streams.take_commands().is_empty());
+    assert_eq!(h.streams.look(&s, true, t0), Look::TooMuch);
+
+    // The app starting again does.
+    h.module_gone(M, "restarting");
+    h.sync_streams(t0);
+    h.streams.take_commands();
+    assert!(h.register(M, "Room", None, &page()).is_empty());
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let again = grant_all(&mut h);
+    assert!(again.iter().any(|(k, _)| *k == m) && again.iter().any(|(k, _)| *k == s));
+}
+
+/// The router's refusal of an open: marked when the app isn't allowed to offer the channel.
+fn refusal(not_allowed: bool) -> Value {
+    let mut e =
+        json!({"code": -32601, "message": "method not found", "data": {"reason": "refused"}});
+    if not_allowed {
+        e["data"]["not_allowed"] = json!(true);
+    }
+    e
+}
+
+/// Refuses every open that is due with `error`; returns the nodes asked for.
+fn refuse_all(h: &mut PanelHost, error: &Value) -> Vec<String> {
+    let mut asked = Vec::new();
+    for c in h.streams.take_commands() {
+        if let StreamCommand::Open {
+            key,
+            module,
+            channel,
+            ..
+        } = c
+        {
+            let r = h.streams.granted(&module, &channel, Err(error.clone()));
+            assert!(r.is_none());
+            asked.push(key.node);
+        }
+    }
+    asked
+}
+
+#[test]
+fn a_not_allowed_preview_is_asked_again_after_a_widen_while_visible() {
+    let (mut h, room) = host();
+    let t0 = Instant::now();
+    let t = t0 + Duration::from_secs(10);
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    assert_eq!(refuse_all(&mut h, &refusal(true)), ["log", "map", "shot"]);
+    let m = key(&room, "map");
+    assert_eq!(h.streams.look(&m, true, t0), Look::NotAllowed);
+
+    // Only a widening of this app asks again: not time, a repaint or another app's Allow.
+    h.streams.widened("example.other");
+    h.streams.tick(t);
+    h.sync_streams(t);
+    assert!(h.streams.take_commands().is_empty());
+    assert!(!h.streams.take_reopen());
+
+    h.streams.widened(M);
+    assert!(h.streams.take_reopen(), "one more frame is needed");
+    assert!(!h.streams.take_reopen(), "asked for once");
+    assert!(
+        h.streams.take_commands().is_empty(),
+        "the next sync opens, not the widen"
+    );
+    h.sync_streams(t);
+    assert_eq!(grant_all(&mut h).len(), 3);
+}
+
+#[test]
+fn a_hidden_not_allowed_preview_opens_only_once_on_screen_again() {
+    let (mut h, room) = host();
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    refuse_all(&mut h, &refusal(true));
+
+    // Off screen and back without an Allow: not asked again.
+    h.set_visible(&[]);
+    h.sync_streams(t0);
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    assert!(h.streams.take_commands().is_empty());
+
+    h.set_visible(&[]);
+    h.sync_streams(t0);
+    h.streams.widened(M);
+    h.sync_streams(t0);
+    assert!(h.streams.take_commands().is_empty(), "nothing opens unseen");
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    assert_eq!(grant_all(&mut h).len(), 3);
+}
+
+#[test]
+fn a_refusal_that_may_predate_the_widen_is_asked_again_once() {
+    let (mut h, room) = host();
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    // The widen arrives while the opens wait for their answers.
+    h.streams.widened(M);
+    assert!(!h.streams.take_reopen());
+    refuse_all(&mut h, &refusal(true));
+    assert!(h.streams.take_reopen());
+    h.sync_streams(t0);
+    assert_eq!(refuse_all(&mut h, &refusal(true)).len(), 3);
+    // Refused again with no widen since: it stays.
+    assert!(!h.streams.take_reopen());
+    h.sync_streams(t0);
+    assert!(h.streams.take_commands().is_empty());
+    assert_eq!(
+        h.streams.look(&key(&room, "map"), true, t0),
+        Look::NotAllowed
+    );
+}
+
+#[test]
+fn another_refusal_is_not_called_not_allowed_and_stays_after_a_widen() {
+    for answer in [Err(refusal(false)), Ok(json!({}))] {
+        let (mut h, room) = host();
+        let t0 = Instant::now();
+        h.set_visible(std::slice::from_ref(&room));
+        h.sync_streams(t0);
+        for c in h.streams.take_commands() {
+            if let StreamCommand::Open {
+                module, channel, ..
+            } = c
+            {
+                h.streams.granted(&module, &channel, answer.clone());
+            }
+        }
+        let m = key(&room, "map");
+        assert_eq!(h.streams.look(&m, true, t0), Look::Refused);
+        h.streams.widened(M);
+        h.sync_streams(t0);
+        assert!(h.streams.take_commands().is_empty());
+    }
+}
+
+#[test]
+fn a_refusal_line_is_read_as_it_is_shown() {
+    assert_eq!(
+        look_words(Look::NotAllowed).unwrap(),
+        "Not allowed. To show this preview, allow it on the Apps page."
+    );
+    assert_eq!(
+        look_words(Look::TooMuch).unwrap(),
+        "This preview sent more than Hideout shows and was stopped. It comes back when the app \
+         starts again."
+    );
+    for l in [Look::NotAllowed, Look::TooMuch] {
+        assert_eq!(
+            accessible_description("Room map", l),
+            format!("Room map, {}", look_words(l).unwrap())
+        );
+    }
 }
 
 #[test]
@@ -432,6 +597,8 @@ fn the_words_never_name_the_plumbing_and_frames_never_change_the_name() {
         Look::LastSeen(Duration::from_secs(12)),
         Look::LastSeen(Duration::from_secs(130)),
         Look::Stopped,
+        Look::NotAllowed,
+        Look::TooMuch,
         Look::Refused,
     ];
     let never = [

@@ -112,14 +112,17 @@ fn overlay(
     }
     let pad = Vec2::splat(8.0);
     if let Some(words) = look_words(look) {
-        if look == Look::Refused {
+        if matches!(look, Look::NotAllowed | Look::TooMuch | Look::Refused) {
             let c = rect.center();
             let warn = ui.visuals().warn_fg_color;
-            let galley = ui
-                .painter()
-                .layout_no_wrap(words, FontId::proportional(14.0), warn);
             // The warning mark is painted (a triangle with "!"), not a font glyph.
             let mark = 16.0;
+            let room = (rect.width() - 2.0 * pad.x - mark - 6.0).max(80.0);
+            let galley = ui
+                .painter()
+                .layout(words, FontId::proportional(14.0), warn, room);
+            // A line that wraps grows evenly up and down from where one line sits.
+            let extra = (galley.size().y - 17.0).max(0.0);
             let total = mark + 6.0 + galley.size().x;
             let left = c.x - total / 2.0;
             let mid_y = c.y - 12.0;
@@ -142,7 +145,10 @@ fn overlay(
                 galley,
                 warn,
             );
-            let b = Rect::from_center_size(c + Vec2::new(0.0, 16.0), Vec2::new(88.0, 24.0));
+            let b = Rect::from_center_size(
+                c + Vec2::new(0.0, 16.0 + extra / 2.0),
+                Vec2::new(88.0, 24.0),
+            );
             if ui.put(b, egui::Button::new("Open log")).clicked() {
                 d.acts.push(StreamAct::OpenLog(k.clone()));
             }
@@ -333,8 +339,13 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
     let frame = egui::Frame::group(ui.style()).inner_margin(8.0);
     let node = frame
         .show(ui, |ui| {
+            // The long refusal lines wrap on a line of their own, above Copy.
+            let long = matches!(look, Look::NotAllowed | Look::TooMuch);
+            if let Some(words) = look_words(look).filter(|_| long) {
+                ui.add(egui::Label::new(RichText::new(words).small().weak()).wrap());
+            }
             ui.horizontal(|ui| {
-                if let Some(words) = look_words(look) {
+                if let Some(words) = look_words(look).filter(|_| !long) {
                     ui.label(RichText::new(words).small().weak());
                 }
                 if look == Look::Stopped && ui.small_button("Try again").clicked() {
