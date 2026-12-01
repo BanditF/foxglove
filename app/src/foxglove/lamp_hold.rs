@@ -6,7 +6,8 @@
 //! and then the firmware refuses Foxglove's host link (it gives a LampArray the lights first).
 //!
 //! So while Foxglove runs with identity it **holds** every LampArray of the host-link keyboard
-//! (over USB and over Bluetooth, which Windows lists as two devices), and never writes to them:
+//! (over USB and over Bluetooth, which Windows lists as two devices). Holding writes nothing
+//! (the one write of its own is the black of the dark, below):
 //!
 //! - **Hypothesis H1** (the lab case `dl-hold-keeps-windows-out`, tests/hil/dl-hold.toml): a
 //!   LampArray held by the controller Windows ranks first, with no write, keeps every other
@@ -36,18 +37,25 @@
 //! ([`pause_changed`]). Away and lock keep them (letting go would hand the keyboard to Windows'
 //! controller), and lock writes nothing.
 //!
-//! **Display off draws them black** (#1568, the one write here): the firmware keeps a LampArray
-//! frame lit through its idle, so the keyboard would stay on the last one. Black goes to every
-//! held LampArray Windows lets Foxglove drive, on the display's event, after a restart or a
-//! change of who drives them while it is off, and again after anything else of Foxglove's wrote
-//! the keyboard ([`check_display`]). The hold can't read colours back, so what draws puts them
-//! back: a scene once the user is back (unlocked, display on), the Keyboard card's pick when the
-//! display comes on.
+//! **The dark draws them black** (#1568, the one write here): the firmware keeps a LampArray
+//! frame lit through its idle, so the keyboard would stay on the last one. When the lights are
+//! dark (the display off, or the PC asleep) is [`super::lights_dark`]'s to say, as for the PC's
+//! lights. Black goes to every held LampArray Windows lets Foxglove drive: on the edge, after a
+//! restart or a change of who drives them while it is dark, and again after Foxglove's scene or
+//! Keyboard card wrote the keyboard ([`check_display`]). An edge that finds none to drive is
+//! logged. A suspend only queues the black and doesn't wait for it, so it may not land before
+//! the PC sleeps; a resume with the display off draws it again. The hold can't read colours
+//! back, so what draws puts them back: a running scene is sent again when the dark is over and
+//! once the user is back (unlocked, display on), and the PC lights write the Keyboard card's
+//! pick. An API lease on the keyboard's LampArray (`lamp_sources`) is the exception: the black
+//! goes over a steady lease's colour, which isn't sent again, and a lease write in the dark
+//! shows until the next black.
 //! Without identity none of this runs: an unpackaged Foxglove only drives LampArrays from the
 //! front.
 
 use std::sync::{mpsc, Arc, Mutex};
 
+use super::lights_dark::Light;
 use super::scene_lamps::{Changed, LampDevice};
 use foxglove_link::lights_owner::Owner;
 
@@ -253,8 +261,10 @@ enum Job {
     /// Heal step 2 (`lights_heal`): let the keyboard's LampArrays go and hold them again, then
     /// redraw the scene.
     Retake,
-    /// The display went off, or something else wrote the keyboard ([`check_display`]): nothing
-    /// to do but the black every batch draws while the display is off.
+    /// An edge of [`super::lights_dark`]: dark (`true`) or back.
+    Dark(bool),
+    /// Something else wrote the keyboard ([`check_display`]): nothing to do but the black every
+    /// batch draws while the lights are dark.
     Display,
     Stop,
 }
@@ -293,8 +303,13 @@ struct Core {
     front: Option<String>,
     /// Redraws what draws through the held arrays (a running scene), after a recovery.
     redraw: Arc<dyn Fn() + Send + Sync>,
-    /// Whether the display is off (`away::display_off`).
-    display_off: Box<dyn Fn() -> bool + Send>,
+    /// Sends a running scene's colours again once the dark is over: a sleep can end with no
+    /// display edge for the scene to hear.
+    repaint: Box<dyn Fn() + Send>,
+    /// Whether the lights belong dark now (`lights_dark::dark`).
+    dark: Box<dyn Fn() -> bool + Send>,
+    /// Says that a dark edge found no held LampArray to draw black (the log).
+    undriven: Box<dyn Fn(&str) + Send>,
 }
 
 impl Core {
@@ -308,6 +323,10 @@ impl Core {
         let mut heard = false;
         let mut check: Option<Trigger> = None;
         let mut redraw = false;
+        // The lights turned dark in this batch.
+        let mut edge = false;
+        // They came back in this batch.
+        let mut back = false;
         for job in jobs {
             match job {
                 Job::Keyboard(k) => {
@@ -379,6 +398,7 @@ impl Core {
                     reopen = true;
                     redraw = true;
                 }
+                Job::Dark(dark) => (edge, back) = (dark, !dark),
                 Job::Display => {}
                 Job::Stop => {
                     self.held.clear();
@@ -409,26 +429,42 @@ impl Core {
         for id in self.loss.heard(&self.readings()) {
             eprintln!("Foxglove: LampArray {id}: available to Foxglove again (silent loss over)");
         }
-        self.dark_while_display_off();
+        self.draw_dark(edge);
+        if back && !(self.dark)() {
+            (self.repaint)();
+        }
         self.publish();
         true
     }
 
-    /// While the display is off, black on every held LampArray Windows lets Foxglove drive
+    /// While the lights are dark, black on every held LampArray Windows lets Foxglove drive
     /// (another app's are left alone). The keyboard takes only the transport that has its
-    /// lights; the other's write lands nowhere.
-    fn dark_while_display_off(&self) {
-        if !(self.display_off)() {
+    /// lights; the other's write lands nowhere. On the `edge` into the dark, says so when there
+    /// is none to draw.
+    fn draw_dark(&self, edge: bool) {
+        if !(self.dark)() {
             return;
         }
+        let mut driven = false;
         for h in self.held.iter().filter(|h| h.device.available()) {
+            driven = true;
             let over = if h.ble { "Bluetooth" } else { "USB" };
             match h.device.set(&[[0, 0, 0]]) {
-                Ok(()) => eprintln!("Foxglove: LampArray ({over}): black, the display is off"),
+                Ok(()) => eprintln!("Foxglove: LampArray ({over}): black, the lights are dark"),
                 Err(e) => {
-                    eprintln!("Foxglove: LampArray ({over}): black for the display off failed: {e}")
+                    eprintln!("Foxglove: LampArray ({over}): black for the dark failed: {e}")
                 }
             }
+        }
+        if edge && !driven {
+            let why = match self.held.len() {
+                _ if self.paused => "Foxglove is paused".to_string(),
+                0 => "none held".to_string(),
+                n => format!("{n} held, Windows lets Foxglove drive none of them now"),
+            };
+            (self.undriven)(&format!(
+                "LampArray: the lights are dark and no held LampArray can be driven ({why})"
+            ));
         }
     }
 
@@ -747,6 +783,7 @@ fn spawn(
     find: Find,
     notify: Arc<dyn Fn() + Send + Sync>,
     redraw: Arc<dyn Fn() + Send + Sync>,
+    repaint: Box<dyn Fn() + Send>,
 ) {
     let (tx, rx) = mpsc::channel();
     let paused = super::pause::paused();
@@ -769,7 +806,9 @@ fn spawn(
         loss: super::lamp_loss::Tracker::new(super::lamp_loss::Policy::default()),
         front: None,
         redraw,
-        display_off: Box::new(super::away::display_off),
+        repaint,
+        dark: Box::new(super::lights_dark::dark),
+        undriven: Box::new(|line| eprintln!("Foxglove: {line}")),
     };
     *TX.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     super::services::spawn_named("lamp-hold", move || {
@@ -821,6 +860,8 @@ pub fn start() {
         }),
         // After a recovered silent loss a running scene draws the keyboard in full again.
         Arc::new(super::scene_run::devices_changed),
+        // After the dark its frames go again: the black is over them.
+        Box::new(super::scene_run::repaint_lamps),
     );
     // Unlock and the display coming back (resume) may hide a silent loss (#925): one check
     // each, on the session's own events. Kept for the app's life.
@@ -828,10 +869,11 @@ pub fn start() {
         if let Some(t) = check_for(c) {
             send(Job::Check(t));
         }
-        if c == super::away::Change::DisplayOff {
-            check_display();
-        }
     }));
+    // The lights turning dark and back, as the PC's lights hear it (#1568), sleep included.
+    // For the app's life; the state itself is read at each batch, so a start in the dark needs
+    // no edge. Only queued: a suspend never waits for this holder.
+    super::lights_dark::subscribe(|light| send(job_for_light(&light)));
     // Subscribed before the first ask, so a keyboard found in between still arrives as an event.
     let events = super::devices::bus().subscribe(false);
     watch();
@@ -887,6 +929,12 @@ fn watch() {
     }
 }
 
+/// The holder's job for the tracker's news. A suspend's ask is the PC lights' to answer: the
+/// holder neither takes nor finishes it.
+fn job_for_light(light: &Light) -> Job {
+    Job::Dark(!matches!(light, Light::Back))
+}
+
 /// The holder's job for a watch event.
 fn job_for(w: Watched) -> Job {
     match w {
@@ -933,8 +981,8 @@ pub fn retake() {
     send(Job::Retake);
 }
 
-/// The display went off, or something of Foxglove's wrote the keyboard's LampArray (or let it
-/// go): while the display is off the holds draw it black again, after that write.
+/// Something of Foxglove's wrote the keyboard's LampArray (or let it go): while the lights are
+/// dark the holds draw it black again, after that write.
 pub fn check_display() {
     send(Job::Display);
 }
@@ -1031,6 +1079,7 @@ pub fn follow_draw() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::foxglove::lights_dark::{Tracker, SLEEP_WAIT};
 
     #[test]
     fn the_owner_coming_back_to_a_held_lamp_array_repaints_even_on_the_same_transport() {
@@ -1376,6 +1425,10 @@ mod tests {
         /// Redraws after a recovered silent loss.
         redrawn: Arc<AtomicU32>,
         display_off: Arc<AtomicBool>,
+        /// Scene repaints after the dark.
+        repainted: Arc<AtomicU32>,
+        /// The lines said for a dark edge with nothing to draw.
+        undriven: Arc<Mutex<Vec<String>>>,
     }
 
     fn rig() -> Rig {
@@ -1387,6 +1440,8 @@ mod tests {
         let found = Arc::new(Mutex::new(None));
         let redrawn = Arc::new(AtomicU32::new(0));
         let display_off = Arc::new(AtomicBool::new(false));
+        let undriven = Arc::new(Mutex::new(Vec::new()));
+        let repainted = Arc::new(AtomicU32::new(0));
         let (tx, rx) = mpsc::channel();
         let t = told.clone();
         let l = ble_listed.clone();
@@ -1427,13 +1482,25 @@ mod tests {
                     d.fetch_add(1, Ordering::SeqCst);
                 })
             },
-            display_off: {
+            repaint: {
+                let n = repainted.clone();
+                Box::new(move || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+            dark: {
                 let off = display_off.clone();
                 Box::new(move || off.load(Ordering::SeqCst))
+            },
+            undriven: {
+                let said = undriven.clone();
+                Box::new(move |line| said.lock().unwrap().push(line.to_string()))
             },
         };
         Rig {
             display_off,
+            repainted,
+            undriven,
             redrawn,
             core,
             rx,
@@ -1576,8 +1643,6 @@ mod tests {
         );
     }
 
-    /// Windows ranks another controller above Foxglove for the BLE device: that one isn't ours,
-    /// and each change is passed on once.
     /// Writes so far, USB and Bluetooth.
     fn writes(r: &Rig) -> (u32, u32) {
         (
@@ -1598,8 +1663,12 @@ mod tests {
         ]);
         assert_eq!(writes(&r), (0, 0));
         r.display_off.store(true, Ordering::SeqCst);
-        r.core.handle(vec![Job::Display]);
+        r.core.handle(vec![Job::Dark(true)]);
         assert_eq!(writes(&r), (1, 1));
+        assert!(
+            r.undriven.lock().unwrap().is_empty(),
+            "there was one to draw"
+        );
         assert_eq!(*r.usb.frame.lock().unwrap(), [[0, 0, 0]]);
         assert_eq!(*r.ble.frame.lock().unwrap(), [[0, 0, 0]]);
         // A scene's or the card's last write landed after: black again.
@@ -1607,8 +1676,115 @@ mod tests {
         assert_eq!(writes(&r), (2, 2));
         assert_eq!(r.usb.dropped.load(Ordering::SeqCst), 0, "still held");
         r.display_off.store(false, Ordering::SeqCst);
-        r.core.handle(vec![Job::Display]);
+        r.core.handle(vec![Job::Dark(false)]);
         assert_eq!(writes(&r), (2, 2), "what draws puts the colours back");
+        assert_eq!(r.repainted.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_dark_edge_with_nothing_to_draw_is_said_once_per_edge() {
+        let mut r = rig();
+        r.display_off.store(true, Ordering::SeqCst);
+        // No keyboard yet.
+        r.core.handle(vec![Job::Dark(true)]);
+        // What follows in the same dark says nothing more.
+        r.core.handle(vec![Job::Keyboard(Some(CORNE))]);
+        r.core.handle(vec![Job::Display, Job::Changed]);
+        assert_eq!(r.undriven.lock().unwrap().len(), 1);
+        assert!(r.undriven.lock().unwrap()[0].ends_with("(none held)"));
+        r.display_off.store(false, Ordering::SeqCst);
+        r.core.handle(vec![Job::Dark(false)]);
+        // Held, but another app's.
+        r.display_off.store(true, Ordering::SeqCst);
+        r.core.handle(vec![Job::Dark(true)]);
+        r.core.handle(vec![Job::Display]);
+        assert_eq!(r.undriven.lock().unwrap().len(), 2);
+        assert!(r.undriven.lock().unwrap()[1].contains("2 held"));
+        assert_eq!(writes(&r), (0, 0));
+        // Off and on again before the holder got to it: nothing to say.
+        r.display_off.store(false, Ordering::SeqCst);
+        r.core.handle(vec![Job::Dark(true), Job::Dark(false)]);
+        assert_eq!(r.undriven.lock().unwrap().len(), 2);
+    }
+
+    /// The rig on a tracker of its own, wired as [`start`] wires it, beside a listener that
+    /// answers a suspend as the PC lights do. The holder's queue is read only by
+    /// [`take_jobs`].
+    fn tracked(r: &mut Rig) -> (Arc<Tracker>, mpsc::Receiver<Job>) {
+        let tracker = Arc::new(Tracker::new());
+        let (tx, rx) = mpsc::channel();
+        tracker.subscribe(move |light| {
+            let _ = tx.send(job_for_light(&light));
+        });
+        tracker.subscribe(|light| {
+            if let Light::Asleep(ask) = light {
+                ask.finish();
+            }
+        });
+        let (t, off) = (tracker.clone(), r.display_off.clone());
+        r.core.dark = Box::new(move || t.asleep() || off.load(Ordering::SeqCst));
+        (tracker, rx)
+    }
+
+    fn take_jobs(r: &mut Rig, rx: &mpsc::Receiver<Job>) {
+        let jobs: Vec<_> = rx.try_iter().collect();
+        assert!(!jobs.is_empty(), "the tracker said something");
+        r.core.handle(jobs);
+    }
+
+    /// #1568 with #1610: a suspend returns before the holder has looked at its queue; the
+    /// holder then draws black. A resume with the display on is back with no display edge:
+    /// nothing is written here and the scene is sent again.
+    #[test]
+    fn a_sleep_draws_black_without_holding_up_the_suspend() {
+        let mut r = rig();
+        r.core.handle(vec![Job::Keyboard(Some(CORNE))]);
+        r.windows_says(true, true);
+        let (tracker, rx) = tracked(&mut r);
+        let started = std::time::Instant::now();
+        tracker.suspend(SLEEP_WAIT).expect("asked");
+        assert!(
+            started.elapsed() < SLEEP_WAIT,
+            "nothing waits for the holder"
+        );
+        assert_eq!(writes(&r), (0, 0));
+        take_jobs(&mut r, &rx);
+        assert_eq!(writes(&r), (1, 1));
+        assert_eq!(*r.usb.frame.lock().unwrap(), [[0, 0, 0]]);
+        assert_eq!(*r.ble.frame.lock().unwrap(), [[0, 0, 0]]);
+        assert_eq!(r.repainted.load(Ordering::SeqCst), 0);
+        tracker.resume(|| false);
+        take_jobs(&mut r, &rx);
+        assert_eq!(writes(&r), (1, 1), "what draws puts the colours back");
+        assert_eq!(r.repainted.load(Ordering::SeqCst), 1);
+        assert_eq!(r.usb.dropped.load(Ordering::SeqCst), 0, "still held");
+    }
+
+    /// A resume with the display off stays dark and draws black again; the display coming on
+    /// ends it, also when it is the only sign of the resume.
+    #[test]
+    fn a_resume_with_the_display_off_stays_black_until_the_display_is_on() {
+        let mut r = rig();
+        r.core.handle(vec![Job::Keyboard(Some(CORNE))]);
+        r.windows_says(true, true);
+        let (tracker, rx) = tracked(&mut r);
+        r.display_off.store(true, Ordering::SeqCst);
+        tracker.display(true);
+        take_jobs(&mut r, &rx);
+        tracker.suspend(SLEEP_WAIT).expect("asked");
+        take_jobs(&mut r, &rx);
+        assert_eq!(writes(&r), (2, 2));
+        tracker.resume(|| true);
+        take_jobs(&mut r, &rx);
+        assert_eq!(writes(&r), (3, 3));
+        assert_eq!(r.repainted.load(Ordering::SeqCst), 0);
+        tracker.suspend(SLEEP_WAIT).expect("asked");
+        take_jobs(&mut r, &rx);
+        r.display_off.store(false, Ordering::SeqCst);
+        tracker.display(false);
+        take_jobs(&mut r, &rx);
+        assert_eq!(writes(&r), (4, 4));
+        assert_eq!(r.repainted.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1627,7 +1803,7 @@ mod tests {
         let mut r = rig();
         r.core.handle(vec![Job::Keyboard(Some(CORNE))]);
         r.display_off.store(true, Ordering::SeqCst);
-        r.core.handle(vec![Job::Display]);
+        r.core.handle(vec![Job::Dark(true)]);
         assert_eq!(writes(&r), (0, 0));
         r.windows_says(true, false); // AvailabilityChanged
         assert_eq!(writes(&r), (1, 0));
@@ -1640,10 +1816,13 @@ mod tests {
         r.windows_says(true, true);
         r.core.handle(vec![Job::Paused(true)]);
         r.display_off.store(true, Ordering::SeqCst);
-        r.core.handle(vec![Job::Display]);
+        r.core.handle(vec![Job::Dark(true)]);
         assert_eq!(writes(&r), (0, 0));
+        assert!(r.undriven.lock().unwrap()[0].ends_with("(Foxglove is paused)"));
     }
 
+    /// Windows ranks another controller above Foxglove for the BLE device: that one isn't ours,
+    /// and each change is passed on once.
     #[test]
     fn availability_follows_windows_per_transport() {
         let mut r = rig();
