@@ -105,7 +105,8 @@ impl hideout_shell::TabHooks for Hooks {
             if self.0.take_on_busy(module) {
                 hideout_supervisor::words::START_AGAIN_BUSY.into()
             } else {
-                hideout_shell::modules_list::turn_on_failed(None, &why)
+                let name = self.0.name_of(module);
+                hideout_shell::modules_list::turn_on_failed(name.as_deref(), &why)
             }
         })
     }

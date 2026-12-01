@@ -699,6 +699,11 @@ impl Policy {
         self.slots.get(id).map(|s| s.enabled)
     }
 
+    /// The app's name from its file, as last learnt (`None`: not known).
+    pub fn name(&self, id: &str) -> Option<&str> {
+        self.slots.get(id).map(|s| s.name.as_str())
+    }
+
     /// Crashes in the window ending at `now`.
     pub fn crashes(&self, id: &str, now: Instant) -> usize {
         self.slots

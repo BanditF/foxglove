@@ -2179,6 +2179,13 @@ impl Supervisor {
         self.0.on_busy.lock().unwrap().remove(id)
     }
 
+    /// The name a line uses for `id` (#1561). `None`: it has none of its own, and a line never
+    /// shows the id.
+    pub fn name_of(&self, id: &str) -> Option<String> {
+        let policy = self.0.policy.lock().unwrap();
+        crate::words::app_name(id, policy.name(id)?).map(str::to_owned)
+    }
+
     fn save_and_start(&self, id: &str) -> Result<(), String> {
         self.save_on(id)?;
         if self.safe_mode() {
