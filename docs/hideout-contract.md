@@ -1494,7 +1494,7 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 
 - Each offered channel has a catalog entry with a **plain-language capability line** and a
   **risk class**: `normal`, `sensitive` or `keys`.
-- The permission dialog, the Apps page and `hideout permissions` MUST say what the stream
+- The permission dialog, the Apps page and `hideout modules permissions <id>` MUST say what the stream
   carries, never the channel name alone. A `channel.open` item is in one of four states (#1634):
 
   | State | Said under the item | Sensitive |
