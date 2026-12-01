@@ -544,8 +544,8 @@ pub struct Policy {
     earlier: BTreeMap<String, Left>,
     /// Apps ended because they couldn't be taken back, until their [`Ev::Known`].
     relaunched: BTreeSet<String>,
-    /// Apps whose `module.<id>.off` is set (#1553). Apart from the slots, as an app may have
-    /// none.
+    /// Apps whose `module.<id>.off` is set (#1553): held off whatever a list read says. Apart
+    /// from the slots, as an app may have none.
     off_unsaved: BTreeSet<String>,
 }
 
@@ -645,6 +645,12 @@ impl Policy {
     /// The apps whose Off isn't saved (#1553).
     pub fn off_unsaved(&self) -> Vec<String> {
         self.off_unsaved.iter().cloned().collect()
+    }
+
+    /// Whether `id`'s Off isn't saved, so a file that still says on doesn't turn it on
+    /// (#1553).
+    pub fn off_is_unsaved(&self, id: &str) -> bool {
+        self.off_unsaved.contains(id)
     }
 
     fn say_off_unsaved(&mut self, id: &str, why: words::OffUnsaved, out: &mut Vec<Cmd>) {
@@ -1202,6 +1208,9 @@ impl Policy {
                 at_enable,
                 previous,
             } => {
+                // A list read that still says on doesn't undo an unsaved Off: only a start, a
+                // saved Off or a removal settles it (#1553).
+                let enabled = enabled && !self.off_is_unsaved(&id);
                 let relaunched = self.relaunched.remove(&id);
                 let earlier = self.earlier.get(&id).copied();
                 let s = self.slots.entry(id.clone()).or_insert_with(|| Slot {
@@ -2526,7 +2535,8 @@ mod earlier_copy_tests {
     }
 
     /// #1553: an Off that couldn't be saved is said before the state reads off, goes with every
-    /// start, saved Off and removal, and a list read that says on still starts the app.
+    /// start, saved Off and removal, and holds the app off against a list read that still
+    /// says on.
     #[test]
     fn an_unsaved_off_is_said_until_something_settles_it() {
         use crate::words::OffUnsaved;
@@ -2549,7 +2559,15 @@ mod earlier_copy_tests {
         assert!(at("off") < at("state"));
         // A read that says off settles nothing here.
         assert_eq!(fact(&p.handle(known(false, true), t), "off"), None);
+        // One that still says on starts nothing: still off, and still said.
         let cmds = p.handle(known(true, true), t);
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
+        assert_eq!(fact(&cmds, "state"), Some(json!("off")));
+        assert_eq!(fact(&cmds, "off"), None);
+        assert_eq!(p.enabled(ID), Some(false));
+        assert_eq!(p.off_unsaved(), [ID]);
+        // Start again releases it.
+        let cmds = p.handle(Ev::Enable { id: ID.into() }, t);
         assert!(cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
         assert_eq!(fact(&cmds, "off"), Some(Value::Null));
 
@@ -2575,6 +2593,11 @@ mod earlier_copy_tests {
         // An app with no slot has the fact all the same.
         let cmds = p.handle(unsaved(), t);
         assert_eq!(fact(&cmds, "off"), Some(json!("busy")));
+        // Learnt only now, from a file that says on: held off too.
+        let cmds = p.handle(known(true, true), t);
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::Launch { .. })));
+        assert_eq!(fact(&cmds, "state"), Some(json!("off")));
+        assert_eq!(p.off_unsaved(), [ID]);
     }
 
     fn start_again() -> Ev {

@@ -1277,8 +1277,12 @@ impl Supervisor {
             return None;
         }
         if self.0.hub.read(|r| r.knows_module(id)) {
-            let on = reg.hub.enabled(id) && !self.hand_over_held(id);
-            let held = self.0.policy.lock().unwrap().enabled(id);
+            // An unsaved Off holds against a file that still says on (#1553).
+            let (held, unsaved) = {
+                let p = self.0.policy.lock().unwrap();
+                (p.enabled(id), p.off_is_unsaved(id))
+            };
+            let on = reg.hub.enabled(id) && !unsaved && !self.hand_over_held(id);
             if held.is_some_and(|h| h != on) {
                 if let (_, Some(ev)) = known_event(reg, id, reg.manifest(id).as_ref()) {
                     log::info!(
@@ -1293,6 +1297,10 @@ impl Supervisor {
         }
         let manifest = match read_manifest(reg, id) {
             Read::NeedsHub(evs) => {
+                // An unsaved Off stays said, which the needs-hub state would end (#1553).
+                if self.0.policy.lock().unwrap().off_is_unsaved(id) {
+                    return Some(None);
+                }
                 // A late module that needs a newer hub reads so, as at a start (§7.8).
                 for ev in evs {
                     self.feed(ev);
@@ -1329,7 +1337,8 @@ impl Supervisor {
         });
         match ev {
             Some(ev) => {
-                let on = reg.hub.enabled(id);
+                let unsaved = self.0.policy.lock().unwrap().off_is_unsaved(id);
+                let on = reg.hub.enabled(id) && !unsaved;
                 log::info!(
                     "supervisor: {id} joined the inventory ({})",
                     if on { "on" } else { "off" }
@@ -1746,12 +1755,13 @@ impl Supervisor {
     /// supervisor knows what runs), so the supervisor's `live` map is the guard: nothing is
     /// removed while an instance of the module is live.
     fn finish_remove(&self, id: &str, asked: Asked) -> Result<(), String> {
-        let done = self.remove_ended(id, asked);
+        let mut busy = false;
+        let done = self.remove_ended(id, asked, &mut busy);
         // A Remove that stopped the app and then failed: while the file still says on, it
         // isn't Off (#1553).
         let stopped = self.0.policy.lock().unwrap().state(id) == Some(State::Off);
         if done.is_err() && stopped && !self.hand_over_held(id) && self.file_says_on(id) {
-            let why = if self.0.list_busy.lock().unwrap().contains(id) {
+            let why = if busy || self.0.list_busy.lock().unwrap().contains(id) {
                 words::OffUnsaved::Busy
             } else {
                 words::OffUnsaved::Unsaved
@@ -1764,7 +1774,9 @@ impl Supervisor {
         done
     }
 
-    fn remove_ended(&self, id: &str, asked: Asked) -> Result<(), String> {
+    /// `busy` is set when the registry's removal was refused because a file was being saved
+    /// (#1553).
+    fn remove_ended(&self, id: &str, asked: Asked, busy: &mut bool) -> Result<(), String> {
         if self.0.live.lock().unwrap().contains_key(id) {
             return Err(format!("{id} is still running"));
         }
@@ -1778,7 +1790,11 @@ impl Supervisor {
                 Err(NoAddition::NotListed) => false,
                 Err(NoAddition::ListNotRead(_)) => true,
             })
-            .map_err(|e| format!("{e:?}"));
+            .map_err(|e| {
+                // Read from the error itself, before it is text.
+                *busy = matches!(words::OffUnsaved::of(&e), words::OffUnsaved::Busy);
+                format!("{e:?}")
+            });
         launch_hook(&format!("removed {id}"));
         // What the user stored for it goes with its record, so a later app with this id gets
         // none. The saved list decides, not `done`: the registry takes the record out first and
