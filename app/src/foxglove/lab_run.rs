@@ -130,6 +130,8 @@ fn real_settings_folder(dir: &Path, real: &Path) -> bool {
 /// volumes and mutes; one log line when that isn't everything. Until this is called nothing is
 /// allowed (`foxglove_panel::audio_reach`).
 pub fn start() -> Reach {
+    // First: a second start of this folder may look for it at once.
+    keep_pid();
     let real_mic = real_mic_asked(cfg!(test), std::env::var_os(REAL_MIC).as_deref());
     let reach = audio_reach::set(audio_reach::decide(lab_run(), real_mic));
     #[cfg(not(test))]
@@ -163,8 +165,71 @@ fn start_desktop() {
     }
 }
 
+/// The file a test copy writes its process id to, in its own settings folder (#1537).
+const PID_FILE: &str = "running.pid";
+
+/// Where a run's [`PID_FILE`] is: beside a lab run's settings file. None in a normal run, whose
+/// folder never gets one.
+fn pid_file(lab: bool, settings: Option<&Path>) -> Option<PathBuf> {
+    if !lab {
+        return None;
+    }
+    Some(settings?.parent()?.join(PID_FILE))
+}
+
+/// This run's [`pid_file`]; none in a test build, whose tests pass their own.
+fn own_pid_file() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    pid_file(lab_run(), super::store::path().as_deref())
+}
+
+/// Writes `pid` to `file`. An earlier copy's file goes first, so a write that fails leaves no
+/// other process's id behind.
+fn write_pid(file: &Path, pid: u32) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(file);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, pid.to_string())
+}
+
+/// The process id in `file`, if it can be read as one.
+fn read_pid(file: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.trim().parse().ok().filter(|pid| *pid != 0)
+}
+
+/// Removes `file` if it still holds `pid`: another copy's stays.
+fn remove_pid(file: &Path, pid: u32) {
+    if read_pid(file) == Some(pid) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// Writes this lab run's process id. Without the file a second start points at the log instead.
+fn keep_pid() {
+    if let Some(file) = own_pid_file() {
+        let _ = write_pid(&file, std::process::id());
+    }
+}
+
+/// Removes this run's process id on a clean exit (`quit::hand_back`).
+pub fn forget_pid() {
+    if let Some(file) = own_pid_file() {
+        remove_pid(&file, std::process::id());
+    }
+}
+
+/// The process id of the copy running on this run's settings folder, as its file says.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn running_pid() -> Option<u32> {
+    read_pid(&own_pid_file()?)
+}
+
 /// The notice's line that stops the copy with process id `pid` (#1537).
-fn stop_line(pid: u32) -> String {
+pub(super) fn stop_line(pid: u32) -> String {
     format!("To stop it, run: Stop-Process -Id {pid}")
 }
 
@@ -600,6 +665,47 @@ mod tests {
         }
     }
 
+    /// #1537: a lab run keeps its process id in its own folder; the real settings folder never
+    /// gets the file.
+    #[test]
+    fn only_a_lab_run_keeps_its_process_id() {
+        let base =
+            crate::scratch::temp_dir().join(format!("foxglove-lab-pid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("Foxglove").join("config");
+        let real_settings = real.parent().unwrap().join("foxglove.toml");
+        for normal in [None, Some(real.as_path())] {
+            let lab = lab_run_as(normal, Some(&real));
+            assert_eq!(pid_file(lab, Some(&real_settings)), None);
+        }
+        assert_eq!(pid_file(true, None), None);
+        let dir = base.join("lab");
+        let lab = lab_run_as(Some(&dir), Some(&real));
+        let file = pid_file(lab, Some(&dir.join("foxglove.toml"))).expect("a lab run's");
+        assert_eq!(file, dir.join("running.pid"));
+        assert_eq!(read_pid(&file), None, "not written yet");
+        write_pid(&file, 12345).unwrap();
+        assert_eq!(read_pid(&file), Some(12345));
+        // A new copy's id replaces it, and only its own exit removes it.
+        write_pid(&file, 7).unwrap();
+        assert_eq!(read_pid(&file), Some(7));
+        remove_pid(&file, 12345);
+        assert_eq!(read_pid(&file), Some(7));
+        remove_pid(&file, 7);
+        assert!(!file.exists());
+        for junk in ["", "0", "-4", "12 34", "x"] {
+            std::fs::write(&file, junk).unwrap();
+            assert_eq!(read_pid(&file), None, "{junk:?}");
+        }
+        // A test build writes none of its own.
+        start();
+        assert_eq!(own_pid_file(), None);
+        // The one quit path every clean exit takes removes it.
+        let quit = include_str!("quit.rs");
+        assert!(quit.contains("super::lab_run::forget_pid();"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// #1537: no console is ever made; the parent's is joined in one helper only, reached only
     /// through the notice's decision. Source checks: no test may touch a real console.
     #[test]
@@ -625,11 +731,15 @@ mod tests {
         let alloc = concat!("Alloc", "Console");
         let attach = concat!("Attach", "Console(");
         let helper = concat!("write_on_parent_", "console(");
+        let says = concat!("app_log::", "notice");
         for (path, text) in &found {
             assert!(!text.contains(alloc), "{path:?}");
             if !path.ends_with("app_log.rs") {
                 assert!(!text.contains(attach), "{path:?}");
                 assert!(!text.contains(helper), "{path:?}");
+                // Only the start and the second start say a notice.
+                let may = path.ends_with("lab_run.rs") || path.ends_with("single_instance.rs");
+                assert!(may || !text.contains(says), "{path:?}");
             }
         }
         let log = include_str!("app_log.rs").replace("\r\n", "\n");

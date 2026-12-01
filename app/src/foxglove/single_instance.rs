@@ -38,6 +38,33 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
+/// What a second start of a test copy with no tray icon says instead of "showing that one"
+/// (#1537), with the running copy's process id when its file gave one.
+#[cfg(any(windows, test))]
+fn second_start_line(lab: bool, tray: bool, pid: Option<u32>) -> Option<[String; 2]> {
+    if !lab || tray {
+        return None;
+    }
+    let stop = match pid {
+        Some(pid) => super::lab_run::stop_line(pid),
+        None => r"To stop it, run the Stop-Process line in this copy's log: logs\foxglove.log in its settings folder.".to_string(),
+    };
+    Some([
+        "Foxglove test copy is already running, unseen, for this settings folder.".to_string(),
+        stop,
+    ])
+}
+
+/// [`second_start_line`] for this run; never in a test build.
+#[cfg(windows)]
+fn unseen_notice() -> Option<[String; 2]> {
+    use super::lab_run;
+    if cfg!(test) {
+        return None;
+    }
+    second_start_line(lab_run::lab_run(), lab_run::tray(), lab_run::running_pid())
+}
+
 #[cfg(windows)]
 mod imp {
     use std::sync::OnceLock;
@@ -95,7 +122,13 @@ mod imp {
                 let _ = SetEvent(event);
             }
             // Written at once: this process exits right after.
-            crate::foxglove::app_log::early("Foxglove: already running; showing that one");
+            match super::unseen_notice() {
+                // A test copy with no tray icon shows nothing: say so, and how to stop it.
+                Some(lines) => crate::foxglove::app_log::notice_at_exit(&lines),
+                None => {
+                    crate::foxglove::app_log::early("Foxglove: already running; showing that one")
+                }
+            }
             return false;
         }
         // Both handles stay open until the process exits, which releases the guard.
@@ -182,6 +215,40 @@ mod tests {
         );
         assert_ne!(a, names(Some("C:\\Temp\\other".as_ref())));
         assert_ne!(a.0, mutex);
+    }
+
+    /// #1537: only a test copy with no tray icon changes what a second start says.
+    #[test]
+    fn a_second_start_of_an_unseen_copy_says_the_truth() {
+        for pid in [None, Some(12345)] {
+            assert_eq!(second_start_line(false, false, pid), None);
+            assert_eq!(second_start_line(false, true, pid), None);
+            assert_eq!(second_start_line(true, true, pid), None);
+        }
+        assert_eq!(
+            second_start_line(true, false, Some(12345)).unwrap(),
+            [
+                "Foxglove test copy is already running, unseen, for this settings folder.",
+                "To stop it, run: Stop-Process -Id 12345",
+            ]
+        );
+        assert_eq!(
+            second_start_line(true, false, None).unwrap(),
+            [
+                "Foxglove test copy is already running, unseen, for this settings folder.",
+                r"To stop it, run the Stop-Process line in this copy's log: logs\foxglove.log in its settings folder.",
+            ]
+        );
+        // The second start still asks the first to show, then says the notice or the old line.
+        let src = include_str!("single_instance.rs").replace("\r\n", "\n");
+        let signal = src.find("let _ = SetEvent(event);").expect("the signal");
+        let said = src
+            .find(concat!(
+                "Some(lines) => crate::foxglove::app_log::",
+                "notice_at_exit(&lines),"
+            ))
+            .expect("said only with the decision's lines");
+        assert!(signal < said);
     }
 
     #[cfg(windows)]

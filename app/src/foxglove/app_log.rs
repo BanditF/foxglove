@@ -465,6 +465,22 @@ pub fn notice(lines: &[String]) {
     }
 }
 
+/// [`notice`] for a process that exits right after: into the file at once, and straight to a
+/// launcher's stderr (the pipe's reader may not get to it) or onto the parent's console.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn notice_at_exit(lines: &[String]) {
+    let logged = logged(lines);
+    for text in &logged {
+        line(text);
+    }
+    if HAD_STDERR.load(Ordering::Relaxed) {
+        imp::write_real_stderr(&logged);
+    } else {
+        #[cfg(windows)]
+        imp::write_on_parent_console(lines);
+    }
+}
+
 /// Opens the log and points stderr and panics at it. Call once, first in `main`. When the first
 /// open fails, the retries run on a thread of their own (#741) so start-up goes on; lines wait
 /// in memory until a log opens.
@@ -584,7 +600,7 @@ mod imp {
     use std::io::{BufRead, BufReader, Write};
     use std::mem::ManuallyDrop;
     use std::os::windows::io::FromRawHandle;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Console::{
@@ -594,6 +610,8 @@ mod imp {
     use windows::Win32::System::Pipes::CreatePipe;
 
     static CAPTURING: AtomicBool = AtomicBool::new(false);
+    /// The stderr the process started with, kept while the log's pipe stands in for it.
+    static ORIGINAL: AtomicIsize = AtomicIsize::new(0);
 
     pub fn capturing() -> bool {
         CAPTURING.load(Ordering::Relaxed)
@@ -603,6 +621,20 @@ mod imp {
     pub fn since_boot_secs() -> Option<u64> {
         // SAFETY: no arguments; reads the tick count.
         Some(unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000)
+    }
+
+    /// Writes `lines` to the stderr the process was handed, past the log's pipe.
+    pub fn write_real_stderr(lines: &[String]) {
+        if !capturing() {
+            for line in lines {
+                eprintln!("{line}");
+            }
+            return;
+        }
+        let original = ORIGINAL.load(Ordering::Relaxed) as *mut core::ffi::c_void;
+        // SAFETY: the handle stderr had at start, borrowed and never closed.
+        let mut out = ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(original) });
+        let _ = out.write_all(format!("{}\n", lines.join("\n")).as_bytes());
     }
 
     /// Writes `lines` on the console of the process that started this one (a person's
@@ -649,6 +681,7 @@ mod imp {
         if unsafe { SetStdHandle(STD_ERROR_HANDLE, write) }.is_err() {
             return console;
         }
+        ORIGINAL.store(original.0 as isize, Ordering::Relaxed);
         CAPTURING.store(true, Ordering::Relaxed);
         let (read, original) = (read.0 as isize, original.0 as isize);
         let spawned = std::thread::Builder::new()
@@ -702,6 +735,11 @@ mod imp {
     }
     pub fn since_boot_secs() -> Option<u64> {
         None
+    }
+    pub fn write_real_stderr(lines: &[String]) {
+        for line in lines {
+            eprintln!("{line}");
+        }
     }
     /// Elsewhere only panics reach the file; stderr stays as it is.
     pub fn capture_stderr() -> bool {
