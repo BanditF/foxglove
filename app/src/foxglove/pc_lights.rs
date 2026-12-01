@@ -866,8 +866,10 @@ impl Worker {
 
     /// Keeps [`Settings::followed`] current: the keyboard's colour for each device that
     /// matches it (an effect that can't be matched leaves the last one), none for the others.
+    /// No new colour while a scene runs: the keyboard shows the scene's then.
     fn remember_followed(&mut self) {
-        let now = self.follow.and_then(|k| k.colors(1));
+        let own = self.follow.filter(|_| self.scene.is_none());
+        let now = own.and_then(|k| k.colors(1));
         let now = now.and_then(|c| c.first().copied()).map(hex);
         let Settings { devices, followed } = &mut self.settings;
         let before = followed.len();
@@ -3583,6 +3585,29 @@ mod tests {
         take(&sent);
         w.handle(Msg::Dark, false, &mut |_| {});
         assert!(take(&sent).is_empty());
+    }
+
+    /// #1610: what the keyboard shows during a scene is neither followed nor saved.
+    #[test]
+    fn a_scene_colour_is_not_saved_as_followed() {
+        let (mut w, _sent, _, saves) = stored_worker(false);
+        w.scan(&case_hid(), &mut nothing(), false, true);
+        w.handle(Msg::Match(CASE.into(), true), false, &mut no_wait());
+        w.handle(Msg::Keyboard(solid(240)), false, &mut no_wait());
+        w.save();
+        w.handle(Msg::SceneStart, false, &mut no_wait());
+        for hue in [0, 60, 120] {
+            w.handle(Msg::Keyboard(solid(hue)), false, &mut no_wait());
+            w.save();
+        }
+        assert_eq!(w.settings.followed[CASE], "#0000ff");
+        assert_eq!(*saves.lock().unwrap(), 1);
+
+        // The keyboard's own colour, reported after the scene, is followed again.
+        w.handle(Msg::SceneEnd, false, &mut no_wait());
+        w.handle(Msg::Keyboard(solid(0)), false, &mut no_wait());
+        w.save();
+        assert_eq!(w.settings.followed[CASE], "#ff0000");
     }
 
     /// #1610: "Match keyboard" turned off, by its box or by picking colours, drops the
