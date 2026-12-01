@@ -177,6 +177,11 @@ pub trait TabHooks {
     fn go_back(&mut self, _module: &str) {}
     /// "Turn off <Module>" (the last step).
     fn turn_off(&mut self, _module: &str) {}
+    /// **Start again** on a module stopped with its Off not saved (#1553): turned on. `Err`:
+    /// the line the card shows for the refusal.
+    fn turn_on(&mut self, _module: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// **Check for updates** on a withdrawn module's card (#1026): its source's catalog now.
     fn check_for_updates(&mut self, _module: &str) {}
     /// **Update Hideout** on a Needs a newer Hideout card: the hub's own update (today the
@@ -769,6 +774,8 @@ struct Hub {
     /// The stopped card whose main button has had the focus (module page, ladder step): the
     /// button takes it once when the card appears.
     card_focus: HashMap<PanelKey, &'static str>,
+    /// Per module, why its card's **Start again** was refused (#1553), until the next click.
+    off_refused: HashMap<String, String>,
     /// Withdrawn cards whose check was running last frame: when it ends, Check for updates
     /// takes the focus back (the disabled "Checking…" button dropped it, #1049).
     card_checking: HashSet<PanelKey>,
@@ -1154,6 +1161,7 @@ impl Hub {
             flyout: None,
             flyout_closed_by_focus: None,
             card_focus: HashMap::new(),
+            off_refused: HashMap::new(),
             card_checking: HashSet::new(),
             card_target: None,
             capture: None,
@@ -1690,7 +1698,7 @@ impl Hub {
     /// Why the app's Off isn't saved, while it is off and `module.<id>.off` is set (#1553).
     fn off_unsaved(&self, module: &str) -> Option<hideout_supervisor::words::OffUnsaved> {
         use hideout_supervisor::words::OffUnsaved;
-        if self.panels.module_state(module) != Some("off") {
+        if !matches!(self.panels.module_state(module), None | Some("off")) {
             return None;
         }
         self.panels.off_unsaved(module).map(|v| {
@@ -1878,6 +1886,68 @@ impl Hub {
                     (Recovery::GoBack, true) => h.go_back(module),
                     (Recovery::GoBack, false) | (Recovery::Last, _) => h.turn_off(module),
                 }
+            }
+        }
+        ui.add_space(12.0);
+    }
+
+    /// The card of an app stopped with its Off not saved (#1553): **Turn off** (the main
+    /// button, with the stopped card's focus and Esc rule) saves it again, **Start again** turns
+    /// it on.
+    fn off_unsaved_card_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Tokens,
+        key: &PanelKey,
+        name: &str,
+        why: hideout_supervisor::words::OffUnsaved,
+    ) {
+        use crate::modules_list::{START_AGAIN_ON, TURN_OFF};
+        let module = &key.module;
+        let title = format!("{name} isn't running");
+        let line = self.off_refused.get(module).cloned().unwrap_or_else(|| {
+            let folder = self.shared.paths.root.display().to_string();
+            hideout_supervisor::words::off_unsaved_line(why, &folder)
+        });
+        // Held (#1517): Start again would start nothing, so a line says why instead.
+        let held = self
+            .held(module)
+            .then(|| words::held_start(self.search_stop));
+        let focus = self.card_takes_focus(ui, key, "off-unsaved");
+        let (mut off, mut on) = (false, false);
+        region_card(ui, t, &title, |ui| {
+            ui.label(egui::RichText::new(&title).size(16.0).color(c(t.text)));
+            ui.add_space(4.0);
+            let note = ui.label(egui::RichText::new(&line).color(c(t.danger)));
+            let said = line.clone();
+            ui.ctx().accesskit_node_builder(note.id, |n| {
+                n.set_live(egui::accesskit::Live::Polite);
+                n.set_label(said);
+            });
+            if let Some(l) = held {
+                held_line_ui(ui, t, l);
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                off = main_button(ui, t, TURN_OFF, focus).clicked();
+                if held.is_none() {
+                    on = ui.button(START_AGAIN_ON).clicked();
+                }
+            });
+        });
+        if off || on {
+            self.off_refused.remove(module);
+        }
+        if let Some(h) = self.hooks.as_mut() {
+            if off {
+                h.turn_off(module);
+            }
+            if on {
+                if let Err(line) = h.turn_on(module) {
+                    self.off_refused.insert(module.clone(), line);
+                }
+                // The new line shows on the next frame.
+                ui.ctx().request_repaint();
             }
         }
         ui.add_space(12.0);
@@ -2908,7 +2978,17 @@ impl Hub {
                 );
                 // The supervisor's own surfaces (docs/hideout-supervisor-ux.md) replace the
                 // generic ones, and the greyed page below drops its state line.
+                let unsaved = self.off_unsaved(&key.module);
+                if unsaved.is_none() {
+                    self.off_refused.remove(&key.module);
+                }
                 let own = match fact_state.as_deref() {
+                    _ if unsaved.is_some() => {
+                        if let Some(why) = unsaved {
+                            self.off_unsaved_card_ui(ui, t, &key, &name, why);
+                        }
+                        true
+                    }
                     Some("restarting") => {
                         self.crash_bar_ui(ui, t, &key, &name, popout);
                         true

@@ -100,6 +100,16 @@ impl hideout_shell::TabHooks for Hooks {
         let _ = self.0.turn_off(module);
     }
 
+    fn turn_on(&mut self, module: &str) -> Result<(), String> {
+        self.0.turn_on(module).map_err(|why| {
+            if self.0.take_on_busy(module) {
+                hideout_supervisor::words::START_AGAIN_BUSY.into()
+            } else {
+                hideout_shell::modules_list::turn_on_failed(None, &why)
+            }
+        })
+    }
+
     fn check_for_updates(&mut self, module: &str) {
         self.0.check_for_updates(module);
     }
