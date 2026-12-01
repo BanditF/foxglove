@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! A catalog entry's `min_hub_release` (contract §12.4, v1.11): a signed catalog carrying it
 //! verifies, a field that can't be read leaves the catalog accepted, and the registry names the
-//! release of an installed module from its own source only. Window-free; keys made per run.
+//! release of an installed module from its own entry only. Window-free; keys made per run.
 
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
@@ -126,7 +126,8 @@ fn the_registry_names_the_release_from_the_modules_own_source_and_version() {
     let installed = |version: &str, source: &str| {
         serde_json::from_value(json!({
             "version": version, "kind": "service", "family": "third-party",
-            "visibility": "private", "source": source, "installed": NOW,
+            "visibility": "private", "source": source, "anchor": "test-user",
+            "installed": NOW,
         }))
         .unwrap()
     };

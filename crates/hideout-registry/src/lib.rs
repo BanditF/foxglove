@@ -201,6 +201,28 @@ impl DevFlags {
     }
 }
 
+/// The catalog entry an installed copy is judged by ([`Registry::own_entry`]).
+#[derive(Debug)]
+pub enum Own<'a> {
+    /// An adopted, sideload or lab app: no catalog entry applies, whatever one may list.
+    NoCatalog,
+    /// The entry in the app's own source and anchor with exactly the installed files.
+    Vouched(&'a trust::Entry),
+    /// A catalog app with no such entry now, or a revoked one: `why` is the refusal.
+    Missing { why: Error },
+}
+
+/// The previous version kept of an app ([`Registry::kept_previous`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Can be gone back to.
+    Usable(String),
+    /// The app's own source no longer lists it.
+    Unlisted(String),
+    /// Not offered for another reason: not a catalog app, revoked, or its folder is gone.
+    Unusable(String),
+}
+
 /// Why a registry step failed: a §15 check, or the file system.
 #[derive(Debug)]
 pub enum Failure {
@@ -1652,12 +1674,26 @@ impl Registry {
         if m.source == SIDELOAD || !self.home.join("modules").join(id).join(&prev).is_dir() {
             return Err(Failure::NotInstalled(format!("{id} {prev}")));
         }
+        // Only a catalog app has a kept copy its catalog can vouch for.
+        if m.source == LAB || m.source == ADOPTED {
+            return Err(Failure::NotInstalled(format!("{id} {prev}")));
+        }
         let checked = listed_as(Some(m));
         // §7.4: a revoked version is never gone back to.
         if self.trust.revocation(id, &prev).is_some() {
             return Err(Error::new(
                 ErrorId::TrustRevoked,
                 format!("{id}@{prev} is revoked; not gone back to"),
+            )
+            .into());
+        }
+        // The kept copy is gone back to only while the app's own source lists it, and its
+        // files are recorded with it, so that entry vouches for it from here on.
+        let files = hash_files(&self.home.join("modules").join(id).join(&prev))?;
+        if self.vouching(id, m, &prev, &files).is_none() {
+            return Err(Error::new(
+                ErrorId::TrustUnknownArchive,
+                format!("{id}: its source no longer lists {prev}"),
             )
             .into());
         }
@@ -1672,6 +1708,7 @@ impl Registry {
                 return Err(inventory::busy().into());
             }
             m.previous = Some(std::mem::replace(&mut m.version, prev.clone()));
+            m.files = files;
             Ok(())
         })?;
         Ok(prev)
@@ -1819,8 +1856,51 @@ impl Registry {
         Ok(())
     }
 
+    /// The entry that vouches for the copy `version` of `m` with these `files`, in the catalog
+    /// of the source and anchor `m` was installed from.
+    fn vouching(
+        &self,
+        id: &str,
+        m: &Installed,
+        version: &str,
+        files: &BTreeMap<String, String>,
+    ) -> Option<&trust::Entry> {
+        let anchor = m.anchor.as_deref()?;
+        self.trust
+            .installed_entry(&m.source, anchor, id, version, files)
+    }
+
+    /// The catalog entry the installed copy of `id` is judged by: its own, or none. Every
+    /// decision about an installed app that reads a catalog entry takes it from here.
+    pub fn own_entry(&self, id: &str) -> Own<'_> {
+        let missing = |why: String| Own::Missing {
+            why: Error::new(ErrorId::TrustUnknownArchive, why),
+        };
+        let Some(m) = self.inventory.modules.get(id) else {
+            return missing(format!("{id} is not installed"));
+        };
+        if m.source == ADOPTED || m.source == SIDELOAD || m.source == LAB {
+            return Own::NoCatalog;
+        }
+        if let Some(r) = self.trust.revocation(id, &m.version) {
+            return Own::Missing {
+                why: Error::new(
+                    ErrorId::TrustRevoked,
+                    format!("{id}@{} is revoked: {}", m.version, r.reason),
+                ),
+            };
+        }
+        match self.vouching(id, m, &m.version, &m.files) {
+            Some(e) => Own::Vouched(e),
+            None => missing(format!(
+                "{id}: its source no longer lists {} as it was installed",
+                m.version
+            )),
+        }
+    }
+
     /// The check before every launch (§12.5, §12.6): installed and enabled; a catalog module's
-    /// entry still accepted and not revoked, and its folder exactly the signed files; a sideload
+    /// own entry ([`Registry::own_entry`]) and its folder exactly the signed files; a sideload
     /// only in developer mode, against the inventory's hashes. Starts nothing.
     pub fn pre_launch(&self, id: &str) -> Result<Launch, Failure> {
         let m = self
@@ -1881,15 +1961,12 @@ impl Registry {
             }
             trust::check_files(&found, &m.files)?;
         } else {
-            let (accepted, entry) = self.trust.runnable(id, &m.version)?;
-            if Some(&accepted.anchor) != m.anchor.as_ref() {
-                return Err(Error::new(
-                    ErrorId::TrustSignature,
-                    format!("{id} was installed from another anchor"),
-                )
-                .into());
+            match self.own_entry(id) {
+                Own::Vouched(entry) => trust::check_files(&found, &entry.files)?,
+                Own::Missing { why } => return Err(why.into()),
+                // Not reached: those sources are handled above.
+                Own::NoCatalog => return Err(Failure::NotInstalled(id.into())),
             }
-            trust::check_files(&found, &entry.files)?;
         }
         let manifest = self.read_manifest(&dir)?;
         Ok(Launch {
@@ -1925,9 +2002,11 @@ impl Registry {
         let expected = if m.source == LAB || m.source == SIDELOAD {
             m.files.clone()
         } else {
-            match self.trust.runnable(id, &m.version) {
-                Ok((_, entry)) => entry.files.clone(),
-                Err(e) => return Some(format!("{e:?}")),
+            match self.own_entry(id) {
+                Own::Vouched(entry) => entry.files.clone(),
+                Own::Missing { why } => return Some(format!("{why:?}")),
+                // Not reached: those sources are handled above.
+                Own::NoCatalog => return Some(format!("{id} has no catalog entry")),
             }
         };
         let want = expected
@@ -2022,19 +2101,36 @@ impl Registry {
         self.revocation_at(id, v)
     }
 
-    /// The version a withdrawn module's card offers in "Go back to <version>" (#1026): the kept
-    /// previous version, when its folder is still there and it isn't revoked itself (a yanked
-    /// one still runs, §12.4). `None` for sideloads, which never roll back.
+    /// The version "Go back to <version>" offers on a card (#1026, §7.8):
+    /// [`Registry::kept_previous`] when it can be used.
     pub fn go_back_version(&self, id: &str) -> Option<String> {
+        match self.kept_previous(id) {
+            Some(Kept::Usable(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The previous version kept of `id` and whether it can be gone back to: a catalog app
+    /// whose kept folder is there, isn't revoked (a yanked one still runs, §12.4) and is
+    /// listed by the app's own source. Reads the folder: call it at an event.
+    pub fn kept_previous(&self, id: &str) -> Option<Kept> {
         let m = self.inventory.modules.get(id)?;
         let prev = m.previous.clone()?;
         if m.source == SIDELOAD || m.source == LAB || m.source == ADOPTED {
-            return None;
+            return Some(Kept::Unusable(prev));
         }
-        if !self.home.join("modules").join(id).join(&prev).is_dir() {
-            return None;
+        let dir = self.home.join("modules").join(id).join(&prev);
+        if !dir.is_dir() || self.revocation_at(id, &prev).is_some() {
+            return Some(Kept::Unusable(prev));
         }
-        self.revocation_at(id, &prev).is_none().then_some(prev)
+        // A folder that can't be read now says nothing about what the source lists.
+        let Ok(files) = hash_files(&dir) else {
+            return Some(Kept::Unusable(prev));
+        };
+        Some(match self.vouching(id, m, &prev, &files) {
+            Some(_) => Kept::Usable(prev),
+            None => Kept::Unlisted(prev),
+        })
     }
 
     /// Running modules whose version a newly accepted catalog revoked: the hub stops them.

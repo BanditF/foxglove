@@ -515,27 +515,10 @@ impl TrustSet {
         Ok((a, e))
     }
 
-    /// The entry an installed `id@version` runs under: listed and not revoked (a yanked
-    /// version keeps running).
-    pub fn runnable(&self, id: &str, version: &str) -> Result<(&Accepted, &Entry), Error> {
-        if let Some(r) = self.withdrawn(id, version) {
-            if r.action == Action::Revoke {
-                return Err(Self::withdrawn_err(r, version));
-            }
-        }
-        self.find(|e| e.id == id && e.version == version)
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorId::TrustUnknownArchive,
-                    format!("{id}@{version} is in no accepted catalog"),
-                )
-            })
-    }
-
     /// The entry of `id@version` that vouches for an installed copy: in the accepted catalog of
     /// the `source` and `anchor` it was installed from, with exactly the `files` recorded at that
-    /// install, and not revoked. What a user is told an app does comes from this entry only
-    /// (contract §6.2), never from another source's entry for the same id and version.
+    /// install, and not revoked. An installed app uses this entry only (contract §6.2, §12.5):
+    /// to launch, to go back to a kept version, and for what it may do and is said to do.
     pub fn installed_entry(
         &self,
         source: &str,
@@ -552,18 +535,6 @@ impl TrustSet {
             .filter(|a| a.source == source && a.anchor == anchor)
             .flat_map(|a| a.catalog.modules.iter())
             .find(|e| e.id == id && e.version == version && check_files(files, &e.files).is_ok())
-    }
-
-    /// (v1.11) The `min_hub_release` of `id@version` in the accepted catalog of `source`
-    /// (the module's own source only), if its entry has a readable one.
-    pub fn hub_release(&self, source: &str, id: &str, version: &str) -> Option<&HubRelease> {
-        self.catalogs
-            .iter()
-            .filter(|a| a.source == source)
-            .flat_map(|a| a.catalog.modules.iter())
-            .find(|e| e.id == id && e.version == version)?
-            .min_hub_release
-            .as_ref()
     }
 
     fn find(&self, pred: impl Fn(&Entry) -> bool) -> Option<(&Accepted, &Entry)> {

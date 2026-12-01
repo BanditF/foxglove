@@ -11,7 +11,7 @@ use hideout_contract::panel::{self, Register, LIMITS};
 use hideout_contract::permission::key_matches;
 use hideout_contract::{Version, HUB_VERSION};
 use hideout_registry::keyboard::GRANT_AREAS;
-use hideout_registry::{NoAddition, Registry};
+use hideout_registry::{NoAddition, Own, Registry};
 use serde_json::{json, Map, Value};
 
 use crate::channels::{Consumer, Handed, HandedOut};
@@ -231,8 +231,9 @@ pub struct ModuleEntry {
     pub holder: Holder,
     /// The inventory's `granted` (§6.4).
     pub granted: Vec<String>,
-    /// The method patterns its catalog entry lets it provide (§6.3); `None` = no catalog entry
-    /// (a sideload): the grant alone decides.
+    /// The method patterns its own catalog entry lets it provide (§6.3); `None` = no catalog
+    /// applies (adopted, sideload, lab): the grant alone decides. A catalog app without its
+    /// entry gets an empty list.
     pub catalog_provide: Option<Vec<String>>,
     /// Channels its catalog entry offers, with the risk class (§6.2).
     pub channel_risk: BTreeMap<String, String>,
@@ -252,17 +253,17 @@ impl ModuleEntry {
     /// entry. Name and directories default to the id and the module's folders.
     pub fn from_registry(reg: &Registry, id: &str) -> Option<ModuleEntry> {
         let m = reg.inventory.modules.get(id)?;
-        let entry = reg.trust.runnable(id, &m.version).ok().map(|(_, e)| e);
+        // Only the entry that vouches for this installed copy counts (§6.2). `None` provide
+        // means "the grant alone decides", so a catalog app without its entry gets an empty
+        // list, never `None`.
+        let (entry, catalog_provide) = match reg.own_entry(id) {
+            Own::NoCatalog => (None, None),
+            Own::Vouched(e) => (Some(e), Some(e.provide.clone())),
+            Own::Missing { .. } => (None, Some(Vec::new())),
+        };
         let dir = reg.module_dir(id, &m.version);
         // The classes of its channels, from the same lookup the permission dialog uses (§6.2).
-        // The entry that vouches for this installed copy alone says which channels are listed;
-        // with none, `entry` does, and each of them is `unknown`.
-        let vouching = m.anchor.as_deref().and_then(|anchor| {
-            reg.trust
-                .installed_entry(&m.source, anchor, id, &m.version, &m.files)
-        });
-        let channel_risk = vouching
-            .or(entry)
+        let channel_risk = entry
             .into_iter()
             .flat_map(|e| e.channels.keys())
             .map(|k| (k.clone(), reg.channel_shown(id, k).0.word().to_string()))
@@ -272,7 +273,7 @@ impl ModuleEntry {
             name: id.into(),
             holder: m.holder(),
             granted: m.granted.clone(),
-            catalog_provide: entry.map(|e| e.provide.clone()),
+            catalog_provide,
             channel_risk,
             activate_on_call: false,
             panels: None,
