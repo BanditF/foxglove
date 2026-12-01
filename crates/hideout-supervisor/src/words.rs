@@ -978,11 +978,12 @@ pub const PIPE_KEEPS_READ: &str = "the running app keeps what it already read un
 /// The control pipe's line after a grant, when the running app connected before it and so is
 /// still refused its saved secrets (#1561).
 pub const PIPE_SECRETS_LATER: &str =
-    "the running app gets its saved secrets after you quit Hideout and open it again";
+    "the running app gets its saved secrets when it starts again: to start it again now, on the \
+     Apps page open More actions on its row, choose Turn off, then choose Turn on";
 /// [`PIPE_SECRETS_LATER`] when a waiting update restarts the app by itself.
 pub const PIPE_SECRETS_WITH_UPDATE: &str =
     "the running app gets its saved secrets when it restarts for its update, or, if you choose \
-     Not now on the update, after you quit Hideout and open it again";
+     Not now on the update, when you turn it off and on again on the Apps page";
 
 /// The control pipe's line for [`allowed_access_later`]'s case (#1570).
 pub const PIPE_ACCESS_LATER: &str =
@@ -993,9 +994,9 @@ pub const PIPE_ACCESS_LATER: &str =
 pub fn allowed_secrets_later(name: Option<&str>) -> String {
     let name = name.unwrap_or("This app");
     format!(
-        "Allowed. {name} is running, so it gets its saved secrets when it starts again, such as \
-         after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop \
-         while it's closed."
+        "Allowed. {name} is running, so it gets its saved secrets when it starts again. To \
+         start it again now, on the Apps page open More actions on its row, choose Turn off, \
+         then choose Turn on."
     )
 }
 
@@ -1863,7 +1864,7 @@ mod tests {
         for (line, want) in [
             (
                 allowed_secrets_later(no),
-                "Allowed. This app is running, so it gets its saved secrets when it starts again, such as after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop while it's closed.".to_string(),
+                "Allowed. This app is running, so it gets its saved secrets when it starts again. To start it again now, on the Apps page open More actions on its row, choose Turn off, then choose Turn on.".to_string(),
             ),
             (
                 allowed_access_later(no),
@@ -1899,7 +1900,7 @@ mod tests {
         }
         assert_eq!(
             allowed_secrets_later(Some("Art")),
-            "Allowed. Art is running, so it gets its saved secrets when it starts again, such as after you quit Hideout from the tray menu and open Hideout again. Hideout's apps stop while it's closed."
+            "Allowed. Art is running, so it gets its saved secrets when it starts again. To start it again now, on the Apps page open More actions on its row, choose Turn off, then choose Turn on."
         );
         assert_eq!(
             allowed_access_later(Some("Art")),
@@ -1923,7 +1924,7 @@ mod tests {
         );
         assert_eq!(
             PIPE_SECRETS_WITH_UPDATE,
-            "the running app gets its saved secrets when it restarts for its update, or, if you choose Not now on the update, after you quit Hideout and open it again"
+            "the running app gets its saved secrets when it restarts for its update, or, if you choose Not now on the update, when you turn it off and on again on the Apps page"
         );
     }
 

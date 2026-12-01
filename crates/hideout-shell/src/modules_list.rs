@@ -3195,15 +3195,25 @@ mod tests {
         ] {
             assert!(line.to_lowercase().contains("turn it off again"), "{line}");
         }
-        // Saved secrets under a running app: quit from the tray, by the tray's label.
+        // Saved secrets under a running app Hideout can't identify: off and on again, from
+        // the row.
         for line in [
             words::allowed_secrets_later(Some("One")),
             words::PIPE_SECRETS_LATER.to_string(),
-            hideout_router::SECRETS_OLDER_CONNECTION.to_string(),
         ] {
-            let quit = crate::tray::QUIT_LABEL.to_lowercase();
-            assert!(line.to_lowercase().contains(&quit), "{line}");
+            assert!(line.contains(MORE), "{line}");
+            assert!(
+                line.contains(TURN_OFF) && line.contains(words::TURN_ON),
+                "{line}"
+            );
+            assert!(line.contains(&format!("{TITLE} page")), "{line}");
         }
+        // An app removed and added again while it ran: quit from the tray, by its label.
+        let older = hideout_router::SECRETS_OLDER_CONNECTION.to_lowercase();
+        assert!(
+            older.contains(&crate::tray::QUIT_LABEL.to_lowercase()),
+            "{older}"
+        );
         // A whole app's unsaved Off (#1553): both lines name Turn off, the row's main button.
         for why in [words::OffUnsaved::Busy, words::OffUnsaved::Unsaved] {
             let line = words::off_unsaved_line(why, r"C:\Hideout");
