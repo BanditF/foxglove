@@ -194,6 +194,26 @@ fn only_the_installed_copys_own_catalog_entry_vouches() {
 }
 
 #[test]
+fn a_revoked_version_stops_vouching() {
+    let (mut reg, _) = fx("revoked");
+    installed_from_own(&mut reg);
+    offered(
+        &mut reg,
+        json!({ "capability": "Colours", "risk": "normal" }),
+    );
+    // A yanked version keeps running, so its entry still vouches.
+    for (action, class) in [
+        ("yank", ChannelClass::Normal),
+        ("revoke", ChannelClass::Unknown),
+    ] {
+        let withdrawn = json!({ "id": FROM, "versions": ["1.0.0"], "action": action });
+        reg.trust.catalogs[0].catalog.revocations =
+            vec![serde_json::from_value(withdrawn).unwrap()];
+        assert_eq!(reg.channel_shown(FROM, "feed").0, class, "{action}");
+    }
+}
+
+#[test]
 fn the_list_code_changes_with_what_a_stream_was_said_to_carry() {
     let (mut reg, saved) = fx("code");
     installed_from_own(&mut reg);

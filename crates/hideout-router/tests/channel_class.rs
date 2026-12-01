@@ -6,6 +6,7 @@
 mod scratch;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use hideout_contract::module::Visibility;
 use hideout_registry::trust::{Accepted, Catalog, Entry};
@@ -19,11 +20,10 @@ fn files() -> BTreeMap<String, String> {
     BTreeMap::from([("module.toml".to_string(), "aa".to_string())])
 }
 
-/// A catalog of `source` listing the provider's version with the stream `feed` as `offer`.
-fn catalog(source: &str, offer: Value) -> Accepted {
+/// A catalog of `source` listing the provider's version with `channels`.
+fn catalog(source: &str, channels: Value) -> Accepted {
     let entry: Entry = serde_json::from_value(json!({
-        "id": FROM, "version": "1.0.0", "sha256": "00", "files": files(),
-        "channels": { "feed": offer },
+        "id": FROM, "version": "1.0.0", "sha256": "00", "files": files(), "channels": channels,
     }))
     .unwrap();
     Accepted {
@@ -49,11 +49,11 @@ fn agreed(reg: &Registry) -> String {
     routed
 }
 
-#[test]
-fn the_router_has_the_class_the_dialog_is_given() {
+/// A registry with the provider as an adopted app, and its folder of test files.
+fn fx(test: &str) -> (Registry, PathBuf) {
     let dir = scratch::temp_dir()
         .join("hideout-channel-class-tests")
-        .join(std::process::id().to_string());
+        .join(format!("{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let folder = dir.join(FROM);
     std::fs::create_dir_all(&folder).unwrap();
@@ -69,16 +69,27 @@ fn the_router_has_the_class_the_dialog_is_given() {
     let mut reg = Registry::open(&dir.join("home"), true).unwrap();
     reg.register_adopted(&folder, "2026-12-01T12:00:00Z", &|_, _| Ok(()))
         .unwrap();
+    (reg, dir)
+}
 
-    // Listed, but not by the catalog entry of this installed copy.
-    let normal = json!({ "capability": "Colours", "risk": "normal" });
-    reg.trust.catalogs = vec![catalog("own", normal)];
-    assert_eq!(agreed(&reg), "unknown");
-
+/// The provider as installed from the source `own`.
+fn installed_from_own(reg: &mut Registry) {
     let m = reg.inventory.modules.get_mut(FROM).unwrap();
     m.source = "own".into();
     m.anchor = Some("test-user".into());
     m.files = files();
+}
+
+#[test]
+fn the_router_has_the_class_the_dialog_is_given() {
+    let (mut reg, dir) = fx("class");
+
+    // Listed, but not by the catalog entry of this installed copy.
+    let normal = json!({ "capability": "Colours", "risk": "normal" });
+    reg.trust.catalogs = vec![catalog("own", json!({ "feed": normal }))];
+    assert_eq!(agreed(&reg), "unknown");
+
+    installed_from_own(&mut reg);
     let long = "a".repeat(161);
     for (offer, class) in [
         (
@@ -102,8 +113,28 @@ fn the_router_has_the_class_the_dialog_is_given() {
         ),
         (json!({ "capability": long, "risk": "normal" }), "sensitive"),
     ] {
-        reg.trust.catalogs = vec![catalog("own", offer.clone())];
+        reg.trust.catalogs = vec![catalog("own", json!({ "feed": offer }))];
         assert_eq!(agreed(&reg), class, "{offer}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_router_lists_the_streams_of_the_installed_copys_own_entry() {
+    let (mut reg, dir) = fx("listed");
+    let normal = json!({ "capability": "Colours", "risk": "normal" });
+    // Another source's entry for the same id and version comes first.
+    reg.trust.catalogs = vec![
+        catalog("else", json!({ "other": normal })),
+        catalog("own", json!({ "feed": normal })),
+    ];
+    let listed = |reg: &Registry| ModuleEntry::from_registry(reg, FROM).unwrap().channel_risk;
+    let only = |channel: &str, class: &str| -> BTreeMap<String, String> {
+        BTreeMap::from([(channel.into(), class.into())])
+    };
+    // No entry vouches for an adopted app: the first listing's streams, none of them vouched.
+    assert_eq!(listed(&reg), only("other", "unknown"));
+    installed_from_own(&mut reg);
+    assert_eq!(listed(&reg), only("feed", "normal"));
     let _ = std::fs::remove_dir_all(&dir);
 }
