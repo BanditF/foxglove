@@ -84,6 +84,8 @@ pub struct UiState {
     /// Foxglove: the overlay takes the mouse (Settings has the focus, or handed it to the
     /// overlay by a click on it; `foxglove::overlay_grab`). Off, it's click-through.
     pub overlay_armed: bool,
+    /// Foxglove (#1655): the layer HUD's window while it shows (`foxglove::hud_popup`).
+    pub hud: crate::foxglove::hud_popup::Hud,
 }
 
 pub struct SettingsState {

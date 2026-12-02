@@ -196,7 +196,7 @@ static WAKE: std::sync::OnceLock<crate::ui_wake::UiWake> = std::sync::OnceLock::
 
 /// What is read once per show event (never polled): the PC away, Foxglove paused, an exclusive
 /// full-screen game running (#1655 D4a).
-fn gate_now() -> Gate {
+pub(crate) fn gate_now() -> Gate {
     Gate {
         away: super::away::away(),
         paused: super::pause::paused(),
@@ -345,7 +345,7 @@ pub fn bounds(work: Rect, card: &Card) -> Rect {
 pub const MARGIN: f32 = 2.0;
 
 /// The card's work area in points: the display's work area (physical pixels) over its scale.
-fn work_points(monitor: &Monitor) -> Rect {
+pub(crate) fn work_points(monitor: &Monitor) -> Rect {
     let wa = monitor.work_area;
     let s = monitor.scale();
     Rect::from_min_size(

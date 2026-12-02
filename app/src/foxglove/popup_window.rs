@@ -36,13 +36,6 @@ use crate::monitors::Monitor;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// The layer HUD: click-through except while Settings has focus.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
-        )
-    )]
     LayerHud,
     /// The knob card: always click-through.
     KnobCard,
@@ -345,22 +338,8 @@ pub enum Event {
     /// One frame of the viewport's pass began.
     Frame,
     /// The fade started.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
-        )
-    )]
     FadeStarted,
     /// The caller is done with it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
-        )
-    )]
     Closed,
 }
 
@@ -443,13 +422,6 @@ static PAINTS: Mutex<PaintStats> = Mutex::new(PaintStats {
 });
 
 /// The first-paint counter (the lab reads the log line; a future Health row can read this).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
-    )
-)]
 pub fn first_paint_stats() -> PaintStats {
     *PAINTS.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -650,19 +622,11 @@ impl Popup {
     }
 
     /// Starts the fade (the caller draws it with egui opacity).
-    #[expect(dead_code, reason = "used by the layer HUD fade (PR 3)")]
     pub fn start_fade(&mut self) {
         self.step(Event::FadeStarted);
     }
 
     /// The caller is done: stops showing it (the viewport is no longer passed to egui).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
-        )
-    )]
     pub fn close(&mut self) {
         self.step(Event::Closed);
     }

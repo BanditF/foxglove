@@ -175,6 +175,9 @@ The sidebar has six pages, top to bottom:
     text colour, and per layer its colour and whether it shows), and **Keymap source**, the
     keyboard the overlay reads (**Device**, **Layout**, **Connect**). Keymap source shows only
     when there's a choice: two or more keyboards found, none connected, or more than one layout.
+    The overlay is a small window of its own that appears for a moment and never takes focus; it
+    takes a click only while you edit a key or Settings has the focus. It is not shown over an
+    exclusive full-screen game.
   - **Other keyboards:** read-only support for VIA/QMK keyboards: see
     [Other keyboards](#10-other-keyboards-via).
 - **Lights.** **Keyboard** sets the colour, effect, brightness and speed of the keyboard's

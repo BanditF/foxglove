@@ -67,6 +67,7 @@ impl OverlayApp {
                 overlay_drag: None,
                 overlay_grab: None,
                 overlay_armed: false,
+                hud: Default::default(),
             },
             settings: SettingsState {
                 active: base_settings.clone(),
