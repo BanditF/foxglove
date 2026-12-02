@@ -2999,9 +2999,12 @@ impl Supervisor {
             .iter()
             .filter(|c| matches!(c, Cmd::Launch { .. }))
             .count();
-        log::info!(
-            "supervisor: Start normally: safe mode off, {starting} module(s) starting (no hub restart)"
-        );
+        let what = match starting {
+            0 => "no apps to start".to_string(),
+            1 => "1 module starting".to_string(),
+            n => format!("{n} modules starting"),
+        };
+        log::info!("supervisor: Start normally: safe mode off, {what} (no hub restart)");
         self.run(cmds);
         // Activation facts set while safe mode held the modules (§4.6, v1.10).
         self.0.hub.act(|r| r.activation_due(None));
@@ -3028,7 +3031,8 @@ impl Supervisor {
     /// ends the rounds: nothing runs until Start normally.
     pub fn set_round(&self, on: Option<BTreeSet<String>>) {
         let n = on.as_ref().map_or(0, BTreeSet::len);
-        log::info!("supervisor: round: {n} module(s) on");
+        let noun = if n == 1 { "module" } else { "modules" };
+        log::info!("supervisor: round: {n} {noun} on");
         self.feed(Ev::Round { on });
     }
 

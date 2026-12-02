@@ -670,3 +670,24 @@ fn keyboard_focus_follows_the_start_button_to_the_apps_own_page() {
     assert_eq!(update.focus, go, "the focus is on the app's Start button");
     assert!(host.view(&key()).unwrap().handover.is_none());
 }
+
+/// A long name is cut with an ellipsis, and the "Starting ..." line must not add a second one.
+#[test]
+fn a_cut_name_shows_one_ellipsis_in_the_starting_line() {
+    let name = "Wide Name ".repeat(20);
+    let mut host = PanelHost::default();
+    host.set_manifest(manifest(&name, None, ""));
+    host.set_fact(&format!("module.{M}.state"), json!("starting"));
+    let l = host
+        .panel(&key())
+        .and_then(|p| p.state.banner(&name))
+        .expect("a cold line");
+    assert!(l.starts_with("Starting Wide Name"), "{l}");
+    assert!(l.ends_with('\u{2026}'), "{l}");
+    assert_eq!(l.matches('\u{2026}').count(), 1, "{l}");
+    // A short name still gets the line's own ellipsis.
+    assert_eq!(
+        line(&host_with(Some("starting"), None)),
+        words(COLD_STARTING)
+    );
+}
