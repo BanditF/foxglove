@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The Vulpes (AI) page and tile through the real panel host and renderer, window-free (#1117,
-//! H4.3 Hideout side). The trees are Arete's own golden vector (`vectors/vulpes.json`, vendored,
+//! H4.3 Hideout side). The trees are Thicket's own golden vector (`vectors/vulpes.json`, vendored,
 //! see `vectors/SOURCE.md`): every state registers, draws its tone, meter, button action and
 //! sections, and a button press becomes `action.invoke` or `ui.event`. A cold on-demand module's
 //! tile reads "Not running". The last test writes the review images to `HIDEOUT_REVIEW_DIR`.
@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 const VECTOR: &str = include_str!("vectors/vulpes.json");
 const MANIFEST: &str = include_str!("vectors/vulpes.module.toml");
-const M: &str = "vulpes";
+const M: &str = "thicket";
 
 fn rasterise(w: u32, h: u32, draw: impl FnMut(&egui::Context)) -> Option<Vec<u8>> {
     rasterise_with(w, h, &[vec![], vec![], vec![]], draw)
@@ -201,7 +201,7 @@ fn vector() -> Value {
 }
 
 fn manifest() -> Module {
-    Module::parse(MANIFEST, &Context::default()).expect("Arete's manifest parses")
+    Module::parse(MANIFEST, &Context::default()).expect("Thicket's manifest parses")
 }
 
 /// Every node of a vector tree, depth first.
@@ -250,11 +250,11 @@ fn register(host: &mut PanelHost, state: &Value) {
     assert!(rejected.is_empty(), "{}: {rejected:?}", state["state"]);
 }
 
-/// A host as the hub has it for Vulpes: the manifest, running, then Arete's `ui.register`.
+/// A host as the hub has it for Vulpes: the manifest, running, then Thicket's `ui.register`.
 fn host_in(state: &Value) -> PanelHost {
     let mut host = PanelHost::default();
     host.set_manifest(manifest());
-    host.set_fact("module.vulpes.state", json!("running"));
+    host.set_fact("module.thicket.state", json!("running"));
     register(&mut host, state);
     host
 }
@@ -327,7 +327,7 @@ fn press_in_tile(host: &mut PanelHost, id: &str) -> hideout_panels::tray::TileRe
 }
 
 #[test]
-fn aretes_manifest_is_an_on_demand_adopted_module_for_hub_1_6() {
+fn thickets_manifest_is_an_on_demand_adopted_module_for_hub_1_6() {
     let m = manifest();
     assert_eq!(m.id, M);
     assert_eq!(m.kind, hideout_contract::module::Kind::Adopted);
@@ -342,7 +342,31 @@ fn aretes_manifest_is_an_on_demand_adopted_module_for_hub_1_6() {
     assert_eq!(actions, ["free-gpu", "release-gpu-reservation"]);
 }
 
-/// Every state of Arete's vector registers cleanly and its tile draws the tree's value with
+/// An install adopted under the old id `vulpes` is still accepted: its manifest parses in the same
+/// family, and every state of the vector registers under it.
+#[test]
+fn the_old_id_vulpes_still_parses_and_registers() {
+    const OLD: &str = "vulpes";
+    let text = MANIFEST.replace("id = \"thicket\"", "id = \"vulpes\"");
+    assert_ne!(text, MANIFEST);
+    let old = Module::parse(&text, &Context::default()).expect("the old id parses");
+    assert_eq!(old.id, OLD);
+    assert_eq!(old.family, manifest().family);
+    let v = vector();
+    assert_eq!(v["module"], OLD);
+    let declared: Vec<String> = serde_json::from_value(v["declared"].clone()).unwrap();
+    let actions: Vec<String> = serde_json::from_value(v["actions"].clone()).unwrap();
+    let mut host = PanelHost::default();
+    host.set_manifest(old);
+    for s in state_named_all() {
+        let params: Register =
+            serde_json::from_value(json!({"instance": "i1", "panels": s["panels"]})).unwrap();
+        let rejected = host.register_with(OLD, "AI", Some(&declared), Some(&actions), &params);
+        assert!(rejected.is_empty(), "{}: {rejected:?}", s["state"]);
+    }
+}
+
+/// Every state of Thicket's vector registers cleanly and its tile draws the tree's value with
 /// its `tone`, the meter with its words, and the button. The tile's accessible name carries the
 /// meter's words.
 #[test]
@@ -573,7 +597,7 @@ fn a_cold_on_demand_tile_reads_not_running_never_cached_data() {
     let mut was = host_in(&state_named("held-chat"));
     let live = draw_tile(&ctx(), &mut was, vec![]);
     assert_eq!(live.draw.glance.unwrap().text, "Chat: daily");
-    was.set_fact("module.vulpes.state", Value::Null);
+    was.set_fact("module.thicket.state", Value::Null);
     was.module_gone(M, "stopped");
     let r = draw_tile(&ctx(), &mut was, vec![]);
     assert_eq!(r.phase.unwrap().words, cold_words);
@@ -601,7 +625,7 @@ fn a_held_cold_tile_says_safe_mode_is_on_and_still_opens_the_page() {
     let r = draw_tile(&ctx, &mut host, vec![]);
     assert_eq!(r.phase.unwrap().words, words(TILE_NOT_RUNNING));
 
-    host.set_fact("module.vulpes.held", json!(true));
+    host.set_fact("module.thicket.held", json!(true));
     let r = draw_tile(&ctx, &mut host, vec![]);
     assert_eq!(r.phase.unwrap().words, words(TILE_HELD));
     let at = Pos2::new(100.0, 50.0);
@@ -618,7 +642,7 @@ fn a_held_cold_tile_says_safe_mode_is_on_and_still_opens_the_page() {
     );
     assert!(draw_tile(&ctx, &mut host, vec![click(false)]).open);
 
-    host.set_fact("module.vulpes.held", Value::Null);
+    host.set_fact("module.thicket.held", Value::Null);
     let r = draw_tile(&ctx, &mut host, vec![]);
     assert_eq!(r.phase.unwrap().words, words(TILE_NOT_RUNNING));
 }
@@ -638,7 +662,7 @@ fn a_held_start_at_enable_tile_says_safe_mode_is_on_not_starting() {
     let r = draw_tile(&ctx, &mut host, vec![]);
     assert!(r.phase.unwrap().words.contains("Starting"));
 
-    host.set_fact("module.vulpes.held", json!(true));
+    host.set_fact("module.thicket.held", json!(true));
     let r = draw_tile(&ctx, &mut host, vec![]);
     assert_eq!(r.phase.unwrap().words, words(TILE_HELD));
 
@@ -650,7 +674,7 @@ fn a_held_start_at_enable_tile_says_safe_mode_is_on_not_starting() {
     assert!(r.draw.texts.is_empty(), "{:?}", r.draw.texts);
 
     // The hold lifts: its old words are back.
-    host.set_fact("module.vulpes.held", Value::Null);
+    host.set_fact("module.thicket.held", Value::Null);
     let r = draw_tile(&ctx, &mut host, vec![]);
     assert!(!r.phase.unwrap().words.contains(TILE_HELD.1));
 }
@@ -665,7 +689,7 @@ fn the_page_opening_sends_visible_and_the_badge_lands_on_the_page() {
     host.set_visible(&[page_key()]);
     assert_eq!(host.take_opened(), [M], "the open activation");
     assert!(host.take_visibility().is_empty(), "nobody to tell yet");
-    // Arete starts and registers; the next frame's set_visible tells it.
+    // Thicket starts and registers; the next frame's set_visible tells it.
     register(&mut host, &state_named("error"));
     host.set_visible(&[page_key()]);
     let vis = host.take_visibility();

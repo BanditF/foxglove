@@ -7,13 +7,13 @@ use serde_json::json;
 
 const VULPES: &str = include_str!("../../../hideout-panels/tests/vectors/vulpes.module.toml");
 
-/// Arete's own manifest (vendored, `hideout-panels/tests/vectors/SOURCE.md`): it declares the
+/// Thicket's own manifest (vendored, `hideout-panels/tests/vectors/SOURCE.md`): it declares the
 /// two `action` panels itself (#1234 slice A1).
 fn vulpes() -> Module {
-    Module::parse(VULPES, &Context::default()).expect("Arete's manifest")
+    Module::parse(VULPES, &Context::default()).expect("Thicket's manifest")
 }
 
-/// Arete's vector (every state's `ui.register` panels, as the module sends them).
+/// Thicket's vector (every state's `ui.register` panels, as the module sends them).
 const VULPES_VECTOR: &str = include_str!("../../../hideout-panels/tests/vectors/vulpes.json");
 
 fn module(id: &str, extra: &str) -> Module {
@@ -43,8 +43,8 @@ fn one_item_per_gpu_reserved_and_unknown_shows_free_gpu() {
     assert_eq!(words(&mut q), one("Free GPU"));
     // The module stopped by itself (idle, no state fact): the cached fact still decides.
     q.fact("gpu.reserved", &json!(true));
-    q.fact("module.vulpes.state", &json!("running"));
-    q.fact("module.vulpes.state", &Value::Null);
+    q.fact("module.thicket.state", &json!("running"));
+    q.fact("module.thicket.state", &Value::Null);
     assert_eq!(words(&mut q), one("Release GPU reservation"));
 }
 
@@ -77,18 +77,18 @@ fn no_item_while_missing_off_down_or_in_safe_mode() {
     assert!(q.items().is_empty(), "no module, no item");
     q.manifest(&vulpes());
     for s in HIDDEN_STATES {
-        q.fact("module.vulpes.state", &json!(s));
+        q.fact("module.thicket.state", &json!(s));
         assert!(q.items().is_empty(), "{s}");
     }
     for s in ["starting", "running", "restarting", "updating"] {
-        q.fact("module.vulpes.state", &json!(s));
+        q.fact("module.thicket.state", &json!(s));
         assert_eq!(q.items().len(), 1, "{s}");
     }
     q.fact("hub.safe_mode", &json!(true));
     assert!(q.items().is_empty(), "safe mode holds the module");
     q.fact("hub.safe_mode", &json!(false));
     assert_eq!(q.items().len(), 1);
-    q.removed("vulpes");
+    q.removed("thicket");
     assert!(q.items().is_empty(), "removed");
 }
 
@@ -127,7 +127,7 @@ fn the_item_keeps_its_place_and_number() {
     let at = |q: &mut QuickActions| {
         q.items()
             .iter()
-            .position(|i| i.module == "vulpes")
+            .position(|i| i.module == "thicket")
             .expect("the AI item")
     };
     let free = q.items()[at(&mut q)].n;
@@ -145,7 +145,7 @@ fn the_item_keeps_its_place_and_number() {
 fn a_bound_key_shows_after_a_tab() {
     let mut q = QuickActions::default();
     q.manifest(&vulpes());
-    q.set_keys(&[("vulpes".into(), "free-gpu".into(), "Ctrl+Alt+G".into())]);
+    q.set_keys(&[("thicket".into(), "free-gpu".into(), "Ctrl+Alt+G".into())]);
     assert_eq!(words(&mut q), one("Free GPU\tCtrl+Alt+G"));
     q.fact("gpu.reserved", &json!(true));
     assert_eq!(
@@ -158,21 +158,21 @@ fn a_bound_key_shows_after_a_tab() {
     assert_eq!(words(&mut q), one("Free GPU"));
 }
 
-/// While Arete runs, its `action` tree's button gives the words and the grey: "Freeing GPU…"
+/// While Thicket runs, its `action` tree's button gives the words and the grey: "Freeing GPU…"
 /// greyed while it waits; when it stops, the manifest's words are back.
 #[test]
 fn the_running_module_patches_words_and_grey() {
     let mut q = QuickActions::default();
     q.manifest(&vulpes());
-    q.fact("module.vulpes.state", &json!("running"));
+    q.fact("module.thicket.state", &json!("running"));
     let button = |label: &str| {
         json!([{"id": "free-gpu", "slot": "action", "title": "Free GPU", "icon": "sparkle",
             "tree": {"type": "button", "id": "press", "props": {"label": label}}}])
     };
-    q.panels("vulpes", &button("Free GPU"));
+    q.panels("thicket", &button("Free GPU"));
     assert_eq!(words(&mut q), one("Free GPU"));
     q.patch(
-        "vulpes",
+        "thicket",
         &json!({"panel": "free-gpu", "ops": [{"op": "set", "node": "press",
             "props": {"label": "Freeing GPU\u{2026}", "disabled": true}}]}),
     );
@@ -184,18 +184,18 @@ fn the_running_module_patches_words_and_grey() {
     assert_eq!(q.target(n), None, "a grey item presses nothing");
     // A patch on another node or panel changes nothing.
     q.patch(
-        "vulpes",
+        "thicket",
         &json!({"panel": "free-gpu", "ops": [{"op": "set", "node": "other",
             "props": {"label": "Hacked", "disabled": false}}]}),
     );
     q.patch(
-        "vulpes",
+        "thicket",
         &json!({"panel": "tile", "ops": [{"op": "set", "node": "press",
             "props": {"label": "Hacked"}}]}),
     );
     assert_eq!(words(&mut q)[0].0, "Freeing GPU\u{2026}");
     // It stopped: the manifest's words from the cached facts, never "Not running".
-    q.fact("module.vulpes.state", &Value::Null);
+    q.fact("module.thicket.state", &Value::Null);
     assert_eq!(words(&mut q), one("Free GPU"));
 }
 
@@ -209,7 +209,7 @@ fn pause_greys_the_items() {
     assert_eq!(q.target(n), None);
     q.set_paused(false);
     let n = q.take_change().unwrap()[0].n;
-    assert_eq!(q.target(n), Some(("vulpes".into(), "free-gpu".into())));
+    assert_eq!(q.target(n), Some(("thicket".into(), "free-gpu".into())));
 }
 
 /// A pick of an item that has since gone presses nothing (a stale menu).
@@ -223,7 +223,7 @@ fn a_stale_pick_presses_nothing() {
     assert_eq!(q.target(free), None, "Free GPU left the menu");
     assert_eq!(
         q.target(release),
-        Some(("vulpes".into(), "release-gpu-reservation".into()))
+        Some(("thicket".into(), "release-gpu-reservation".into()))
     );
     assert_eq!(q.target(999), None);
 }
@@ -239,9 +239,9 @@ fn menu_words_are_plain_and_short() {
     assert!(long.ends_with('\u{2026}'));
     let mut q = QuickActions::default();
     q.manifest(&vulpes());
-    q.fact("module.vulpes.state", &json!("running"));
+    q.fact("module.thicket.state", &json!("running"));
     q.panels(
-        "vulpes",
+        "thicket",
         &json!([{"id": "free-gpu", "slot": "action", "title": "Free GPU", "icon": "sparkle",
             "tree": {"type": "button", "id": "b", "props": {"label": "\t\u{200b}"}}}]),
     );
@@ -250,7 +250,7 @@ fn menu_words_are_plain_and_short() {
 
 #[test]
 fn failure_notices() {
-    let n = failure_notice("AI", "Free GPU", "vulpes", true, "");
+    let n = failure_notice("AI", "Free GPU", "thicket", true, "");
     assert_eq!(n.title, "AI didn't start");
     assert_eq!(
         n.body,
@@ -260,20 +260,20 @@ fn failure_notices() {
     let n = failure_notice(
         "AI",
         "Free GPU",
-        "vulpes",
+        "thicket",
         false,
         "The chat job didn't stop.",
     );
     assert_eq!(n.title, "Couldn't free GPU");
     assert_eq!(n.body, "The chat job didn't stop.");
-    let n = failure_notice("AI", "Release GPU reservation", "vulpes", false, "");
+    let n = failure_notice("AI", "Release GPU reservation", "thicket", false, "");
     assert_eq!(n.title, "Couldn't release GPU reservation");
     assert_eq!(n.body, "AI said no.");
     let long = "\u{e9}".repeat(100);
-    let n = failure_notice("AI", "Free GPU", "vulpes", false, &long);
+    let n = failure_notice("AI", "Free GPU", "thicket", false, &long);
     assert!(n.body.len() <= REASON_MAX, "{}", n.body.len());
     assert!(n.body.ends_with('\u{2026}'));
-    let n = failure_notice("AI", "Free GPU", "vulpes", false, "a\u{202e}b\nc");
+    let n = failure_notice("AI", "Free GPU", "thicket", false, "a\u{202e}b\nc");
     assert_eq!(n.body, "ab c");
 }
 
@@ -297,11 +297,11 @@ fn review_states_of_the_menu() {
     let mut states = Vec::new();
     let mut q = QuickActions::default();
     q.manifest(&vulpes());
-    q.set_keys(&[("vulpes".into(), "free-gpu".into(), "Ctrl+Alt+G".into())]);
+    q.set_keys(&[("thicket".into(), "free-gpu".into(), "Ctrl+Alt+G".into())]);
     states.push(("A", menu(&mut q)));
-    q.fact("module.vulpes.state", &json!("running"));
+    q.fact("module.thicket.state", &json!("running"));
     q.panels(
-        "vulpes",
+        "thicket",
         &json!([{"id": "free-gpu", "slot": "action", "title": "Free GPU", "icon": "sparkle",
             "tree": {"type": "button", "id": "press",
                 "props": {"label": "Freeing GPU\u{2026}", "disabled": true}}}]),
@@ -318,11 +318,11 @@ fn review_states_of_the_menu() {
     let n1 = failure_notice(
         "AI",
         "Free GPU",
-        "vulpes",
+        "thicket",
         false,
         "The chat job didn't stop in time.",
     );
-    let n2 = failure_notice("AI", "Free GPU", "vulpes", true, "");
+    let n2 = failure_notice("AI", "Free GPU", "thicket", true, "");
     assert_eq!(states[0].1.len(), 1);
     assert_eq!(states[1].1[0]["enabled"], false);
     assert_eq!(states[2].1[0]["label"], "Release GPU reservation");
@@ -395,11 +395,11 @@ fn the_identify_hint_and_the_page_come_from_the_manifest() {
     assert!(!q.has_page("example.nobody"));
 }
 
-/// Replay every state of Arete's vector into the menu model: the item's words come from the
+/// Replay every state of Thicket's vector into the menu model: the item's words come from the
 /// registered one-button tree, exactly one of the two items shows for each `gpu.reserved`, only
 /// the freeing state greys Free GPU, and every item fits the menu's 40 characters.
 #[test]
-fn aretes_vector_states_drive_the_two_tray_items() {
+fn thickets_vector_states_drive_the_two_tray_items() {
     let vector: Value = serde_json::from_str(VULPES_VECTOR).unwrap();
     let states = vector["states"].as_array().unwrap();
     assert!(!states.is_empty());
@@ -409,7 +409,7 @@ fn aretes_vector_states_drive_the_two_tray_items() {
             let mut q = QuickActions::default();
             q.manifest(&vulpes());
             q.fact("gpu.reserved", &json!(reserved));
-            q.panels("vulpes", &s["panels"]);
+            q.panels("thicket", &s["panels"]);
             let items = q.items();
             assert_eq!(items.len(), 1, "{name} reserved={reserved}");
             let greyed = name == "freeing" && !reserved;
