@@ -187,6 +187,11 @@ impl Hub {
                         back = ui.button(words::go_back(p)).clicked();
                     }
                 });
+                // After an Update Hideout press that opened nothing (no release exists).
+                if let Some(l) = hideout_contract::release::no_release_note() {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(l).color(c(t.text)));
+                }
             });
         });
         if let Some(h) = self.hooks.as_mut() {

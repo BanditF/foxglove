@@ -77,6 +77,8 @@ pub const COULDNT_START: &str = "Couldn't start";
 pub const OPEN: &str = "Open";
 pub const TURN_ON: &str = "Turn on";
 pub const UPDATE_HIDEOUT: &str = "Update Hideout";
+/// What an Update Hideout press says when no `hideout-v*` release exists (gap 6): nothing opens.
+pub const UPDATE_NO_RELEASE: &str = hideout_contract::release::NO_RELEASE_LINE;
 /// An app Hideout holds whose file next to Hideout now differs from the registered one (the Apps
 /// row's state words, the Found card's line). Not a store update: never borrows those words.
 pub const CHANGED_SINCE_ADDED: &str = "Changed since you added it";
@@ -742,6 +744,7 @@ pub fn every_string() -> Vec<String> {
         OPEN,
         TURN_ON,
         UPDATE_HIDEOUT,
+        UPDATE_NO_RELEASE,
         SAFE_MODE,
         SAFE_MODE_LINE,
         SAFE_MODE_LINE_SET,

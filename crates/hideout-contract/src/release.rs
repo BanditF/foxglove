@@ -13,6 +13,17 @@ use serde::{Deserialize, Serialize};
 /// release (the hub has no updater of its own yet).
 pub const RELEASES_URL: &str = "https://github.com/BanditF/foxglove/releases";
 
+/// What Update Hideout says when no `hideout-v*` release exists (gap 6): Hideout is built on this
+/// PC by the deploy script (`scripts/ops/deploy-hideout.ps1`), once per merged batch, so there is
+/// nothing to download. At most [`NO_RELEASE_MAX`] bytes; the noun is "app".
+pub const NO_RELEASE_LINE: &str = "Built on this PC. A newer app comes with the next build.";
+
+/// The most bytes a line of [`NO_RELEASE_LINE`]'s kind may have.
+pub const NO_RELEASE_MAX: usize = 64;
+
+/// The tag prefix of a Hideout release page.
+const TAG_PAGE: &str = "https://github.com/BanditF/foxglove/releases/tag/hideout-v";
+
 /// A `url` longer than this is not opened.
 pub const MAX_URL_LEN: usize = 512;
 
@@ -61,6 +72,49 @@ impl HubRelease {
 /// allowed, else [`RELEASES_URL`].
 pub fn update_url(release: Option<&HubRelease>) -> &str {
     release.map_or(RELEASES_URL, HubRelease::link)
+}
+
+/// The page Update Hideout may open for `url`: only a `hideout-v*` release's own page that is
+/// [`link_allowed`]. `None` otherwise: the releases page is never opened, as no release is known
+/// (no network check is made to find out).
+pub fn release_page(url: &str) -> Option<&str> {
+    (link_allowed(url) && url.starts_with(TAG_PAGE) && url.len() > TAG_PAGE.len()).then_some(url)
+}
+
+thread_local! {
+    /// When, on the UI thread, an Update Hideout press found no release and opened nothing, so
+    /// the Update Hideout rows say [`NO_RELEASE_LINE`] for [`NOTE_FOR`]. Lost on a restart.
+    static NO_RELEASE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Carries out an Update Hideout press for `url`: `open` runs only for a `hideout-v*` release
+/// page (see [`release_page`]); otherwise nothing opens and [`no_release_note`] answers.
+/// Returns whether a page was opened.
+pub fn press_update(url: &str, open: impl FnOnce(&str)) -> bool {
+    let page = release_page(url);
+    NO_RELEASE.with(|n| n.set(page.is_none().then(std::time::Instant::now)));
+    if let Some(p) = page {
+        open(p);
+    }
+    page.is_some()
+}
+
+/// How long the note stays after the press that opened nothing, so it never greets a later
+/// Needs a newer Hideout row on its own.
+pub const NOTE_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`NO_RELEASE_LINE`] for [`NOTE_FOR`] after an Update Hideout press opened nothing (on this
+/// thread); `None` before, after, or once a release page was opened.
+pub fn no_release_note() -> Option<&'static str> {
+    NO_RELEASE
+        .with(|n| n.get())
+        .filter(|t| t.elapsed() < NOTE_FOR)
+        .map(|_| NO_RELEASE_LINE)
+}
+
+/// Forgets the note now (a test, or a surface that left the state).
+pub fn clear_no_release_note() {
+    NO_RELEASE.with(|n| n.set(None));
 }
 
 /// Whether Update Hideout may open `url`: `https`, host `github.com` exactly, and the path
@@ -155,6 +209,61 @@ mod tests {
         }
         let long = format!("{RELEASES_URL}/tag/{}", "a".repeat(MAX_URL_LEN));
         assert!(!link_allowed(&long));
+    }
+
+    const TAG: &str = "https://github.com/BanditF/foxglove/releases/tag/hideout-v0.4.0";
+
+    /// Gap 6: only a hideout-v* release page opens; the releases page, a module's own tag and
+    /// anything else open nothing and the note appears.
+    #[test]
+    fn a_press_opens_only_a_hideout_release() {
+        for none in [
+            "",
+            RELEASES_URL,
+            "https://github.com/BanditF/foxglove/releases/latest",
+            "https://github.com/BanditF/foxglove/releases/tag/v0.4.0-rc.1",
+            "https://github.com/BanditF/foxglove/releases/tag/hideout-v",
+            "https://evil.example/releases/tag/hideout-v0.4.0",
+        ] {
+            let mut opened = Vec::new();
+            assert!(
+                !press_update(none, |u| opened.push(u.to_string())),
+                "{none:?}"
+            );
+            assert!(opened.is_empty(), "{none:?} opened {opened:?}");
+            assert_eq!(no_release_note(), Some(NO_RELEASE_LINE));
+        }
+        let mut opened = Vec::new();
+        assert!(press_update(TAG, |u| opened.push(u.to_string())));
+        assert_eq!(opened, [TAG]);
+        assert_eq!(no_release_note(), None, "a real release clears the note");
+        assert!(!press_update("", |_| ()));
+        assert!(no_release_note().is_some());
+        clear_no_release_note();
+        assert_eq!(no_release_note(), None);
+        NO_RELEASE.with(|n| {
+            n.set(
+                std::time::Instant::now().checked_sub(NOTE_FOR + std::time::Duration::from_secs(1)),
+            )
+        });
+        assert_eq!(no_release_note(), None, "the note times out");
+    }
+
+    /// The line is short, plain and keeps the words the UI never uses.
+    #[test]
+    fn the_no_release_line_is_plain() {
+        assert!(
+            NO_RELEASE_LINE.len() <= NO_RELEASE_MAX,
+            "{}",
+            NO_RELEASE_LINE.len()
+        );
+        let low = NO_RELEASE_LINE.to_lowercase();
+        for banned in [
+            "module", "hash", "grant", "enrol", "release", "github", "http",
+        ] {
+            assert!(!low.contains(banned), "{banned}");
+        }
+        assert!(low.contains("app") && low.contains("next build"));
     }
 
     #[test]

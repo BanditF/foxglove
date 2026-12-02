@@ -1350,7 +1350,8 @@ impl Supervisor {
 
     /// The page **Update Hideout** opens for `id` (#991, §7.8 v1.11): the `min_hub_release` page
     /// of its installed version in its own source's accepted catalog when that page is allowed,
-    /// else the releases page. Reads the registry now (a click, not a frame).
+    /// else the releases page's address, which the shell never opens: only a `hideout-v*` release
+    /// page opens (gap 6). Reads the registry now (a click, not a frame).
     pub fn update_hideout_url(&self, id: &str) -> String {
         match Registry::open_from_env(&self.0.home) {
             Ok(reg) => {

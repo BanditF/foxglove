@@ -2550,9 +2550,12 @@ Rules:
   `min_hub_release.url` of the installed version's entry in its own source's accepted catalog
   (§12.4), only when that `url` is allowed (`https://github.com/BanditF/foxglove/releases`, or a
   path below it made of `/` and `A–Z a–z 0–9 . _ ~ + -`, no empty segment and no `..`, at most
-  512 bytes). Otherwise, and for a sideload or lab module, it opens
-  `https://github.com/BanditF/foxglove/releases`. The hub never opens any other link from a
-  catalog. The tray's Update Hideout names no module and opens the releases page.
+  512 bytes) and is a `hideout-v*` release's page (`/releases/tag/hideout-v<version>`).
+  Otherwise, and for a sideload or lab module, it opens **no web page** (there is no Hideout
+  release to open, and the hub makes no network check to find one): the Update Hideout rows
+  say "Built on this PC. A newer app comes with the next build." instead. The hub never opens
+  any other link from a catalog. The tray's Update Hideout names no module, so it says that.
+  Hideout itself is updated by `scripts/ops/deploy-hideout.ps1`, once per merged batch.
 
 ### 7.9 When the hub goes
 
