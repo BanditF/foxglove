@@ -417,6 +417,7 @@ pub static STEPS: &[Step] = &[
     step!("foxglove.plugins", super::catalog_refresh::start),
     step!("core", super::identity::start),
     step!("core", super::autostart::start),
+    step!("core", super::hideout_register::start),
 ];
 
 /// Runs `steps` in order, skipping a gated step whose key `disabled` says is off and the steps of
@@ -482,6 +483,7 @@ mod tests {
             "super::catalog_refresh::start",
             "super::identity::start",
             "super::autostart::start",
+            "super::hideout_register::start",
         ];
         assert_eq!(names, want);
     }
