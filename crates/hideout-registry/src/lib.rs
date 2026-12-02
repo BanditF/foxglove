@@ -1388,6 +1388,13 @@ impl Registry {
         if self.running.contains_key(&m.id) {
             return Err(Failure::Running(m.id));
         }
+        // The app's earlier id, when this one is its new name and holds no record yet.
+        let from = self.renamed_from(&m.id, old.is_some());
+        if let Some(f) = &from {
+            if self.running.contains_key(f) {
+                return Err(Failure::Running(f.clone()));
+            }
+        }
         // Read first: once values are set aside, only a write may still stop this.
         let text = std::fs::read(folder.join("module.toml"))?;
         // Asked before the record's copy of the file is replaced.
@@ -1425,6 +1432,16 @@ impl Registry {
                     return Err(inventory::busy().into());
                 }
                 let mut old = record.cloned();
+                // Under its new name an app keeps what its earlier id held (the Allow, what was
+                // declined, the keyboard grant): moved, never made. The program check still
+                // reads the file the Allow was for.
+                let moved_from = match (record, &from) {
+                    (None, Some(f)) => inv.modules.get(f).filter(|o| o.source == ADOPTED).cloned(),
+                    _ => None,
+                };
+                if let (None, Some(o)) = (&old, &moved_from) {
+                    old = Some(o.clone());
+                }
                 if let Some(o) = old.as_mut() {
                     if !o.same_origin(ADOPTED, None, m.kind, None) {
                         void_carried(o, now);
@@ -1432,8 +1449,7 @@ impl Registry {
                 }
                 std::fs::create_dir_all(&dir)?;
                 std::fs::write(dir.join("module.toml"), text)?;
-                let replaced = old
-                    .as_ref()
+                let replaced = record
                     .filter(|o| o.version != m.version)
                     .map(|o| base.join(&o.version));
                 let entry = Installed {
@@ -1471,6 +1487,12 @@ impl Registry {
                 };
                 inv.modules.insert(m.id.clone(), entry);
                 inv.ask(&m.id, &m.permissions);
+                if moved_from.is_some() {
+                    if let Some(f) = &from {
+                        inv.modules.remove(f);
+                        log::info!("registry: {f}: its record moved to {}", m.id);
+                    }
+                }
                 Ok(replaced)
             },
             // The record of the version it replaced goes once the saved list no longer names
@@ -1483,7 +1505,46 @@ impl Registry {
                 }
             },
         )?;
+        if let Some(f) = from.filter(|f| !self.inventory.modules.contains_key(f)) {
+            self.carry_settings(&f, &m.id, &dir);
+        }
         Ok(self.inventory.modules[&m.id].clone())
+    }
+
+    /// The earlier id of an app registered under `id` that has no record yet (`has_record`
+    /// false), when the hub's list still holds that earlier id as an adopted app (see
+    /// [`hideout_contract::module::earlier_id`]).
+    fn renamed_from(&self, id: &str, has_record: bool) -> Option<String> {
+        let f = hideout_contract::module::earlier_id(id).filter(|_| !has_record)?;
+        self.inventory
+            .modules
+            .get(f)
+            .is_some_and(|o| o.source == ADOPTED)
+            .then(|| f.to_string())
+    }
+
+    /// After an app's record moved from `from` to `id`: its turned-on state follows, and its
+    /// saved settings are copied into the new record's folder (the earlier copy stays). Both
+    /// are best effort and logged; the Allow is already saved.
+    fn carry_settings(&mut self, from: &str, id: &str, dir: &Path) {
+        if self.hub.enabled(from) {
+            if let Err(e) = self.set_enabled(id, true) {
+                log::warn!("registry: {id}: not turned on like {from}: {e}");
+            }
+        }
+        let old = self.home.join("modules").join(from);
+        let Ok(versions) = std::fs::read_dir(&old) else {
+            return;
+        };
+        let newest = versions
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+        if let Some(v) = newest {
+            if let Err(e) = copy_kept(&v.path(), dir) {
+                log::warn!("registry: {id}: settings of {from} not copied: {e}");
+            }
+        }
     }
 
     /// Before the list or an app's file names a different app under `id`: the values saved

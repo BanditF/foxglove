@@ -10,6 +10,14 @@
       "manifest": { "template": "foxglove-hub-link" }
     },
     {
+      "id": "thicket",
+      "name": "Thicket",
+      "exes": ["venv\\Scripts\\thicket.exe"],
+      "record_key": "Software\\Thicket\\Installer",
+      "known": [["LOCALAPPDATA", "Programs\\Thicket"]],
+      "manifest": { "install_folder": "hideout\\module.toml" }
+    },
+    {
       "id": "vulpes",
       "name": "Vulpes",
       "exes": ["venv\\Scripts\\arete.exe"],

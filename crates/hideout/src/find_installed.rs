@@ -1982,9 +1982,12 @@ mod data_tests {
     use super::*;
 
     #[test]
-    fn the_bundled_list_still_has_the_two_known_apps() {
+    fn the_bundled_list_still_has_the_known_apps() {
         let ids: Vec<&str> = products().iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["foxglove", "vulpes"]);
+        assert_eq!(ids, ["foxglove", "thicket", "vulpes"]);
+        let t = product("thicket").unwrap();
+        assert_eq!(t.name, "Thicket");
+        assert!(matches!(t.manifest, ManifestSource::InstallFolder(_)));
         assert!(matches!(
             product("foxglove").unwrap().manifest,
             ManifestSource::Builtin(_)
