@@ -342,6 +342,7 @@ fn a_new_program_file_voids_the_grant_and_the_old_file_does_not_revive_it() {
             false,
         )
         .unwrap();
+    f.reg.stop_keeping(ID).unwrap();
     f.reg.set_enabled(ID, true).unwrap();
     assert!(f.reg.pre_launch(ID).is_ok());
     assert!(f.reg.void_if_changed(ID, NOW).unwrap().is_none());
@@ -456,6 +457,8 @@ fn allow_all(f: &mut Fx) {
     f.reg
         .approve_listed(ID, list.code(), &all, &[], NOW, "dialog", false)
         .unwrap();
+    // The app key from a dialog Allow has its own tests (allow_identity.rs).
+    f.reg.stop_keeping(ID).unwrap();
     f.reg.set_enabled(ID, true).unwrap();
 }
 
@@ -771,6 +774,7 @@ fn permission_view_reports_pending_granted_declined_void_and_last_choice() {
     assert!(v.pending.is_empty());
     assert_eq!(v.bound.as_ref().unwrap().by, "dialog");
     assert!(v.void.is_none());
+    f.reg.stop_keeping(ID).unwrap();
 
     // A new program file voids it: granted empties, last_choice remembers the choice.
     std::fs::write(&f.exe, b"program v2").unwrap();

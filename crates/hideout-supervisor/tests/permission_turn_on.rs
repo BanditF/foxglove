@@ -204,6 +204,12 @@ fn an_allow_starts_a_module_that_waited_for_the_ok_and_the_row_never_blames_a_cr
     };
     let all = strs(&["hub.notify", "ui.window"]);
     sup.grant_listed(id, &code(), &all, &[], "dialog").unwrap();
+    // This test is about an app whose Allow is tied to one build; the app key from a dialog
+    // Allow (which survives a rebuild) has its own tests in the registry crate.
+    Registry::open_from_env(&home)
+        .unwrap()
+        .stop_keeping(id)
+        .unwrap();
     sup.turn_on(id).unwrap();
     let running = sup.pid(id).map(|pid| Process::open(pid).unwrap());
     sup.turn_off(id).unwrap();

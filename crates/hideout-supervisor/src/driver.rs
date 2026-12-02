@@ -3582,7 +3582,7 @@ impl Supervisor {
                     .modules
                     .get(id)
                     .and_then(|m| m.bound.as_ref())
-                    .is_some_and(|b| b.follow.is_some())
+                    .is_some_and(|b| b.follow.is_some() || b.keyed.is_some())
             {
                 // The pin is dropped on return; the caller runs the keep step again.
                 return Err(RETRY_KEPT.to_string());
@@ -4369,6 +4369,20 @@ pub fn stop_keeping_in(home: &Path, id: &str) -> Result<bool, String> {
     let was = reg.stop_keeping(id).map_err(|e| format!("{e:?}"))?;
     log::info!("permissions: {id}: keeping the OK for the folder turned off by user");
     Ok(was)
+}
+
+/// "Turn on" of Keep my OK for new builds: the identity key for an app already allowed, against
+/// the list whose code is `list_code` ([`Registry::keep_keyed`]). Widens nothing the user has
+/// not allowed; the router's grants stay as they are.
+pub fn keep_keyed_in(home: &Path, id: &str, list_code: &str) -> Result<bool, String> {
+    let mut reg = Registry::open_with(home, hideout_registry::DevFlags::from_env())
+        .map_err(|e| format!("{e:?}"))?;
+    let now = hideout_registry::catalogs::now_utc();
+    let on = reg
+        .keep_keyed(id, list_code, &now, "dialog")
+        .map_err(|e| e.id().map_or_else(|| format!("{e:?}"), String::from))?;
+    log::info!("permissions: {id}: keeping the OK for new builds turned on by user");
+    Ok(on)
 }
 
 /// Which permission list module `id` shows in the registry (its code, as the dialog gives it):

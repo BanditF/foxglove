@@ -2702,6 +2702,9 @@ pub(crate) mod tests {
             false,
         )
         .unwrap();
+        // These fixtures model a program change that voids the OK; the identity key has its own
+        // tests (hideout-registry allow_identity), so it is cleared here.
+        reg.stop_keeping(GADGET).unwrap();
         assert_eq!(reg.inventory.modules[GADGET].granted, ["hub.notify"]);
     }
 

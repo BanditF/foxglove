@@ -10,11 +10,11 @@ use crate::egui;
 use crate::keyboard_grant::{DIALOG_FOOTER, DIALOG_ITEMS, OWN_PERMISSION};
 use crate::keyboard_grant_ui::rgb as c;
 use crate::permission_dialog::{
-    earlier_label, item_mark, keep_understand_said, keep_warning, keyboard_line, needs_ok_heading,
-    All, FirstRun, Group, ItemWord, Keep, KeepAnswer, KeepConfirm, PermAnswer, PermDialog,
-    PermHeader, Section, ARGS_NOTE, ARGS_OPEN_LINES, CANCEL, CHANGE, FIRST_RUN_INTRO, HIDE,
-    HISTORY_SHOWN, KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_NOW, NO_SWITCH,
-    NO_SWITCH_LINE, SHOW, TURN_ALL_OFF, TURN_OFF, UNDERSTAND,
+    earlier_label, item_mark, keyboard_line, needs_ok_heading, All, FirstRun, Group, ItemWord,
+    KeepAnswer, KeepConfirm, PermAnswer, PermDialog, PermHeader, Section, ARGS_NOTE,
+    ARGS_OPEN_LINES, CANCEL, CHANGE, FIRST_RUN_INTRO, HIDE, HISTORY_SHOWN, KEEP_CONFIRM_CARE,
+    KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_NOW, NO_SWITCH, NO_SWITCH_LINE, SHOW,
+    TURN_ALL_OFF, TURN_OFF, UNDERSTAND,
 };
 use crate::theme::Tokens;
 
@@ -80,9 +80,7 @@ pub(crate) fn perm_dialog_ids(
     let screen_h = ctx.content_rect().height();
     // The height of everything but the list, as drawn last frame; the first frame guesses.
     let fixed_id = egui::Id::new("hideout.permission-dialog.fixed");
-    let fixed: f32 = ctx
-        .data(|m| m.get_temp::<f32>(fixed_id))
-        .unwrap_or(if d.keep.is_some() { 330.0 } else { 250.0 });
+    let fixed: f32 = ctx.data(|m| m.get_temp::<f32>(fixed_id)).unwrap_or(250.0);
     let title = d.title();
     let modal = egui::Modal::new(egui::Id::new("hideout.permission-dialog"))
         .frame(crate::kit::dialog_frame(&ctx.style()))
@@ -653,14 +651,14 @@ fn no_switch_ui(ui: &mut egui::Ui, t: &Tokens, d: &PermDialog) {
     });
 }
 
-/// The limits line, the binding lines, the app path, the keep box and the list code of one
-/// dialog.
+/// The limits line, the binding lines (which say whether the Allow carries to new builds) and
+/// the list code of one dialog.
 /// `code`: the list code is drawn here (a dialog of one app has it in its last row).
 fn binding_ui(
     ui: &mut egui::Ui,
     t: &Tokens,
     d: &mut PermDialog,
-    ids: &mut Vec<egui::Id>,
+    _ids: &mut Vec<egui::Id>,
     code: bool,
 ) {
     if let Some(line) = d.limits_line() {
@@ -674,97 +672,11 @@ fn binding_ui(
     for line in lines {
         ui.add(egui::Label::new(fine(ui, line).color(c(t.text_muted))).wrap());
     }
-    let more = d.keep_more();
-    if let Some(k) = d.keep.as_mut() {
-        let helper = KeepHelper {
-            nothing: d.items.is_empty(),
-            more,
-        };
-        keep_block(ui, t, &d.name, &d.path, helper, k, ids);
-    }
     if code {
         ui.add(
             egui::Label::new(fine(ui, format!("List code {}", d.code)).color(c(t.text_muted)))
                 .selectable(true),
         );
-    }
-}
-
-/// Which helper the keep box has: the one of an app that asks for nothing, and the sentence
-/// added to it (#1529).
-#[derive(Clone, Copy)]
-struct KeepHelper {
-    nothing: bool,
-    more: Option<&'static str>,
-}
-
-/// The "Keep my OK after updates in this folder" box in the dialog, under the binding lines (so
-/// it stays outside the scrolling list), with its helper, and once checked the warning and the
-/// "I understand" box.
-fn keep_block(
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    name: &str,
-    path: &str,
-    helper: KeepHelper,
-    k: &mut Keep,
-    ids: &mut Vec<egui::Id>,
-) {
-    let file = crate::permission_dialog::file_of(path);
-    ui.add_space(8.0);
-    let refused = k.is_refused();
-    let mut on = k.on;
-    let r = outlined(ui, t, |ui| {
-        ui.add_enabled(
-            !refused,
-            egui::Checkbox::new(
-                &mut on,
-                egui::RichText::new(KEEP_LABEL).strong().color(c(t.text)),
-            ),
-        )
-    });
-    if r.changed() {
-        k.set_on(on);
-    }
-    let said = k.said();
-    // An app that asks for nothing: the helper speaks of the OK, not of "what you allowed".
-    let mut desc = if helper.nothing && !refused {
-        crate::permission_dialog::keep_helper_nothing(name, &file)
-    } else {
-        k.description(name, &file)
-    };
-    desc.push_str(helper.more.unwrap_or(""));
-    let node_desc = desc.clone();
-    ui.ctx().accesskit_node_builder(r.id, |n| {
-        n.set_label(said);
-        n.set_description(node_desc);
-    });
-    if !refused {
-        ids.push(r.id);
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(24.0);
-        ui.add(egui::Label::new(fine(ui, desc).color(c(t.text_muted))).wrap());
-    });
-    if k.on && !refused {
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.vertical(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(keep_warning(name, &file)).color(c(t.attention)),
-                    )
-                    .wrap(),
-                );
-                let mut u = k.understood;
-                let ur = check(ui, t, &mut u, UNDERSTAND);
-                k.understood = u;
-                let said = keep_understand_said(name, &file);
-                ui.ctx()
-                    .accesskit_node_builder(ur.id, |n| n.set_label(said));
-                ids.push(ur.id);
-            });
-        });
     }
 }
 
@@ -790,6 +702,10 @@ pub(crate) fn keep_confirm_ids(
             );
             ui.add_space(6.0);
             ui.add(egui::Label::new(egui::RichText::new(k.line()).color(c(t.attention))).wrap());
+            ui.add(
+                egui::Label::new(egui::RichText::new(KEEP_CONFIRM_CARE).color(c(t.attention)))
+                    .wrap(),
+            );
             ui.add_space(4.0);
             ui.add(
                 egui::Label::new(egui::RichText::new(&k.folder).monospace())
@@ -1136,7 +1052,9 @@ pub fn section_ui(
                         }
                     }
                 });
-                ui.label(fine(ui, k.helper()).color(c(t.text_muted)));
+                for line in k.helper_lines() {
+                    ui.add(egui::Label::new(fine(ui, line).color(c(t.text_muted))).wrap());
+                }
                 ui.label(fine(ui, k.folder.as_str()).color(c(t.text_muted)));
             }
             if let Some(n) = &s.note {

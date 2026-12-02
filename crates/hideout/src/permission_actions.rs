@@ -20,10 +20,9 @@ use hideout_shell::modules_list::offers_turn_off;
 use hideout_shell::permission_dialog::{
     file_of, first_run_header, header, keep_allow_first, keep_changed_open, keep_history,
     keep_off_note, keep_void_line, update_no_switch_body, Allowed, ChannelClass, FirstRun, Group,
-    HeaderKind, ItemWord, Keep, KeepAnswer, KeepConfirm, KeepRow, KeepState, KeyboardChoice,
-    ListItem, PermAnswer, PermDialog, PermHeader, Reach, Reason, Section, SectionItem, Stream,
-    BUSY, KEEP_NOT_SAVED, KEEP_REFUSED, KEEP_SYNCED, KEEP_SYNC_UNKNOWN, NOT_SAVED,
-    QUEUED_NO_SWITCH_BODY,
+    HeaderKind, ItemWord, Keep, KeepAnswer, KeepCause, KeepConfirm, KeepRow, KeepState,
+    KeyboardChoice, ListItem, PermAnswer, PermDialog, PermHeader, Reach, Reason, Section,
+    SectionItem, Stream, VoidCause, BUSY, KEEP_NOT_SAVED, NOT_SAVED, QUEUED_NO_SWITCH_BODY,
 };
 use hideout_shell::permission_dialog_ui::{
     first_run_dialog_ui, keep_confirm_ui, perm_dialog_ui, perm_header_ui, section_ui,
@@ -451,42 +450,61 @@ fn reach_of(contains: bool, runs: RunMode, v: &View) -> Reach {
     }
 }
 
-/// Whether the choice is live now: set, and the binding still holds.
+/// Whether the OK carries to new builds now: a key (or an older folder choice) is set, and the
+/// binding still holds.
 fn keep_is_on(v: &View) -> bool {
     v.bound
         .as_ref()
-        .is_some_and(|b| b.follow.is_some() && !b.void)
+        .is_some_and(|b| (b.follow.is_some() || b.keyed.is_some()) && !b.void)
         && v.void.is_none()
 }
 
-/// The dialog's "Keep my OK after updates in this folder": only for an adopted app with a path;
-/// refused for a folder that is not on this PC's own drive; checked when already on.
+/// Why this app's OK does not carry to new builds, or `None` when it does.
+fn keep_cause(v: &View) -> Option<KeepCause> {
+    use hideout_registry::sync_root::SyncAnswer;
+    if !hideout_registry::permission::on_local_fixed_drive(&v.listing.exe_path) {
+        return Some(KeepCause::Drive);
+    }
+    match v.folder_sync {
+        SyncAnswer::Synced => Some(KeepCause::Synced),
+        SyncAnswer::Unknown => Some(KeepCause::SyncUnknown),
+        SyncAnswer::Local if v.open_to_others => Some(KeepCause::OpenToOthers),
+        SyncAnswer::Local => None,
+    }
+}
+
+/// Why a kept OK went void (or is about to): where the app runs now against where it was
+/// allowed, then its arguments, else the folder. `None` when nothing was kept or it is not void.
+fn void_cause(v: &View) -> Option<VoidCause> {
+    let b = v
+        .bound
+        .as_ref()
+        .filter(|b| (b.follow.is_some() || b.keyed.is_some()) && (b.void || v.void.is_some()))?;
+    let moved = !b.exe_path.is_empty()
+        && (v.listing.exe_path.is_empty()
+            || !hideout_registry::keyboard::same_path(&b.exe_path, &v.listing.exe_path)
+            || !Path::new(&v.listing.exe_path).exists());
+    Some(if moved {
+        VoidCause::Moved
+    } else if b.run_args != v.listing.run_args {
+        VoidCause::Arguments
+    } else {
+        VoidCause::Folder
+    })
+}
+
+/// What the dialog says about new builds: whether the Allow will carry to them, and why not when
+/// it won't; only for an adopted app with a path (not a one-run app, #1452).
 fn keep_choice(v: &View) -> Option<Keep> {
-    // Not offered for an app whose OK is for one run (#1452); the registry refuses it too.
     if !v.adopted || v.listing.exe_path.is_empty() || v.one_run.is_some() {
         return None;
     }
-    Some(
-        if !hideout_registry::permission::on_local_fixed_drive(&v.listing.exe_path) {
-            Keep::refused()
-        } else {
-            match sync_line(v) {
-                Some(why) => Keep::refused_with(why),
-                None => Keep::offered(keep_is_on(v)),
-            }
-        },
-    )
-}
-
-/// Why "Keep my OK" is off for a folder a cloud service keeps in step, or one Hideout could not
-/// read (#1465); `None` for a folder that stays on this PC.
-fn sync_line(v: &View) -> Option<&'static str> {
-    use hideout_registry::sync_root::SyncAnswer;
-    match v.folder_sync {
-        SyncAnswer::Local => None,
-        SyncAnswer::Synced => Some(KEEP_SYNCED),
-        SyncAnswer::Unknown => Some(KEEP_SYNC_UNKNOWN),
-    }
+    let mut keep = match keep_cause(v) {
+        Some(why) => Keep::refused(why),
+        None => Keep::offered(),
+    };
+    keep.void = void_cause(v);
+    Some(keep)
 }
 
 /// The app file changed under "Keep my OK" (#1465): what carried over still runs, and Sensitive
@@ -580,7 +598,9 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
                     if a.by == hideout_registry::permission::FOLLOW_ATTESTED_BY {
                         return keep_history(&time_words(&a.at), grew);
                     }
-                    if a.by == hideout_registry::dev_folder::DEV_ATTESTED_BY {
+                    if a.by == hideout_registry::dev_folder::DEV_ATTESTED_BY
+                        || a.by == hideout_registry::permission::IDENTITY_ATTESTED_BY
+                    {
                         use hideout_supervisor::words::{new_build_line, NewBuild};
                         // TODO(S2): with the diff, `AsksMore(new_only)` when the build grew.
                         let what = if grew > 0 {
@@ -614,14 +634,8 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
     let kept_void = v
         .bound
         .as_ref()
-        .filter(|b| b.follow.is_some() && b.void)
-        .map(|b| {
-            let moved = !b.exe_path.is_empty()
-                && (v.listing.exe_path.is_empty()
-                    || !hideout_registry::keyboard::same_path(&b.exe_path, &v.listing.exe_path)
-                    || !Path::new(&v.listing.exe_path).exists());
-            keep_void_line(moved, &time_words(&b.at))
-        });
+        .filter(|b| (b.follow.is_some() || b.keyed.is_some()) && b.void)
+        .and_then(|b| void_cause(v).map(|c| keep_void_line(c, &time_words(&b.at))));
     let keep = keep_row(&name, v);
     Some(Section {
         id: id.into(),
@@ -637,16 +651,22 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
     })
 }
 
+/// The app has an OK to keep: something is allowed, or it asks for nothing and was allowed.
+fn has_ok(v: &View) -> bool {
+    !v.granted.is_empty() || (v.listing.items.is_empty() && v.bound.is_some())
+}
+
 /// Whether the choice can be turned on for this fresh view: the OK is live (not void, grants
 /// stay), the app is an adopted one on this PC's own drive.
 fn keep_can_turn_on(v: &View) -> bool {
     v.adopted
         && v.one_run.is_none()
         && v.void.is_none()
-        && !v.granted.is_empty()
-        && v.bound.as_ref().is_some_and(|b| !b.void)
-        && hideout_registry::permission::on_local_fixed_drive(&v.listing.exe_path)
-        && sync_line(v).is_none()
+        && has_ok(v)
+        && v.bound
+            .as_ref()
+            .is_some_and(|b| !b.void && b.by == hideout_registry::permission::FOLLOW_SET_BY)
+        && keep_cause(v).is_none()
 }
 
 /// The Permissions section's row for the choice; `None` for a module with no app path.
@@ -656,16 +676,23 @@ fn keep_row(name: &str, v: &View) -> Option<KeepRow> {
     }
     let path = &v.listing.exe_path;
     let state = if keep_is_on(v) {
-        match sync_line(v) {
-            Some(why) => KeepState::OnHeld(why.into()),
-            None => KeepState::On,
+        let b = v.bound.as_ref();
+        match keep_cause(v) {
+            // Only the identity key waits on who else can change the folder.
+            Some(KeepCause::OpenToOthers) if b.is_some_and(|b| b.keyed.is_none()) => {
+                KeepState::OnFolder
+            }
+            Some(why) => KeepState::OnHeld(why),
+            None if b.is_some_and(|b| b.keyed.is_some()) => KeepState::On,
+            None => KeepState::OnFolder,
         }
-    } else if v.granted.is_empty() || v.bound.is_none() || v.void.is_some() {
+    } else if !has_ok(v) || v.bound.is_none() || v.void.is_some() {
         KeepState::Unavailable(keep_allow_first(name))
-    } else if !hideout_registry::permission::on_local_fixed_drive(path) {
-        KeepState::Unavailable(KEEP_REFUSED.into())
-    } else if let Some(why) = sync_line(v) {
-        KeepState::Unavailable(why.into())
+    } else if let Some(why) = keep_cause(v) {
+        KeepState::Blocked(why)
+    } else if !keep_can_turn_on(v) {
+        // Allowed outside the window: only a new Allow in the window can keep it.
+        KeepState::Unavailable(hideout_shell::permission_dialog::keep_press_change().into())
     } else {
         KeepState::Off
     };
@@ -1612,15 +1639,7 @@ impl PermUi {
             self.note(&k.id, keep_allow_first(&k.name));
             return;
         }
-        let r = hideout_supervisor::driver::grant_listed_dialog_in(
-            &self.home,
-            &self.hub,
-            &k.id,
-            &k.code,
-            &[],
-            &[],
-            true,
-        );
+        let r = hideout_supervisor::driver::keep_keyed_in(&self.home, &k.id, &k.code);
         match r {
             Ok(_) => self.refresh(),
             Err(e) if e.contains("list_changed") => {
@@ -2272,6 +2291,32 @@ mod tests {
         }
     }
 
+    /// A program change that voids the OK is what many tests below are about; the identity key
+    /// (keeps it across rebuilds) has its own tests, so it is cleared before the file changes.
+    fn unkey(f: &Fx) {
+        let path = f.home.join("inventory.json");
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if let Some(b) = v["modules"][ID]["bound"].as_object_mut() {
+            b.remove("keyed");
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    }
+
+    /// Turns the identity key into the older folder choice (what an earlier build saved), so the
+    /// tests of that path still have one to look at.
+    fn legacy_follow(f: &Fx) {
+        let path = f.home.join("inventory.json");
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if let Some(b) = v["modules"][ID]["bound"].as_object_mut() {
+            if let Some(k) = b.remove("keyed") {
+                b.insert("follow".into(), k);
+            }
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    }
+
     fn view(f: &Fx) -> View {
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -2614,6 +2659,7 @@ mod tests {
         f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
         assert!(view(&f).granted.iter().any(|g| g.raw == "net"));
         // A rebuilt file at the same place, then the same app moved to a new place.
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -2706,6 +2752,7 @@ mod tests {
         f.ui.answer(PermAnswer::Allow(a)).unwrap();
         assert_eq!(view(&f).granted.len(), 1);
         // The program file changes: the next launch voids the grant.
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -2760,6 +2807,7 @@ mod tests {
         let a = f.ui.dialog.as_ref().unwrap().allowed();
         assert_eq!(a.chosen.len(), 3);
         f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -2865,7 +2913,7 @@ mod tests {
         f.ui.open(ID, Opener::Header);
         let d = f.ui.dialog.clone().unwrap();
         // Keep is never pre-set, and sending Allow does not turn it on.
-        assert_eq!(d.keep, Some(Keep::offered(false)));
+        assert_eq!(d.keep, Some(Keep::offered()));
         assert!(!d.allowed().keep);
         assert!(f.ui.answer(PermAnswer::NotNow).is_none());
         let v = view(&f);
@@ -2875,6 +2923,7 @@ mod tests {
     }
 
     fn rebuilt_dialog(f: &mut Fx) -> PermDialog {
+        unkey(f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -4023,6 +4072,7 @@ appcontainer = true
     fn updated_with_more(tag: &str, more: &[&str]) -> Fx {
         let mut f = fx(tag, &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         let mut perms = vec!["hub.notify", "screens.write"];
         perms.extend_from_slice(more);
@@ -4215,6 +4265,7 @@ appcontainer = true
             "Updated to 1.1.0 on 13 Nov 2026. Your OK stayed; 1 new thing waits for it."
         );
         // The program then changes without a signed update: Changed wins over More.
+        unkey(&f);
         std::fs::write(&f.exe, b"another program").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -4227,6 +4278,7 @@ appcontainer = true
     fn a_smaller_update_drops_only_the_item_no_longer_asked_and_shows_no_header() {
         let mut f = fx("less", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         std::fs::write(
             f.folder.join("module.toml"),
@@ -4368,52 +4420,116 @@ appcontainer = true
         assert_eq!(date_words("later"), "later");
     }
 
-    /// Checks the dialog's keep box (understanding included) and presses Allow.
-    fn allow_keeping(f: &mut Fx, how: Opener, keep: bool) {
-        f.ui.open(ID, how);
-        let mut d = f.ui.dialog.clone().expect("the dialog opens");
-        let k = d.keep.as_mut().expect("the keep box is offered");
-        k.set_on(keep);
-        k.understood = keep;
-        assert!(f.ui.answer(PermAnswer::Allow(d.allowed())).is_some());
-    }
-
-    fn follow_of(f: &Fx) -> Option<hideout_registry::inventory::FollowFolder> {
-        view(f).bound.and_then(|b| b.follow)
+    /// The key (or the older folder choice) the app carries now.
+    fn kept_of(f: &Fx) -> Option<hideout_registry::inventory::FollowFolder> {
+        view(f).bound.and_then(|b| b.keyed.or(b.follow))
     }
 
     #[test]
-    fn the_choice_is_set_only_by_a_checked_and_understood_allow_in_the_dialog() {
+    fn an_allow_in_the_dialog_keeps_the_ok_for_new_builds_with_no_box() {
         let mut f = fx("keep-dialog", &["hub.notify", "screens.write"]);
-        // Offered, off by default; a plain Allow leaves no follow.
         f.ui.open(ID, Opener::TurnOn);
         let d = f.ui.dialog.clone().unwrap();
-        assert_eq!(d.keep, Some(Keep::offered(false)));
+        assert_eq!(d.keep, Some(Keep::offered()));
+        assert!(!d.allowed().keep, "the answer never carries a keep box");
+        assert!(kept_of(&f).is_none());
         assert!(f.ui.answer(PermAnswer::Allow(d.allowed())).is_some());
-        assert!(follow_of(&f).is_none());
-        // Checked but not understood: not sent.
-        f.ui.open(ID, Opener::Change);
-        let mut d = f.ui.dialog.clone().unwrap();
-        d.keep.as_mut().unwrap().set_on(true);
-        assert!(!d.allowed().keep);
-        f.ui.answer(PermAnswer::NotNow);
-        assert!(follow_of(&f).is_none());
-        // Checked and understood: set, with the folder and file of the app, by the dialog.
-        allow_keeping(&mut f, Opener::Change, true);
-        let fo = follow_of(&f).expect("kept");
-        assert_eq!(fo.by, "dialog");
-        assert_eq!(fo.file_name, "vulpes.exe");
-        // The dialog now opens with the box checked; an Allow that leaves it alone keeps it.
-        f.ui.open(ID, Opener::Change);
-        let d = f.ui.dialog.clone().unwrap();
-        assert_eq!(d.keep, Some(Keep::offered(true)));
-        assert!(f.ui.answer(PermAnswer::Allow(d.allowed())).is_some());
-        assert!(follow_of(&f).is_some());
-        // Unchecking in the dialog and pressing Allow clears it; the grants stay.
+        // N2: the key and the Allow both say the dialog wrote them.
+        let b = view(&f).bound.expect("allowed");
+        let key = b.keyed.clone().expect("carried");
+        assert_eq!(key.by, "dialog");
+        assert_eq!(b.by, "dialog");
+        assert_eq!(key.file_name, "vulpes.exe");
+        assert!(b.follow.is_none());
+        // Turn off clears it and leaves the grants.
         let granted = view(&f).granted.len();
-        allow_keeping(&mut f, Opener::Change, false);
-        assert!(follow_of(&f).is_none());
+        f.ui.keep_off(ID);
+        assert!(kept_of(&f).is_none());
         assert_eq!(view(&f).granted.len(), granted);
+        // An older folder choice is replaced by the next Allow that adds something.
+        f.ui.keep_confirm = None;
+        f.ui.open_keep_confirm(ID);
+        f.ui.answer_keep(KeepAnswer::Keep);
+        legacy_follow(&f);
+        assert!(view(&f).bound.unwrap().follow.is_some());
+        readopt(
+            &f,
+            manifest(&f.exe, &["hub.notify", "screens.write", "lighting.lease"]),
+        );
+        f.ui.refresh();
+        assert!(allow_all(&mut f, Opener::Header).is_some());
+        let b = view(&f).bound.unwrap();
+        assert!(b.keyed.is_some() && b.follow.is_none());
+    }
+
+    #[test]
+    fn a_dialog_that_cannot_carry_the_allow_stores_no_key() {
+        use hideout_registry::dev_folder::DevProbes;
+        use hideout_registry::drive::SystemDrives;
+        use hideout_registry::sync_root::{SyncAnswer, SyncProbe};
+        #[derive(Clone, Copy)]
+        struct Fake(SyncAnswer);
+        impl SyncProbe for Fake {
+            fn check(&self, _: &str) -> SyncAnswer {
+                self.0
+            }
+        }
+        for answer in [SyncAnswer::Synced, SyncAnswer::Unknown] {
+            let f = fx("keep-no-key", &["hub.notify", "screens.write"]);
+            let mut reg = Registry::open(&f.home, false).unwrap();
+            reg.set_dev_probes(DevProbes {
+                drives: std::sync::Arc::new(SystemDrives),
+                sync: std::sync::Arc::new(Fake(answer)),
+            });
+            let v = reg.permission_view(ID).unwrap();
+            assert!(matches!(
+                keep_choice(&v).map(|k| k.is_refused()),
+                Some(true)
+            ));
+            let list = v.listing.code().to_string();
+            let granted: Vec<String> = v.pending.to_vec();
+            reg.approve_listed(ID, &list, &granted, &[], NOW, "dialog", false)
+                .unwrap();
+            let b = reg.permission_view(ID).unwrap().bound.expect("allowed");
+            assert!(b.keyed.is_none(), "{answer:?}: no key");
+        }
+    }
+
+    /// An app that asks for nothing: its dialog Allow keys it, and the row then reads On.
+    #[test]
+    fn an_app_that_asks_for_nothing_reads_on_after_its_allow() {
+        let mut f = fx("keep-nothing", &[]);
+        f.ui.open(ID, Opener::TurnOn);
+        let d = f.ui.dialog.clone().expect("the dialog opens");
+        assert!(d.items.is_empty());
+        assert!(f.ui.answer(PermAnswer::Allow(d.allowed())).is_some());
+        let v = view(&f);
+        assert!(kept_of(&f).is_some(), "the Allow is kept");
+        let row = keep_row(&v.listing.name, &v).expect("a row");
+        assert!(matches!(row.state, KeepState::On), "{:?}", row.state);
+    }
+
+    /// An app allowed outside the window cannot be turned on from the row (the setter would
+    /// refuse): the row says what to press instead and offers no button.
+    #[test]
+    fn an_app_allowed_outside_the_window_points_to_change_not_turn_on() {
+        let f = fx("keep-cli", &["hub.notify", "screens.write"]);
+        let mut reg = Registry::open(&f.home, false).unwrap();
+        let v = reg.permission_view(ID).unwrap();
+        let list = v.listing.code().to_string();
+        let all: Vec<String> = v.pending.to_vec();
+        reg.approve_listed(ID, &list, &all, &[], NOW, "cli", false)
+            .unwrap();
+        let v = view(&f);
+        assert!(!keep_can_turn_on(&v));
+        let row = keep_row(&v.listing.name, &v).expect("a row");
+        match row.state {
+            KeepState::Unavailable(t) => {
+                assert_eq!(t, hideout_shell::permission_dialog::keep_press_change());
+                assert!(t.len() <= 64);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -4425,27 +4541,16 @@ appcontainer = true
             row(&f).state,
             KeepState::Unavailable(keep_allow_first(&view(&f).listing.name))
         );
+        // The Allow in the dialog carries: the row reads On, with Turn off.
         allow_all(&mut f, Opener::TurnOn).unwrap();
-        assert_eq!(row(&f).state, KeepState::Off);
-        let granted = view(&f).granted.clone();
-        // Turn on… opens the confirm, which writes nothing; Cancel leaves it off.
-        f.ui.open_keep_confirm(ID);
-        let k = f.ui.keep_confirm.clone().expect("the confirm opens");
-        assert_eq!(k.file, "vulpes.exe");
-        assert_eq!(k.folder, f.exe.parent().unwrap().display().to_string());
-        assert!(follow_of(&f).is_none());
-        f.ui.answer_keep(KeepAnswer::Cancel);
-        assert!(f.ui.keep_confirm.is_none() && follow_of(&f).is_none());
-        // Keep my OK sets it and leaves every grant as it was.
-        f.ui.open_keep_confirm(ID);
-        f.ui.answer_keep(KeepAnswer::Keep);
-        assert!(f.ui.keep_confirm.is_none());
-        assert_eq!(follow_of(&f).unwrap().by, "dialog");
-        assert_eq!(view(&f).granted, granted);
         assert_eq!(row(&f).state, KeepState::On);
-        // Turn off clears only the choice and says so.
+        assert_eq!(
+            row(&f).button(),
+            Some(hideout_shell::permission_dialog::TURN_OFF)
+        );
+        let granted = view(&f).granted.clone();
         f.ui.keep_off(ID);
-        assert!(follow_of(&f).is_none());
+        assert!(kept_of(&f).is_none());
         assert_eq!(view(&f).granted, granted);
         assert_eq!(row(&f).state, KeepState::Off);
         let note =
@@ -4456,6 +4561,71 @@ appcontainer = true
                 .note
                 .clone();
         assert_eq!(note, Some(keep_off_note(Some(&view(&f).listing.name))));
+        // Turn on… opens the confirm, which writes nothing; Cancel leaves it off.
+        f.ui.open_keep_confirm(ID);
+        let k = f.ui.keep_confirm.clone().expect("the confirm opens");
+        assert_eq!(k.file, "vulpes.exe");
+        assert_eq!(k.folder, f.exe.parent().unwrap().display().to_string());
+        assert!(kept_of(&f).is_none());
+        f.ui.answer_keep(KeepAnswer::Cancel);
+        assert!(f.ui.keep_confirm.is_none() && kept_of(&f).is_none());
+        // Keep my OK sets the key (both the key and the Allow say the dialog) and leaves every
+        // grant as it was.
+        f.ui.open_keep_confirm(ID);
+        f.ui.answer_keep(KeepAnswer::Keep);
+        assert!(f.ui.keep_confirm.is_none());
+        assert_eq!(kept_of(&f).unwrap().by, "dialog");
+        assert_eq!(view(&f).bound.unwrap().by, "dialog");
+        assert_eq!(view(&f).granted, granted);
+        assert_eq!(row(&f).state, KeepState::On);
+    }
+
+    /// The row for each cause the OK does not carry: On with the cause when a key is set, the
+    /// cause and what to do when it is off, and the older folder choice reads On either way.
+    #[test]
+    fn the_row_names_the_cause_when_nothing_carries() {
+        use hideout_registry::sync_root::SyncAnswer;
+        let mut f = fx("keep-causes", &["hub.notify", "screens.write"]);
+        allow_all(&mut f, Opener::TurnOn).unwrap();
+        let name = view(&f).listing.name.clone();
+        let on = view(&f);
+        for (change, cause) in [
+            (
+                Box::new(|v: &mut View| v.folder_sync = SyncAnswer::Synced)
+                    as Box<dyn Fn(&mut View)>,
+                KeepCause::Synced,
+            ),
+            (
+                Box::new(|v: &mut View| v.folder_sync = SyncAnswer::Unknown),
+                KeepCause::SyncUnknown,
+            ),
+            (
+                Box::new(|v: &mut View| v.open_to_others = true),
+                KeepCause::OpenToOthers,
+            ),
+        ] {
+            // Key set: On, with the cause in place of the helper, and Turn off.
+            let mut v = on.clone();
+            change(&mut v);
+            let row = keep_row(&name, &v).unwrap();
+            assert_eq!(row.state, KeepState::OnHeld(cause), "{cause:?}");
+            assert_eq!(row.word(), "On");
+            assert_eq!(row.helper_lines(), [cause.why()]);
+            assert!(row.said().ends_with(cause.why()));
+            // Key off: Off with no button, the cause and what to do.
+            let mut off = v.clone();
+            off.bound.as_mut().unwrap().keyed = None;
+            let row = keep_row(&name, &off).unwrap();
+            assert_eq!(row.state, KeepState::Blocked(cause), "{cause:?}");
+            assert_eq!(row.button(), None);
+            assert_eq!(row.helper_lines(), [cause.why(), cause.next()]);
+        }
+        // The older folder choice does not wait on who else can change the folder.
+        let mut old = on.clone();
+        old.open_to_others = true;
+        let b = old.bound.as_mut().unwrap();
+        b.follow = b.keyed.take();
+        assert_eq!(keep_row(&name, &old).unwrap().state, KeepState::OnFolder);
     }
 
     /// #1644: an entry kept over a busy app file never outlives a change to what is saved.
@@ -4465,6 +4635,7 @@ appcontainer = true
         use std::os::windows::fs::OpenOptionsExt;
         let mut f = fx("keep-busy-off", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
+        f.ui.keep_off(ID);
         f.ui.open_keep_confirm(ID);
         f.ui.answer_keep(KeepAnswer::Keep);
         let shown_on = |f: &Fx| {
@@ -4487,6 +4658,7 @@ appcontainer = true
     fn a_list_that_changed_while_the_confirm_was_open_changes_nothing() {
         let mut f = fx("keep-stale", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
+        f.ui.keep_off(ID);
         f.ui.open_keep_confirm(ID);
         // The app asks for more while the confirm is open.
         std::fs::write(
@@ -4499,7 +4671,7 @@ appcontainer = true
             .unwrap();
         f.ui.answer_keep(KeepAnswer::Keep);
         assert!(f.ui.keep_confirm.is_none());
-        assert!(follow_of(&f).is_none(), "nothing was changed");
+        assert!(kept_of(&f).is_none(), "nothing was changed");
         let note =
             f.ui.entries
                 .iter()
@@ -4521,11 +4693,9 @@ appcontainer = true
             i.checked = true;
             i.confirmed = true;
         }
-        let k = d.keep.as_mut().expect("the keep box is offered");
-        k.set_on(true);
-        k.understood = true;
         assert!(f.ui.answer(PermAnswer::Allow(d.allowed())).is_some());
         assert_eq!(view(&f).granted.len(), 2);
+        legacy_follow(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
         assert!(reg.keep_followed(ID, NOW).unwrap());
@@ -4550,8 +4720,6 @@ appcontainer = true
         );
     }
 
-    /// #1465: Keep is on but the folder syncs or cannot be read: the row stays On with Turn off
-    /// and shows why nothing carries, in place of the helper.
     #[test]
     fn a_kept_row_in_a_synced_folder_says_why_and_keeps_turn_off() {
         use hideout_registry::dev_folder::DevProbes;
@@ -4566,10 +4734,9 @@ appcontainer = true
         }
         let mut f = fx("keep-synced", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
-        allow_keeping(&mut f, Opener::Change, true);
-        for (answer, line) in [
-            (SyncAnswer::Synced, KEEP_SYNCED),
-            (SyncAnswer::Unknown, KEEP_SYNC_UNKNOWN),
+        for (answer, cause) in [
+            (SyncAnswer::Synced, KeepCause::Synced),
+            (SyncAnswer::Unknown, KeepCause::SyncUnknown),
         ] {
             let mut reg = Registry::open(&f.home, false).unwrap();
             reg.set_dev_probes(DevProbes {
@@ -4579,14 +4746,14 @@ appcontainer = true
             let v = reg.permission_view(ID).unwrap();
             assert!(keep_is_on(&v));
             let row = section_for(ID, &v, false).unwrap().keep.unwrap();
-            assert_eq!(row.state, KeepState::OnHeld(line.into()));
+            assert_eq!(row.state, KeepState::OnHeld(cause));
             assert_eq!(row.word(), "On");
             assert_eq!(
                 row.button(),
                 Some(hideout_shell::permission_dialog::TURN_OFF)
             );
-            assert_eq!(row.helper(), line);
-            assert!(row.said().ends_with(line));
+            assert_eq!(row.helper_lines(), [cause.why()]);
+            assert!(row.said().ends_with(cause.why()));
         }
     }
 
@@ -4594,7 +4761,7 @@ appcontainer = true
     fn a_kept_new_build_reads_in_the_history_and_a_moved_app_turns_the_choice_off() {
         let mut f = fx("keep-history", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
-        allow_keeping(&mut f, Opener::Change, true);
+        legacy_follow(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
         assert!(reg.keep_followed(ID, NOW).unwrap());
@@ -4608,7 +4775,7 @@ appcontainer = true
             "{:?}",
             s.history
         );
-        assert_eq!(s.keep.unwrap().state, KeepState::On);
+        assert_eq!(s.keep.unwrap().state, KeepState::OnFolder);
         assert!(s.kept_void.is_none());
         // The app moves: the grant is void, the line says so and Turn on is gone.
         let moved = f.exe.with_file_name("vulpes2.exe");
@@ -4628,11 +4795,9 @@ appcontainer = true
         let v = view(&f);
         assert!(v.void.is_some());
         let s = section_for(ID, &v, false).unwrap();
-        assert!(s
-            .kept_void
-            .as_deref()
-            .is_some_and(|l| l.starts_with("Moved or removed on ")
-                && l.ends_with("Keeping your OK after updates is now off.")));
+        assert!(s.kept_void.as_deref().is_some_and(
+            |l| l.starts_with("Moved or removed on ") && l.ends_with("Keeping is now off.")
+        ));
         assert!(matches!(s.keep.unwrap().state, KeepState::Unavailable(_)));
     }
 
@@ -4694,6 +4859,7 @@ appcontainer = true
         allow_all(&mut f, Opener::TurnOn).unwrap();
         let before = view(&f).bound.unwrap();
         // A new build lands while the choice is off: Turn on refuses and says Allow first.
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2 never checked").unwrap();
         f.ui.open_keep_confirm(ID);
         assert!(f.ui.keep_confirm.is_none());
@@ -4706,7 +4872,7 @@ appcontainer = true
                 .note
                 .clone();
         assert_eq!(note, Some(keep_allow_first(&name)));
-        assert!(follow_of(&f).is_none());
+        assert!(kept_of(&f).is_none());
         assert_eq!(view(&f).bound.unwrap().exe_sha256, before.exe_sha256);
         // And one that lands while the confirm is open: Keep my OK changes nothing.
         let mut g = fx("keep-rebuilt-open", &["hub.notify", "screens.write"]);
@@ -4714,9 +4880,10 @@ appcontainer = true
         let before = view(&g).bound.unwrap();
         g.ui.open_keep_confirm(ID);
         assert!(g.ui.keep_confirm.is_some());
+        unkey(&g);
         std::fs::write(&g.exe, b"program v2 never checked").unwrap();
         g.ui.answer_keep(KeepAnswer::Keep);
-        assert!(follow_of(&g).is_none());
+        assert!(kept_of(&g).is_none());
         let after = view(&g).bound.unwrap();
         assert_eq!(after.exe_sha256, before.exe_sha256);
         assert!(!after.void || after.exe_sha256 == before.exe_sha256);
@@ -4726,16 +4893,17 @@ appcontainer = true
     fn the_void_line_needs_a_saved_void_and_tells_moved_from_changed() {
         let mut f = fx("keep-void-line", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
-        allow_keeping(&mut f, Opener::Change, true);
         let v = view(&f);
         let line = |v: &View| section_for(ID, v, false).unwrap().kept_void;
         assert!(line(&v).is_none());
         let mut saved = v.clone();
         saved.bound.as_mut().unwrap().void = true;
-        // Void, same place: starts in a new way.
-        assert!(line(&saved)
-            .unwrap()
-            .starts_with("Starts in a new way since "));
+        // Void, same place and arguments: the folder changed.
+        assert!(line(&saved).unwrap().starts_with("Folder changed on "));
+        // Void, other arguments than were allowed.
+        let mut args = saved.clone();
+        args.listing.run_args = vec!["--other".into()];
+        assert!(line(&args).unwrap().starts_with("Arguments changed on "));
         // Void, runs from elsewhere now: moved.
         saved.bound.as_mut().unwrap().exe_path = r"C:\Elsewhereulpes.exe".into();
         assert!(line(&saved).unwrap().starts_with("Moved or removed on "));
@@ -5784,9 +5952,11 @@ appcontainer = true
                 .iter()
                 .any(|l| l == "Vulpes \u{b7} Permissions, 2 with no switch"));
             assert!(
-                !drawn.iter().any(|l| l.starts_with("Turn off")
-                    || l == "Turn all off"
-                    || l == "Change\u{2026}"),
+                !drawn
+                    .iter()
+                    .any(|l| (l.starts_with("Turn off") && !l.contains("keep my OK"))
+                        || l == "Turn all off"
+                        || l == "Change\u{2026}"),
                 "{tag}: {drawn:?}"
             );
         }
@@ -5937,6 +6107,7 @@ appcontainer = true
         ] {
             let mut f = fx(tag, first);
             allow_all(&mut f, Opener::TurnOn).unwrap();
+            unkey(&f);
             std::fs::write(&f.exe, b"program v2").unwrap();
             Registry::open_from_env(&f.home)
                 .unwrap()

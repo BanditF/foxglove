@@ -3489,7 +3489,7 @@ fn renders_the_not_limited_states_for_review() {
     const DEVICE: [(&str, &str, Group); 5] = [EVERY[0], EVERY[1], EVERY[3], EVERY[5], EVERY[6]];
 
     let dialog = |rows: &[(&str, &str, Group)], held: Held| {
-        let mut d = keep_test_dialog(0, Some(Keep::offered(false)));
+        let mut d = keep_test_dialog(0, Some(Keep::offered()));
         d.items = rows
             .iter()
             .map(|(raw, line, group)| {
@@ -4690,105 +4690,88 @@ fn keep_test_dialog(
     }
 }
 
-/// The keep box sits after the list and before Allow in Tab order; the "I understand" appears
-/// only once it is checked; Tab stays inside; the dialog says the box's state and the box has
-/// the helper as its description.
+/// The dialog has no keep box: Tab order is All, Hide, the items, Allow and Not now; the binding
+/// lines say the Allow carries to new builds, and nothing says "I understand" for it; Tab stays
+/// inside.
 #[test]
-fn the_keep_box_has_its_place_in_tab_order_and_is_described() {
-    use crate::permission_dialog::{Keep, KEEP_LABEL};
+fn the_dialog_says_new_builds_keep_the_ok_and_has_no_keep_box() {
+    use crate::permission_dialog::{Keep, KEEP_BINDING_2, KEEP_BINDING_3, KEEP_LABEL};
     use crate::permission_dialog_ui::perm_dialog_ids;
     let t = crate::theme::tokens(true);
-    for checked in [false, true] {
-        let mut d = keep_test_dialog(3, Some(Keep::offered(false)));
-        if checked {
-            d.keep.as_mut().unwrap().set_on(true);
-        }
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut ids = Vec::new();
-        let mut last = None;
-        for i in 0..3 {
-            last = Some(ctx.run(input(800.0, 900.0, vec![]), |c| {
-                ids = perm_dialog_ids(c, &t, &mut d, i == 0).1;
-            }));
-        }
-        // All, Hide, 3 items, the keep box, [I understand], Allow, Not now.
-        assert_eq!(ids.len(), 2 + 3 + 1 + usize::from(checked) + 2, "{ids:?}");
-        let upd = last.unwrap().platform_output.accesskit_update.unwrap();
-        let find = |l: &str| {
-            upd.nodes
-                .iter()
-                .find(|(_, n)| n.label() == Some(l))
-                .map(|(id, n)| (*id, n.description().map(str::to_owned)))
-        };
-        let state = if checked { "checked" } else { "not checked" };
-        let (_, desc) = find(&format!("{KEEP_LABEL}, {state}")).expect("the box is named");
-        assert_eq!(
-            desc.as_deref(),
-            Some(crate::permission_dialog::keep_helper("Foxglove", "foxglove.exe").as_str())
-        );
-        let dialog = upd
-            .nodes
-            .iter()
-            .find(|(_, n)| n.role() == egui::accesskit::Role::Dialog)
-            .map(|(_, n)| n.description().unwrap().to_owned())
-            .unwrap();
-        assert!(
-            dialog.ends_with(&format!(
-                "{KEEP_LABEL}: {}.",
-                if checked { "on" } else { "off" }
-            )),
-            "{dialog}"
-        );
-        let understand = crate::permission_dialog::keep_understand_said("Foxglove", "foxglove.exe");
-        assert_eq!(find(&understand).is_some(), checked);
-        // Tab stays inside.
-        let tab = key(Key::Tab, Modifiers::NONE);
-        for _ in 0..(ids.len() + 3) {
-            let _ = ctx.run(input(800.0, 900.0, vec![tab.clone()]), |c| {
-                ids = perm_dialog_ids(c, &t, &mut d, false).1;
-            });
-            let f = ctx.memory(|m| m.focused());
-            assert!(f.is_some_and(|f| ids.contains(&f)), "focus left: {f:?}");
-        }
-    }
-}
-
-/// A refused box is disabled, outside Tab order, and says why.
-#[test]
-fn a_refused_keep_box_is_disabled_and_says_why() {
-    use crate::permission_dialog::{Keep, KEEP_REFUSED};
-    use crate::permission_dialog_ui::perm_dialog_ids;
-    let t = crate::theme::tokens(true);
-    let mut d = keep_test_dialog(2, Some(Keep::refused()));
+    let mut d = keep_test_dialog(3, Some(Keep::offered()));
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut ids = Vec::new();
-    let mut out = None;
+    let mut last = None;
     for i in 0..3 {
-        out = Some(ctx.run(input(800.0, 900.0, vec![]), |c| {
+        last = Some(ctx.run(input(800.0, 900.0, vec![]), |c| {
             ids = perm_dialog_ids(c, &t, &mut d, i == 0).1;
         }));
     }
-    assert_eq!(ids.len(), 2 + 2 + 2, "no keep box in Tab order: {ids:?}");
-    let upd = out.unwrap().platform_output.accesskit_update.unwrap();
-    assert!(upd
-        .nodes
-        .iter()
-        .any(|(_, n)| n.description() == Some(KEEP_REFUSED)));
+    // All, Hide, 3 items, Allow, Not now.
+    assert_eq!(ids.len(), 2 + 3 + 2, "{ids:?}");
+    let last = last.unwrap();
+    let texts = drawn_texts(&last);
+    for line in [KEEP_BINDING_2, KEEP_BINDING_3] {
+        assert!(texts.iter().any(|x| x == line), "{line} in {texts:?}");
+    }
+    assert!(!texts.iter().any(|x| x.contains(KEEP_LABEL)), "{texts:?}");
+    let upd = last.platform_output.accesskit_update.unwrap();
+    assert!(!upd.nodes.iter().any(|(_, n)| n
+        .label()
+        .is_some_and(|l| l.starts_with("I understand: any app saved"))));
     assert!(!d.allowed().keep);
+    let tab = key(Key::Tab, Modifiers::NONE);
+    for _ in 0..(ids.len() + 3) {
+        let _ = ctx.run(input(800.0, 900.0, vec![tab.clone()]), |c| {
+            ids = perm_dialog_ids(c, &t, &mut d, false).1;
+        });
+        let f = ctx.memory(|m| m.focused());
+        assert!(f.is_some_and(|f| ids.contains(&f)), "focus left: {f:?}");
+    }
 }
 
-/// On a 720 px high window a long list scrolls inside and Allow / Not now stay on screen, with
-/// the keep box checked (the tallest the fixed part gets).
+/// An Allow that can't carry says why and what to do, for each cause, and adds nothing to Tab
+/// order.
 #[test]
-fn the_keep_box_leaves_the_buttons_on_a_720_px_window() {
+fn a_refused_keep_says_why_and_adds_nothing_to_tab_order() {
+    use crate::permission_dialog::{Keep, KeepCause};
+    use crate::permission_dialog_ui::perm_dialog_ids;
+    let t = crate::theme::tokens(true);
+    for c in [
+        KeepCause::Drive,
+        KeepCause::Synced,
+        KeepCause::SyncUnknown,
+        KeepCause::OpenToOthers,
+    ] {
+        let mut d = keep_test_dialog(2, Some(Keep::refused(c)));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut ids = Vec::new();
+        let mut out = None;
+        for i in 0..3 {
+            out = Some(ctx.run(input(800.0, 900.0, vec![]), |cx| {
+                ids = perm_dialog_ids(cx, &t, &mut d, i == 0).1;
+            }));
+        }
+        assert_eq!(ids.len(), 2 + 2 + 2, "{ids:?}");
+        let texts = drawn_texts(&out.unwrap());
+        for line in [c.why(), c.next()] {
+            assert!(texts.iter().any(|x| x == line), "{line} in {texts:?}");
+        }
+        assert!(!d.allowed().keep);
+    }
+}
+
+/// On a 720 px high window a long list scrolls inside and Allow / Not now stay on screen (the
+/// binding lines are the tallest the fixed part gets).
+#[test]
+fn the_binding_lines_leave_the_buttons_on_a_720_px_window() {
     use crate::permission_dialog::Keep;
     use crate::permission_dialog_ui::perm_dialog_ids;
     let t = crate::theme::tokens(true);
     for n in [3usize, 30] {
-        let mut d = keep_test_dialog(n, Some(Keep::offered(false)));
-        d.keep.as_mut().unwrap().set_on(true);
+        let mut d = keep_test_dialog(n, Some(Keep::offered()));
         let ctx = egui::Context::default();
         let mut ids = Vec::new();
         for i in 0..6 {
@@ -4801,11 +4784,6 @@ fn the_keep_box_leaves_the_buttons_on_a_720_px_window() {
             let r = ctx.read_response(*id).expect("drawn").rect;
             assert!(r.bottom() <= 720.0, "n={n}: button bottom {}", r.bottom());
             assert!(r.top() >= 0.0);
-        }
-        // The keep box and its understanding are on screen too.
-        for id in &ids[n_ids - 4..n_ids - 2] {
-            let r = ctx.read_response(*id).expect("drawn").rect;
-            assert!(r.bottom() <= 720.0 && r.top() >= 0.0, "n={n}: {r:?}");
         }
     }
 }
@@ -5113,7 +5091,7 @@ fn first_run_realistic_dialog() -> crate::permission_dialog::FirstRun {
         on: false,
         expanded: false,
     });
-    fox.keep = Some(Keep::offered(false));
+    fox.keep = Some(Keep::offered());
     d
 }
 
@@ -6797,14 +6775,14 @@ fn the_dialog_draws_the_arguments_and_the_one_run_lines() {
         }
         (drawn_texts(&last.unwrap()), ids.len())
     };
-    let (plain, n_plain) = draw(&mut keep_test_dialog(2, Some(Keep::offered(false))));
+    let (plain, n_plain) = draw(&mut keep_test_dialog(2, Some(Keep::offered())));
     assert!(
         !plain.iter().any(|x| x.starts_with("Runs with")),
         "{plain:?}"
     );
     assert!(plain.iter().any(|x| x.contains("(the file above)")));
 
-    let mut d = keep_test_dialog(2, Some(Keep::offered(false)));
+    let mut d = keep_test_dialog(2, Some(Keep::offered()));
     d.args = vec!["a\u{201d}\nb".into(), String::new()];
     let (texts, n) = draw(&mut d);
     assert_eq!(n, n_plain, "two arguments add nothing to Tab order");
@@ -6821,7 +6799,7 @@ fn the_dialog_draws_the_arguments_and_the_one_run_lines() {
 
     // A long argument is cut while the list is closed, with a link that opens it whole.
     let long: String = ('a'..='z').cycle().take(300).collect();
-    let mut c = keep_test_dialog(2, Some(Keep::offered(false)));
+    let mut c = keep_test_dialog(2, Some(Keep::offered()));
     c.args = vec!["--config".into(), long.clone()];
     let (texts, n) = draw(&mut c);
     assert_eq!(n, n_plain + 1, "the link is in Tab order");
@@ -6848,7 +6826,7 @@ fn the_dialog_draws_the_arguments_and_the_one_run_lines() {
     r.args = vec!["-m".into(), "fox".into()];
     r.one_run = Some(OneRun::Scripts);
     let (texts, n) = draw(&mut r);
-    assert_eq!(n, n_plain - 1, "no keep box");
+    assert_eq!(n, n_plain, "no keep box either way");
     for line in r.binding_text() {
         assert!(texts.contains(&line), "{line} in {texts:?}");
     }

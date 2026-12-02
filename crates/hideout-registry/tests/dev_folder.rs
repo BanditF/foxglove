@@ -73,6 +73,8 @@ fn allow(f: &mut Fx, by: &str, chosen: &[&str]) {
     f.reg
         .approve_listed(ID, list.code(), &chosen, &declined, NOW, by, false)
         .unwrap();
+    // These tests are about the dev-folder carry: the identity key (own tests) is cleared.
+    f.reg.stop_keeping(ID).unwrap();
     f.reg.set_enabled(ID, true).unwrap();
 }
 

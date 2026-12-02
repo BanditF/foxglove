@@ -293,6 +293,7 @@ fn bind(reg: &mut Registry, home: &Path, id: &str) {
             at: NOW.into(),
             by: "dialog".into(),
         }),
+        keyed: None,
     });
     reg.inventory.save(&home.join("inventory.json")).unwrap();
 }

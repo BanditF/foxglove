@@ -423,6 +423,9 @@ pub struct View {
     /// Whether a cloud service keeps the app's folder in step (adopted apps with a path; else
     /// `Local`). `Unknown` when it could not be read: nothing is kept for such a folder.
     pub folder_sync: crate::sync_root::SyncAnswer,
+    /// Other accounts can change the app's file or its folder (adopted apps with a path): an
+    /// Allow does not carry to new builds there.
+    pub open_to_others: bool,
 }
 
 /// What an allow or deny did.
@@ -544,6 +547,14 @@ fn reask_old_folder_step(m: &mut crate::inventory::Installed, now: &str) -> bool
 pub const FOLLOW_SET_BY: &str = "dialog";
 /// `attested[].by` of a program change kept by a follow-folder grant.
 pub const FOLLOW_ATTESTED_BY: &str = "folder";
+/// `attested[].by` of a program change kept because the Allow is keyed to the app's identity
+/// (`Bound::keyed`): the same app id, the same canonical program path, the same arguments.
+pub const IDENTITY_ATTESTED_BY: &str = "identity";
+
+/// Whether a program change was kept by a dev folder or by the identity key.
+fn kept_step(by: &str) -> bool {
+    by == crate::dev_folder::DEV_ATTESTED_BY || by == IDENTITY_ATTESTED_BY
+}
 
 /// Whether a re-ask may show the earlier answer as pre-checked: the program is at exactly the
 /// path the grant was bound to, and that path is on this PC's own fixed drive (never a network,
@@ -879,6 +890,9 @@ impl Registry {
             } else {
                 crate::sync_root::SyncAnswer::Local
             },
+            open_to_others: m.source == ADOPTED
+                && !listing_path.is_empty()
+                && crate::dev_folder::program_open_to_others(&listing_path),
         })
     }
 
@@ -972,6 +986,34 @@ impl Registry {
                     "the OK can be kept only for an app in a folder on this PC's own drive",
                 ));
             }
+            let (folder, file_name) = split_program(&list.exe_path);
+            Some(FollowFolder {
+                folder,
+                file_name,
+                at: now.into(),
+                by: FOLLOW_SET_BY.into(),
+            })
+        } else {
+            None
+        };
+        // The Allow is keyed to the app's identity (Hub rule, gap 3): the id, the program's
+        // canonical path and file name, and its arguments. Only the hub's own dialog keys one, only
+        // for an adopted app with a program file of its own on this PC's own drive, in a folder
+        // no cloud service keeps in step, and only when something was allowed (or the app asks for
+        // nothing, so there is nothing to choose). A box the user
+        // checked ("Keep my OK ... except Sensitive and keyboard") is the narrower choice and
+        // stays as it is; the CLI keys nothing.
+        let keyed = if by == FOLLOW_SET_BY
+            && !deny
+            && follow.is_none()
+            && one_run.is_none()
+            && (!chosen.is_empty() || list.items.is_empty())
+            && self.inventory.modules[id].source == ADOPTED
+            && !list.exe_path.is_empty()
+            && on_local_fixed_drive(&list.exe_path)
+            && self.probes.sync.check(&list.exe_path) == crate::sync_root::SyncAnswer::Local
+            && !crate::dev_folder::program_open_to_others(&list.exe_path)
+        {
             let (folder, file_name) = split_program(&list.exe_path);
             Some(FollowFolder {
                 folder,
@@ -1125,6 +1167,7 @@ impl Registry {
                     void: false,
                     attested: m.bound.take().map(|b| b.attested).unwrap_or_default(),
                     follow,
+                    keyed,
                 });
             }
             Ok((got, declined, refused_raw, refused))
@@ -1191,7 +1234,8 @@ impl Registry {
         })
     }
 
-    /// Turn off "Keep my OK after updates in this folder": only `bound.follow` is cleared. The
+    /// Turn off keeping an OK across new builds: `bound.follow` (the folder box) and `bound.keyed`
+    /// (the identity key) are cleared. The
     /// binding's hash, path, list, history and every grant stay as they are, so the next new
     /// build voids as it does without a follow, and a build that landed but was not yet checked
     /// is not recorded as kept. Narrows (like [`Registry::revoke_items`]), so any hub caller may
@@ -1204,7 +1248,11 @@ impl Registry {
             .get(id)
             .ok_or_else(|| Failure::NotInstalled(id.into()))?;
         // Nothing kept: nothing is written.
-        if !m.bound.as_ref().is_some_and(|b| b.follow.is_some()) {
+        if !m
+            .bound
+            .as_ref()
+            .is_some_and(|b| b.follow.is_some() || b.keyed.is_some())
+        {
             return Ok(false);
         }
         self.change_inventory(|inv| {
@@ -1212,7 +1260,82 @@ impl Registry {
                 .modules
                 .get_mut(id)
                 .ok_or_else(|| Failure::NotInstalled(id.into()))?;
-            Ok(m.bound.as_mut().and_then(|b| b.follow.take()).is_some())
+            // Both kinds of keeping end together: the identity key is not left behind.
+            Ok(m.bound.as_mut().is_some_and(|b| {
+                let (f, k) = (b.follow.take(), b.keyed.take());
+                f.is_some() || k.is_some()
+            }))
+        })
+    }
+
+    /// Turns the identity key on for an app that was allowed without one (the row's Turn on…
+    /// in Apps): the very same key a dialog Allow sets, for the list whose code is `list_code`.
+    /// Only the hub's dialog may ask (`by`), and only for an adopted app that is allowed and
+    /// not void, in a folder on this PC's own drive that no cloud service keeps in step and
+    /// that other accounts can't change. Items, grants and the binding's hash stay as they
+    /// are. Returns whether a key was written (false: one already holds the OK).
+    pub fn keep_keyed(
+        &mut self,
+        id: &str,
+        list_code: &str,
+        now: &str,
+        by: &str,
+    ) -> Result<bool, Failure> {
+        self.reload_inventory()?;
+        if by != FOLLOW_SET_BY {
+            return Err(Failure::Check(Error::new(
+                ErrorId::PermissionCaller,
+                "only the Hideout window can keep the OK for new builds",
+            )));
+        }
+        let list = self.permission_list(id)?;
+        if !list.matches(list_code) {
+            return Err(list_changed(list_code, list.code()));
+        }
+        let m = self
+            .inventory
+            .modules
+            .get(id)
+            .ok_or_else(|| Failure::NotInstalled(id.into()))?;
+        let path = list.exe_path.clone();
+        let one_run = crate::one_run::one_run_rule(&path, self.windows_folder.as_deref());
+        let bound_ok = m.source == ADOPTED
+            && (!m.granted.is_empty() || list.items.is_empty())
+            && one_run.is_none()
+            && self.binding_void(id).is_none()
+            && m.bound.as_ref().is_some_and(|b| {
+                !b.void
+                    && b.by == FOLLOW_SET_BY
+                    && !path.is_empty()
+                    && crate::keyboard::same_path(&path, &b.exe_path)
+            });
+        if !bound_ok
+            || !on_local_fixed_drive(&path)
+            || self.probes.sync.check(&path) != crate::sync_root::SyncAnswer::Local
+            || crate::dev_folder::program_open_to_others(&path)
+        {
+            return Err(io_invalid(
+                "the OK can be kept for new builds only for an allowed app in a folder that is on this PC's own drive and that only you can change",
+            ));
+        }
+        let (folder, file_name) = split_program(&path);
+        self.change_inventory(|inv| {
+            let m = inv
+                .modules
+                .get_mut(id)
+                .ok_or_else(|| Failure::NotInstalled(id.into()))?;
+            Ok(m.bound.as_mut().is_some_and(|b| {
+                if b.follow.is_some() || b.keyed.is_some() {
+                    return false;
+                }
+                b.keyed = Some(FollowFolder {
+                    folder,
+                    file_name,
+                    at: now.into(),
+                    by: FOLLOW_SET_BY.into(),
+                });
+                true
+            }))
         })
     }
 
@@ -1348,7 +1471,7 @@ impl Registry {
                 {
                     Check::Void(VoidReason::Moved)
                 } else if !hash.eq_ignore_ascii_case(&b.exe_sha256) {
-                    if (!pinned && self.follows(id, b, &path))
+                    if (!pinned && (self.follows(id, b, &path) || self.keyed_holds(id, b, &path)))
                         || self.dev_enrolment(id, m, b, &path).is_some()
                     {
                         Check::Fine
@@ -1525,7 +1648,26 @@ impl Registry {
     /// The path is canonical, so a junction, symlink or 8.3 name that leads elsewhere is
     /// another path and never follows.
     fn follows(&self, id: &str, b: &Bound, path: &str) -> bool {
-        let Some(f) = b.follow.as_ref() else {
+        self.holds(id, b, b.follow.as_ref(), path)
+    }
+
+    /// Whether `b`'s identity key ([`Bound::keyed`]) holds for the program now at `path`: the
+    /// very same checks as [`Registry::follows`] (set by the dialog, binding not void, the bound
+    /// path, folder and file name exactly, a local fixed drive that no cloud service keeps in
+    /// step, `run[1..]` as at the Allow). The keyed Allow differs only in what it carries across
+    /// the new bytes ([`Registry::keep_followed`]), never in which file it is for.
+    pub(crate) fn keyed_holds(&self, id: &str, b: &Bound, path: &str) -> bool {
+        // The file and its folder are not open to writing by another account (the same read the
+        // dev-folder carry makes): a rebuild by the user is kept, a file others can swap is not.
+        // Every writer of a key sets both `keyed.by` and `b.by` to the dialog's name; a key
+        // beside a binding some other caller wrote does not hold.
+        b.by == FOLLOW_SET_BY
+            && self.holds(id, b, b.keyed.as_ref(), path)
+            && !crate::dev_folder::program_open_to_others(path)
+    }
+
+    fn holds(&self, id: &str, b: &Bound, key: Option<&FollowFolder>, path: &str) -> bool {
+        let Some(f) = key else {
             return false;
         };
         let (folder, file_name) = split_program(path);
@@ -1578,7 +1720,10 @@ impl Registry {
         let by = if same && b.follow.is_some() && self.follows(id, b, &path) {
             FOLLOW_ATTESTED_BY
         } else if self.dev_enrolment(id, m, b, &path).is_some() {
+            // An enrolled dev folder keeps its own, stricter carry.
             crate::dev_folder::DEV_ATTESTED_BY
+        } else if same && b.keyed.is_some() && self.keyed_holds(id, b, &path) {
+            IDENTITY_ATTESTED_BY
         } else {
             return Ok(false);
         };
@@ -1587,7 +1732,9 @@ impl Registry {
         }
         let (old, old_path) = (b.exe_sha256.clone(), b.exe_path.clone());
         let (follow, version) = (b.follow.clone(), m.version.clone());
+        let keyed = b.keyed.clone();
         let dev_step = by == crate::dev_folder::DEV_ATTESTED_BY;
+        let identity_step = by == IDENTITY_ATTESTED_BY;
         let enrolled = m.identity.clone();
         let rec = crate::inventory::Attestation {
             from_sha256: old.clone(),
@@ -1597,7 +1744,7 @@ impl Registry {
             version,
             at: now.into(),
             by: by.into(),
-            held_back: !dev_step,
+            held_back: !dev_step && !identity_step,
         };
         let mut kept = false;
         let inv = crate::inventory::Inventory::update(&self.home.join("inventory.json"), |inv| {
@@ -1610,7 +1757,11 @@ impl Registry {
                 !b.void
                     && b.exe_sha256.eq_ignore_ascii_case(&old)
                     && b.follow == follow
+                    && b.keyed == keyed
                     && crate::keyboard::same_path(&b.exe_path, &old_path)
+                    // An identity step needs the dialog's binding and the adopted record as
+                    // they are on disk now: a CLI Allow or a void from another process wins.
+                    && (!identity_step || (m.source == ADOPTED && b.by == FOLLOW_SET_BY))
                     // A dev-folder step also needs the enrolment as it is on disk now: a
                     // CLI Allow or a void from another process wins over this carry.
                     && (!dev_step
@@ -1625,7 +1776,15 @@ impl Registry {
             if n > 20 {
                 b.attested.drain(..n - 20);
             }
-            if dev_step {
+            if identity_step {
+                // The Allow is keyed to the identity, so the keyboard record moves with the
+                // same file. The router follows it only while the key still holds
+                // (`attested_keyboard_move` checks it again at that time).
+                if let Some(k) = m.keyboard.as_mut().filter(|k| k.allows(&old_path, &old)) {
+                    k.sha256 = hash.clone();
+                    k.path = path.clone();
+                }
+            } else if dev_step {
                 // The record moves with a dev-folder step. It is the router's chain
                 // (`attested_keyboard_move`) that decides whether memory follows: it checks
                 // the enrolment again at that time, and a break there ends in a re-ask.
@@ -1899,26 +2058,27 @@ impl Registry {
     /// if the file cannot be written the record is void in this copy all the same. Returns the
     /// ids voided. Hub-side; call it before [`Registry::attested_keyboard_moves`].
     pub fn void_unchained_dev_keyboards(&mut self, now: &str) -> Vec<String> {
-        let ids: Vec<String> =
-            self.inventory
-                .modules
-                .iter()
-                .filter(|(id, m)| {
-                    let (Some(k), Some(b)) = (m.keyboard.as_ref(), m.bound.as_ref()) else {
-                        return false;
-                    };
-                    let newest_is_dev = b.attested.last().is_some_and(|a| {
-                        a.by == crate::dev_folder::DEV_ATTESTED_BY && k.at <= a.at
-                    });
-                    m.source == ADOPTED
-                        && k.state == crate::keyboard::GrantState::On
-                        && !b.void
-                        && newest_is_dev
-                        && k.allows(&b.exe_path, &b.exe_sha256)
-                        && self.attested_keyboard_move(id).is_none()
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
+        let ids: Vec<String> = self
+            .inventory
+            .modules
+            .iter()
+            .filter(|(id, m)| {
+                let (Some(k), Some(b)) = (m.keyboard.as_ref(), m.bound.as_ref()) else {
+                    return false;
+                };
+                let newest_is_dev = b
+                    .attested
+                    .last()
+                    .is_some_and(|a| kept_step(&a.by) && k.at <= a.at);
+                m.source == ADOPTED
+                    && k.state == crate::keyboard::GrantState::On
+                    && !b.void
+                    && newest_is_dev
+                    && k.allows(&b.exe_path, &b.exe_sha256)
+                    && self.attested_keyboard_move(id).is_none()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in &ids {
             let reason = crate::keyboard::VoidReason::Changed;
             if self.void_keyboard(id, reason, now).is_err() {
@@ -1984,6 +2144,9 @@ impl Registry {
                 // A folder step never carries the keyboard (#1465): bytes changed with no
                 // signed update behind them.
                 FOLLOW_ATTESTED_BY => false,
+                // An identity step carries the keyboard while the key holds now: the dialog's
+                // key, the bound path and arguments, a local fixed drive that does not sync.
+                IDENTITY_ATTESTED_BY => self.keyed_holds(id, b, &b.exe_path),
                 _ => folder.is_some(),
             };
             let paths_ok = match &folder {

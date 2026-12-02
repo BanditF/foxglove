@@ -1883,6 +1883,23 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   publisher key, the attestation trusts the updater's own verification and not a key held by the
   grant; with the key, the check becomes "signed by that publisher" instead of "attested by the
   updater". Signer-bound grants (#383 / row D) are the tightening.
+- **An Allow is keyed to the app, not to one build (gap 3).** An Allow made in the hub's own
+  dialog on an adopted app sets `bound.keyed` (the program's canonical folder and file name,
+  `by: "dialog"`; the arguments are already part of the binding). A new build of that same file
+  keeps the Allow, Sensitive items and the keyboard record included, and is recorded in
+  `attested` with `by: "identity"`. This replaces the per-build hash as the thing the user's OK
+  is for; the hash is still recorded at every step and still checked at launch against the
+  pinned bytes, so a file that is not the one at the bound path is never started on the key.
+  What does not keep it, and asks again as before: another folder, another file name, other
+  arguments, a folder a cloud service syncs or that is not on a fixed local drive, a binding
+  that is void, an Allow set by the CLI (`by` is not `dialog`), and a wider list of requested
+  permissions (the new items wait as pending; the key carries only what was allowed). Revoking
+  stays where it was: taking a permission away in the app's settings removes it from the
+  grant, and `stop_keeping` clears the key together with the folder choice (the app's Keep my OK
+  for new builds row, Turn off, ends it). Turn on… there sets the same key through
+  `keep_keyed`, with the checks of a dialog Allow. A folder other accounts can change is not
+  carried. The dialog has no box any more; an older folder choice still works until it is turned
+  off or a new Allow replaces it. No setting changes its default.
 - (#1465) **Keep my OK after updates in this folder.** The Allow dialog can set a `follow`
   record on an adopted app's grant (only the dialog sets it). It lets a new build saved at the
   same path in the same folder carry the grant without a new Allow, with these limits:

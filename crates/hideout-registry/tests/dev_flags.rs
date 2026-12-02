@@ -64,6 +64,8 @@ fn enrolled(name: &str) -> ([Scratch; 3], PathBuf, PathBuf) {
     let chosen = vec!["hub.notify".to_string()];
     reg.approve_listed(ID, list.code(), &chosen, &[], NOW, "dialog", false)
         .unwrap();
+    // These tests are about the dev-folder carry: the identity key (own tests) is cleared.
+    reg.stop_keeping(ID).unwrap();
     reg.set_enabled(ID, true).unwrap();
     assert!(reg.dev_folder_of(ID).is_some(), "the fixture is enrolled");
     let at = home.to_path_buf();
