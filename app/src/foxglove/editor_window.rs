@@ -77,6 +77,10 @@ pub fn builder(dirty: bool) -> egui::ViewportBuilder {
         .with_resizable(true)
         .with_icon(icon.clone())
         .with_visible(!cfg!(target_os = "windows"))
+        // Windows: never activated by showing (winit shows it without activating); the user's
+        // own opening fronts it explicitly, so a window whose handle is not found cannot take
+        // the focus either.
+        .with_active(!cfg!(target_os = "windows"))
 }
 
 /// Where the HUD is, so the editor opens beside it: its rectangle in physical desktop pixels
@@ -193,6 +197,15 @@ pub fn focus_returns_to(editor_focused: bool, owner: Option<isize>) -> Option<is
     owner.filter(|_| editor_focused)
 }
 
+/// The owner the window should have now (0: none) when it has `have` and Settings' window is
+/// `published`: `Some` only when it must change. Settings gone means no owner, so a window that
+/// outlives Settings (an unsaved-changes question to answer) is not destroyed with it; Settings
+/// back means it is owned again.
+pub fn owner_update(have: isize, published: Option<isize>) -> Option<isize> {
+    let want = published.unwrap_or(0);
+    (want != have).then_some(want)
+}
+
 fn load() -> Saved {
     super::store::section(STORE_OWNER, SECTION)
         .try_load::<Saved>()
@@ -219,6 +232,9 @@ pub struct EditorWindow {
     hwnd: Option<isize>,
     #[cfg(target_os = "windows")]
     lost: bool,
+    /// The owner it has now (0: none).
+    #[cfg(target_os = "windows")]
+    owner: isize,
 }
 
 impl EditorWindow {
@@ -262,6 +278,8 @@ impl EditorWindow {
             self.placed = true;
             self.open(ctx);
         }
+        #[cfg(target_os = "windows")]
+        self.sync_owner(super::settings_open::published());
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(false);
         #[cfg(target_os = "windows")]
         if self.focused && !focused {
@@ -285,9 +303,7 @@ impl EditorWindow {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             return;
         };
-        if let Some(owner) = super::settings_open::published() {
-            imp::set_owner(hwnd, owner);
-        }
+        self.sync_owner(super::settings_open::published());
         let monitors = crate::monitors::list();
         let fallback = imp::cursor()
             .map(|p| settings_window::monitor_at(p, &monitors))
@@ -302,6 +318,23 @@ impl EditorWindow {
         if front {
             super::focus::bring_to_front(ctx, ctx.viewport_id(), Some(hwnd));
         }
+    }
+
+    /// Owned by Settings while it is open, unowned otherwise.
+    #[cfg(target_os = "windows")]
+    fn sync_owner(&mut self, published: Option<isize>) {
+        let Some(hwnd) = self.hwnd else { return };
+        if let Some(owner) = owner_update(self.owner, published) {
+            imp::set_owner(hwnd, owner);
+            self.owner = owner;
+        }
+    }
+
+    /// Settings is closing and the editor may stay (an unsaved-changes question): it lets go of
+    /// its owner now, before Windows destroys the owned window with Settings.
+    pub fn settings_closing(&mut self) {
+        #[cfg(target_os = "windows")]
+        self.sync_owner(None);
     }
 
     /// The editor closed (any way): remember where it was, and give the focus back to Settings
@@ -600,6 +633,24 @@ mod tests {
             "the user is elsewhere"
         );
         assert_eq!(focus_returns_to(true, None), None, "Settings is gone");
+    }
+
+    #[test]
+    fn the_owner_follows_settings_and_lets_go_when_it_closes() {
+        // Opened while Settings is up: owned.
+        assert_eq!(owner_update(0, Some(7)), Some(7));
+        assert_eq!(owner_update(7, Some(7)), None);
+        // Settings closing with the editor staying: no owner, so it is not destroyed with it.
+        assert_eq!(owner_update(7, None), Some(0));
+        assert_eq!(owner_update(0, None), None);
+        // Settings opened again (a new window): owned again.
+        assert_eq!(owner_update(0, Some(9)), Some(9));
+        assert_eq!(owner_update(7, Some(9)), Some(9));
+    }
+
+    #[test]
+    fn a_window_whose_handle_is_not_found_is_not_shown_activating() {
+        assert!(!builder(false).active.unwrap_or(true) || !cfg!(target_os = "windows"));
     }
 
     #[test]

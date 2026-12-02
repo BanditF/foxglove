@@ -523,12 +523,15 @@ impl OverlayApp {
         if self.ui.settings_visible && !open {
             self.ui.settings_visible = false;
             self.ui.settings_window.closed();
+            // Foxglove (#1655): an editor that stays (unsaved changes to answer) must not be
+            // destroyed with Settings: it lets go of its owner first.
+            self.editor.window.settings_closing();
             // Foxglove: the overlay's preview goes with Settings; so does a drag of it, and an
             // opacity slider's hold (closed mid-drag, or minimized, which closes it).
             self.cancel_overlay_drag();
             crate::foxglove::overlay_opacity::release_preview();
             self.persist_settings();
-            // Foxglove (#1655): the editor's window is owned by Settings' and goes with it.
+            // Foxglove (#1655): the editor closes with Settings (or asks first, and then stays on its own).
             self.request_close_editor();
             if !self.session.ever_connected {
                 // Foxglove: no quit here. KeyPeek ended the app when Settings closed before a

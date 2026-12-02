@@ -390,6 +390,27 @@ mod tests {
     use super::hud_anchor;
     use crate::monitors::Monitor;
 
+    /// Only a click on a key with no editor open lets the new window take the focus; retargeting
+    /// an open editor never does.
+    #[test]
+    fn only_a_click_that_opens_the_editor_asks_for_the_focus() {
+        let source = include_str!("ui_overlay.rs");
+        let body = &source[source.find("fn key_clicked").unwrap()..];
+        let body = &body[..body
+            .find(
+                "
+    }
+",
+            )
+            .unwrap()];
+        assert_eq!(body.matches("user_opens()").count(), 1);
+        assert!(
+            body.find("target.is_none()").unwrap() < body.find("user_opens()").unwrap(),
+            "asked for only when no editor is open"
+        );
+        assert!(body.find("user_opens()").unwrap() < body.find("retarget(").unwrap());
+    }
+
     #[test]
     fn the_editor_is_told_where_the_hud_is_in_pixels() {
         let monitor = |dpi| Monitor {
