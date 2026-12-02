@@ -72,6 +72,7 @@ PASSES = {
     'FOXGLOVE_RIGHT_SERIAL': "the lab tool's port for the right half",
     'FOXGLOVE_SLOT_READ_BACKUP': "the lab tool's backup file for one case",
     'FOXGLOVE_SLOT_READ_SLOT': "the lab tool's place for one case",
+    'FOXGLOVE_LAB_CARDS': 'a folder whose files raise knob cards, in a lab build with the real-windows switch only; opens no device',
     'FOXGLOVE_LAB_INJECTIONS': "the lab's record of the input it sent itself",
     'FOXGLOVE_LAB_TEST_DIR': "set by the lab tool's own tests",
     'FOXGLOVE_UPDATE_KEY': 'read by the release signer, not the app',

@@ -90,6 +90,7 @@ pub mod hub_fact;
 pub mod knob;
 pub mod knob_health;
 pub mod knob_hide;
+pub mod knob_lab_cards;
 pub mod knob_master;
 pub mod knob_popup;
 pub mod lab_run;
