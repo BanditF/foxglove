@@ -146,7 +146,9 @@ pub fn attest_from_handoff(
     }
 }
 
-fn semver_triple(v: &str) -> Option<(u64, u64, u64)> {
+/// `major.minor.patch` of a version, or none when it isn't one (a pre-release or build suffix
+/// is ignored). The one order Hideout compares versions by.
+pub fn semver_triple(v: &str) -> Option<(u64, u64, u64)> {
     let core = v.split(['-', '+']).next()?;
     let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
     Some((it.next()??, it.next()??, it.next()??))

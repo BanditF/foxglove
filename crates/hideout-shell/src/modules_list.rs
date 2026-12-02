@@ -711,6 +711,13 @@ pub fn offers_turn_off(state: Option<&str>, counted: bool) -> bool {
     }
 }
 
+fn primary(label: &str, does: Does) -> Option<Primary> {
+    Some(Primary {
+        label: label.into(),
+        does,
+    })
+}
+
 /// The row for a module from its facts (`fact` takes the full fact name). `restart` is
 /// [`Restarts::left`]'s answer for it. A waiting module's root isn't named without the list
 /// ([`row_in`]).
@@ -746,7 +753,31 @@ pub fn row_changed(
     restart: Option<(u64, usize)>,
     changed: bool,
 ) -> Row {
+    row_changed_older(m, all, fact, restart, changed, None)
+}
+
+/// [`row_changed`] that also knows when the changed file is an older version than the one
+/// Hideout holds (`older` is that file's version): its words go back instead of update (gap 7).
+/// While the app runs, the one button is Turn off; Update in Hideout (or Go back to <version>)
+/// comes once it is off, never before.
+pub fn row_changed_older(
+    m: &Installed,
+    all: &[Installed],
+    fact: &dyn Fn(&str) -> Option<Value>,
+    restart: Option<(u64, usize)>,
+    changed: bool,
+    older: Option<&str>,
+) -> Row {
     let changed = changed && m.adopted;
+    // The button and the words of a changed app that is stopped: update, or go back.
+    let update_main = || match older {
+        Some(v) => primary(&words::go_back(v), Does::UpdateInHideout),
+        None => primary(words::UPDATE_IN_HIDEOUT, Does::UpdateInHideout),
+    };
+    let changed_said = || match older {
+        Some(_) => words::OLDER_FILE_FOUND.to_string(),
+        None => words::CHANGED_SINCE_ADDED.to_string(),
+    };
     let get =
         |k: &str| fact(&format!("module.{}.{k}", m.id)).and_then(|v| v.as_str().map(String::from));
     let state = get("state");
@@ -756,12 +787,6 @@ pub fn row_changed(
     let safe_mode = fact("hub.safe_mode").and_then(|v| v.as_bool()) == Some(true);
     // Safe mode holds this app back (#1517): nothing here would start it.
     let held = fact(&format!("module.{}.held", m.id)).and_then(|v| v.as_bool()) == Some(true);
-    let primary = |label: &str, does| {
-        Some(Primary {
-            label: label.into(),
-            does,
-        })
-    };
     // The adopted failures with their one sentence (missing program, another version).
     let sentence = state.as_deref() == Some("install-failed")
         && matches!(get("failed").as_deref(), Some("missing" | "version"))
@@ -826,13 +851,8 @@ pub fn row_changed(
             false,
             check_button(),
         ),
-        // Off but changed: still an Off row; Turn on would only end in a refusal.
-        None | Some("running") | Some("off") if changed && !m.enabled => (
-            words::off_changed(),
-            false,
-            primary(words::UPDATE_IN_HIDEOUT, Does::UpdateInHideout),
-        ),
-        // Off, and an earlier copy may still run: Turn on looks again first.
+        // Off, and an earlier copy may still run: Update waits (it would go on under a program
+        // that runs), and Turn on looks again first.
         None | Some("running") | Some("off")
             if earlier.is_some() && (!m.enabled || state.as_deref() == Some("off")) =>
         {
@@ -842,16 +862,31 @@ pub fn row_changed(
                 primary(words::TURN_ON, Does::TurnOn),
             )
         }
+        // Turned off here, and the program hasn't ended yet: nothing to press until it has.
+        Some("running") if changed && !m.enabled => (words::TURNING_OFF.into(), false, None),
+        // Off but changed: still an Off row; Turn on would only end in a refusal.
+        None | Some("running") | Some("off") if changed && !m.enabled => (
+            match older {
+                Some(_) => words::off_older(),
+                None => words::off_changed(),
+            },
+            false,
+            update_main(),
+        ),
         None | Some("running") | Some("off") if !m.enabled => (
             "Off".to_string(),
             false,
             primary(words::TURN_ON, Does::TurnOn),
         ),
         None if safe_mode => ("On \u{b7} not started in safe mode".into(), false, None),
-        None | Some("running") if changed => (
-            words::CHANGED_SINCE_ADDED.into(),
+        // It runs: the one button is Turn off, and Update in Hideout comes when it is off.
+        None | Some("running" | "starting" | "waiting" | "idle") if changed => (
+            match older {
+                Some(_) => words::OLDER_TURN_OFF_FIRST.into(),
+                None => words::CHANGED_TURN_OFF_FIRST.into(),
+            },
             false,
-            primary(words::UPDATE_IN_HIDEOUT, Does::UpdateInHideout),
+            primary(TURN_OFF, Does::TurnOff),
         ),
         // A rebuild restart finished (`module.<id>.rebuilt` is the clock time) until the next
         // state change. So for a restart that applied a turn-off, and for one after Hideout
@@ -936,11 +971,7 @@ pub fn row_changed(
         Some("install-failed")
             if changed && (sentence || get("failed").as_deref() == Some("ok")) =>
         {
-            (
-                words::CHANGED_SINCE_ADDED.into(),
-                true,
-                primary(words::UPDATE_IN_HIDEOUT, Does::UpdateInHideout),
-            )
+            (changed_said(), true, update_main())
         }
         // An adopted module whose program is missing, or that says another version than it was
         // registered as: the supervisor's one sentence (`module.<id>.reason`), not a bare
@@ -2420,14 +2451,18 @@ mod tests {
     fn a_changed_row_says_so_and_offers_update_in_hideout() {
         let update = Some(("Update in Hideout".to_string(), Does::UpdateInHideout));
         let main = |r: &Row| r.primary.as_ref().map(|p| (p.label.clone(), p.does));
-        // On.
+        // On: an app that runs is turned off first, then updated.
+        let turn_off = Some(("Turn off".to_string(), Does::TurnOff));
         let r = row_changed(&changed_app(true), &[], &|_: &str| None, None, true);
-        assert_eq!(r.state, "Changed since you added it");
-        assert_eq!(main(&r), update);
+        assert_eq!(
+            r.state,
+            "Changed since you added it. Turn it off, then update."
+        );
+        assert_eq!(main(&r), turn_off);
         assert!(!r.stopped && !r.off);
         assert_eq!(
             r.label,
-            "PC sensors, installed separately, changed since you added it"
+            "PC sensors, installed separately, changed since you added it. Turn it off, then update."
         );
         let r = row_changed(
             &changed_app(true),
@@ -2436,12 +2471,11 @@ mod tests {
             None,
             true,
         );
-        assert_eq!(r.state, "Changed since you added it");
         assert_eq!(
-            r.label,
-            "PC sensors, installed separately, changed since you added it"
+            r.state,
+            "Changed since you added it. Turn it off, then update."
         );
-        assert_eq!(main(&r), update);
+        assert_eq!(main(&r), turn_off);
         // Off: stays an Off row, Update in Hideout instead of Turn on.
         let r = row_changed(&changed_app(false), &[], &|_: &str| None, None, true);
         assert_eq!(r.state, "Off \u{b7} changed since you added it");
@@ -2489,7 +2523,6 @@ mod tests {
     fn a_changed_row_leaves_the_other_states_alone() {
         for facts in [
             vec![("state", "revoked")],
-            vec![("state", "starting")],
             vec![("state", "updating")],
             vec![("state", "update-waiting")],
             vec![("state", "update-busy")],

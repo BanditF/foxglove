@@ -312,12 +312,14 @@ impl Fx {
                 state: Default::default(),
                 quiet: false,
                 update_wanted: None,
+                turn_off_wanted: None,
                 set_aside: Box::new(|_: &str, _: &str| Ok(())),
             }),
             restarts: Default::default(),
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
         };
         Fx {
             base,

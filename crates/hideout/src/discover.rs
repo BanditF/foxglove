@@ -97,21 +97,6 @@ pub mod words {
             (true, false) => format!("Updated {name}. It's off until you turn it on."),
         }
     }
-    /// The note after **Update in Hideout** when the stop before it couldn't be saved and the
-    /// app did not start again (#1553): it is stopped, never said to be off. `waits` as for
-    /// [`updated_after`]. With nothing waiting, the Off may be saved by the time the row is
-    /// drawn again, so both ways to run it are named (#1561).
-    pub fn updated_stopped(name: Option<&str>, waits: bool) -> String {
-        let name = name.unwrap_or("the app");
-        if waits {
-            format!("Updated {name}. It's stopped until you choose what it may do.")
-        } else {
-            format!(
-                "Updated {name}. It's stopped. To run it, choose Start again in its row's menu, \
-                 or Turn on if the row reads Off."
-            )
-        }
-    }
     /// Added to the update note of an app with a page, when secrets saved before won't be
     /// used.
     pub const SECRETS_BEFORE_PAGE: &str = " Hideout can't be sure it's the same app (for \
@@ -183,13 +168,6 @@ pub mod words {
              again."
         )
     }
-    /// The accessible name of a Found card's Update button.
-    pub fn update_label(name: &str) -> String {
-        format!("Update {name} in Hideout")
-    }
-    pub fn add_label(name: &str) -> String {
-        format!("Add {name}")
-    }
     /// The line for one found app.
     pub fn found_line(name: &str, version: &str) -> String {
         if version.is_empty() {
@@ -217,9 +195,117 @@ pub mod words {
     pub fn update_hover(name: &str, folder: &str) -> String {
         format!("Update {name} in Hideout. Found in {folder}")
     }
+    /// The card's line for an older file than the one Hideout holds (#1440).
+    pub fn older_line(name: &str, version: &str, held: &str) -> String {
+        format!(
+            "{} \u{b7} older than your {held}",
+            found_line(name, version)
+        )
+    }
+    pub fn go_back_hover(name: &str, version: &str, folder: &str) -> String {
+        format!("Go back to {name} {version}. Found in {folder}")
+    }
+    /// The note after a go back (an older file registered), with the same endings as
+    /// [`updated_after`].
+    pub fn went_back_after(
+        name: Option<&str>,
+        version: &str,
+        was_running: bool,
+        waits: bool,
+    ) -> String {
+        let n = name.unwrap_or("the app");
+        let head = if version.is_empty() {
+            format!("Went back to {n}.")
+        } else {
+            format!("Went back to {n} {version}.")
+        };
+        let tail = updated_after(Some(n), was_running, waits);
+        let tail = tail
+            .strip_prefix(&format!("Updated {n}."))
+            .unwrap_or_default();
+        format!("{head}{tail}")
+    }
+    /// Card line 2 while the app runs.
+    pub const TURN_OFF_TO_UPDATE: &str = "Turn it off, then update.";
+    pub const TURN_OFF_TO_GO_BACK: &str = "Turn it off, then go back.";
+    /// Card line 2 right after a Turn off from the card, once the app is off.
+    pub const READY_TO_UPDATE: &str = "Off. Ready to update.";
+    /// The disabled button while the app turns off.
+    pub const TURNING_OFF_BUTTON: &str = "Turning off\u{2026}";
+    /// The disabled button while the update runs.
+    pub const UPDATING_BUTTON: &str = "Updating\u{2026}";
+    /// The longest a line with a limit may be.
+    pub const LINE_LIMIT: usize = 64;
+
+    /// `make(name)` with the name cut by an ellipsis until the line fits [`LINE_LIMIT`].
+    pub fn fit(name: &str, make: impl Fn(&str) -> String) -> String {
+        let mut n: Vec<char> = name.chars().collect();
+        let mut cut = false;
+        loop {
+            let shown: String = n.iter().collect();
+            let line = make(&if cut {
+                format!("{shown}\u{2026}")
+            } else {
+                shown
+            });
+            if line.len() <= LINE_LIMIT || n.is_empty() {
+                return line;
+            }
+            n.pop();
+            cut = true;
+        }
+    }
+    pub fn turning_off(name: &str) -> String {
+        fit(name, |n| format!("Turning off {n}\u{2026}"))
+    }
+    pub fn earlier_blocks_update(name: &str) -> String {
+        fit(name, |n| {
+            format!("{n} may still be running. Restart the PC, then update.")
+        })
+    }
+    pub fn still_running(name: &str) -> String {
+        fit(name, |n| {
+            format!("{n} is still running. Close it, then update.")
+        })
+    }
+    pub fn restarting_wait(name: &str) -> String {
+        fit(name, |n| {
+            format!("{n} is restarting. Update when it's done.")
+        })
+    }
     pub fn add_hover(name: &str, folder: &str) -> String {
         format!("Add {name} to Hideout. Found in {folder}")
     }
+}
+
+/// What the page's facts say about whether a found app may be updated now (#1439).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gate {
+    /// Off (or never started): Update may run. `ready` after a Turn off from the card.
+    Off { ready: bool },
+    /// Running: the card offers Turn off.
+    Running,
+    /// Turning off, restarting or updating: the line, and a disabled button when there is one.
+    Busy(Option<String>, Option<&'static str>),
+    /// An earlier copy may run: the line, no button.
+    Blocked(String),
+}
+
+/// What the Found card draws for one app under a [`Gate`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardView {
+    /// Line 2: one Status/Polite node whose label is this text.
+    pub line2: Option<String>,
+    pub button: Option<CardButton>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardButton {
+    /// The visible text, and the accessible name.
+    pub label: String,
+    pub enabled: bool,
+    /// Pressing it turns the app off (not update).
+    pub turn_off: bool,
 }
 
 /// Where a found app's registration comes from.
@@ -246,12 +332,16 @@ pub struct Candidate {
     /// Set when the app is already in Hideout (added from a file) and the file now names another
     /// version or program: the version Hideout holds. The card then offers the update.
     pub update_of: Option<String>,
+    /// The file is an older version than the one Hideout holds (both parse): go-back words.
+    pub older: bool,
 }
 
 impl Candidate {
     /// The card's button: **Add**, or **Update in Hideout** for a changed app Hideout holds.
     pub fn button(&self) -> String {
-        if self.update_of.is_some() {
+        if self.older && !self.version.is_empty() {
+            hideout_supervisor::words::go_back(&self.version)
+        } else if self.update_of.is_some() {
             find_installed::Row::NeedsRefresh
                 .button(&self.name)
                 .unwrap_or_else(|| words::ADD.to_string())
@@ -260,9 +350,56 @@ impl Candidate {
         }
     }
 
+    /// The card's second line and button under `gate`. A new app (not an update) ignores it.
+    pub fn card(&self, gate: &Gate) -> CardView {
+        let btn = |label: String, enabled: bool, turn_off: bool| CardButton {
+            label,
+            enabled,
+            turn_off,
+        };
+        if self.update_of.is_none() {
+            return CardView {
+                line2: None,
+                button: Some(btn(self.button(), true, false)),
+            };
+        }
+        match gate {
+            Gate::Off { ready } => CardView {
+                line2: ready.then(|| words::READY_TO_UPDATE.to_string()),
+                button: Some(btn(self.button(), true, false)),
+            },
+            Gate::Running => CardView {
+                line2: Some(
+                    if self.older {
+                        words::TURN_OFF_TO_GO_BACK
+                    } else {
+                        words::TURN_OFF_TO_UPDATE
+                    }
+                    .to_string(),
+                ),
+                button: Some(btn(
+                    hideout_shell::modules_list::TURN_OFF.to_string(),
+                    true,
+                    true,
+                )),
+            },
+            Gate::Busy(line, label) => CardView {
+                line2: line.clone(),
+                button: label.map(|l| btn(l.to_string(), false, false)),
+            },
+            Gate::Blocked(line) => CardView {
+                line2: Some(line.clone()),
+                button: None,
+            },
+        }
+    }
+
     /// The Found card's line: the plain one for a new app, the held version too for an update.
     pub fn line(&self) -> String {
         match &self.update_of {
+            Some(held) if self.older && !held.is_empty() => {
+                words::older_line(&self.name, &self.version, held)
+            }
             Some(held) => words::update_line(&self.name, &self.version, held),
             None => words::found_line(&self.name, &self.version),
         }
@@ -270,7 +407,9 @@ impl Candidate {
 
     /// The Found card's hover for the button.
     pub fn hover(&self) -> String {
-        if self.update_of.is_some() {
+        if self.older && !self.version.is_empty() {
+            words::go_back_hover(&self.name, &self.version, &self.folder())
+        } else if self.update_of.is_some() {
             words::update_hover(&self.name, &self.folder())
         } else {
             words::add_hover(&self.name, &self.folder())
@@ -379,6 +518,7 @@ pub fn from_folder(m: &dyn Machine, home: &Path, at: &Path) -> Result<Candidate,
         origin: Origin::Folder(folder),
         program,
         update_of: None,
+        older: false,
     })
 }
 
@@ -544,11 +684,18 @@ fn beside_hideout(
             if held.version == c.version && same_program {
                 continue;
             }
+            c.older = is_older(&c.version, &held.version);
             c.update_of = Some(held.version);
         }
         out.push(c);
     }
     out
+}
+
+/// Whether `new` is an older version than `held`: only when both parse, never from a guess.
+pub fn is_older(new: &str, held: &str) -> bool {
+    use hideout_supervisor::attest::semver_triple;
+    matches!((semver_triple(new), semver_triple(held)), (Some(n), Some(h)) if n < h)
 }
 
 /// What Hideout holds for an app added from a file.
@@ -573,6 +720,18 @@ fn registered_adopted(home: &Path, id: &str) -> Option<Held> {
             .and_then(|m| m.run)
             .and_then(|r| r.first().cloned()),
     })
+}
+
+/// The press-time look (#1439): whether the app's program, the new one or the one Hideout
+/// holds, is running right now. Looked at once, by the program's path; nothing polls.
+pub fn program_runs(m: &dyn Machine, home: &Path, c: &Candidate) -> bool {
+    let held = registered_adopted(home, &c.id)
+        .and_then(|h| h.run0)
+        .and_then(|r| find_installed::local_path(m, Path::new(&r)));
+    c.program
+        .iter()
+        .chain(held.iter())
+        .any(|p| m.program_runs(p))
 }
 
 /// The apps found on this PC that are not in Hideout yet (`installed` = the ids it already has):
@@ -617,6 +776,7 @@ pub fn discover(m: &dyn Machine, home: &Path, installed: &[String]) -> Vec<Candi
                 program: Some(f.exe.clone()),
                 text: None,
                 update_of: None,
+                older: false,
                 origin: Origin::Product(f),
             });
         }
@@ -1022,6 +1182,9 @@ mod ui {
         /// An Update on the Found card, waiting for the page: the page stops a running app,
         /// updates it and opens the Allow dialog (one path with the row's button).
         pub update_wanted: Option<String>,
+        /// A Turn off on the Found card, waiting for the page (it asks the app to stop the way
+        /// the row's Turn off does, and remembers the flow turned it off).
+        pub turn_off_wanted: Option<String>,
         /// Sets the secrets saved earlier under an app's id aside, before an add or update
         /// registers another app under it (the running hub: through its router).
         pub set_aside: SetAsideBox,
@@ -1032,6 +1195,7 @@ mod ui {
 
     enum Click {
         Add(String),
+        TurnOff(String),
         OpenBox,
         Browse,
         Cancel,
@@ -1051,6 +1215,7 @@ mod ui {
                 state: AddApp::default(),
                 quiet: false,
                 update_wanted: None,
+                turn_off_wanted: None,
                 set_aside,
             }
         }
@@ -1102,6 +1267,10 @@ mod ui {
                     self.update_wanted = Some(id);
                     None
                 }
+                Click::TurnOff(id) => {
+                    self.turn_off_wanted = Some(id);
+                    None
+                }
                 Click::Add(id) => self.state.add_found(
                     self.machine.as_ref(),
                     &id,
@@ -1142,6 +1311,7 @@ mod ui {
             ui: &mut egui::Ui,
             t: &Tokens,
             installed: &[String],
+            gate: &dyn Fn(&str) -> Gate,
         ) -> Option<String> {
             self.state
                 .scan(self.machine.as_ref(), &self.home, installed, false);
@@ -1161,10 +1331,20 @@ mod ui {
                     ui.label(RichText::new(words::FOUND_BODY).color(c(t.text_muted)));
                     ui.add_space(6.0);
                     for f in &shown {
+                        let view = f.card(&gate(&f.id));
                         ui.push_id(("hub.found", &f.id), |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new(f.line()).color(c(t.text)));
+                                    if let Some(l2) = &view.line2 {
+                                        // One node: Status, polite, the label is the text.
+                                        let n = ui.label(RichText::new(l2).color(c(t.text)));
+                                        ui.ctx().accesskit_node_builder(n.id, |x| {
+                                            x.set_role(egui::accesskit::Role::Status);
+                                            x.set_live(egui::accesskit::Live::Polite);
+                                            x.set_label(l2.as_str());
+                                        });
+                                    }
                                     ui.label(
                                         RichText::new(f.folder()).small().color(c(t.text_muted)),
                                     );
@@ -1172,25 +1352,32 @@ mod ui {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let b = ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(f.button()).color(c(t.on_accent)),
-                                                )
-                                                .fill(c(t.accent)),
-                                            )
-                                            .on_hover_text(f.hover());
-                                        let label = if f.update_of.is_some() {
-                                            words::update_label(&f.name)
-                                        } else {
-                                            words::add_label(&f.name)
-                                        };
-                                        ui.ctx().accesskit_node_builder(b.id, |n| {
-                                            n.set_label(label);
+                                        let Some(bv) = &view.button else { return };
+                                        // The slot keeps its id whatever the label says, so
+                                        // focus stays when Turn off becomes Update in Hideout.
+                                        ui.push_id("primary", |ui| {
+                                            // add_enabled_ui scopes the same way enabled or
+                                            // not, so the button's id never changes.
+                                            let b = ui
+                                                .add_enabled_ui(bv.enabled, |ui| {
+                                                    ui.add(
+                                                        egui::Button::new(
+                                                            RichText::new(&bv.label)
+                                                                .color(c(t.on_accent)),
+                                                        )
+                                                        .fill(c(t.accent)),
+                                                    )
+                                                })
+                                                .inner
+                                                .on_hover_text(f.hover());
+                                            if b.clicked() {
+                                                click = Some(if bv.turn_off {
+                                                    Click::TurnOff(f.id.clone())
+                                                } else {
+                                                    Click::Add(f.id.clone())
+                                                });
+                                            }
                                         });
-                                        if b.clicked() {
-                                            click = Some(Click::Add(f.id.clone()));
-                                        }
                                     },
                                 );
                             });
@@ -1288,6 +1475,8 @@ pub(crate) mod tests {
         exe_dir: Option<PathBuf>,
         /// folder -> its sub-folders, as listed (a link's own path is listed, not its target)
         subs: BTreeMap<PathBuf, Vec<PathBuf>>,
+        /// Programs that run right now (the press-time look of an update).
+        pub(crate) running: Vec<PathBuf>,
     }
 
     fn norm(p: &Path) -> String {
@@ -1333,6 +1522,9 @@ pub(crate) mod tests {
         }
         fn sub_folders(&self, dir: &Path) -> Vec<PathBuf> {
             self.subs.get(dir).cloned().unwrap_or_default()
+        }
+        fn program_runs(&self, p: &Path) -> bool {
+            self.running.iter().any(|r| norm(r) == norm(p))
         }
     }
 
@@ -1505,6 +1697,7 @@ pub(crate) mod tests {
             state: AddApp::default(),
             quiet: false,
             update_wanted: None,
+            turn_off_wanted: None,
             set_aside: Box::new(|_: &str, _: &str| Ok(())),
         };
         d.state.adding = true;
@@ -1522,7 +1715,9 @@ pub(crate) mod tests {
             }
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = d.ui(ui, &t, &[]);
+                    let _ = d.ui(ui, &t, &[], &|_| crate::discover::Gate::Off {
+                        ready: false,
+                    });
                 });
             });
             open.push(d.state.adding);
@@ -2998,13 +3193,18 @@ pub(crate) mod tests {
             words::program_missing("Gizmo"),
             words::not_saved("Gizmo"),
             words::changed("Gizmo"),
-            words::add_label("Gizmo"),
             words::not_set_aside_add("Gizmo"),
             words::not_set_aside_update("Gizmo"),
             words::aside_not_saved_add("Gizmo"),
             words::aside_not_saved_update("Gizmo"),
             words::changed_aside_add("Gizmo"),
             words::changed_aside_update("Gizmo"),
+            words::older_line("Gizmo", "1.0.0", "2.0.0"),
+            words::went_back_after(Some("Gizmo"), "1.0.0", true, false),
+            words::turning_off("Gizmo"),
+            words::earlier_blocks_update("Gizmo"),
+            words::still_running("Gizmo"),
+            words::restarting_wait("Gizmo"),
         ];
         for w in sentences.iter().map(String::as_str).chain(all) {
             let l = w.to_lowercase();
@@ -3014,5 +3214,28 @@ pub(crate) mod tests {
             assert!(!l.contains("arete") && !l.contains("module.toml"), "{w}");
             assert!(!l.contains("program"), "{w}");
         }
+    }
+
+    #[test]
+    fn named_lines_fit_the_limit_and_the_copy_is_exact() {
+        let long = "A very long app name indeed, longer than any line allows";
+        let wide = "\u{1F98A}".repeat(18);
+        for name in ["Gizmo", "Twenty Char App Name", long, wide.as_str()] {
+            for l in [
+                words::turning_off(name),
+                words::earlier_blocks_update(name),
+                words::still_running(name),
+                words::restarting_wait(name),
+            ] {
+                assert!(l.len() <= words::LINE_LIMIT, "{} bytes: {l}", l.len());
+            }
+        }
+        assert_eq!(words::turning_off("Gizmo"), "Turning off Gizmo\u{2026}");
+        assert!(words::turning_off(long).contains('\u{2026}'));
+        assert_eq!(words::TURN_OFF_TO_UPDATE, "Turn it off, then update.");
+        assert_eq!(words::TURN_OFF_TO_GO_BACK, "Turn it off, then go back.");
+        assert_eq!(words::READY_TO_UPDATE, "Off. Ready to update.");
+        assert!(words::went_back_after(Some("Gizmo"), "1.0.0", false, false)
+            .starts_with("Went back to Gizmo 1.0.0."));
     }
 }

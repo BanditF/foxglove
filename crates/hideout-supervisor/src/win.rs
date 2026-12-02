@@ -25,7 +25,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
+    PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
@@ -804,6 +805,41 @@ fn resume(pid: u32) -> io::Result<()> {
         return Err(io::Error::other(format!("no thread of {pid} to resume")));
     }
     Ok(())
+}
+
+/// Whether any process runs the program at `path` right now: one look at the process list, by
+/// program path (never by name). A process that can't be asked is not counted. For the update
+/// press (gap 7): an app that runs outside Hideout must be closed before it is updated.
+pub fn program_runs(path: &std::path::Path) -> bool {
+    // SAFETY: a snapshot handle checked and owned below.
+    let Ok(snap) = check(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let mut e = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let me = std::process::id();
+    let mut found = false;
+    // SAFETY: `e` is sized; the snapshot is valid.
+    let mut more = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
+    while more && !found {
+        let pid = e.th32ProcessID;
+        if pid != me {
+            if let Ok(p) = Process::open_to_check(pid) {
+                found = p.running()
+                    && p.image().is_ok_and(|img| {
+                        hideout_registry::keyboard::same_path(
+                            &img.to_string_lossy(),
+                            &path.to_string_lossy(),
+                        )
+                    });
+            }
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.0, &mut e) } != 0;
+    }
+    found
 }
 
 /// A process the hub didn't start in this run (taken back, §7.9), or any pid to inspect.

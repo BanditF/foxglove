@@ -90,6 +90,20 @@ pub fn off_changed() -> String {
     format!("Off \u{b7} {}", CHANGED_SINCE_ADDED.to_lowercase())
 }
 
+/// The row of an app that runs, whose file next to Hideout changed (gap 7): Update in Hideout
+/// is offered once it is off, so the one button is Turn off.
+pub const CHANGED_TURN_OFF_FIRST: &str = "Changed since you added it. Turn it off, then update.";
+/// The same when the file is an older version than Hideout holds.
+pub const OLDER_TURN_OFF_FIRST: &str = "Older file found. Turn it off, then go back.";
+/// The row of an app that is off, whose file is an older version than Hideout holds.
+pub fn off_older() -> String {
+    "Off \u{b7} older file found".to_string()
+}
+/// The stopped row of an app whose file is older than the one Hideout holds.
+pub const OLDER_FILE_FOUND: &str = "Older file found";
+/// The row while a Turn off pressed for an update hasn't finished.
+pub const TURNING_OFF: &str = "Turning off\u{2026}";
+
 /// The row of an app that runs, whose file changed under "Keep my OK": Sensitive items and the
 /// keyboard wait for the OK again (#1465). The button is Review….
 pub const ON_CHANGED_KEPT: &str = "On \u{b7} changed since you allowed it";
@@ -645,6 +659,8 @@ pub fn every_string() -> Vec<String> {
         withdrawn_row("0.5.0"),
         off_withdrawn("0.5.0"),
         withdrawn_mark("Art"),
+        off_older(),
+        off_changed(),
         checking_source("Art"),
         withdrawn_announcement("Art", "0.5.0"),
         wt,
@@ -745,6 +761,10 @@ pub fn every_string() -> Vec<String> {
         TURN_ON,
         UPDATE_HIDEOUT,
         UPDATE_NO_RELEASE,
+        CHANGED_TURN_OFF_FIRST,
+        OLDER_TURN_OFF_FIRST,
+        OLDER_FILE_FOUND,
+        TURNING_OFF,
         SAFE_MODE,
         SAFE_MODE_LINE,
         SAFE_MODE_LINE_SET,

@@ -169,6 +169,11 @@ pub trait Machine {
     fn declared_exe(&self, _declared: &Path, _app: &Path) -> Option<PathBuf> {
         None
     }
+    /// Whether a process runs the program at `p` right now (one look, by path; gap 7). A
+    /// machine that can't look says no.
+    fn program_runs(&self, _p: &Path) -> bool {
+        false
+    }
 }
 
 /// Whether `p` is `base` or below it (whole components, case folded, either slash).
@@ -657,6 +662,9 @@ impl Machine for LabMachine {
     fn declared_exe(&self, declared: &Path, app: &Path) -> Option<PathBuf> {
         self.files.declared_exe(declared, app)
     }
+    fn program_runs(&self, p: &Path) -> bool {
+        self.files.program_runs(p)
+    }
 }
 
 /// The machine discovery reads: the lab's fake registry when this hub runs in lab mode (the
@@ -775,6 +783,9 @@ mod real {
         }
         fn is_file(&self, p: &Path) -> bool {
             p.is_file()
+        }
+        fn program_runs(&self, p: &Path) -> bool {
+            hideout_supervisor::win::program_runs(p)
         }
         fn exe_version(&self, p: &Path) -> Option<String> {
             let f = wide(p.as_os_str());

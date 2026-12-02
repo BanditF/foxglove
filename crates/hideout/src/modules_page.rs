@@ -387,6 +387,10 @@ pub struct ModulesPage {
     /// Which rebuild restarts were already told, by module id (the fact's value), so a redraw,
     /// a search or a reopened window doesn't say one twice.
     told: Told,
+    /// Apps this page turned off for an update (from the card's or the row's Turn off): they
+    /// turn back on after it. Memory of this window only: lost when Hideout restarts, so an
+    /// update after a restart never turns an app on that the user then has off.
+    off_for_update: std::collections::HashSet<String>,
 }
 
 /// The announcements the page hands the shell, and what it already told.
@@ -710,6 +714,11 @@ impl ModulesPage {
                         Some(fresh) => fresh.turned_done(&id, does),
                         None => counted(|_, _| {}),
                     };
+                    // A Turn off of a changed app is the first step of its update: it turns back on
+                    // after it, when nothing waits for an OK.
+                    if does == Does::TurnOff && self.has_update(&id) {
+                        self.off_for_update.insert(id.clone());
+                    }
                     let asked = match does {
                         Does::TurnOff => a.ask_turn_off(&id, done),
                         _ => a.ask_turn_on(&id, done),
@@ -1187,30 +1196,146 @@ impl ModulesPage {
         });
     }
 
-    /// **Update in Hideout**, from the row or the Found card: an app that runs is stopped first
-    /// (before the update voids its grants, so the old program does not keep running under an OK
-    /// it no longer has) and the changed file is registered again. When something waits for a
-    /// choice the Allow dialog opens and the app starts again only from the user's Allow. When
-    /// nothing does, no dialog opens and an app that ran starts again at once. If the update
-    /// fails the app that ran is turned back on: a failed update must not leave it off. No Done
-    /// card shows beside the refusal, and the Found card shows the app again, even after Not
-    /// now, so Update in Hideout stays in reach when the row offers something else.
-    fn update_in_hideout(&mut self, id: &str) {
-        // An app already stopped with its Off unsaved stays so: an update is not a Turn on
-        // (#1561).
-        let held = self.actions.as_deref().is_some_and(|a| a.off_held(id));
-        let was_running = !held && self.installed.iter().any(|m| m.id == id && m.enabled);
-        // An unsaved off doesn't stop the update; the supervisor logs it, and the app stays on
-        // in the list, drawn as stopped (#1553).
-        let mut stop_unsaved = held;
-        if was_running {
-            if let Some(a) = self.actions.as_deref() {
-                stop_unsaved = a.turn_off(id).is_err();
-            }
-            if !stop_unsaved {
-                self.set_enabled(id, false);
-            }
+    /// Whether the Found card holds a changed file for `id` (an update to offer).
+    fn has_update(&self, id: &str) -> bool {
+        self.discover.as_ref().is_some_and(|d| {
+            d.state
+                .found
+                .iter()
+                .any(|c| c.id == id && c.update_of.is_some())
+        })
+    }
+
+    /// Whether an app may be updated now, from the facts alone (#1439): `module.<id>.state`,
+    /// `.earlier`, `.restart` and the list's `enabled`. Every change arrives as a fact event, so
+    /// nothing polls. A stop that was asked but whose state is not `off` yet is never Off.
+    fn gate(&self, id: &str) -> crate::discover::Gate {
+        use crate::discover::{words, Gate};
+        let get = |k: &str| {
+            self.facts
+                .as_ref()
+                .and_then(|f| f(&format!("module.{id}.{k}")))
+                .filter(|v| !v.is_null())
+        };
+        let state = get("state").and_then(|v| v.as_str().map(String::from));
+        let earlier = get("earlier").is_some();
+        let counted = get("restart").is_some();
+        let on = self.installed.iter().any(|m| m.id == id && m.enabled);
+        let name = self.name_of(id).unwrap_or_else(|| "the app".to_string());
+        let turning_off = || {
+            Gate::Busy(
+                Some(words::turning_off(&name)),
+                Some(words::TURNING_OFF_BUTTON),
+            )
+        };
+        let saving = self.actions.as_deref().is_some_and(|a| a.saving(id));
+        if saving {
+            return turning_off();
         }
+        // Stopped, its Off not saved yet: nothing runs, so the update may go on.
+        if self.actions.as_deref().is_some_and(|a| a.off_held(id)) {
+            return Gate::Off {
+                ready: self.off_for_update.contains(id),
+            };
+        }
+        match state.as_deref() {
+            Some("updating") => Gate::Busy(None, Some(words::UPDATING_BUTTON)),
+            Some("restarting") if !counted => Gate::Busy(Some(words::restarting_wait(&name)), None),
+            st @ (Some("running" | "starting" | "waiting" | "idle" | "restarting") | None)
+                if hideout_shell::modules_list::offers_turn_off(st, counted)
+                    && (on || st.is_some()) =>
+            {
+                // Running by the state, but the list says Off: the stop was asked, the process
+                // has not ended yet.
+                if on {
+                    Gate::Running
+                } else {
+                    turning_off()
+                }
+            }
+            _ if earlier => Gate::Blocked(words::earlier_blocks_update(&name)),
+            _ => Gate::Off {
+                ready: self.off_for_update.contains(id),
+            },
+        }
+    }
+
+    /// **Update in Hideout** / **Go back to {version}**, from the row or the Found card. Only
+    /// an app that is off is updated: the gate is read again now (a stale frame, or a press from
+    /// the row while the card lags) and a refusal says what to do next, registering nothing.
+    /// Then one look at whether the app's program runs outside Hideout (#1439). Then the
+    /// changed file is registered again. When something waits for a choice the Allow dialog
+    /// opens and the app starts again only from the user's Allow. When nothing does, an app this
+    /// flow turned off (`off_for_update`) starts again at once. If the update fails that app is
+    /// turned back on: a failed update must not leave it off. No Done card shows beside the
+    /// refusal, and the Found card shows the app again, even after Not now.
+    fn update_in_hideout(&mut self, id: &str) {
+        use crate::discover::{words as found, Gate};
+        let candidate = self
+            .discover
+            .as_ref()
+            .and_then(|d| {
+                d.state
+                    .found
+                    .iter()
+                    .find(|c| c.id == id && c.update_of.is_some())
+            })
+            .cloned();
+        let older = candidate.as_ref().is_some_and(|c| c.older);
+        let version = candidate
+            .as_ref()
+            .map(|c| c.version.clone())
+            .unwrap_or_default();
+        let name_now = self.name_of(id).unwrap_or_else(|| "the app".to_string());
+        // The gate again, from the facts.
+        let refused = match self.gate(id) {
+            Gate::Off { .. } => None,
+            Gate::Running => {
+                // Nothing of this flow is pending: the flag ends with the refusal.
+                self.off_for_update.remove(id);
+                Some(
+                    if older {
+                        hideout_supervisor::words::OLDER_TURN_OFF_FIRST
+                    } else {
+                        hideout_supervisor::words::CHANGED_TURN_OFF_FIRST
+                    }
+                    .to_string(),
+                )
+            }
+            // The stop or the update is still under way: the flag waits for it.
+            Gate::Busy(line, _) => Some(line.unwrap_or_default()),
+            Gate::Blocked(line) => {
+                self.off_for_update.remove(id);
+                Some(line)
+            }
+        };
+        if let Some(line) = refused {
+            if !line.is_empty() {
+                if let Some(d) = self.discover.as_mut() {
+                    d.state.note = Some(crate::discover::Note::about(id, line));
+                }
+            }
+            return;
+        }
+        // The one-shot look for the app running outside Hideout (D5).
+        let outside = match (self.discover.as_ref(), candidate.as_ref()) {
+            (Some(d), Some(c)) => crate::discover::program_runs(d.machine.as_ref(), &d.home, c),
+            _ => false,
+        };
+        if outside {
+            self.off_for_update.remove(id);
+            if let Some(d) = self.discover.as_mut() {
+                d.state.note = Some(crate::discover::Note::about(
+                    id,
+                    found::still_running(&name_now),
+                ));
+            }
+            return;
+        }
+        // Turned off by this flow: it comes back afterwards. The flag ends here, however the
+        // update ends.
+        let held = self.actions.as_deref().is_some_and(|a| a.off_held(id));
+        let was_running = self.off_for_update.remove(id) && !held;
         let ids: Vec<String> = self.installed.iter().map(|m| m.id.clone()).collect();
         // Which addition of the app its saved secrets belong to, before it is registered again.
         let home = self.discover.as_ref().map(|d| d.home.clone());
@@ -1287,8 +1412,8 @@ impl ModulesPage {
             .and_then(|h| secrets_note(h, before, declared, &updated, name));
         if let Some(d) = self.discover.as_mut() {
             use crate::discover::words as found;
-            let mut said = if stop_unsaved && !restarted {
-                found::updated_stopped(name, waits)
+            let mut said = if older {
+                found::went_back_after(name, &version, was_running && !restarted, waits)
             } else {
                 found::updated_after(name, was_running && !restarted, waits)
             };
@@ -1414,7 +1539,7 @@ impl ModulesPage {
     /// The rows for this frame, in the page's order, and whether a countdown is running
     /// (repaint in a second).
     fn rows(&mut self) -> (Vec<hideout_shell::modules_list::Row>, bool) {
-        use hideout_shell::modules_list::row_changed;
+        use hideout_shell::modules_list::row_changed_older;
         if let Some(list) = self.fresh.as_ref().and_then(Fresh::take) {
             self.installed = list;
             let listed = &self.installed;
@@ -1474,6 +1599,19 @@ impl ModulesPage {
                     .collect()
             })
             .unwrap_or_default();
+        // Of those, the ones whose file is an older version than the one held: go-back words.
+        let older: std::collections::HashMap<&str, &str> = self
+            .discover
+            .as_ref()
+            .map(|d| {
+                d.state
+                    .found
+                    .iter()
+                    .filter(|c| c.update_of.is_some() && c.older && !c.version.is_empty())
+                    .map(|c| (c.id.as_str(), c.version.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let now = std::time::Instant::now();
         let mut counting = false;
         let mut rows: Vec<_> = self
@@ -1485,12 +1623,13 @@ impl ModulesPage {
                 let fact = facts(&format!("module.{}.restart", m.id)).filter(|_| restarting);
                 let left = self.restarts.left(&m.id, fact.as_ref(), now);
                 counting |= left.is_some_and(|(s, _)| s > 0);
-                row_changed(
+                row_changed_older(
                     m,
                     &self.installed,
                     facts,
                     left,
                     changed.contains(m.id.as_str()),
+                    older.get(m.id.as_str()).copied(),
                 )
             })
             .collect();
@@ -1800,7 +1939,7 @@ impl hideout_shell::Page for ModulesPage {
                         p.top(ui, t);
                     }
                     if let Some(d) = discover.as_mut() {
-                        added = added.take().or(d.ui(ui, t, &ids));
+                        added = added.take().or(d.ui(ui, t, &ids, &|id| self.gate(id)));
                     }
                 });
                 // Programs outside Hideout the user allowed, under the app rows (#1470). The
@@ -1821,6 +1960,17 @@ impl hideout_shell::Page for ModulesPage {
         self.settle_hand_over(false);
         if let Some(id) = added {
             self.after_add(&id);
+        }
+        if let Some(id) = self
+            .discover
+            .as_mut()
+            .and_then(|d| d.turn_off_wanted.take())
+        {
+            // The card's Turn off is the row's Turn off (the flag is set there).
+            self.on_click(hideout_shell::modules_list::Click::Primary(
+                id,
+                hideout_shell::modules_list::Does::TurnOff,
+            ));
         }
         if let Some(id) = self.discover.as_mut().and_then(|d| d.update_wanted.take()) {
             self.update_in_hideout(&id);
@@ -1896,6 +2046,7 @@ pub fn pages(
         done: Default::default(),
         ask: Default::default(),
         told: Default::default(),
+        off_for_update: Default::default(),
     })]
 }
 
@@ -1950,6 +2101,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
         };
         let (rows, counting) = page.rows();
         let words: Vec<_> = rows.iter().map(|r| r.state.as_str()).collect();
@@ -1990,6 +2142,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
         };
@@ -2127,6 +2280,7 @@ mod tests {
             fresh: None,
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             discover: None,
         }
     }
@@ -2232,6 +2386,7 @@ mod tests {
             fresh: None,
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             discover: None,
         };
         page.after_allow(done(Then::Nothing));
@@ -2270,6 +2425,7 @@ mod tests {
             fresh: None,
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             discover: None,
         };
         page.after_allow(Done {
@@ -2315,6 +2471,7 @@ mod tests {
             fresh: None,
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             discover: None,
         };
         page.after_allow(Done {
@@ -2364,6 +2521,7 @@ mod tests {
             fresh: None,
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             discover: None,
         };
         page.after_allow(Done {
@@ -2421,6 +2579,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2483,6 +2642,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2545,6 +2705,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2616,6 +2777,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
         };
         assert!(page.safe_mode());
         let (rows, _) = page.rows();
@@ -2665,6 +2827,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2734,6 +2897,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2789,6 +2953,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2844,6 +3009,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2881,6 +3047,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2939,6 +3106,7 @@ mod tests {
                 done: Default::default(),
                 ask: Default::default(),
                 told: Default::default(),
+                off_for_update: Default::default(),
                 grant: None,
                 perm: None,
                 finder: None,
@@ -3026,6 +3194,7 @@ mod tests {
             state: Default::default(),
             quiet: false,
             update_wanted: None,
+            turn_off_wanted: None,
             set_aside: Box::new(|_: &str, _: &str| Ok(())),
         };
         let installed = read_installed(&home).unwrap();
@@ -3054,6 +3223,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
         };
         assert!(!page.installed[0].enabled && page.installed[0].adopted);
         let (rows, _) = page.rows();
@@ -3153,10 +3323,81 @@ mod tests {
 
     type CallLog = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
+    /// The card's (or the row's) Turn off of the changed app, as the user presses it.
+    fn turn_off_from_card(page: &mut ModulesPage) {
+        page.on_click(hideout_shell::modules_list::Click::Primary(
+            crate::discover::tests::GADGET.into(),
+            hideout_shell::modules_list::Does::TurnOff,
+        ));
+    }
+
+    /// One frame's accessibility nodes: id, role, label.
+    #[allow(clippy::type_complexity)]
+    fn frame_nodes(
+        page: &mut ModulesPage,
+    ) -> (
+        Vec<String>,
+        Vec<(
+            hideout_shell::egui::accesskit::NodeId,
+            hideout_shell::egui::accesskit::Role,
+            Option<String>,
+        )>,
+    ) {
+        use hideout_shell::egui;
+        use hideout_shell::Page;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let t = hideout_shell::theme::tokens(false);
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, &t));
+            },
+        );
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let texts = nodes
+            .iter()
+            .flat_map(|(_, n)| n.label().into_iter().chain(n.value()))
+            .map(str::to_string)
+            .collect();
+        let list = nodes
+            .iter()
+            .map(|(id, n)| (*id, n.role(), n.label().map(str::to_string)))
+            .collect();
+        (texts, list)
+    }
+
     /// A page over a changed Gadget (added and allowed at 0.1.0, 0.2.0 on disk). `same_program`
     /// keeps the program's bytes, so the update voids nothing and asks for nothing new. Each
     /// caller names its own folders (and so its own staging folder).
     fn changed_page(name: &str, running: bool, same_program: bool) -> (ModulesPage, CallLog) {
+        changed_page_full(name, running, same_program, "0.2.0", false)
+    }
+
+    /// [`changed_page`] with the file's version named.
+    fn changed_page_at(
+        name: &str,
+        running: bool,
+        same_program: bool,
+        version: &str,
+    ) -> (ModulesPage, CallLog) {
+        changed_page_full(name, running, same_program, version, false)
+    }
+
+    /// [`changed_page_at`], and `outside`: the program runs outside Hideout (the machine says so).
+    fn changed_page_full(
+        name: &str,
+        running: bool,
+        same_program: bool,
+        version: &str,
+        outside: bool,
+    ) -> (ModulesPage, CallLog) {
         use crate::discover::tests::{sib, sib_added_and_allowed, sib_write, Pick, GADGET};
         use crate::discover::DiscoverUi;
         let mut s = sib(name);
@@ -3166,7 +3407,10 @@ mod tests {
         } else {
             b"program v2"
         };
-        sib_write(&mut s, "0.2.0", "svc.exe", body);
+        sib_write(&mut s, version, "svc.exe", body);
+        if outside {
+            s.f.running.push(s.folder.join("svc.exe"));
+        }
         let home = s.home.clone();
         let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         reg.set_enabled(GADGET, running).unwrap();
@@ -3184,6 +3428,7 @@ mod tests {
             state: Default::default(),
             quiet: false,
             update_wanted: None,
+            turn_off_wanted: None,
             set_aside: Box::new(|_: &str, _: &str| Ok(())),
         };
         let installed = read_installed(&home).unwrap();
@@ -3208,6 +3453,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
         };
         (page, log)
     }
@@ -3282,7 +3528,7 @@ mod tests {
         assert!(page.installed.is_empty());
         assert_eq!(note_of(&page), None);
         assert!(!texts.iter().any(|x| x == said), "{texts:?}");
-        let add = crate::discover::words::add_label("Gadget");
+        let add = "Add".to_string();
         assert!(texts.contains(&add), "{texts:?}");
     }
 
@@ -3292,7 +3538,6 @@ mod tests {
     #[test]
     fn the_line_about_an_app_goes_when_a_list_without_it_arrives() {
         use crate::discover::tests::GADGET;
-        use crate::discover::words;
         use hideout_shell::modules_list::{Click, Does};
         for (name, said) in [
             ("note-gone-upd", "Updated Gadget. Choose what it may do."),
@@ -3324,7 +3569,7 @@ mod tests {
             assert!(page.installed.is_empty(), "{name}");
             assert_eq!(note_of(&page), None, "{name}");
             assert!(!texts.iter().any(|x| x == said), "{name}: {texts:?}");
-            let add = words::add_label("Gadget");
+            let add = "Add".to_string();
             assert!(texts.contains(&add), "{name}: {texts:?}");
         }
     }
@@ -3379,7 +3624,7 @@ mod tests {
     #[test]
     fn an_update_leaves_a_held_app_stopped() {
         use crate::discover::tests::GADGET;
-        let waits = "Updated Gadget. It's stopped until you choose what it may do.";
+        let waits = "Updated Gadget. Choose what it may do.";
         let failed = crate::discover::words::changed("Gadget");
         for (name, same_program, fails, said) in [
             ("held-waits", false, false, waits),
@@ -3402,7 +3647,7 @@ mod tests {
         }
     }
 
-    const HELD_NOTHING_WAITS: &str = "Updated Gadget. It's stopped. To run it, choose Start again in its row's menu, or Turn on if the row reads Off.";
+    const HELD_NOTHING_WAITS: &str = "Updated Gadget.";
 
     /// #1561: the list read after the update can find Off saved by then. The row then reads
     /// Off with Turn on, which the note names too.
@@ -3428,59 +3673,66 @@ mod tests {
         assert!(note.starts_with(HELD_NOTHING_WAITS), "{note}");
     }
 
-    /// #1553: when the stop before Update in Hideout isn't saved, the note says the app is
-    /// stopped, never off.
+    /// Press-time gate (#1439): Update in Hideout on an app that runs registers nothing, stops
+    /// nothing and says what to do first. An unsaved stop changes nothing either: the app is
+    /// still running as far as the page knows.
     #[test]
-    fn an_update_after_an_unsaved_stop_says_stopped() {
+    fn update_while_the_app_runs_registers_nothing_and_says_turn_it_off_first() {
         use crate::discover::tests::GADGET;
-        use hideout_shell::modules_list::{Click, Does};
-        for (name, same_program, said) in [
-            (
-                "unsaved-stop-waits",
-                false,
-                "Updated Gadget. It's stopped until you choose what it may do.",
-            ),
-            ("unsaved-stop-start", true, HELD_NOTHING_WAITS),
-        ] {
-            let (mut page, _log) = changed_page(name, true, same_program);
-            page.actions = Some(Box::new(NotSavedStop));
-            page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
-            let note = note_of(&page).unwrap_or_default();
-            if same_program {
-                assert!(note.starts_with(said), "{name}: {note}");
-            } else {
-                assert_eq!(note, said, "{name}");
-            }
-        }
+        use hideout_supervisor::words::{CHANGED_TURN_OFF_FIRST, OLDER_TURN_OFF_FIRST};
+        let (mut page, log) = changed_page("gate-running", true, false);
+        page.update_in_hideout(GADGET);
+        assert_eq!(note_of(&page).as_deref(), Some(CHANGED_TURN_OFF_FIRST));
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        let home = page.discover.as_ref().unwrap().home.clone();
+        let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
+        assert!(page.perm.as_ref().unwrap().dialog.is_none());
+        // An older file says go back.
+        let (mut page, log) = changed_page_at("gate-running-older", true, false, "0.0.5");
+        page.update_in_hideout(GADGET);
+        assert_eq!(note_of(&page).as_deref(), Some(OLDER_TURN_OFF_FIRST));
+        assert!(log.borrow().is_empty());
+        // A stop that is not saved leaves the gate shut.
+        let (mut page, _log) = changed_page("gate-unsaved", true, false);
+        page.actions = Some(Box::new(NotSavedStop));
+        page.on_click(hideout_shell::modules_list::Click::Primary(
+            GADGET.into(),
+            hideout_shell::modules_list::Does::TurnOff,
+        ));
+        page.update_in_hideout(GADGET);
+        assert_eq!(note_of(&page).as_deref(), Some(CHANGED_TURN_OFF_FIRST));
     }
 
-    /// Issue #1439: Update in Hideout on an app that runs. The old process is stopped (turn off)
-    /// before the update voids its grants, nothing starts the app until the user's Allow, and the
-    /// row reads Off meanwhile. The supervisor is a recording fake.
+    /// The two presses of the flow: Turn off (the page remembers it), then Update. The old
+    /// process is stopped while the old version and its grant are still registered; nothing
+    /// starts the app until the user's Allow when something waits.
     #[test]
-    fn update_stops_a_running_old_app_first() {
+    fn turn_off_then_update_registers_and_waits_for_the_allow() {
         use crate::discover::tests::GADGET;
-        use hideout_shell::modules_list::{Click, Does};
-        let (mut page, log) = changed_page("row-changed-running", true, false);
-        let home = page.discover.as_ref().unwrap().home.clone();
-        assert_eq!(page.rows().0[0].state, "Changed since you added it");
-        page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
-        // Stopped while the old version and its grant were still registered, once, and not
-        // started again by the update itself.
+        let (mut page, log) = changed_page("flow-waits", true, false);
+        turn_off_from_card(&mut page);
+        assert!(page.off_for_update.contains(GADGET));
+        page.update_in_hideout(GADGET);
         assert_eq!(*log.borrow(), ["turn-off vulpes.gadget at 0.1.0 granted=1"]);
         assert!(page.perm.as_ref().unwrap().dialog.is_some());
+        let home = page.discover.as_ref().unwrap().home.clone();
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         assert_eq!(reg.inventory.modules[GADGET].version, "0.2.0");
         assert!(reg.inventory.modules[GADGET].granted.is_empty());
         assert!(!reg.hub.enabled(GADGET));
-        let (rows, _) = page.rows();
-        assert_eq!(rows[0].state, "Off");
+        assert_eq!(page.rows().0[0].state, "Off");
+        // The flag ended with the update.
+        assert!(page.off_for_update.is_empty());
+        assert_eq!(
+            note_of(&page).as_deref(),
+            Some("Updated Gadget. It stays off until you choose what it may do.")
+        );
     }
 
-    /// The Found card's Update is the same path as the row's: it asks the page, which stops
-    /// the running app first.
+    /// The Found card's buttons: Turn off asks the page (never updates), Update asks it too.
     #[test]
-    fn the_found_cards_update_stops_a_running_app_too() {
+    fn the_found_cards_buttons_ask_the_page() {
         use crate::discover::tests::GADGET;
         let (mut page, log) = changed_page("row-changed-card", true, false);
         let ids = vec![GADGET.to_string()];
@@ -3491,22 +3743,27 @@ mod tests {
             "the card does not register itself"
         );
         assert_eq!(d.update_wanted.as_deref(), Some(GADGET));
-        // What the page does with it each frame.
-        let id = d.update_wanted.take().unwrap();
-        page.update_in_hideout(&id);
-        assert_eq!(*log.borrow(), ["turn-off vulpes.gadget at 0.1.0 granted=1"]);
-        assert_eq!(page.rows().0[0].state, "Off");
-        assert!(page.perm.as_ref().unwrap().dialog.is_some());
+        d.update_wanted = None;
+        assert!(log.borrow().is_empty());
+        // A frame draws Turn off for the running app; pressing it is the page's.
+        let texts = frame_texts(&mut page);
+        assert!(texts.iter().any(|x| x == "Turn off"), "{texts:?}");
+        assert!(
+            texts.iter().any(|x| x == "Turn it off, then update."),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|x| x == "Update in Hideout"), "{texts:?}");
     }
 
-    /// A failed update does not leave the app that ran off: it is turned on again, with no
-    /// Done card beside the refusal, and the card offers the update again after Not now.
+    /// A failed update does not leave the app this flow turned off: it is turned on again, with
+    /// no Done card beside the refusal, and the card offers the update again after Not now.
     #[test]
-    fn a_failed_update_turns_a_running_app_back_on() {
+    fn a_failed_update_turns_the_app_it_turned_off_back_on() {
         use crate::discover::tests::GADGET;
         let (mut page, log) = changed_page("row-changed-failed", true, false);
         // A Done card from earlier is up, and the user chose Not now on the Found card.
         page.done.show_for(GADGET);
+        turn_off_from_card(&mut page);
         let d = page.discover.as_mut().unwrap();
         d.state.dismiss();
         assert!(d.state.shown().is_empty());
@@ -3524,8 +3781,282 @@ mod tests {
                 "turn-on vulpes.gadget"
             ]
         );
-        assert_ne!(page.rows().0[0].state, "Off");
         assert!(page.installed[0].enabled);
+        assert!(page.off_for_update.is_empty());
+        let home = page.discover.as_ref().unwrap().home.clone();
+        let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
+    }
+
+    /// An app the user had turned off some other way stays off after a failed update.
+    #[test]
+    fn a_failed_update_leaves_an_app_off_that_was_off() {
+        use crate::discover::tests::GADGET;
+        let (mut page, log) = changed_page("row-changed-failed-off", false, false);
+        page.discover.as_mut().unwrap().state.found[0].text = Some("not the file".into());
+        page.update_in_hideout(GADGET);
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        assert!(!page.installed[0].enabled);
+    }
+
+    /// An older file is a go back: the card, the button and the note say so, with the same
+    /// endings as an update. Equal or unparseable versions keep the neutral words.
+    #[test]
+    fn an_older_file_reads_as_a_go_back_everywhere() {
+        use crate::discover::tests::GADGET;
+        use hideout_shell::modules_list::{Click, Does};
+        let (mut page, _log) = changed_page_at("older-off", false, false, "0.0.5");
+        let c = page.discover.as_ref().unwrap().state.found[0].clone();
+        assert!(c.older);
+        assert_eq!(c.line(), "Gadget 0.0.5 \u{b7} older than your 0.1.0");
+        assert_eq!(c.button(), "Go back to 0.0.5");
+        assert_eq!(
+            c.hover(),
+            format!("Go back to Gadget 0.0.5. Found in {}", c.folder())
+        );
+        let (rows, _) = page.rows();
+        assert_eq!(rows[0].state, "Off \u{b7} older file found");
+        let p = rows[0].primary.as_ref().unwrap();
+        assert_eq!(
+            (p.label.as_str(), p.does),
+            ("Go back to 0.0.5", Does::UpdateInHideout)
+        );
+        page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
+        let note = note_of(&page).unwrap();
+        assert!(note.starts_with("Went back to Gadget 0.0.5."), "{note}");
+        let home = page.discover.as_ref().unwrap().home.clone();
+        let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        assert_eq!(reg.inventory.modules[GADGET].version, "0.0.5");
+        // Newer: the neutral words.
+        let (page, _) = changed_page("older-newer", false, false);
+        let c = &page.discover.as_ref().unwrap().state.found[0];
+        assert!(!c.older);
+        assert_eq!(c.button(), "Update in Hideout");
+        // Unparseable and equal: neutral too.
+        assert!(!crate::discover::is_older("beta", "0.1.0"));
+        assert!(!crate::discover::is_older("0.0.5", ""));
+        assert!(!crate::discover::is_older("0.1.0", "0.1.0"));
+        assert!(crate::discover::is_older("0.0.5", "0.1.0"));
+    }
+
+    /// The gate from the facts, row by row of the plan's table. `enabled = false` with a
+    /// `running` state is never Off (the race this gate exists for).
+    #[test]
+    fn the_gate_reads_the_facts_not_the_enabled_flag() {
+        use crate::discover::tests::GADGET;
+        use crate::discover::{words, Gate};
+        let key = |k: &str| format!("module.{GADGET}.{k}");
+        let facts_of = |kv: Vec<(String, serde_json::Value)>| -> Facts {
+            Box::new(move |k| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+        };
+        #[allow(clippy::type_complexity)]
+        let cases: Vec<(&str, bool, Vec<(String, serde_json::Value)>, Gate)> = vec![
+            (
+                "1 running",
+                true,
+                vec![(key("state"), json!("running"))],
+                Gate::Running,
+            ),
+            (
+                "1 starting",
+                true,
+                vec![(key("state"), json!("starting"))],
+                Gate::Running,
+            ),
+            (
+                "1 waiting",
+                true,
+                vec![(key("state"), json!("waiting"))],
+                Gate::Running,
+            ),
+            (
+                "1 idle",
+                true,
+                vec![(key("state"), json!("idle"))],
+                Gate::Running,
+            ),
+            ("1 none, enabled", true, vec![], Gate::Running),
+            (
+                "2 race: off in the list, running by the state",
+                false,
+                vec![(key("state"), json!("running"))],
+                Gate::Busy(
+                    Some(words::turning_off("Gadget")),
+                    Some(words::TURNING_OFF_BUTTON),
+                ),
+            ),
+            (
+                "3 off",
+                false,
+                vec![(key("state"), json!("off"))],
+                Gate::Off { ready: false },
+            ),
+            (
+                "3 none, not enabled",
+                false,
+                vec![],
+                Gate::Off { ready: false },
+            ),
+            (
+                "4 earlier copy",
+                false,
+                vec![
+                    (key("state"), json!("off")),
+                    (key("earlier"), json!("unknown")),
+                ],
+                Gate::Blocked(words::earlier_blocks_update("Gadget")),
+            ),
+            (
+                "6 restarting, counted",
+                true,
+                vec![
+                    (key("state"), json!("restarting")),
+                    (key("restart"), json!({"delay_s": 4, "crash": 2, "of": 5})),
+                ],
+                Gate::Running,
+            ),
+            (
+                "7 restarting, planned",
+                true,
+                vec![(key("state"), json!("restarting"))],
+                Gate::Busy(Some(words::restarting_wait("Gadget")), None),
+            ),
+            (
+                "8 updating",
+                false,
+                vec![(key("state"), json!("updating"))],
+                Gate::Busy(None, Some(words::UPDATING_BUTTON)),
+            ),
+            (
+                "10 crash-stopped",
+                false,
+                vec![(key("state"), json!("crash-stopped"))],
+                Gate::Off { ready: false },
+            ),
+            (
+                "10 crash-looped",
+                false,
+                vec![(key("state"), json!("crash-looped"))],
+                Gate::Off { ready: false },
+            ),
+            (
+                "10 install-failed",
+                false,
+                vec![(key("state"), json!("install-failed"))],
+                Gate::Off { ready: false },
+            ),
+            (
+                "12 quarantined",
+                false,
+                vec![(key("state"), json!("quarantined"))],
+                Gate::Off { ready: false },
+            ),
+            (
+                "12 revoked",
+                false,
+                vec![(key("state"), json!("revoked"))],
+                Gate::Off { ready: false },
+            ),
+            (
+                "12 needs-hub",
+                false,
+                vec![(key("state"), json!("needs-hub"))],
+                Gate::Off { ready: false },
+            ),
+        ];
+        for (name, on, kv, want) in cases {
+            let (mut page, _log) = changed_page(
+                &format!("gate-{}", name.replace(' ', "-").replace([',', ':'], "")),
+                on,
+                false,
+            );
+            page.facts = Some(facts_of(kv));
+            assert_eq!(page.gate(GADGET), want, "{name}");
+        }
+        // Turned off from the card, now off: the card says it is ready.
+        let (mut page, _log) = changed_page("gate-ready", false, false);
+        page.off_for_update.insert(GADGET.into());
+        assert_eq!(page.gate(GADGET), Gate::Off { ready: true });
+    }
+
+    /// The card draws what the gate says: the label of the one button is its accessible name,
+    /// the second line is one Status node with the same text, and the button keeps its id
+    /// across Turn off, Turning off and Update (focus stays).
+    #[test]
+    fn the_card_draws_the_gate_with_one_name_and_a_steady_button() {
+        use crate::discover::tests::GADGET;
+        let key = |k: &str| format!("module.{GADGET}.{k}");
+        #[allow(clippy::type_complexity)]
+        let states: [(&str, bool, Option<&str>, &str, Option<&str>); 3] = [
+            (
+                "card-running",
+                true,
+                Some("running"),
+                "Turn off",
+                Some("Turn it off, then update."),
+            ),
+            (
+                "card-turning",
+                false,
+                Some("running"),
+                "Turning off\u{2026}",
+                Some("Turning off Gadget\u{2026}"),
+            ),
+            ("card-off", false, Some("off"), "Update in Hideout", None),
+        ];
+        let mut ids: Vec<Vec<_>> = Vec::new();
+        for (name, on, state, button, line2) in states {
+            let (mut page, _log) = changed_page(name, on, false);
+            let st = state.map(|s| (key("state"), json!(s)));
+            let kv: Vec<_> = st.into_iter().collect();
+            page.facts = Some(Box::new(move |k| {
+                kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+            }));
+            let (texts, nodes) = frame_nodes(&mut page);
+            assert!(texts.iter().any(|x| x == button), "{name}: {texts:?}");
+            if let Some(l) = line2 {
+                let n = nodes
+                    .iter()
+                    .find(|n| n.2.as_deref() == Some(l))
+                    .unwrap_or_else(|| panic!("{name}: no line 2 in {texts:?}"));
+                assert_eq!(n.1, hideout_shell::egui::accesskit::Role::Status, "{name}");
+            }
+            // Never the old per-app name.
+            assert!(
+                !texts.iter().any(|x| x == "Update Gadget in Hideout"),
+                "{name}"
+            );
+            // The row may draw a button with the same words; the card's is the id they share.
+            let same: Vec<_> = nodes
+                .iter()
+                .filter(|n| {
+                    n.2.as_deref() == Some(button)
+                        && n.1 == hideout_shell::egui::accesskit::Role::Button
+                })
+                .map(|n| n.0)
+                .collect();
+            assert!(!same.is_empty(), "{name}: no button {button}");
+            ids.push(same);
+        }
+        assert!(
+            ids[0].iter().any(|i| ids.iter().all(|v| v.contains(i))),
+            "{ids:?}"
+        );
+    }
+
+    /// The press-time look (D5): the program runs outside Hideout, so the update refuses with
+    /// one line and registers nothing.
+    #[test]
+    fn update_refuses_when_the_program_runs_outside_hideout() {
+        use crate::discover::tests::{sib, sib_added_and_allowed, sib_write, GADGET};
+        let _ = (sib, sib_added_and_allowed, sib_write);
+        let (mut page, log) = changed_page_full("outside-runs", false, false, "0.2.0", true);
+        page.update_in_hideout(GADGET);
+        assert_eq!(
+            note_of(&page).as_deref(),
+            Some("Gadget is still running. Close it, then update.")
+        );
+        assert!(log.borrow().is_empty());
         let home = page.discover.as_ref().unwrap().home.clone();
         let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
         assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
@@ -3552,6 +4083,9 @@ mod tests {
             ("row-changed-note-4", true, true, "Updated Gadget."),
         ] {
             let (mut page, _log) = changed_page(name, running, same);
+            if running {
+                turn_off_from_card(&mut page);
+            }
             page.update_in_hideout(GADGET);
             assert_eq!(note_of(&page).as_deref(), Some(want), "{name}");
         }
@@ -3563,6 +4097,7 @@ mod tests {
     fn an_update_with_nothing_to_choose_starts_the_app_again() {
         use crate::discover::tests::GADGET;
         let (mut page, log) = changed_page("row-changed-restart", true, true);
+        turn_off_from_card(&mut page);
         page.update_in_hideout(GADGET);
         assert_eq!(
             *log.borrow(),
@@ -3591,6 +4126,9 @@ mod tests {
             ("row-changed-dialog-4", false, false),
         ] {
             let (mut page, log) = changed_page(name, running, same);
+            if running {
+                turn_off_from_card(&mut page);
+            }
             page.update_in_hideout(GADGET);
             let open = page.perm.as_ref().unwrap().dialog.is_some();
             assert_eq!(open, !same, "{name}");
@@ -3646,6 +4184,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
         };
         assert_eq!(page.perm.as_ref().unwrap().tools.rows().len(), 20);
         let ctx = egui::Context::default();
@@ -3696,7 +4235,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The Found card's Update button is named for its app; the row's button is not.
+    /// The Found card's Update button is named like the row's: one noun, no app name in it.
     #[test]
     fn the_update_card_button_names_its_app() {
         use hideout_shell::egui;
@@ -3715,14 +4254,16 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    d.ui(ui, &t, &["vulpes.gadget".to_string()]);
+                    d.ui(ui, &t, &["vulpes.gadget".to_string()], &|_| {
+                        crate::discover::Gate::Off { ready: false }
+                    });
                 });
             },
         );
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
         let labels: Vec<&str> = nodes.iter().filter_map(|(_, n)| n.label()).collect();
-        assert!(labels.contains(&"Update Gadget in Hideout"), "{labels:?}");
-        assert!(!labels.contains(&"Update in Hideout"), "{labels:?}");
+        assert!(labels.contains(&"Update in Hideout"), "{labels:?}");
+        assert!(!labels.contains(&"Update Gadget in Hideout"), "{labels:?}");
     }
 
     /// Writes the hub folder's saved list of apps with the ids `ids`.
@@ -3914,6 +4455,7 @@ mod tests {
                 done: Default::default(),
                 ask: Default::default(),
                 told: Default::default(),
+                off_for_update: Default::default(),
             };
             page.on_click(Click::AskRemove("m.a".into()));
             page.on_click(Click::Remove("m.a".into()));
@@ -4021,6 +4563,7 @@ mod tests {
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
         };
         page.on_click(Click::AskRemove("m.a".into()));
         let _ = page.rows();
@@ -4137,12 +4680,14 @@ mod tests {
                     state: Default::default(),
                     quiet: false,
                     update_wanted: None,
+                    turn_off_wanted: None,
                     set_aside: Box::new(|_: &str, _: &str| Ok(())),
                 }),
                 restarts: Default::default(),
                 done: Default::default(),
                 ask: Default::default(),
                 told: Default::default(),
+                off_for_update: Default::default(),
             };
             page.on_click(Click::AskRemove(GADGET.into()));
             page.on_click(Click::Remove(GADGET.into()));
@@ -4229,6 +4774,7 @@ mod tests {
                 state: Default::default(),
                 quiet: false,
                 update_wanted: None,
+                turn_off_wanted: None,
                 set_aside: Box::new(|_: &str, _: &str| Ok(())),
             };
             let installed = read_installed(&home).unwrap();
@@ -4248,6 +4794,7 @@ mod tests {
                 done: Default::default(),
                 ask: Default::default(),
                 told: Default::default(),
+                off_for_update: Default::default(),
             };
             page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
             let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -4357,12 +4904,14 @@ mod tests {
                 state: Default::default(),
                 quiet: false,
                 update_wanted: None,
+                turn_off_wanted: None,
                 set_aside: Box::new(|_: &str, _: &str| Ok(())),
             }),
             restarts: Default::default(),
             done: Default::default(),
             ask: Default::default(),
             told: Default::default(),
+            off_for_update: Default::default(),
         };
         (page, waiting)
     }
