@@ -884,9 +884,10 @@ mod tests {
                 input
                     .viewports
                     .insert(viewport.ids.this, Default::default());
-                input
-                    .viewports
-                    .insert(egui::ViewportId::ROOT, Default::default());
+                input.viewports.insert(
+                    crate::foxglove::overlay_viewport::overlay_viewport_id(),
+                    Default::default(),
+                );
                 let mut cb = viewport.viewport_ui_cb;
                 let mut out = ctx.run_ui(input, |ui| cb(ui));
                 out.textures_delta.clear();
@@ -908,9 +909,10 @@ mod tests {
         b: &Fake,
     ) -> std::collections::BTreeMap<egui::ViewportId, egui::ViewportOutput> {
         let mut input = egui::RawInput::default();
-        input
-            .viewports
-            .insert(egui::ViewportId::ROOT, Default::default());
+        input.viewports.insert(
+            crate::foxglove::overlay_viewport::overlay_viewport_id(),
+            Default::default(),
+        );
         let mut out = ctx.run_ui(input, |ui| {
             frame(live, ui.ctx(), shown.clone(), monitor, Instant::now(), b)
         });
