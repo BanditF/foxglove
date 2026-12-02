@@ -44,35 +44,81 @@ pub const NO_SWITCH_LINE: &str = "Hideout has nothing to turn on or off here.";
 /// Under a row with no switch that has no not limited or not checked line.
 pub const NO_SWITCH_ROW: &str = "Hideout doesn't do anything with this.";
 
-/// "Keep my OK after updates in this folder" (slice 4 of the rebuild-trust note,
-/// `review/ux-keep-ok-switch.md`). Plain words: "app", never "program", "hash", "grant",
-/// "follow" or an id.
-pub const KEEP_LABEL: &str =
-    "Keep my OK after updates in this folder, except Sensitive and keyboard";
-/// Why the box is off and disabled: a network, removable or unreadable folder.
-pub const KEEP_REFUSED: &str = "Hideout keeps your OK only for a folder on this PC's own drive.";
-/// Why the box is off and disabled for a folder a cloud service keeps in step (#1465).
-pub const KEEP_SYNCED: &str = "This folder syncs with the cloud, so Hideout asks again after each \
-     update. To keep your OK, move the app to a folder that stays on this PC.";
-/// Why the box is off when Hideout could not tell whether the folder syncs (#1465).
-pub const KEEP_SYNC_UNKNOWN: &str = "Hideout couldn't check whether this folder syncs with the \
-     cloud, so it asks again after each update. Try again later.";
+/// "Keep my OK for new builds" (gap 3: an Allow stays with the app in its place). Plain words:
+/// "app", never "program", "hash", "grant", "follow" or an id. Every line is at most 64 bytes.
+pub const KEEP_LABEL: &str = "Keep my OK for new builds";
+
+/// Why an Allow does not carry to new builds of an app (the dialog's lines 2 and 3 and the
+/// Permissions row's helper).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepCause {
+    /// Not this PC's own drive.
+    Drive,
+    /// A cloud service keeps the folder in step.
+    Synced,
+    /// Hideout could not read whether the folder syncs.
+    SyncUnknown,
+    /// Other accounts can change the app's file or folder.
+    OpenToOthers,
+}
+
+impl KeepCause {
+    /// The reason, in the words of the dialog's line 2.
+    pub fn why(self) -> &'static str {
+        match self {
+            KeepCause::Drive => "New builds ask again: this folder isn't on this PC's own drive.",
+            KeepCause::Synced => "New builds ask again: this folder syncs with the cloud.",
+            KeepCause::SyncUnknown => "New builds ask again: Hideout couldn't check this folder.",
+            KeepCause::OpenToOthers => {
+                "New builds ask again: other accounts can change this folder."
+            }
+        }
+    }
+
+    /// What to do next, the dialog's line 3.
+    pub fn next(self) -> &'static str {
+        match self {
+            KeepCause::Drive => "To skip that, move the app to a folder on this PC.",
+            KeepCause::Synced => "To skip that, move the app to a folder that stays on this PC.",
+            KeepCause::SyncUnknown => "To skip that, press Allow again later.",
+            KeepCause::OpenToOthers => {
+                "To skip that, move the app to a folder only you can change."
+            }
+        }
+    }
+}
+
+/// Why an app's Allow that was kept went void: the first line of the re-ask names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoidCause {
+    /// The file is elsewhere, renamed or gone.
+    Moved,
+    /// The app starts with other arguments.
+    Arguments,
+    /// Same place and arguments, but the folder no longer qualifies (or the file changed
+    /// where nothing keeps it).
+    Folder,
+}
+
 /// The reason line of the Allow dialog, and the header body, for an app whose file changed under
 /// "Keep my OK" (#1465): the app keeps running with what carried over.
 pub const KEPT_CHANGED_BODY: &str = "Its app file changed. Sensitive items and the keyboard need \
      your OK again. It runs without them until then.";
-/// Binding line 2 while the box is checked.
-pub const KEEP_BINDING: &str = "If the app asks for more or moves, Hideout asks again.";
-/// [`KEEP_BINDING`] for an app that asks for nothing.
-pub const KEEP_BINDING_NOTHING: &str =
-    "If the app asks for something or moves, Hideout asks again.";
-pub const KEEP_CONFIRM_TITLE: &str = "Keep your OK for this folder?";
+/// Binding line 2 of an Allow that carries to new builds, for an app with a list.
+pub const KEEP_BINDING_2: &str = "New builds here keep all of it, Sensitive and keyboard too.";
+/// [`KEEP_BINDING_2`] for an app that asks for nothing.
+pub const KEEP_BINDING_2_NOTHING: &str = "New builds here keep your OK.";
+/// Binding line 3 of an Allow that carries to new builds.
+pub const KEEP_BINDING_3: &str = "If it moves or asks for more, Hideout asks again.";
+/// [`KEEP_BINDING_3`] for an app that asks for nothing.
+pub const KEEP_BINDING_3_NOTHING: &str = "If it moves or asks for something, Hideout asks again.";
+pub const KEEP_CONFIRM_TITLE: &str = "Keep your OK for new builds?";
 pub const KEEP_CONFIRM_OK: &str = "Keep my OK";
 pub const CANCEL: &str = "Cancel";
 pub const TURN_ON_KEEP: &str = "Turn on\u{2026}";
 /// The spoken names of the row's buttons (no ellipsis when spoken).
-pub const KEEP_TURN_ON_SAID: &str = "Turn on keep my OK after updates, opens a confirm";
-pub const KEEP_TURN_OFF_SAID: &str = "Turn off keep my OK after updates";
+pub const KEEP_TURN_ON_SAID: &str = "Turn on keep my OK for new builds, opens a confirm";
+pub const KEEP_TURN_OFF_SAID: &str = "Turn off keep my OK for new builds";
 /// Shown when the choice could not be saved.
 pub const KEEP_NOT_SAVED: &str = "Hideout couldn't save your choice. Nothing changed. Try again.";
 /// How many arguments show before "Show all N" (#1452).
@@ -175,33 +221,28 @@ pub fn one_run_reply(path: &str) -> String {
     )
 }
 
-/// The helper under the label.
-pub fn keep_helper(name: &str, file: &str) -> String {
-    format!(
-        "A new build of {name} saved here as {file} keeps what you allowed, except Sensitive \
-         items and the keyboard. Hideout asks again for those, and if the new build wants more \
-         or the app moves."
-    )
+/// The row's helper while the Allow carries to new builds.
+pub fn keep_helper(file: &str) -> String {
+    format!("New builds of {file} here keep all of it, keyboard too.")
 }
 
-/// The helper under the label for an app that asks for nothing.
-pub fn keep_helper_nothing(name: &str, file: &str) -> String {
-    format!(
-        "A new build of {name} saved here as {file} keeps your OK. Hideout asks again if the \
-         new build asks for something, or if the app moves."
-    )
+/// The row's helper for an older folder choice (it keeps all but Sensitive and keyboard).
+pub fn keep_helper_folder(file: &str) -> String {
+    format!("New builds of {file} keep it, except Sensitive and keyboard.")
 }
 
-/// After checking, in the attention colour.
-pub fn keep_warning(name: &str, file: &str) -> String {
-    format!(
-        "Any app saved in this folder as {file} gets what you allowed {name}, except Sensitive \
-         items and the keyboard. Only do this for a folder where only you put apps."
-    )
+/// The row's helper while keeping is off.
+pub fn keep_helper_off(name: &str) -> String {
+    format!("New builds of {name} ask for your OK again.")
 }
 
-/// Added to the box's helper while the list has an item that stays not limited (#1529).
-pub const KEEP_NOT_LIMITED: &str = " Items marked “Not limited” stay that way.";
+/// First line of the confirm of Turn on….
+pub fn keep_confirm_line(file: &str) -> String {
+    format!("New builds saved here as {file} get all you allowed.")
+}
+
+/// Second line of the confirm of Turn on….
+pub const KEEP_CONFIRM_CARE: &str = "Only do this for a folder where only you put apps.";
 
 /// Under an item of the dialog that the app can do on its own, whatever is chosen (#1529).
 pub const NOT_LIMITED_ITEM: &str = "Not limited: the app can do this even if you don't allow it.";
@@ -269,11 +310,6 @@ fn is_network(raw: &str) -> bool {
     raw == "net" || raw.starts_with("net.")
 }
 
-/// The accessible name of the "I understand" under the box.
-pub fn keep_understand_said(name: &str, file: &str) -> String {
-    format!("{UNDERSTAND}: any app saved in this folder as {file} gets what you allowed {name}, except Sensitive items and the keyboard")
-}
-
 /// The polite note after Turn off.
 pub fn keep_off_note(name: Option<&str>) -> String {
     let name = name.unwrap_or("this app");
@@ -307,12 +343,13 @@ pub fn keep_history(when: &str, grew: usize) -> String {
     line
 }
 
-/// The line after a kept binding went void: the app moved (or is gone), or starts in a new way.
-pub fn keep_void_line(moved: bool, when: &str) -> String {
-    if moved {
-        format!("Moved or removed on {when}. Keeping your OK after updates is now off.")
-    } else {
-        format!("Starts in a new way since {when}. Keeping your OK after updates is now off.")
+/// The line after a kept binding went void: the app moved (or is gone), starts with other
+/// arguments, or its folder changed.
+pub fn keep_void_line(cause: VoidCause, when: &str) -> String {
+    match cause {
+        VoidCause::Moved => format!("Moved or removed on {when}. Keeping is now off."),
+        VoidCause::Arguments => format!("Arguments changed on {when}. Keeping is now off."),
+        VoidCause::Folder => format!("Folder changed on {when}. Keeping is now off."),
     }
 }
 
@@ -321,82 +358,40 @@ pub fn earlier_label(n: usize) -> String {
     format!("and {n} earlier")
 }
 
-/// Whether the dialog offers the box or says why not.
+/// Whether the Allow will carry to new builds, or why not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeepOffer {
     Offered,
-    Refused(String),
+    Refused(KeepCause),
 }
 
-/// The dialog's "Keep my OK after updates in this folder" (None on `PermDialog` for a module with
-/// no app path). Off by default; it starts on, with the understanding done, only when the
-/// choice is already live (so an Allow that leaves the box alone does not turn it off).
+/// What the dialog says about new builds (None on `PermDialog` for an app with no app path):
+/// whether the Allow carries to them, and why an earlier kept Allow ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keep {
     pub offer: KeepOffer,
-    pub on: bool,
-    pub understood: bool,
+    pub void: Option<VoidCause>,
 }
 
 impl Keep {
-    /// The box on offer; `already`: the choice is live now.
-    pub fn offered(already: bool) -> Keep {
+    /// The Allow will carry to new builds.
+    pub fn offered() -> Keep {
         Keep {
             offer: KeepOffer::Offered,
-            on: already,
-            understood: already,
+            void: None,
         }
     }
 
-    /// The box refused for a folder that is not on this PC's own drive.
-    pub fn refused() -> Keep {
-        Keep::refused_with(KEEP_REFUSED)
-    }
-
-    /// The box off and disabled, with the reason said (a drive that is not local, a folder that
-    /// syncs, a folder whose sync state could not be read).
-    pub fn refused_with(reason: &str) -> Keep {
+    /// The Allow will not carry, for `why`.
+    pub fn refused(why: KeepCause) -> Keep {
         Keep {
-            offer: KeepOffer::Refused(reason.into()),
-            on: false,
-            understood: false,
+            offer: KeepOffer::Refused(why),
+            void: None,
         }
     }
 
     pub fn is_refused(&self) -> bool {
         matches!(self.offer, KeepOffer::Refused(_))
-    }
-
-    /// Allow sends it only when it is offered, checked and understood.
-    pub fn active(&self) -> bool {
-        !self.is_refused() && self.on && self.understood
-    }
-
-    /// The box: unchecking clears the understanding; a refused box stays off.
-    pub fn set_on(&mut self, on: bool) {
-        if self.is_refused() {
-            return;
-        }
-        self.on = on;
-        if !on {
-            self.understood = false;
-        }
-    }
-
-    /// The accessible name: the label and its state.
-    pub fn said(&self) -> String {
-        format!(
-            "{KEEP_LABEL}, {}",
-            if self.on { "checked" } else { "not checked" }
-        )
-    }
-
-    /// The accessible description: the helper, or the reason when disabled.
-    pub fn description(&self, name: &str, file: &str) -> String {
-        match &self.offer {
-            KeepOffer::Offered => keep_helper(name, file),
-            KeepOffer::Refused(r) => r.clone(),
-        }
     }
 }
 
@@ -416,12 +411,12 @@ pub struct KeepConfirm {
 impl KeepConfirm {
     /// Line 1 of the body.
     pub fn line(&self) -> String {
-        keep_warning(&self.name, &self.file)
+        keep_confirm_line(&self.file)
     }
 
-    /// The dialog's description: line 1, then the folder.
+    /// The dialog's description: line 1, the care line, then the folder.
     pub fn said(&self) -> String {
-        format!("{} {}", self.line(), self.folder)
+        format!("{} {KEEP_CONFIRM_CARE} {}", self.line(), self.folder)
     }
 }
 
@@ -434,14 +429,19 @@ pub enum KeepAnswer {
 /// How the Modules page's row stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeepState {
+    /// On: the Allow carries to new builds.
     On,
-    /// On, but the folder syncs or could not be read: nothing carries. The reason replaces the
-    /// helper; Turn off stays so the user can end it here (#1465).
-    OnHeld(String),
+    /// On from an older folder choice (keeps all but Sensitive and keyboard).
+    OnFolder,
+    /// On, but the folder syncs, can't be read or other accounts can change it: nothing
+    /// carries. The reason replaces the helper; Turn off stays so it can be ended here.
+    OnHeld(KeepCause),
     /// Off, with Turn on… offered.
     Off,
-    /// Off, no button: the muted reason (a drive that is not local, or "Allow {name} first.").
+    /// Off, no button: "Allow {name} first." or the cause and what to do.
     Unavailable(String),
+    /// Off, no button: why, and what to do.
+    Blocked(KeepCause),
 }
 
 /// The Permissions section's row for the choice: label, state word, one button.
@@ -456,7 +456,7 @@ pub struct KeepRow {
 impl KeepRow {
     pub fn word(&self) -> &'static str {
         match self.state {
-            KeepState::On | KeepState::OnHeld(_) => "On",
+            KeepState::On | KeepState::OnFolder | KeepState::OnHeld(_) => "On",
             _ => "Off",
         }
     }
@@ -464,32 +464,36 @@ impl KeepRow {
     /// The button's text, where one is offered.
     pub fn button(&self) -> Option<&'static str> {
         match self.state {
-            KeepState::On | KeepState::OnHeld(_) => Some(TURN_OFF),
+            KeepState::On | KeepState::OnFolder | KeepState::OnHeld(_) => Some(TURN_OFF),
             KeepState::Off => Some(TURN_ON_KEEP),
-            KeepState::Unavailable(_) => None,
+            KeepState::Unavailable(_) | KeepState::Blocked(_) => None,
         }
     }
 
     pub fn button_said(&self) -> Option<&'static str> {
         match self.state {
-            KeepState::On | KeepState::OnHeld(_) => Some(KEEP_TURN_OFF_SAID),
+            KeepState::On | KeepState::OnFolder | KeepState::OnHeld(_) => Some(KEEP_TURN_OFF_SAID),
             KeepState::Off => Some(KEEP_TURN_ON_SAID),
-            KeepState::Unavailable(_) => None,
+            KeepState::Unavailable(_) | KeepState::Blocked(_) => None,
         }
     }
 
-    /// The muted line under the label.
-    pub fn helper(&self) -> String {
+    /// The muted lines under the label (one, or the cause and what to do).
+    pub fn helper_lines(&self) -> Vec<String> {
         match &self.state {
-            KeepState::Unavailable(r) | KeepState::OnHeld(r) => r.clone(),
-            _ => keep_helper(&self.name, &self.file),
+            KeepState::On => vec![keep_helper(&self.file)],
+            KeepState::OnFolder => vec![keep_helper_folder(&self.file)],
+            KeepState::OnHeld(c) => vec![c.why().into()],
+            KeepState::Off => vec![keep_helper_off(&self.name)],
+            KeepState::Unavailable(r) => vec![r.clone()],
+            KeepState::Blocked(c) => vec![c.why().into(), c.next().into()],
         }
     }
 
     /// The row's accessible name.
     pub fn said(&self) -> String {
         let line = match &self.state {
-            KeepState::OnHeld(r) => format!(", {r}"),
+            KeepState::OnHeld(c) => format!(", {}", c.why()),
             _ => String::new(),
         };
         format!(
@@ -997,15 +1001,6 @@ impl PermDialog {
         })
     }
 
-    /// The keep box's added sentence (#1529), while the box is offered and an item of the list
-    /// stays not limited for a new build too.
-    pub fn keep_more(&self) -> Option<&'static str> {
-        let offered = self.keep.as_ref().is_some_and(|k| !k.is_refused());
-        let held = self.held();
-        (offered && held == Held::Off && self.allowable().any(|i| held.not_limited(&i.raw)))
-            .then_some(KEEP_NOT_LIMITED)
-    }
-
     /// The lines that explain the marks: what is pre-checked from before, and what a command
     /// asked for that is not checked. None when no item has either mark.
     pub fn before_lines(&self) -> Vec<String> {
@@ -1021,6 +1016,16 @@ impl PermDialog {
     }
 
     pub fn void_line(&self) -> String {
+        if let Some(cause) = self.keep.as_ref().and_then(|k| k.void) {
+            let name = &self.name;
+            return match cause {
+                VoidCause::Moved => format!("{name} runs from a new place, so Hideout asks again."),
+                VoidCause::Arguments => {
+                    format!("{name} runs with other arguments, so Hideout asks again.")
+                }
+                VoidCause::Folder => format!("{name}'s folder changed, so Hideout asks again."),
+            };
+        }
         if self.same_place {
             return format!("{}'s app file changed since you allowed it.", self.name);
         }
@@ -1063,8 +1068,8 @@ impl PermDialog {
 
     /// The three lines under the list. An app that asks for nothing has no list and nothing
     /// to turn off one by one, so its lines speak of the OK and of the app.
-    pub fn binding_lines(&self) -> [String; 3] {
-        let keeping = self.keep.as_ref().is_some_and(|k| !k.is_refused() && k.on);
+    pub fn binding_lines(&self) -> Vec<String> {
+        let offer = self.keep.as_ref().map(|k| k.offer.clone());
         let above = if self.path.is_empty() {
             ""
         } else if self.args.is_empty() {
@@ -1074,7 +1079,7 @@ impl PermDialog {
         };
         if let Some(why) = self.one_run {
             let (file, name) = (shown_file(&self.path), &self.name);
-            return [
+            return vec![
                 format!("Your OK is for this run of {name} only:"),
                 match why {
                     OneRun::Scripts => format!(
@@ -1094,30 +1099,54 @@ impl PermDialog {
                     }),
             ];
         }
-        match self.items.len() {
-            0 => [
-                format!("Your OK is only for this copy of {}{above}:", self.name),
-                if keeping {
-                    KEEP_BINDING_NOTHING.into()
+        let off_line = |n: usize| {
+            self.turn_off_line().unwrap_or_else(|| match n {
+                0 => format!("You can turn {} off any time in Apps.", self.name),
+                1 => format!("You can turn it off any time in Apps, {}.", self.name),
+                _ => format!("You can turn each one off any time in Apps, {}.", self.name),
+            })
+        };
+        let n = self.items.len();
+        match offer {
+            // The Allow carries to new builds: it says so, and that Sensitive items and the
+            // keyboard carry too.
+            Some(KeepOffer::Offered) => vec![
+                format!("Only for {} in this place{above}:", self.name),
+                if n == 0 {
+                    KEEP_BINDING_2_NOTHING.into()
                 } else {
-                    "If this file changes or it asks for something, Hideout asks again.".into()
+                    KEEP_BINDING_2.into()
                 },
-                format!("You can turn {} off any time in Apps.", self.name),
+                if n == 0 {
+                    KEEP_BINDING_3_NOTHING.into()
+                } else {
+                    KEEP_BINDING_3.into()
+                },
+                off_line(n),
             ],
-            n => [
-                format!("Only for this copy of {}{above}:", self.name),
-                if keeping {
-                    KEEP_BINDING.into()
+            // It will not carry: the reason and what to do about it.
+            Some(KeepOffer::Refused(why)) => vec![
+                if n == 0 {
+                    format!("Your OK is only for this copy of {}{above}:", self.name)
+                } else {
+                    format!("Only for this copy of {}{above}:", self.name)
+                },
+                why.why().into(),
+                why.next().into(),
+                off_line(n),
+            ],
+            None => vec![
+                if n == 0 {
+                    format!("Your OK is only for this copy of {}{above}:", self.name)
+                } else {
+                    format!("Only for this copy of {}{above}:", self.name)
+                },
+                if n == 0 {
+                    "If this file changes or it asks for something, Hideout asks again.".into()
                 } else {
                     "If this file or this list changes, Hideout asks again.".into()
                 },
-                self.turn_off_line().unwrap_or_else(|| {
-                    if n == 1 {
-                        format!("You can turn it off any time in Apps, {}.", self.name)
-                    } else {
-                        format!("You can turn each one off any time in Apps, {}.", self.name)
-                    }
-                }),
+                off_line(n),
             ],
         }
     }
@@ -1139,11 +1168,13 @@ impl PermDialog {
     /// Every line under the list, in order: [`PermDialog::binding_lines`], and for an app whose
     /// OK is for one run the next step, after the reason.
     pub fn binding_text(&self) -> Vec<String> {
-        let [a, b, c] = self.binding_lines();
-        match self.one_run {
-            Some(_) => vec![a, b, self.one_run_next(), c],
-            None => vec![a, b, c],
+        let mut v = self.binding_lines();
+        if self.one_run.is_some() {
+            let last = v.pop().unwrap_or_default();
+            v.push(self.one_run_next());
+            v.push(last);
         }
+        v
     }
 
     /// What the user can do to be asked only once (one-run apps).
@@ -1542,7 +1573,8 @@ impl PermDialog {
             chosen,
             declined,
             keyboard: self.keyboard.as_ref().is_some_and(|k| k.on),
-            keep: self.keep.as_ref().is_some_and(Keep::active),
+            // The dialog has no box: an Allow keeps what the registry decides (gap 3).
+            keep: false,
         }
     }
 
@@ -1560,12 +1592,6 @@ impl PermDialog {
         }
         for line in &lines[1..] {
             s.push_str(&format!(" {line}"));
-        }
-        if let Some(k) = &self.keep {
-            s.push_str(&format!(
-                " {KEEP_LABEL}: {}.",
-                if k.on { "on" } else { "off" }
-            ));
         }
         s
     }
@@ -2217,37 +2243,6 @@ mod tests {
         assert_eq!(d.held(), Held::Contained);
     }
 
-    /// #1529: the keep box adds its sentence only while it can be ticked, the setting is off and
-    /// the list has a marked item; its label is as it was.
-    #[test]
-    fn the_keep_box_adds_what_stays_not_limited() {
-        let with = |held, keep, items: &[&str]| PermDialog {
-            keep,
-            ..held_dialog(held, items)
-        };
-        let offered = || Some(Keep::offered(false));
-        let d = with(Held::Off, offered(), &["net"]);
-        assert_eq!(d.keep_more(), Some(KEEP_NOT_LIMITED));
-        assert_eq!(
-            KEEP_LABEL,
-            "Keep my OK after updates in this folder, except Sensitive and keyboard"
-        );
-        // The same list without its one marked item.
-        let mut unmarked = with(Held::Off, offered(), &[]);
-        unmarked.items.retain(|i| i.raw != "key.events");
-        for d in [
-            unmarked,
-            with(Held::Off, Some(Keep::refused()), &["net"]),
-            with(Held::Off, None, &["net"]),
-            with(Held::Outside, offered(), &["net"]),
-            with(Held::Contained, offered(), &["net"]),
-            with(Held::Contained, offered(), &["secrets"]),
-            with(Held::Unsaid, offered(), &["net"]),
-        ] {
-            assert_eq!(d.keep_more(), None, "{:?}", d.reach);
-        }
-    }
-
     /// #1534: an app that couldn't be checked says so, in the exact words, and nothing in the
     /// dialog or its rows reads as limited.
     #[test]
@@ -2276,7 +2271,6 @@ mod tests {
                 assert_eq!(d.limits_line(), Some(format!("{THROUGH} {line}")));
                 assert!(!d.stays_local());
                 assert!(!d.said().contains("Windows") && !d.said().contains("leaves this PC"));
-                assert_eq!(d.keep_more(), None);
                 d.items.clear();
                 assert_eq!(d.limits_line(), Some(format!("{THROUGH} {line}")));
             }
@@ -2331,7 +2325,6 @@ mod tests {
     #[test]
     fn the_not_limited_words_use_app_and_name_no_mechanism() {
         let mut all = vec![
-            KEEP_NOT_LIMITED.to_string(),
             NOT_LIMITED_ITEM.to_string(),
             NOT_LIMITED_ITEM_SAID.to_string(),
             row_not_limited("Gizmo"),
@@ -2377,30 +2370,23 @@ mod tests {
         assert_eq!(d.allow_label(), "Allow");
         assert_eq!(
             d.binding_lines(),
-            [
-                "Your OK is only for this copy of Foxglove (the file above):",
-                "If this file changes or it asks for something, Hideout asks again.",
-                "You can turn Foxglove off any time in Apps.",
+            vec![
+                "Your OK is only for this copy of Foxglove (the file above):".to_string(),
+                "If this file changes or it asks for something, Hideout asks again.".into(),
+                "You can turn Foxglove off any time in Apps.".into(),
             ]
         );
         assert!(!d.has_all() && !d.everyday_shown());
-        d.keep = Some(Keep::offered(true));
+        d.keep = Some(Keep::offered());
+        assert_eq!(d.binding_lines()[1], "New builds here keep your OK.");
         assert_eq!(
-            d.binding_lines()[1],
-            "If the app asks for something or moves, Hideout asks again."
+            d.binding_lines()[2],
+            "If it moves or asks for something, Hideout asks again."
         );
         d.path.clear();
-        assert_eq!(
-            d.binding_lines()[0],
-            "Your OK is only for this copy of Foxglove:"
-        );
+        assert_eq!(d.binding_lines()[0], "Only for Foxglove in this place:");
         d.view.starts = true;
         assert_eq!(d.allow_label(), "Allow and start");
-        assert_eq!(
-            keep_helper_nothing("Foxglove", "foxglove.exe"),
-            "A new build of Foxglove saved here as foxglove.exe keeps your OK. Hideout asks \
-             again if the new build asks for something, or if the app moves."
-        );
     }
 
     /// Safe mode (#1517): a copy that is open is left alone, and the dialog says so instead of
@@ -2752,128 +2738,135 @@ mod tests {
 
     fn kept() -> PermDialog {
         PermDialog {
-            keep: Some(Keep::offered(false)),
+            keep: Some(Keep::offered()),
             ..dialog()
         }
     }
 
-    #[test]
-    fn keep_is_off_by_default_and_sent_only_when_checked_and_understood() {
-        let mut d = kept();
-        let k = d.keep.as_ref().unwrap();
-        assert!(!k.on && !k.understood && !k.active());
-        assert!(!d.allowed().keep);
-        d.keep.as_mut().unwrap().set_on(true);
-        assert!(!d.allowed().keep, "checked but not understood");
-        d.keep.as_mut().unwrap().understood = true;
-        assert!(d.allowed().keep);
-        d.keep.as_mut().unwrap().set_on(false);
-        let k = d.keep.as_ref().unwrap();
-        assert!(!k.understood, "unchecking clears the understanding");
-        assert!(!d.allowed().keep);
-        // No keep section at all (a module with no app path): never sent.
-        assert!(!dialog().allowed().keep);
-    }
-
-    #[test]
-    fn a_refused_keep_never_sends_and_stays_off() {
-        let mut d = PermDialog {
-            keep: Some(Keep::refused()),
+    fn refused(why: KeepCause) -> PermDialog {
+        PermDialog {
+            keep: Some(Keep::refused(why)),
             ..dialog()
+        }
+    }
+
+    const CAUSES: [KeepCause; 4] = [
+        KeepCause::Drive,
+        KeepCause::Synced,
+        KeepCause::SyncUnknown,
+        KeepCause::OpenToOthers,
+    ];
+
+    #[test]
+    fn the_dialog_has_no_keep_box_and_never_sends_one() {
+        for d in [kept(), refused(KeepCause::Synced), dialog()] {
+            assert!(!d.allowed().keep);
+            assert!(!d.said().contains(KEEP_LABEL));
+        }
+    }
+
+    #[test]
+    fn an_allow_that_carries_says_so_in_its_binding_lines() {
+        let d = kept();
+        assert_eq!(
+            d.binding_lines(),
+            vec![
+                "Only for Foxglove in this place (the file above):".to_string(),
+                "New builds here keep all of it, Sensitive and keyboard too.".into(),
+                "If it moves or asks for more, Hideout asks again.".into(),
+                "You can turn each one off any time in Apps, Foxglove.".into(),
+            ]
+        );
+        let mut nothing = kept();
+        nothing.items.clear();
+        assert_eq!(
+            nothing.binding_lines(),
+            vec![
+                "Only for Foxglove in this place (the file above):".to_string(),
+                "New builds here keep your OK.".into(),
+                "If it moves or asks for something, Hideout asks again.".into(),
+                "You can turn Foxglove off any time in Apps.".into(),
+            ]
+        );
+        let with_args = PermDialog {
+            args: vec!["-v".into()],
+            ..kept()
         };
-        let k = d.keep.as_mut().unwrap();
-        k.set_on(true);
-        k.understood = true;
-        assert!(!k.on, "a refused box cannot be checked");
-        assert!(!d.allowed().keep);
         assert_eq!(
-            d.keep
-                .as_ref()
-                .unwrap()
-                .description("Foxglove", "foxglove.exe"),
-            "Hideout keeps your OK only for a folder on this PC's own drive."
-        );
-        assert_eq!(
-            d.binding_lines()[1],
-            "If this file or this list changes, Hideout asks again."
+            with_args.binding_lines()[0],
+            "Only for Foxglove in this place (the file and arguments above):"
         );
     }
 
     #[test]
-    fn a_live_choice_starts_checked_and_understood() {
-        let d = PermDialog {
-            keep: Some(Keep::offered(true)),
-            ..dialog()
+    fn an_allow_that_cannot_carry_says_why_and_what_to_do() {
+        let want = [
+            (
+                "New builds ask again: this folder isn't on this PC's own drive.",
+                "To skip that, move the app to a folder on this PC.",
+            ),
+            (
+                "New builds ask again: this folder syncs with the cloud.",
+                "To skip that, move the app to a folder that stays on this PC.",
+            ),
+            (
+                "New builds ask again: Hideout couldn't check this folder.",
+                "To skip that, press Allow again later.",
+            ),
+            (
+                "New builds ask again: other accounts can change this folder.",
+                "To skip that, move the app to a folder only you can change.",
+            ),
+        ];
+        for (c, (why, next)) in CAUSES.into_iter().zip(want) {
+            let l = refused(c).binding_lines();
+            assert_eq!(l[0], "Only for this copy of Foxglove (the file above):");
+            assert_eq!((l[1].as_str(), l[2].as_str()), (why, next));
+            assert_eq!(l.len(), 4);
+        }
+    }
+
+    #[test]
+    fn a_void_after_a_kept_allow_says_what_changed() {
+        let say = |c| {
+            let mut d = kept();
+            d.keep.as_mut().unwrap().void = Some(c);
+            d.void_line()
         };
-        assert!(
-            d.allowed().keep,
-            "an Allow that leaves the box alone keeps it"
-        );
-        assert!(d.said().ends_with(
-            "Keep my OK after updates in this folder, except Sensitive and keyboard: on."
-        ));
-    }
-
-    #[test]
-    fn the_binding_line_changes_while_the_box_is_checked() {
-        let mut d = kept();
         assert_eq!(
-            d.binding_lines()[1],
-            "If this file or this list changes, Hideout asks again."
-        );
-        d.keep.as_mut().unwrap().set_on(true);
-        assert_eq!(
-            d.binding_lines()[1],
-            "If the app asks for more or moves, Hideout asks again."
+            say(VoidCause::Moved),
+            "Foxglove runs from a new place, so Hideout asks again."
         );
         assert_eq!(
-            d.binding_lines()[2],
-            "You can turn each one off any time in Apps, Foxglove."
-        );
-    }
-
-    #[test]
-    fn the_dialog_says_the_state_of_the_box() {
-        let mut d = kept();
-        let plain = dialog().said();
-        assert_eq!(
-            d.said(),
-            format!("{plain} Keep my OK after updates in this folder, except Sensitive and keyboard: off.")
-        );
-        d.keep.as_mut().unwrap().set_on(true);
-        assert!(d.said().ends_with(
-            "Keep my OK after updates in this folder, except Sensitive and keyboard: on."
-        ));
-        let k = d.keep.as_ref().unwrap();
-        assert_eq!(
-            k.said(),
-            "Keep my OK after updates in this folder, except Sensitive and keyboard, checked"
+            say(VoidCause::Arguments),
+            "Foxglove runs with other arguments, so Hideout asks again."
         );
         assert_eq!(
-            Keep::offered(false).said(),
-            "Keep my OK after updates in this folder, except Sensitive and keyboard, not checked"
+            say(VoidCause::Folder),
+            "Foxglove's folder changed, so Hideout asks again."
+        );
+        // No key before: today's words.
+        assert_eq!(
+            kept().void_line(),
+            "Foxglove's app file is new or was moved since you allowed it."
         );
     }
 
     #[test]
     fn the_keep_words_use_the_exact_copy() {
         assert_eq!(file_of(r"C:\Apps\Fox\foxglove.exe"), "foxglove.exe");
+        assert_eq!(KEEP_LABEL, "Keep my OK for new builds");
         assert_eq!(
-            keep_helper("Foxglove", "foxglove.exe"),
-            "A new build of Foxglove saved here as foxglove.exe keeps what you allowed, except \
-             Sensitive items and the keyboard. Hideout asks again for those, and if the new \
-             build wants more or the app moves."
+            keep_helper("foxglove.exe"),
+            "New builds of foxglove.exe here keep all of it, keyboard too."
         );
         assert_eq!(
-            keep_warning("Foxglove", "foxglove.exe"),
-            "Any app saved in this folder as foxglove.exe gets what you allowed Foxglove, \
-             except Sensitive items and the keyboard. Only do this for a folder where only you \
-             put apps."
+            keep_helper_folder("foxglove.exe"),
+            "New builds of foxglove.exe keep it, except Sensitive and keyboard."
         );
         assert_eq!(
-            keep_understand_said("Foxglove", "foxglove.exe"),
-            "I understand: any app saved in this folder as foxglove.exe gets what you allowed \
-             Foxglove, except Sensitive items and the keyboard"
+            keep_helper_off("Foxglove"),
+            "New builds of Foxglove ask for your OK again."
         );
         assert_eq!(
             keep_off_note(Some("Foxglove")),
@@ -2888,7 +2881,7 @@ mod tests {
             keep_changed_open("Foxglove"),
             "Foxglove changed while you were choosing. Look at its list again, then choose."
         );
-        assert_eq!(KEEP_CONFIRM_TITLE, "Keep your OK for this folder?");
+        assert_eq!(KEEP_CONFIRM_TITLE, "Keep your OK for new builds?");
         assert_eq!((KEEP_CONFIRM_OK, CANCEL), ("Keep my OK", "Cancel"));
         assert_eq!(earlier_label(4), "and 4 earlier");
     }
@@ -2909,43 +2902,71 @@ mod tests {
             "New build on 17 Nov 2026, 20:40. Your OK stayed, except Sensitive and keyboard; 1 \
              thing waits for it."
         );
+        let when = "17 Nov 2026, 20:40";
         assert_eq!(
-            keep_void_line(true, "17 Nov 2026, 20:40"),
-            "Moved or removed on 17 Nov 2026, 20:40. Keeping your OK after updates is now off."
+            keep_void_line(VoidCause::Moved, when),
+            "Moved or removed on 17 Nov 2026, 20:40. Keeping is now off."
         );
         assert_eq!(
-            keep_void_line(false, "17 Nov 2026, 20:40"),
-            "Starts in a new way since 17 Nov 2026, 20:40. Keeping your OK after updates is now \
-             off."
+            keep_void_line(VoidCause::Arguments, when),
+            "Arguments changed on 17 Nov 2026, 20:40. Keeping is now off."
+        );
+        assert_eq!(
+            keep_void_line(VoidCause::Folder, when),
+            "Folder changed on 17 Nov 2026, 20:40. Keeping is now off."
         );
     }
 
-    #[test]
-    fn the_keep_row_says_state_button_and_folder() {
-        let row = |state| KeepRow {
+    fn keep_row(state: KeepState) -> KeepRow {
+        KeepRow {
             state,
             name: "Foxglove".into(),
             file: "foxglove.exe".into(),
             folder: r"C:\Apps\Fox".into(),
-        };
-        let on = row(KeepState::On);
+        }
+    }
+
+    #[test]
+    fn the_keep_row_says_state_button_and_folder() {
+        let on = keep_row(KeepState::On);
         assert_eq!((on.word(), on.button()), ("On", Some("Turn off")));
+        assert_eq!(on.said(), r"Keep my OK for new builds, on, C:\Apps\Fox");
+        assert_eq!(on.button_said(), Some("Turn off keep my OK for new builds"));
         assert_eq!(
-            on.said(),
-            r"Keep my OK after updates in this folder, except Sensitive and keyboard, on, C:\Apps\Fox"
+            on.helper_lines(),
+            ["New builds of foxglove.exe here keep all of it, keyboard too."]
         );
-        assert_eq!(on.button_said(), Some("Turn off keep my OK after updates"));
-        let off = row(KeepState::Off);
+        let folder = keep_row(KeepState::OnFolder);
+        assert_eq!((folder.word(), folder.button()), ("On", Some("Turn off")));
+        assert_eq!(
+            folder.helper_lines(),
+            ["New builds of foxglove.exe keep it, except Sensitive and keyboard."]
+        );
+        let off = keep_row(KeepState::Off);
         assert_eq!((off.word(), off.button()), ("Off", Some("Turn on\u{2026}")));
         assert_eq!(
             off.button_said(),
-            Some("Turn on keep my OK after updates, opens a confirm")
+            Some("Turn on keep my OK for new builds, opens a confirm")
         );
         assert!(!off.button_said().unwrap().contains('\u{2026}'));
-        let no = row(KeepState::Unavailable(keep_allow_first("Foxglove")));
+        assert_eq!(
+            off.helper_lines(),
+            ["New builds of Foxglove ask for your OK again."]
+        );
+        let no = keep_row(KeepState::Unavailable(keep_allow_first("Foxglove")));
         assert_eq!((no.word(), no.button()), ("Off", None));
-        assert_eq!(no.helper(), "Allow Foxglove first.");
-        assert_eq!(off.helper(), keep_helper("Foxglove", "foxglove.exe"));
+        assert_eq!(no.helper_lines(), ["Allow Foxglove first."]);
+        for c in CAUSES {
+            // Held: still On, with Turn off, and the reason in place of the helper.
+            let held = keep_row(KeepState::OnHeld(c));
+            assert_eq!((held.word(), held.button()), ("On", Some("Turn off")));
+            assert_eq!(held.helper_lines(), [c.why()]);
+            assert!(held.said().ends_with(c.why()));
+            // Blocked: Off, no button, the reason and what to do.
+            let blocked = keep_row(KeepState::Blocked(c));
+            assert_eq!((blocked.word(), blocked.button()), ("Off", None));
+            assert_eq!(blocked.helper_lines(), [c.why(), c.next()]);
+        }
     }
 
     #[test]
@@ -2958,41 +2979,71 @@ mod tests {
             code: "7f3a91c20b4e55d1".into(),
             error: None,
         };
-        assert_eq!(c.line(), keep_warning("Foxglove", "foxglove.exe"));
-        assert_eq!(c.said(), format!("{} C:\\Apps\\Fox", c.line()));
+        assert_eq!(
+            c.line(),
+            "New builds saved here as foxglove.exe get all you allowed."
+        );
+        assert_eq!(
+            KEEP_CONFIRM_CARE,
+            "Only do this for a folder where only you put apps."
+        );
+        assert_eq!(
+            c.said(),
+            format!("{} {KEEP_CONFIRM_CARE} C:\\Apps\\Fox", c.line())
+        );
     }
 
-    /// The new strings use the plain words: never "program", "hash", "grant", "follow", "bound"
-    /// or an id.
+    /// Every string of the feature uses the plain words (never "program", "hash", "grant",
+    /// "follow", "bound", "module" or an id) and the lines the dialog and row show fit in 64
+    /// bytes.
     #[test]
     fn the_keep_strings_keep_to_plain_words() {
-        let all = [
+        let when = "17 Nov 2026, 20:40";
+        let mut all = vec![
             KEEP_LABEL.to_string(),
-            KEEP_REFUSED.into(),
-            KEEP_BINDING.into(),
+            KEEP_BINDING_2.into(),
+            KEEP_BINDING_2_NOTHING.into(),
+            KEEP_BINDING_3.into(),
+            KEEP_BINDING_3_NOTHING.into(),
             KEEP_CONFIRM_TITLE.into(),
             KEEP_CONFIRM_OK.into(),
+            KEEP_CONFIRM_CARE.into(),
             CANCEL.into(),
             KEEP_TURN_ON_SAID.into(),
             KEEP_TURN_OFF_SAID.into(),
-            KEEP_NOT_SAVED.into(),
-            keep_helper("Foxglove", "foxglove.exe"),
-            keep_warning("Foxglove", "foxglove.exe"),
-            keep_understand_said("Foxglove", "foxglove.exe"),
+            keep_helper("vulpes.exe"),
+            keep_helper_folder("vulpes.exe"),
+            keep_helper_off("Foxglove"),
+            keep_confirm_line("vulpes.exe"),
             keep_off_note(Some("Foxglove")),
             keep_allow_first("Foxglove"),
-            keep_changed_open("Foxglove"),
-            keep_history("17 Nov 2026, 20:40", 0),
-            keep_history("17 Nov 2026, 20:40", 3),
-            keep_void_line(true, "17 Nov 2026, 20:40"),
-            keep_void_line(false, "17 Nov 2026, 20:40"),
             earlier_label(3),
         ];
-        for t in all {
+        for c in CAUSES {
+            all.push(c.why().into());
+            all.push(c.next().into());
+        }
+        for v in [VoidCause::Moved, VoidCause::Arguments, VoidCause::Folder] {
+            all.push(keep_void_line(v, when));
+            let mut d = kept();
+            d.keep.as_mut().unwrap().void = Some(v);
+            all.push(d.void_line());
+        }
+        for t in &all {
             let l = t.to_lowercase();
-            for bad in ["program", "hash", "grant", "follow", "bound", "sha"] {
+            for bad in [
+                "program", "hash", "grant", "follow", "bound", "sha", "module",
+            ] {
                 assert!(!l.contains(bad), "{bad:?} in {t:?}");
             }
+        }
+        // The spoken button names and the title, and lines that carry a date, are not bound.
+        let spoken = [KEEP_CONFIRM_TITLE, KEEP_TURN_ON_SAID, KEEP_TURN_OFF_SAID];
+        for t in all
+            .iter()
+            .filter(|t| !spoken.contains(&t.as_str()) && !t.contains(when))
+        {
+            assert!(t.len() <= 64, "{} bytes: {t:?}", t.len());
         }
     }
 
@@ -3519,7 +3570,8 @@ mod tests {
 
     /// The dialog's spoken text as it was before the arguments were part of it.
     fn said_before(d: &PermDialog) -> String {
-        let [a, b, c] = d.binding_lines();
+        let l = d.binding_lines();
+        let (a, b, c) = (&l[0], &l[1], &l[2]);
         format!("{} {a} {} {b} {c}", said_head(d), d.path)
     }
 
@@ -3530,7 +3582,7 @@ mod tests {
         assert_eq!(d.args_heading(), None);
         assert!(d.args_drawn().is_empty() && !d.args_fold() && !d.args_note());
         assert_eq!(d.args_said(), None);
-        assert_eq!(d.binding_text(), d.binding_lines().to_vec());
+        assert_eq!(d.binding_text(), d.binding_lines());
         assert_eq!(
             d.binding_lines()[0],
             "Only for this copy of Foxglove (the file above):"
@@ -3569,7 +3621,8 @@ mod tests {
             "Your OK is only for this copy of Foxglove (the file and arguments above):"
         );
         // Spoken after the path, before the rest of the lines.
-        let [a, b, c] = d.binding_lines();
+        let l = d.binding_lines();
+        let (a, b, c) = (&l[0], &l[1], &l[2]);
         assert_eq!(
             d.said(),
             format!(

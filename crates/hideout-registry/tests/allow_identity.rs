@@ -337,3 +337,206 @@ fn a_program_folder_other_accounts_can_write_is_not_carried() {
     std::fs::write(&f.exe, b"build 2").unwrap();
     assert_voids(&mut f, VoidReason::Changed);
 }
+
+// ---- what a key may not carry ----
+
+use hideout_registry::dev_folder::DevProbes;
+use hideout_registry::drive::SystemDrives;
+use hideout_registry::sync_root::{SyncAnswer, SyncProbe};
+use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+struct FakeSync(SyncAnswer);
+
+impl SyncProbe for FakeSync {
+    fn check(&self, _: &str) -> SyncAnswer {
+        self.0
+    }
+}
+
+fn probes(f: &mut Fx, sync: SyncAnswer) {
+    f.reg.set_dev_probes(DevProbes {
+        drives: Arc::new(SystemDrives),
+        sync: Arc::new(FakeSync(sync)),
+    });
+}
+
+/// A folder that syncs, or one that cannot be read. (The drive kind is not faked here: the
+/// check reads the real one, and has its own tests.)
+fn cannot_carry() -> [(&'static str, SyncAnswer); 2] {
+    [
+        ("synced", SyncAnswer::Synced),
+        ("unknown", SyncAnswer::Unknown),
+    ]
+}
+
+#[test]
+fn a_synced_or_unreadable_folder_gets_no_key_and_a_rebuild_voids() {
+    for (name, sync) in cannot_carry() {
+        let mut f = fx(&format!("nokey-{name}"));
+        probes(&mut f, sync);
+        allow(&mut f, "dialog", false).unwrap();
+        assert!(f.bound().keyed.is_none(), "{name}");
+        std::fs::write(&f.exe, b"build 2").unwrap();
+        assert_voids(&mut f, VoidReason::Changed);
+    }
+}
+
+#[test]
+fn a_one_run_app_gets_no_key_and_no_binding() {
+    let mut f = fx("one-run");
+    let runner = f.install.join("python.exe");
+    std::fs::write(&runner, b"placeholder, not a program").unwrap();
+    f.readopt(&[&runner.display().to_string(), "app.py"]);
+    let list = f.reg.permission_list(ID).unwrap();
+    let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
+    f.reg
+        .approve_listed(ID, list.code(), &all, &[], NOW, "dialog", false)
+        .unwrap();
+    let m = &f.reg.inventory.modules[ID];
+    assert!(m.bound.is_none(), "no binding for a script runner");
+    assert!(m.one_run.is_some());
+    // The setter refuses it too.
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "dialog").is_err());
+}
+
+#[test]
+fn the_launch_check_still_voids_new_bytes_after_a_key_carried_a_rebuild() {
+    let mut f = fx("pinned");
+    allow(&mut f, "dialog", false).unwrap();
+    std::fs::write(&f.exe, b"build 2").unwrap();
+    assert_eq!(f.reg.void_if_changed(ID, LATER).unwrap(), None);
+    // Bytes that arrive after the carry are not excused at the start itself: the check made on
+    // the file held open for the launch answers Changed.
+    std::fs::write(&f.exe, b"build 3").unwrap();
+    let (path, hash) = f.reg.current_program(ID).unwrap();
+    assert_eq!(
+        f.reg.binding_void_pinned(ID, &path, &hash),
+        Some(VoidReason::Changed)
+    );
+    // The next check on the name carries them, as it did the first time.
+    assert_eq!(f.reg.void_if_changed(ID, LATER).unwrap(), None);
+    let (path, hash) = f.reg.current_program(ID).unwrap();
+    assert_eq!(f.reg.binding_void_pinned(ID, &path, &hash), None);
+}
+
+#[test]
+fn a_key_the_dialog_wrote_on_a_cli_allow_is_no_key() {
+    let mut f = fx("forged-dialog");
+    allow(&mut f, "cli", false).unwrap();
+    forge_key(&f, "dialog");
+    f.reg = Registry::open(&f.home, true).unwrap();
+    assert_eq!(f.bound().by, "cli");
+    std::fs::write(&f.exe, b"build 2").unwrap();
+    assert_voids(&mut f, VoidReason::Changed);
+}
+
+#[test]
+fn every_writer_of_a_key_sets_both_the_key_and_the_allow_to_the_dialog() {
+    let mut f = fx("writers");
+    allow(&mut f, "dialog", false).unwrap();
+    let b = f.bound();
+    assert_eq!(
+        (b.by.as_str(), b.keyed.unwrap().by.as_str()),
+        ("dialog", "dialog")
+    );
+    // The row's Turn on writes the same.
+    assert!(f.reg.stop_keeping(ID).unwrap());
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "dialog").unwrap());
+    let b = f.bound();
+    assert_eq!(
+        (b.by.as_str(), b.keyed.unwrap().by.as_str()),
+        ("dialog", "dialog")
+    );
+}
+
+// ---- the setter behind Turn on ----
+
+#[test]
+fn turn_on_keeps_the_ok_once_and_a_rebuild_is_then_carried() {
+    let mut f = fx("setter");
+    allow(&mut f, "dialog", false).unwrap();
+    assert!(f.reg.stop_keeping(ID).unwrap());
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "dialog").unwrap());
+    // Already kept: nothing written.
+    assert!(!f.reg.keep_keyed(ID, &code, LATER, "dialog").unwrap());
+    assert_eq!(f.granted(), ["hub.notify", "ui.window"]);
+    std::fs::write(&f.exe, b"build 2").unwrap();
+    assert_eq!(f.reg.void_if_changed(ID, LATER).unwrap(), None);
+    assert_eq!(f.bound().attested.last().unwrap().by, "identity");
+}
+
+#[test]
+fn turn_on_refuses_what_a_dialog_allow_would_not_key() {
+    // Only the window may ask.
+    let mut f = fx("setter-by");
+    allow(&mut f, "dialog", false).unwrap();
+    assert!(f.reg.stop_keeping(ID).unwrap());
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "cli").is_err());
+    // A list that changed since the confirm was drawn.
+    assert!(f
+        .reg
+        .keep_keyed(ID, "not-the-code", LATER, "dialog")
+        .is_err());
+    // An Allow from the command line is not the window's.
+    let mut f = fx("setter-cli");
+    allow(&mut f, "cli", false).unwrap();
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "dialog").is_err());
+    // Nothing allowed yet.
+    let mut f = fx("setter-none");
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "dialog").is_err());
+    // A void binding.
+    let mut f = fx("setter-void");
+    allow(&mut f, "dialog", false).unwrap();
+    assert!(f.reg.stop_keeping(ID).unwrap());
+    std::fs::write(&f.exe, b"build 2").unwrap();
+    f.reg.void_if_changed(ID, LATER).unwrap();
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "dialog").is_err());
+    // Folders that sync or cannot be read.
+    for (name, sync) in cannot_carry() {
+        let mut f = fx(&format!("setter-{name}"));
+        allow(&mut f, "dialog", false).unwrap();
+        assert!(f.reg.stop_keeping(ID).unwrap());
+        probes(&mut f, sync);
+        let code = f.reg.permission_list(ID).unwrap().code().to_string();
+        assert!(
+            f.reg.keep_keyed(ID, &code, LATER, "dialog").is_err(),
+            "{name}"
+        );
+        assert!(f.bound().keyed.is_none(), "{name}");
+    }
+}
+
+#[test]
+fn a_folder_other_accounts_can_write_gets_no_key_from_the_dialog_or_turn_on() {
+    let mut f = fx("open-dialog");
+    grant_everyone(&f.install, "(OI)(CI)M");
+    allow(&mut f, "dialog", false).unwrap();
+    assert!(f.bound().keyed.is_none());
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "dialog").is_err());
+}
+
+#[test]
+fn the_keyboard_record_does_not_ride_a_rebuild_once_the_key_is_gone() {
+    let mut f = fx("kbd-off");
+    allow(&mut f, "dialog", false).unwrap();
+    let (path, old) = f.reg.current_program(ID).unwrap();
+    f.reg.allow_keyboard(ID, &path, &old, NOW).unwrap();
+    assert!(f.reg.stop_keeping(ID).unwrap());
+    std::fs::write(&f.exe, b"build 2").unwrap();
+    assert_voids(&mut f, VoidReason::Changed);
+    let (_, new) = f.reg.current_program(ID).unwrap();
+    let carried = f.reg.inventory.modules[ID]
+        .keyboard
+        .as_ref()
+        .is_some_and(|k| k.allows(&path, &new));
+    assert!(!carried, "the keyboard record stayed with the old build");
+}

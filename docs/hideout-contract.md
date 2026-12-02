@@ -1895,8 +1895,11 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   that is void, an Allow set by the CLI (`by` is not `dialog`), and a wider list of requested
   permissions (the new items wait as pending; the key carries only what was allowed). Revoking
   stays where it was: taking a permission away in the app's settings removes it from the
-  grant, and `stop_keeping` clears the key together with the folder box. The box is the narrower
-  choice and, when checked, is used instead. No setting changes its default.
+  grant, and `stop_keeping` clears the key together with the folder choice (the app's Keep my OK
+  for new builds row, Turn off, ends it). Turn on… there sets the same key through
+  `keep_keyed`, with the checks of a dialog Allow. A folder other accounts can change is not
+  carried. The dialog has no box any more; an older folder choice still works until it is turned
+  off or a new Allow replaces it. No setting changes its default.
 - (#1465) **Keep my OK after updates in this folder.** The Allow dialog can set a `follow`
   record on an adopted app's grant (only the dialog sets it). It lets a new build saved at the
   same path in the same folder carry the grant without a new Allow, with these limits:

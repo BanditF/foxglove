@@ -4371,6 +4371,20 @@ pub fn stop_keeping_in(home: &Path, id: &str) -> Result<bool, String> {
     Ok(was)
 }
 
+/// "Turn on" of Keep my OK for new builds: the identity key for an app already allowed, against
+/// the list whose code is `list_code` ([`Registry::keep_keyed`]). Widens nothing the user has
+/// not allowed; the router's grants stay as they are.
+pub fn keep_keyed_in(home: &Path, id: &str, list_code: &str) -> Result<bool, String> {
+    let mut reg = Registry::open_with(home, hideout_registry::DevFlags::from_env())
+        .map_err(|e| format!("{e:?}"))?;
+    let now = hideout_registry::catalogs::now_utc();
+    let on = reg
+        .keep_keyed(id, list_code, &now, "dialog")
+        .map_err(|e| e.id().map_or_else(|| format!("{e:?}"), String::from))?;
+    log::info!("permissions: {id}: keeping the OK for new builds turned on by user");
+    Ok(on)
+}
+
 /// Which permission list module `id` shows in the registry (its code, as the dialog gives it):
 /// an Allow kept for a module the router hasn't learnt applies only to that list, so a module
 /// removed and added again under the same id (another manifest or program) never inherits it.
