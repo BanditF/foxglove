@@ -1,7 +1,20 @@
+/// A console child with no console window of its own (CREATE_NO_WINDOW).
+fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Foxglove (#371): the commit, for "Copy diagnostics".
 fn git_sha() {
-    let sha = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
+    let mut git = std::process::Command::new("git");
+    git.args(["rev-parse", "--short", "HEAD"]);
+    no_window(&mut git);
+    let sha = git
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -30,9 +43,11 @@ fn local_toml() -> Option<(std::path::PathBuf, String)> {
     if let Some(checkout) = app.parent() {
         paths.push(checkout.join("tools").join("local.toml"));
     }
-    let common = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(&app)
+    let mut git = std::process::Command::new("git");
+    git.args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(&app);
+    no_window(&mut git);
+    let common = git
         .output()
         .ok()
         .filter(|o| o.status.success())

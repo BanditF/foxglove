@@ -394,6 +394,7 @@ fn start_guard(script: &Path, pid: u32) -> Result<()> {
     );
     let python = || {
         let mut c = Command::new("python");
+        crate::host::no_window(&mut c);
         c.arg("-I")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
