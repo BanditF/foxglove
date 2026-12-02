@@ -224,6 +224,11 @@ the user turns it on in the app.
 - **Keeps the previous version.** A different exe already in place is moved (a running exe can be renamed) to
   `Programs\Hideout\previous\<stamp>-<version>\` with its old record (`record.json`). Nothing in `previous` is ever deleted.
   This is also Hideout's update path: run it once per merged batch after a build.
+- **The update rule.** Hideout has no updater and no `hideout-v*` release exists, so it is updated by this script
+  (`scripts/ops/deploy-hideout.ps1`) once per merged batch, the previous exe kept. Until a `hideout-v*` release
+  exists, **Update Hideout** and "Needs a newer Hideout" open no web page: they say "Built on this PC. A newer
+  app comes with the next build." Only a catalog's `min_hub_release` naming a `hideout-v*` release page brings the
+  releases link back. No network check is made to find out.
 - **Rollback** copies the newest kept exe back and sets the record's `Version`; the exe it replaced is kept as
   `...-rolled-back` (`-To <folder>` picks one). **-Remove** deletes the exe, license, shortcut and the record values
   (only if the record names this folder's exe; a Startup `Hideout.lnk` for this exe is first removed with

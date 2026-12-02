@@ -136,14 +136,11 @@ pub fn window_title(page: &str) -> String {
 }
 
 /// The page **Update Hideout** opens for a release link from a catalog (#991, contract §7.8
-/// v1.11): `url` when it is on the releases page's allow-list, else the releases page. Nothing
-/// else from a catalog is ever opened.
-pub fn update_page(url: &str) -> &str {
-    if hideout_contract::release::link_allowed(url) {
-        url
-    } else {
-        hideout_contract::release::RELEASES_URL
-    }
+/// v1.11): `url` only when it is a `hideout-v*` release's page on the allow-list, else `None`
+/// (gap 6: no such release is known, so no web page opens). Nothing else from a catalog is ever
+/// opened.
+pub fn update_page(url: &str) -> Option<&str> {
+    hideout_contract::release::release_page(url)
 }
 
 #[cfg(test)]
@@ -158,20 +155,35 @@ mod tests {
         assert_eq!(PRODUCT_LAB, "Hideout (lab)");
     }
 
-    /// Update Hideout opens a release page only on the allow-list (#991).
+    /// Update Hideout opens a hideout-v* release page on the allow-list, and nothing else (#991).
     #[test]
     fn update_hideout_opens_only_allowed_release_pages() {
         let tag = "https://github.com/BanditF/foxglove/releases/tag/hideout-v0.4.0";
-        assert_eq!(update_page(tag), tag);
-        let releases = "https://github.com/BanditF/foxglove/releases";
+        assert_eq!(update_page(tag), Some(tag));
         for bad in [
             "https://example.invalid/hideout-v0.4.0",
             "http://github.com/BanditF/foxglove/releases",
+            "https://github.com/BanditF/foxglove/releases",
             "https://github.com@example.invalid/BanditF/foxglove/releases",
             "file:///C:/Windows/System32/calc.exe",
             "",
         ] {
-            assert_eq!(update_page(bad), releases, "{bad:?}");
+            assert_eq!(update_page(bad), None, "{bad:?}");
         }
+    }
+
+    /// Revert-proof (gap 6): no Update Hideout path opens the releases page itself any more; each
+    /// goes through `open_update_page_at`, which opens only a hideout-v* release.
+    #[test]
+    fn no_update_path_opens_the_releases_page() {
+        let shell = include_str!("shell.rs");
+        let bad = ["open_url(", "RELEASES_URL", ")"].concat();
+        assert!(
+            !shell.contains(&bad),
+            "a path opens the releases page again"
+        );
+        assert_eq!(shell.matches("TrayAction::UpdateHub => {").count(), 2);
+        assert_eq!(shell.matches("open_update_page();").count(), 2);
+        assert!(shell.contains("press_update(url"));
     }
 }

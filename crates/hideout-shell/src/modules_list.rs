@@ -983,8 +983,11 @@ pub fn row_changed(
             true,
             primary(words::TRY_AGAIN, Does::TryAgain),
         ),
+        // After an Update Hideout press that opened nothing (no release exists): the line says so.
         Some("needs-hub") => (
-            state_words("needs-hub").to_string(),
+            hideout_contract::release::no_release_note()
+                .unwrap_or_else(|| state_words("needs-hub"))
+                .to_string(),
             true,
             primary(words::UPDATE_HIDEOUT, Does::UpdateHub),
         ),

@@ -604,8 +604,13 @@ fn tile_ui_keyed(
                 ui.label(RichText::new(crate::model::state_words("needs-hub")).color(danger));
                 report.update_hub |= ui
                     .button("Update Hideout")
-                    .on_hover_text("Opens the Hideout download page in your browser.")
+                    .on_hover_text("Opens the download page if there is one.")
                     .clicked();
+                // After a press that opened nothing (no release exists).
+                if let Some(l) = hideout_contract::release::no_release_note() {
+                    spoken.push(l.to_string());
+                    ui.label(RichText::new(l));
+                }
                 return;
             }
             let restarting = current.as_deref() == Some("restarting");

@@ -563,14 +563,14 @@ impl ModulesPage {
             == Some(true)
     }
 
-    /// The page Update Hideout opens for `id` (#991, §7.8 v1.11): the release its catalog names
-    /// when that page is allowed, else the releases page.
-    fn update_page(&self, id: &str) -> String {
+    /// The page Update Hideout would open for `id` (#991, §7.8 v1.11, gap 6): the `hideout-v*`
+    /// release its catalog names when that page is allowed, else none: no web page opens.
+    fn update_page(&self, id: &str) -> Option<String> {
         let url = self
             .actions
             .as_deref()
             .and_then(|a| a.update_hideout_url(id));
-        hideout_shell::update_page(url.as_deref().unwrap_or("")).to_string()
+        hideout_shell::update_page(url.as_deref().unwrap_or("")).map(String::from)
     }
 
     /// Carries out a click. Open, Update Hideout and a Turn on that waits for the permission
@@ -641,7 +641,9 @@ impl ModulesPage {
             }
             Click::Primary(id, does) => match (does, a) {
                 (Does::UpdateHub, _) => {
-                    hideout_shell::open_update_page_at(&self.update_page(&id));
+                    hideout_shell::open_update_page_at(
+                        self.update_page(&id).as_deref().unwrap_or(""),
+                    );
                     false
                 }
                 // Go to <module>: the root's page (root cause once, §7.8).
@@ -2387,8 +2389,9 @@ mod tests {
     const TAG: &str = "https://github.com/BanditF/foxglove/releases/tag/hideout-v0.4.0";
 
     /// Needs a newer Hideout rows (#991): Update Hideout opens the release the catalog names
-    /// when it is on the allow-list, else the releases page; no supervisor, the releases page.
-    /// (The click itself opens a browser, so the page it would open is checked instead.)
+    /// when it is a hideout-v* page on the allow-list, else no page at all (gap 6); no
+    /// supervisor, no page. (The click itself opens a browser, so the page it would open is
+    /// checked instead.)
     #[test]
     fn update_hideout_on_a_row_opens_the_release_it_needs() {
         use hideout_shell::modules_list::Does;
@@ -2431,12 +2434,11 @@ mod tests {
                 ("Update Hideout", Does::UpdateHub)
             );
         }
-        let releases = hideout_contract::release::RELEASES_URL;
-        assert_eq!(page.update_page("m.tag"), TAG);
-        assert_eq!(page.update_page("m.off"), releases);
-        assert_eq!(page.update_page("m.none"), releases);
+        assert_eq!(page.update_page("m.tag").as_deref(), Some(TAG));
+        assert_eq!(page.update_page("m.off"), None);
+        assert_eq!(page.update_page("m.none"), None);
         page.actions = None;
-        assert_eq!(page.update_page("m.tag"), releases);
+        assert_eq!(page.update_page("m.tag"), None);
         assert!(log.0.borrow().is_empty());
     }
 

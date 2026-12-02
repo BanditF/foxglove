@@ -1013,24 +1013,23 @@ pub(crate) fn flyout_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("hideout.tray.flyout")
 }
 
-/// The page that Update Hideout opens: the hub has no updater of its own yet.
-pub const RELEASES_URL: &str = hideout_contract::release::RELEASES_URL;
-
-/// **Update Hideout** (a module needs a newer hub): opens [`RELEASES_URL`].
+/// **Update Hideout** with no module's release known (the tray tile): no release page is known,
+/// so nothing opens and the Update Hideout rows say [`hideout_contract::release::NO_RELEASE_LINE`].
 pub fn open_update_page() {
-    log::info!("update hideout: opening {RELEASES_URL}");
-    platform::open_url(RELEASES_URL);
+    open_update_page_at("");
 }
 
 /// **Update Hideout** for a module whose catalog names the Hideout release it needs (#991,
-/// §7.8 v1.11): opens [`crate::update_page`] of `url`.
+/// §7.8 v1.11): opens that `hideout-v*` release's page ([`crate::update_page`] of `url`) and
+/// nothing else. With no such release it opens no web page (gap 6).
 pub fn open_update_page_at(url: &str) {
-    let page = crate::update_page(url);
-    if page != url {
-        log::warn!("update hideout: {url:?} is not on the releases page; opening {page}");
+    let opened = hideout_contract::release::press_update(url, |page| {
+        log::info!("update hideout: opening {page}");
+        platform::open_url(page);
+    });
+    if !opened {
+        log::info!("update hideout: no hideout-v* release; opened nothing");
     }
-    log::info!("update hideout: opening {page}");
-    platform::open_url(page);
 }
 
 fn layout_from(p: &crate::prefs::TrayPrefs) -> TrayLayout {
@@ -1627,8 +1626,7 @@ impl Hub {
                     leave = true;
                 }
                 TrayAction::UpdateHub => {
-                    log::info!("update hideout: opening {RELEASES_URL}");
-                    platform::open_url(RELEASES_URL);
+                    open_update_page();
                     leave = true;
                 }
                 TrayAction::LayoutChanged => self.save_tray_layout(),
@@ -2680,8 +2678,7 @@ impl Hub {
                     }
                 }
                 TrayAction::UpdateHub => {
-                    log::info!("update hideout: opening {RELEASES_URL}");
-                    platform::open_url(RELEASES_URL);
+                    open_update_page();
                 }
                 TrayAction::LayoutChanged => self.save_tray_layout(),
                 TrayAction::OpenHub => {}
