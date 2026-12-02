@@ -162,6 +162,48 @@ pub trait Machine {
     fn sub_folders(&self, _dir: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
+    /// The path to register for the program declared at `declared` when it is reached through a
+    /// link (an Arete `venv` junction) that stays inside the app folder `app`: the declared
+    /// path itself, so a new build behind the link is the same program. `None` (the default,
+    /// and for any path that doesn't qualify) means the resolved path is used.
+    fn declared_exe(&self, _declared: &Path, _app: &Path) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// Whether `p` is `base` or below it (whole components, case folded, either slash).
+fn under(p: &str, base: &str) -> bool {
+    let norm = |x: &str| {
+        hideout_registry::keyboard::strip_verbatim(x)
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    let (p, b) = (norm(p), norm(base));
+    p == b || p.starts_with(&format!("{b}\\"))
+}
+
+/// The declared path of a program that sits behind a link inside `app`, or `None` (use the
+/// resolved path, as before). It is the same rule the registry applies when it keys an Allow
+/// ([`hideout_registry::keyboard::place_of`]), plus: the install folder the link sits in and the
+/// file it leads to are both below `app`, and the declared path, the file and the folder are on
+/// a local fixed drive (`local`) outside a synced folder.
+pub fn declared_place(
+    declared: &Path,
+    app: &Path,
+    local: &dyn Fn(&str) -> bool,
+) -> Option<PathBuf> {
+    let place = hideout_registry::keyboard::place_of(declared).ok()?;
+    let root = place.root.as_deref()?;
+    let app = std::fs::canonicalize(app).ok()?;
+    let app = hideout_registry::keyboard::strip_verbatim(&app.to_string_lossy());
+    let ok = under(root, &app)
+        && under(&place.target, &app)
+        && under(&place.path, &app)
+        && [place.path.as_str(), place.target.as_str(), root]
+            .iter()
+            .all(|p| local(p));
+    ok.then(|| PathBuf::from(place.path))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +243,18 @@ pub fn local_path(m: &dyn Machine, p: &Path) -> Option<PathBuf> {
     (is_local(&c) && m.is_local_fixed(&c)).then_some(c)
 }
 
+/// The program path to register for `declared`: it as a local, resolved path
+/// ([`local_path`]), except that a link inside the app's own folder `app` (an Arete `venv`
+/// junction) keeps the declared path when [`Machine::declared_exe`] accepts it, so a rebuild
+/// behind the link is the same program. `None` when it isn't a local path.
+fn pinned(m: &dyn Machine, declared: &Path, app: Option<&Path>) -> Option<PathBuf> {
+    let resolved = local_path(m, declared)?;
+    let kept = app
+        .and_then(|app| m.declared_exe(declared, app))
+        .filter(|d| is_local(d) && m.is_local_fixed(d) && m.is_file(d));
+    Some(kept.unwrap_or(resolved))
+}
+
 /// The installed copy of `p`, if any. A record that names a missing exe falls through to the
 /// known folders; a UNC folder is never accepted.
 pub fn find(m: &dyn Machine, p: &Product) -> Option<Found> {
@@ -224,7 +278,7 @@ pub fn find(m: &dyn Machine, p: &Product) -> Option<Found> {
         });
         // Text and drive type first; the file is only touched after both.
         let exe = if known_name {
-            local_path(m, &exe)
+            pinned(m, &exe, record_dir.as_deref())
         } else {
             None
         };
@@ -254,7 +308,9 @@ pub fn find(m: &dyn Machine, p: &Product) -> Option<Found> {
             continue;
         };
         for name in &p.exes {
-            let exe = dir.join(name);
+            let Some(exe) = pinned(m, &dir.join(name), Some(&dir)) else {
+                continue;
+            };
             if m.is_file(&exe) {
                 // A pip launcher has no file-version resource: the record's Version stands in,
                 // for record hits only.
@@ -598,6 +654,9 @@ impl Machine for LabMachine {
     fn sub_folders(&self, dir: &Path) -> Vec<PathBuf> {
         self.files.sub_folders(dir)
     }
+    fn declared_exe(&self, declared: &Path, app: &Path) -> Option<PathBuf> {
+        self.files.declared_exe(declared, app)
+    }
 }
 
 /// The machine discovery reads: the lab's fake registry when this hub runs in lab mode (the
@@ -764,6 +823,14 @@ mod real {
         }
         fn is_local_fixed(&self, p: &Path) -> bool {
             hideout_registry::permission::on_local_fixed_drive(&p.to_string_lossy())
+        }
+        fn declared_exe(&self, declared: &Path, app: &Path) -> Option<PathBuf> {
+            use hideout_registry::sync_root::{SyncAnswer, SyncProbe};
+            let sync = hideout_registry::sync_root::SystemSync;
+            declared_place(declared, app, &|p| {
+                hideout_registry::permission::on_local_fixed_drive(p)
+                    && sync.check(p) == SyncAnswer::Local
+            })
         }
         fn hub_exe_dir(&self) -> Option<PathBuf> {
             let exe = self.canonical(&std::env::current_exe().ok()?)?;
@@ -1559,6 +1626,343 @@ mod tests {
             Some("Remove from list")
         );
         assert!(Row::Ready.button("x").is_none());
+    }
+
+    // ---- the declared Exe stays the app's path behind a link inside its folder ----
+
+    /// Points `link` at `target` as a junction (no window).
+    fn junction(link: &Path, target: &Path) {
+        use std::os::windows::process::CommandExt as _;
+        let out = std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000)
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink failed: {out:?}");
+    }
+
+    fn plain(p: &Path) -> PathBuf {
+        let c = std::fs::canonicalize(p).unwrap();
+        PathBuf::from(hideout_registry::keyboard::strip_verbatim(
+            &c.to_string_lossy(),
+        ))
+    }
+
+    /// An Arete-shaped install on disk: `versions\<build>\Scripts\arete.exe`, the junction
+    /// `venv` leading to one build, and the app file the installer renders.
+    struct Install {
+        root: PathBuf,
+        outside: PathBuf,
+    }
+
+    impl Drop for Install {
+        fn drop(&mut self) {
+            // The junction first, so nothing below it is reached through it.
+            let _ = std::fs::remove_dir(self.root.join("venv"));
+            let _ = std::fs::remove_dir_all(&self.root);
+            let _ = std::fs::remove_dir_all(&self.outside);
+        }
+    }
+
+    impl Install {
+        fn new(name: &str) -> Install {
+            let root = temp(&format!("{name}-arete"));
+            let outside = temp(&format!("{name}-outside"));
+            let i = Install { root, outside };
+            i.build("b1");
+            junction(&i.root.join("venv"), &i.root.join(r"versions\b1"));
+            std::fs::create_dir_all(i.root.join("hideout")).unwrap();
+            std::fs::write(
+                i.root.join(r"hideout\module.toml"),
+                "id = \"vulpes\"\nname = \"AI\"\nversion = \"@VERSION@\"\nkind = \"adopted\"\n\
+                 family = \"vulpes\"\nhub = \"1.1\"\nrun = ['@EXE@', 'hub']\n\
+                 api = { vulpes = \"1.0\" }\npermissions = [\"hub.notify\"]\n",
+            )
+            .unwrap();
+            i
+        }
+        /// A build inside the install folder (`venv` leads to its folder).
+        fn build(&self, b: &str) {
+            let d = self.root.join("versions").join(b).join("Scripts");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("arete.exe"), format!("build {b}")).unwrap();
+        }
+        /// A build outside the install folder.
+        fn build_outside(&self, b: &str) -> PathBuf {
+            let d = self.outside.join(b);
+            std::fs::create_dir_all(d.join("Scripts")).unwrap();
+            std::fs::write(d.join(r"Scripts\arete.exe"), format!("build {b}")).unwrap();
+            d
+        }
+        /// An install moves `venv` to another build folder.
+        fn point_venv_at(&self, dir: &Path) {
+            std::fs::remove_dir(self.root.join("venv")).unwrap();
+            junction(&self.root.join("venv"), dir);
+        }
+        fn declared(&self) -> PathBuf {
+            plain(&self.root).join(r"venv\Scripts\arete.exe")
+        }
+        /// Where the link leads now, as the resolved path of the exe.
+        fn resolved(&self, b: &str) -> PathBuf {
+            plain(&self.root.join("versions").join(b)).join(r"Scripts\arete.exe")
+        }
+    }
+
+    /// Real files, a record in a map, and probes that can be told a folder is not local or is
+    /// synced.
+    struct Disk {
+        reg: BTreeMap<(String, String), String>,
+        version: String,
+        /// Not on a local fixed drive (for every question).
+        remote: Option<PathBuf>,
+        /// On a synced folder (only for the link's own probes).
+        synced: Option<PathBuf>,
+    }
+
+    impl Disk {
+        fn new(install: &Install, version: &str) -> Disk {
+            let mut reg = BTreeMap::new();
+            for (k, v) in [
+                ("App", install.root.display().to_string()),
+                (
+                    "Exe",
+                    install
+                        .root
+                        .join(r"venv\Scripts\arete.exe")
+                        .display()
+                        .to_string(),
+                ),
+                ("Version", version.to_string()),
+            ] {
+                reg.insert((VKEY.to_string(), k.to_string()), v);
+            }
+            Disk {
+                reg,
+                version: version.into(),
+                remote: None,
+                synced: None,
+            }
+        }
+        fn hit(p: &Path, base: &Option<PathBuf>) -> bool {
+            base.as_ref()
+                .is_some_and(|b| under(&p.to_string_lossy(), &b.to_string_lossy()))
+        }
+    }
+
+    impl Machine for Disk {
+        fn registry_string(&self, k: &str, v: &str) -> Option<String> {
+            self.reg.get(&(k.into(), v.into())).cloned()
+        }
+        fn env(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn is_file(&self, p: &Path) -> bool {
+            p.is_file()
+        }
+        fn exe_version(&self, _: &Path) -> Option<String> {
+            Some(self.version.clone())
+        }
+        fn read_text(&self, p: &Path) -> Option<String> {
+            std::fs::read_to_string(p).ok()
+        }
+        fn registry_subkeys(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn canonical(&self, p: &Path) -> Option<PathBuf> {
+            let c = std::fs::canonicalize(p).ok()?;
+            Some(PathBuf::from(hideout_registry::keyboard::strip_verbatim(
+                &c.to_string_lossy(),
+            )))
+        }
+        fn is_local_fixed(&self, p: &Path) -> bool {
+            !Disk::hit(p, &self.remote)
+                && hideout_registry::permission::on_local_fixed_drive(&p.to_string_lossy())
+        }
+        fn declared_exe(&self, declared: &Path, app: &Path) -> Option<PathBuf> {
+            declared_place(declared, app, &|p| {
+                let p = Path::new(p);
+                !Disk::hit(p, &self.remote)
+                    && !Disk::hit(p, &self.synced)
+                    && hideout_registry::permission::on_local_fixed_drive(&p.to_string_lossy())
+            })
+        }
+    }
+
+    fn same(a: &Path, b: &Path) -> bool {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    }
+
+    #[test]
+    fn the_declared_exe_is_kept_when_the_link_leads_inside_the_apps_folder() {
+        let i = Install::new("keep");
+        let f = find(&Disk::new(&i, "0.9.2"), vul()).unwrap();
+        assert!(
+            same(&f.exe, &i.declared()),
+            "{:?} vs {:?}",
+            f.exe,
+            i.declared()
+        );
+        // Another build behind the link: the same path, though the file is another.
+        i.build("b2");
+        i.point_venv_at(&i.root.join(r"versions\b2"));
+        let g = find(&Disk::new(&i, "0.9.3"), vul()).unwrap();
+        assert!(same(&g.exe, &i.declared()));
+        assert!(same(&plain(&g.exe), &i.resolved("b2")));
+    }
+
+    #[test]
+    fn the_resolved_exe_is_used_when_the_link_leaves_the_apps_folder() {
+        let i = Install::new("escape");
+        let out = i.build_outside("b9");
+        i.point_venv_at(&out);
+        let f = find(&Disk::new(&i, "0.9.2"), vul()).unwrap();
+        assert!(!same(&f.exe, &i.declared()));
+        assert!(same(&f.exe, &plain(&out).join(r"Scripts\arete.exe")));
+    }
+
+    #[test]
+    fn the_resolved_exe_is_used_when_the_link_or_its_target_is_synced() {
+        let i = Install::new("synced");
+        let mut m = Disk::new(&i, "0.9.2");
+        m.synced = Some(plain(&i.root).join("versions"));
+        let f = find(&m, vul()).unwrap();
+        assert!(same(&f.exe, &i.resolved("b1")), "{:?}", f.exe);
+        // The folder the link sits in, too.
+        let mut m = Disk::new(&i, "0.9.2");
+        m.synced = Some(plain(&i.root));
+        let f = find(&m, vul()).unwrap();
+        assert!(same(&f.exe, &i.resolved("b1")), "{:?}", f.exe);
+    }
+
+    #[test]
+    fn a_non_local_target_is_refused_as_before() {
+        let i = Install::new("remote");
+        let mut m = Disk::new(&i, "0.9.2");
+        m.remote = Some(plain(&i.root).join("versions"));
+        // The record's exe resolves onto a non-local drive: not trusted, as today.
+        assert!(find(&m, vul()).is_none());
+    }
+
+    #[test]
+    fn a_link_that_sits_outside_the_records_app_folder_is_not_kept() {
+        let i = Install::new("sibling");
+        let mut m = Disk::new(&i, "0.9.2");
+        // The record's App is a folder below the one the link sits in.
+        m.reg.insert(
+            (VKEY.to_string(), "App".to_string()),
+            i.root.join("hideout").display().to_string(),
+        );
+        let f = find(&m, vul()).unwrap();
+        assert!(same(&f.exe, &i.resolved("b1")), "{:?}", f.exe);
+    }
+
+    #[test]
+    fn the_app_folder_fall_back_keeps_the_declared_exe_too() {
+        let i = Install::new("fallback");
+        let mut m = Disk::new(&i, "0.9.2");
+        m.reg.remove(&(VKEY.to_string(), "Exe".to_string()));
+        let f = find(&m, vul()).unwrap();
+        assert!(same(&f.exe, &i.declared()), "{:?}", f.exe);
+        // A link that leaves the folder is resolved there as well.
+        let out = i.build_outside("b5");
+        i.point_venv_at(&out);
+        let f = find(&m, vul()).unwrap();
+        assert!(
+            same(&f.exe, &plain(&out).join(r"Scripts\arete.exe")),
+            "{:?}",
+            f.exe
+        );
+    }
+
+    #[test]
+    fn a_record_with_no_app_folder_keeps_the_resolved_exe() {
+        let i = Install::new("noapp");
+        let mut m = Disk::new(&i, "0.9.2");
+        m.reg.remove(&(VKEY.to_string(), "App".to_string()));
+        let f = find(&m, vul()).unwrap();
+        assert!(same(&f.exe, &i.resolved("b1")));
+    }
+
+    #[test]
+    fn the_app_file_route_uses_the_same_rule() {
+        // `discover::service_program` asks the machine the same question.
+        let i = Install::new("service");
+        let m = Disk::new(&i, "0.9.2");
+        let run = i.root.join(r"venv\Scripts\arete.exe");
+        let got = m.declared_exe(&run, &plain(&i.root)).unwrap();
+        assert!(same(&got, &i.declared()));
+        // A link that leaves the folder is not kept.
+        let out = i.build_outside("b7");
+        i.point_venv_at(&out);
+        assert!(m.declared_exe(&run, &plain(&i.root)).is_none());
+    }
+
+    /// Found -> Add -> Allow -> a new build behind the link -> the hub's refresh: the app's
+    /// path never changes, so the Allow stays and nothing asks again.
+    #[test]
+    fn a_rebuild_behind_the_link_keeps_the_allow_through_the_adopt_path() {
+        let i = Install::new("e2e");
+        let home = temp("e2e-home");
+        let staging = temp("e2e-staging");
+        let now = "2026-12-02T12:00:00Z";
+        let later = "2026-12-02T20:40:00Z";
+        let run0_of = |home: &Path| {
+            hideout_registry::Registry::open_from_env(home)
+                .unwrap()
+                .manifest("vulpes")
+                .and_then(|m| m.run)
+                .and_then(|r| r.first().cloned())
+                .unwrap()
+        };
+
+        let m = Disk::new(&i, "0.9.2");
+        let found = find(&m, vul()).unwrap();
+        adopt(&m, &home, &staging, &found, now, &no_move).unwrap();
+        let run0 = run0_of(&home);
+        assert!(
+            same(Path::new(&run0.replace('/', "\\")), &i.declared()),
+            "registered {run0}"
+        );
+
+        // The user's Allow.
+        let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        let list = reg.permission_list("vulpes").unwrap();
+        let all: Vec<String> = list.items.iter().map(|x| x.raw.clone()).collect();
+        reg.approve_listed("vulpes", list.code(), &all, &[], now, "dialog", false)
+            .unwrap();
+        reg.set_enabled("vulpes", true).unwrap();
+        let before = reg.inventory.modules["vulpes"].bound.clone().unwrap();
+        assert!(!reg.inventory.modules["vulpes"].granted.is_empty());
+        drop(reg);
+
+        // An update: a new build, the link moved, the hub refreshes from what it finds.
+        i.build("b2");
+        i.point_venv_at(&i.root.join(r"versions\b2"));
+        let m = Disk::new(&i, "0.9.3");
+        let newer = find(&m, vul()).unwrap();
+        let facts = AdoptedFacts {
+            run0: PathBuf::from(run0.replace('/', "\\")),
+            version: "0.9.2".into(),
+            granted: true,
+        };
+        // Only the version differs: the path found is the one registered.
+        assert_eq!(newer.exe, facts.run0);
+        assert_eq!(row(Some(&newer), Some(&facts), true, &m), Row::NeedsRefresh);
+        adopt(&m, &home, &staging, &newer, later, &no_move).unwrap();
+
+        assert_eq!(run0_of(&home), run0, "the registered program path stays");
+        let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        assert_eq!(reg.inventory.modules["vulpes"].version, "0.9.3");
+        assert_eq!(reg.binding_void("vulpes"), None, "the Allow is not void");
+        assert_eq!(reg.void_if_changed("vulpes", later).unwrap(), None);
+        assert!(!reg.inventory.modules["vulpes"].granted.is_empty());
+        let after = reg.inventory.modules["vulpes"].bound.clone().unwrap();
+        assert_eq!(after.exe_path, before.exe_path, "the bound path stays");
+        assert!(!after.void);
     }
 }
 
