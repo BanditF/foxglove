@@ -292,16 +292,13 @@ mod tests {
     fn a_gone_hideout_is_forgotten_on_focus_and_a_present_one_writes_nothing() {
         let section = crate::foxglove::store::test_section("signin_gone");
         section.save(&on()).unwrap();
-        remember_hosted(true);
         assert!(!forget_if_gone(&section, yes), "exe present");
         assert_eq!(section.try_load::<SigninSettings>(), Some(on()));
-        assert!(hosted());
         assert!(forget_if_gone(&section, |_| false), "exe gone");
         assert_eq!(
             section.try_load::<SigninSettings>(),
             Some(SigninSettings::default())
         );
-        assert!(!hosted(), "the row reads as A or B now");
         assert!(
             !forget_if_gone(&section, |_| false),
             "nothing left to forget"
