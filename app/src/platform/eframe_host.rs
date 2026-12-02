@@ -33,6 +33,47 @@ impl OverlayHost for EframeHost<'_> {
     }
 }
 
+/// Foxglove (#1654): whether a tray/keys hit region is on the window (then the top-row trim
+/// below leaves the window region alone).
+#[cfg(target_os = "windows")]
+static HIT_REGION_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Foxglove (#1654): the window region that leaves out the top pixel row of a `w` x `h` window
+/// (left, top, right, bottom), or None when the window is too small to trim. Row 0 of the
+/// transparent full-screen overlay showed white, whatever the window's height, whatever the
+/// GL clear wrote: nothing the app draws reaches that row, so the window simply doesn't own it.
+pub fn top_row_trim(w: i32, h: i32) -> Option<[i32; 4]> {
+    (w > 0 && h > 2).then_some([0, 1, w, h])
+}
+
+/// Foxglove (#1654): clips the overlay window to everything but its top pixel row, unless a
+/// hit region is set. True when it set the region.
+#[cfg(target_os = "windows")]
+fn trim_top_row_region(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ};
+
+    let Some([l, t, r, b]) = window_rect(hwnd) else {
+        return false;
+    };
+    let Some([left, top, right, bottom]) = top_row_trim(r - l, b - t) else {
+        return false;
+    };
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: a plain GDI region this function owns; SetWindowRgn takes it over on success.
+    unsafe {
+        let rgn = CreateRectRgn(left, top, right, bottom);
+        if rgn.is_invalid() {
+            return false;
+        }
+        if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+            let _ = DeleteObject(HGDIOBJ(rgn.0));
+            return false;
+        }
+    }
+    true
+}
+
 /// Foxglove (#405): clips the overlay window to a rounded rectangle (window pixels), or gives
 /// it the whole window back. Outside a window's region Windows sends the mouse to whatever is
 /// underneath, so the tray panel takes only the clicks that land on it.
@@ -43,13 +84,18 @@ fn set_window_region(hwnd: isize, region: Option<[i32; 5]>) {
 
     let hwnd = HWND(hwnd as *mut core::ffi::c_void);
     let Some([left, top, right, bottom, corner]) = region else {
-        // SAFETY: `hwnd` is the overlay window, alive while its frames run; a null region
-        // removes the clip and there is nothing to free.
-        unsafe {
-            let _ = SetWindowRgn(hwnd, None, true);
+        HIT_REGION_SET.store(false, std::sync::atomic::Ordering::Relaxed);
+        // Foxglove (#1654): "no clip" still leaves the top pixel row out (see `trim_top_row`).
+        if !trim_top_row_region(hwnd.0 as isize) {
+            // SAFETY: `hwnd` is the overlay window, alive while its frames run; a null region
+            // removes the clip and there is nothing to free.
+            unsafe {
+                let _ = SetWindowRgn(hwnd, None, true);
+            }
         }
         return;
     };
+    HIT_REGION_SET.store(true, std::sync::atomic::Ordering::Relaxed);
     // SAFETY: plain GDI calls on a region this function owns. On success SetWindowRgn takes
     // the region over (the system frees it); on failure it's still ours, so it's freed here.
     unsafe {
@@ -130,6 +176,8 @@ impl eframe::App for EframeApp {
 
         #[cfg(target_os = "windows")]
         self.keep_on_monitor(&ctx);
+        #[cfg(target_os = "windows")]
+        lab_diag_1654(&ctx, self.hwnd);
 
         let mut host = EframeHost {
             ctx: &ctx,
@@ -259,6 +307,48 @@ fn place_window(hwnd: isize, [left, top, right, bottom]: [i32; 4]) {
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
     }
+    // Foxglove (#1654): the window region follows the new size.
+    if !HIT_REGION_SET.load(std::sync::atomic::Ordering::Relaxed) {
+        trim_top_row_region(hwnd.0 as isize);
+    }
+}
+
+/// Foxglove (#1654), lab only: for the first 3 s of frames, at most every 400 ms, one tagged
+/// line with the client size, the outer rectangle and egui's screen rect in pixels, so the next
+/// measurement shows whether they agree (the GL clear and viewport use the client size).
+#[cfg(target_os = "windows")]
+fn lab_diag_1654(ctx: &egui::Context, hwnd: Option<isize>) {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    static STATE: OnceLock<Mutex<(Instant, Instant)>> = OnceLock::new();
+    let now = Instant::now();
+    let mut st = STATE.get_or_init(|| Mutex::new((now, now))).lock().unwrap();
+    if now.duration_since(st.0) > Duration::from_secs(3)
+        || (st.1 != st.0 && now.duration_since(st.1) < Duration::from_millis(400))
+    {
+        return;
+    }
+    st.1 = now;
+    let Some(hwnd) = hwnd else {
+        return;
+    };
+    let mut c = RECT::default();
+    // SAFETY: reads the client rectangle of the overlay window into a local.
+    let client = unsafe { GetClientRect(HWND(hwnd as *mut core::ffi::c_void), &mut c) }
+        .is_ok()
+        .then_some((c.right - c.left, c.bottom - c.top));
+    let ppp = ctx.pixels_per_point();
+    let sr = ctx.content_rect();
+    eprintln!(
+        "[1654-diag] t={}ms client={client:?} outer={:?} egui_screen_px={:.1}x{:.1} ppp={ppp}",
+        now.duration_since(st.0).as_millis(),
+        window_rect(hwnd),
+        sr.width() * ppp,
+        sr.height() * ppp,
+    );
 }
 
 /// The window's outer rectangle in physical pixels: left, top, right, bottom.
@@ -565,7 +655,16 @@ fn run_inner(
 
 #[cfg(test)]
 mod tests {
-    use super::initial_inner_size;
+    use super::{initial_inner_size, top_row_trim};
+
+    // Foxglove (#1654): the trim leaves out exactly the top row, and nothing for a tiny window.
+    #[test]
+    fn trim_leaves_out_the_top_row() {
+        assert_eq!(top_row_trim(2560, 1439), Some([0, 1, 2560, 1439]));
+        assert_eq!(top_row_trim(160, 28), Some([0, 1, 160, 28]));
+        assert_eq!(top_row_trim(0, 28), None);
+        assert_eq!(top_row_trim(100, 2), None);
+    }
 
     // Foxglove (#1654): window-free; the first frame is never the default 800-px window.
     #[test]
