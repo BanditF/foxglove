@@ -1242,11 +1242,10 @@ impl ModulesPage {
         if saving {
             return turning_off();
         }
-        // Stopped, its Off not saved yet: nothing runs, so the update may go on.
+        // Stopped, its Off not saved yet: no Update until it is saved. The line says so, and
+        // the row says what to do.
         if self.actions.as_deref().is_some_and(|a| a.off_held(id)) {
-            return Gate::Off {
-                ready: self.off_for_update.contains(id),
-            };
+            return Gate::Blocked(hideout_shell::done_card::words::off_unsaved(&name));
         }
         match state.as_deref() {
             Some("updating") => Gate::Busy(None, Some(words::UPDATING_BUTTON)),
@@ -3661,58 +3660,34 @@ mod tests {
         }
     }
 
-    /// #1561: Update in Hideout on an app held stopped asks for no start and no stop, also when
-    /// the update fails, and the note says it is stopped.
+    /// An app stopped with its Off not saved is not offered Update: the card says so, with no
+    /// button, and a press registers nothing and asks for no start or stop.
     #[test]
-    fn an_update_leaves_a_held_app_stopped() {
+    fn an_app_stopped_with_its_off_not_saved_is_not_offered_update() {
         use crate::discover::tests::GADGET;
-        let waits = "Updated Gadget. Choose what it may do.";
-        let failed = crate::discover::words::changed("Gadget");
-        for (name, same_program, fails, said) in [
-            ("held-waits", false, false, waits),
-            ("held-nothing-waits", true, false, HELD_NOTHING_WAITS),
-            ("held-failed", true, true, failed.as_str()),
-        ] {
+        let line = hideout_shell::done_card::words::off_unsaved("Gadget");
+        for (name, same_program) in [("held-waits", false), ("held-nothing-waits", true)] {
             let (mut page, _log) = changed_page(name, true, same_program);
             let asked = std::rc::Rc::<std::cell::RefCell<Vec<&'static str>>>::default();
             page.actions = Some(Box::new(Held(asked.clone())));
-            if fails {
-                // The file changes again between the look and the add: refused.
-                let d = page.discover.as_mut().unwrap();
-                d.state.found[0].text = Some("not the file".into());
-            }
+            page.off_for_update.insert(GADGET.into());
+            assert_eq!(
+                page.gate(GADGET),
+                crate::discover::Gate::Blocked(line.clone())
+            );
+            let texts = frame_texts(&mut page);
+            assert!(texts.contains(&line), "{name}: {texts:?}");
+            assert!(
+                !texts.iter().any(|x| x == "Update in Hideout"),
+                "{name}: {texts:?}"
+            );
             page.update_in_hideout(GADGET);
             assert!(asked.borrow().is_empty(), "{name}: {:?}", asked.borrow());
-            let note = note_of(&page).unwrap_or_default();
-            // Saved secrets may add a sentence after it.
-            assert!(note.starts_with(said), "{name}: {note}");
+            assert_eq!(note_of(&page).as_deref(), Some(line.as_str()), "{name}");
+            let home = page.discover.as_ref().unwrap().home.clone();
+            let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+            assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0", "{name}");
         }
-    }
-
-    const HELD_NOTHING_WAITS: &str = "Updated Gadget.";
-
-    /// #1561: the list read after the update can find Off saved by then. The row then reads
-    /// Off with Turn on, which the note names too.
-    #[test]
-    fn the_note_after_an_update_fits_a_held_app_saved_off_since() {
-        use crate::discover::tests::GADGET;
-        use hideout_shell::modules_list::{Click, Does};
-        let (mut page, _log) = changed_page("held-saved-since", true, true);
-        page.actions = Some(Box::new(Held(Default::default())));
-        let fresh = Fresh::default();
-        page.fresh = Some(fresh.clone());
-        page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
-        // The try at the update's change of the list saves Off.
-        let home = page.discover.as_ref().unwrap().home.clone();
-        let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
-        reg.set_enabled(GADGET, false).unwrap();
-        drop(reg);
-        assert!(fresh.put(read_installed(&home).unwrap()));
-        let (rows, _) = page.rows();
-        assert_eq!(rows[0].state, "Off");
-        assert_eq!(rows[0].primary.as_ref().unwrap().does, Does::TurnOn);
-        let note = note_of(&page).unwrap_or_default();
-        assert!(note.starts_with(HELD_NOTHING_WAITS), "{note}");
     }
 
     /// Press-time gate (#1439): Update in Hideout on an app that runs registers nothing, stops
@@ -4107,6 +4082,114 @@ mod tests {
         let (mut page, _log) = changed_page("row-focus-2", false, false);
         page.update_in_hideout(GADGET);
         assert_eq!(page.focus_row, None);
+    }
+
+    /// At the narrowest window (360 px) every button of the Found card and the app row stays
+    /// inside the window, also with a 60-character name.
+    #[test]
+    fn the_found_card_and_the_row_keep_their_buttons_on_screen_at_360_px() {
+        use hideout_shell::egui;
+        use hideout_shell::Page;
+        let long = "Long Application Name ".repeat(3).trim().to_string();
+        for (name, running, app_name) in [
+            ("narrow-off", false, "Gadget".to_string()),
+            ("narrow-running", true, "Gadget".to_string()),
+            ("narrow-long", false, long),
+        ] {
+            let (mut page, _log) = changed_page(name, running, false);
+            page.installed[0].name = app_name.clone();
+            page.discover.as_mut().unwrap().state.found[0].name = app_name;
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            // The crate ships no fonts: without one the text has no width and nothing can
+            // overflow. A machine with no system font skips the check.
+            let Some(fonts) = hideout_shell::hideout_panels::render::test_fonts() else {
+                return;
+            };
+            ctx.set_fonts(fonts);
+            let t = hideout_shell::theme::tokens(false);
+            let mut out = None;
+            for _ in 0..3 {
+                out = Some(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(360.0, 800.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, &t));
+                    },
+                ));
+            }
+            let out = out.unwrap();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let buttons: Vec<_> = nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+                .collect();
+            assert!(buttons.len() >= 3, "{name}: {} buttons", buttons.len());
+            for (_, n) in buttons {
+                let b = n.bounds().expect("a button has bounds");
+                assert!(
+                    b.x1 <= 360.0 && b.x0 >= 0.0,
+                    "{name}: {:?} runs off the window: {b:?}",
+                    n.label()
+                );
+            }
+        }
+    }
+
+    /// After an update that opens no dialog, real keyboard focus (egui's, not a node id guess)
+    /// lands on a button of the app's row.
+    #[test]
+    fn after_an_update_the_keyboard_focus_lands_on_the_apps_row() {
+        use crate::discover::tests::GADGET;
+        use hideout_shell::egui;
+        use hideout_shell::Page;
+        for (name, ran) in [("row-focus-real-off", false), ("row-focus-real-ran", true)] {
+            let (mut page, _log) = changed_page(name, ran, true);
+            if ran {
+                turn_off_from_card(&mut page);
+            }
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let t = hideout_shell::theme::tokens(false);
+            let frame = |page: &mut ModulesPage| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, &t));
+                });
+                out.platform_output.accesskit_update.unwrap().nodes
+            };
+            frame(&mut page);
+            page.update_in_hideout(GADGET);
+            assert!(page.perm.as_ref().unwrap().dialog.is_none());
+            let mut nodes = Vec::new();
+            for _ in 0..4 {
+                nodes = frame(&mut page);
+            }
+            let id = ctx.memory(|m| m.focused()).unwrap_or_else(|| {
+                panic!("{name}: a widget has the keyboard focus after the update")
+            });
+            let node = nodes
+                .iter()
+                .find(|(n, _)| n.0 == id.value())
+                .expect("the focused widget is in the tree");
+            assert_eq!(node.1.role(), egui::accesskit::Role::Button);
+            let label = node.1.label().unwrap_or_default().to_string();
+            assert!(
+                !label.is_empty() && label != "Update in Hideout",
+                "{name}: focus is on the app's row, not a leftover card: {label:?}"
+            );
+        }
     }
 
     /// The card draws what the gate says: the label of the one button is its accessible name,

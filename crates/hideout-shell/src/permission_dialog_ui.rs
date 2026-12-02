@@ -966,7 +966,8 @@ pub fn section_ui(
                                 .color(group_colour(t, g)),
                         );
                         // Fixed columns: the line, the state word, the Turn off button.
-                        let line_w = (ui.available_width() - STATE_W - BUTTON_W - 16.0).max(160.0);
+                        // The floor keeps the three columns inside a 360 px window (96 + 120 + 80 + 16).
+                        let line_w = (ui.available_width() - STATE_W - BUTTON_W - 16.0).max(96.0);
                         for i in items {
                             let mark = s.row_line(i);
                             ui.horizontal_top(|ui| {
@@ -1025,7 +1026,8 @@ pub fn section_ui(
                 let row_said = k.said();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let l = cell(ui, 360.0, |ui| {
+                    let keep_w = (ui.available_width() - 60.0 - 100.0 - 16.0).clamp(120.0, 360.0);
+                    let l = cell(ui, keep_w, |ui| {
                         ui.label(egui::RichText::new(KEEP_LABEL).color(c(t.text)))
                     })
                     .inner;
