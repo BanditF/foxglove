@@ -16,7 +16,7 @@
 //! existing record as it is.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -150,6 +150,84 @@ pub fn canonical_path(path: &Path) -> io::Result<String> {
 }
 
 pub use hideout_contract::path::strip_verbatim;
+
+/// Who an app's program is, as a place: the path the user's Allow is keyed to, and the file it
+/// really is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The path the Allow names. For a program reached through a link (a junction or symlink
+    /// below its install folder) this is the declared path under the install folder as
+    /// written, so a new build behind the same link is the same place. Otherwise the canonical
+    /// path.
+    pub path: String,
+    /// The canonical path of the file the declared path leads to now.
+    pub target: String,
+    /// The canonical install folder the declared path's first link sits in, when the declared
+    /// path is the one named (the file stays inside it); `None` for a plain path and for a link
+    /// that leaves its folder (that one is another path: `path` is then `target`).
+    pub root: Option<String>,
+}
+
+/// The [`Place`] of the program declared at `declared`. The first link on the declared path
+/// (a junction, as `venv` is in an Arete install, or a symlink) sits in an install folder; the
+/// declared path counts as the app's path only while the file it leads to stays inside that
+/// folder. A link that leaves it, a declared path with `..` in it, or no link at all gives the
+/// canonical path, exactly as before. Fails like [`canonical_path`] when there is no file.
+pub fn place_of(declared: &Path) -> io::Result<Place> {
+    use std::path::Component;
+    let target = canonical_path(declared)?;
+    let plain = || Place {
+        path: target.clone(),
+        target: target.clone(),
+        root: None,
+    };
+    let text = strip_verbatim(&declared.to_string_lossy()).replace('/', "\\");
+    let declared = PathBuf::from(text);
+    let comps: Vec<Component> = declared.components().collect();
+    if !declared.is_absolute()
+        || comps
+            .iter()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Ok(plain());
+    }
+    let mut at = PathBuf::new();
+    for (i, c) in comps.iter().enumerate() {
+        at.push(c.as_os_str());
+        if !matches!(c, Component::Normal(_)) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&at) else {
+            return Ok(plain());
+        };
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(root) = at.parent().and_then(|r| canonical_path(r).ok()) else {
+            return Ok(plain());
+        };
+        if !inside(&target, &root) {
+            return Ok(plain());
+        }
+        let mut path = PathBuf::from(&root);
+        for c in &comps[i..] {
+            path.push(c.as_os_str());
+        }
+        return Ok(Place {
+            path: path.to_string_lossy().into_owned(),
+            target,
+            root: Some(root),
+        });
+    }
+    Ok(plain())
+}
+
+/// Whether `path` is below the folder `root` (both canonical; whole components, case folded).
+fn inside(path: &str, root: &str) -> bool {
+    let norm = |p: &str| strip_verbatim(p).replace('/', "\\").to_lowercase();
+    let (p, r) = (norm(path), norm(root));
+    p.starts_with(&format!("{}\\", r.trim_end_matches('\\')))
+}
 
 /// Whether two canonical paths name the same file as Windows sees names: either slash, case
 /// folded. The hash is what binds the content; this only decides "same place".

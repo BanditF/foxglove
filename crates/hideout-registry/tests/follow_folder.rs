@@ -416,7 +416,12 @@ fn a_junction_that_points_elsewhere_voids() {
     allow(&mut f, "dialog", true).unwrap();
     // The install folder is swapped for a junction to another folder holding a new build:
     // the manifest's path is unchanged, the canonical path is not.
-    let elsewhere = temp("junction-elsewhere");
+    // Outside the folder the install folder sits in: a link that leaves it is another path.
+    let elsewhere = crate::scratch::temp_dir()
+        .join("hideout-follow-elsewhere")
+        .join(format!("{}-junction", std::process::id()));
+    let _ = std::fs::remove_dir_all(&elsewhere);
+    std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("foxglove.exe"), b"build 2").unwrap();
     let parked = f.install.with_extension("old");
     // A parked folder left by an earlier run of this process id must not block the rename.
