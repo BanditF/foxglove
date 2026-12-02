@@ -1520,6 +1520,14 @@ pub fn page_ui_with_head(
                                 // so the focus keeps its place until the row changes (#1534).
                                 let waits = r.saving || (r.checking && p.does == Does::TryAgain);
                                 let resp = ui.add_enabled(!r.checking || waits, b);
+                                // Asked by the page (after an update): once, for this row.
+                                let want = egui::Id::new("hub.modules.focus_row");
+                                if ui.data(|d| d.get_temp::<String>(want)).as_deref()
+                                    == Some(r.id.as_str())
+                                {
+                                    resp.request_focus();
+                                    ui.data_mut(|d| d.remove::<String>(want));
+                                }
                                 if waits {
                                     ui.ctx()
                                         .accesskit_node_builder(resp.id, |n| n.set_disabled());

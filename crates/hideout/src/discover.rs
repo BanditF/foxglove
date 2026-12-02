@@ -1356,21 +1356,32 @@ mod ui {
                                         // The slot keeps its id whatever the label says, so
                                         // focus stays when Turn off becomes Update in Hideout.
                                         ui.push_id("primary", |ui| {
-                                            // add_enabled_ui scopes the same way enabled or
-                                            // not, so the button's id never changes.
-                                            let b = ui
-                                                .add_enabled_ui(bv.enabled, |ui| {
-                                                    ui.add(
-                                                        egui::Button::new(
-                                                            RichText::new(&bv.label)
-                                                                .color(c(t.on_accent)),
-                                                        )
-                                                        .fill(c(t.accent)),
-                                                    )
-                                                })
-                                                .inner
-                                                .on_hover_text(f.hover());
-                                            if b.clicked() {
+                                            // Never egui-disabled: a disabled widget drops the
+                                            // keyboard focus, and the slot keeps it through
+                                            // Turn off, Turning off and Update. While it
+                                            // waits it is dimmed, announced as disabled, and
+                                            // its click is ignored.
+                                            let (fg, bg) = if bv.enabled {
+                                                (t.on_accent, t.accent)
+                                            } else {
+                                                (t.text_muted, t.surface)
+                                            };
+                                            let mut b = ui.add(
+                                                egui::Button::new(
+                                                    RichText::new(&bv.label).color(c(fg)),
+                                                )
+                                                .fill(c(bg)),
+                                            );
+                                            if bv.enabled {
+                                                if !bv.turn_off {
+                                                    b = b.on_hover_text(f.hover());
+                                                }
+                                            } else {
+                                                ui.ctx().accesskit_node_builder(b.id, |n| {
+                                                    n.set_disabled()
+                                                });
+                                            }
+                                            if bv.enabled && b.clicked() {
                                                 click = Some(if bv.turn_off {
                                                     Click::TurnOff(f.id.clone())
                                                 } else {
@@ -3168,6 +3179,9 @@ pub(crate) mod tests {
     #[test]
     fn the_words_name_no_product() {
         let all = [
+            words::TURN_OFF_TO_UPDATE,
+            words::TURN_OFF_TO_GO_BACK,
+            words::READY_TO_UPDATE,
             words::FOUND_TITLE,
             words::FOUND_BODY,
             words::ADD,

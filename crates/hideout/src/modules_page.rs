@@ -391,6 +391,8 @@ pub struct ModulesPage {
     /// turn back on after it. Memory of this window only: lost when Hideout restarts, so an
     /// update after a restart never turns an app on that the user then has off.
     off_for_update: std::collections::HashSet<String>,
+    /// The app whose row takes the keyboard focus on the next draw (after an update).
+    focus_row: Option<String>,
 }
 
 /// The announcements the page hands the shell, and what it already told.
@@ -716,13 +718,21 @@ impl ModulesPage {
                     };
                     // A Turn off of a changed app is the first step of its update: it turns back on
                     // after it, when nothing waits for an OK.
-                    if does == Does::TurnOff && self.has_update(&id) {
-                        self.off_for_update.insert(id.clone());
-                    }
                     let asked = match does {
                         Does::TurnOff => a.ask_turn_off(&id, done),
                         _ => a.ask_turn_on(&id, done),
                     };
+                    // Set after the answer came back: a refused stop is no first step.
+                    if does == Does::TurnOff
+                        && self.has_update(&id)
+                        && matches!(
+                            asked,
+                            TurnAsk::Saving
+                                | TurnAsk::Now(hideout_supervisor::driver::Turned::Saved)
+                        )
+                    {
+                        self.off_for_update.insert(id.clone());
+                    }
                     match asked {
                         TurnAsk::Now(turned) => self.turned(&id, does, turned, false),
                         TurnAsk::Saving => false,
@@ -1240,6 +1250,8 @@ impl ModulesPage {
         }
         match state.as_deref() {
             Some("updating") => Gate::Busy(None, Some(words::UPDATING_BUTTON)),
+            // Turn on was just pressed: the list says on, the state fact is not `starting` yet.
+            Some("off") if on => Gate::Running,
             Some("restarting") if !counted => Gate::Busy(Some(words::restarting_wait(&name)), None),
             st @ (Some("running" | "starting" | "waiting" | "idle" | "restarting") | None)
                 if hideout_shell::modules_list::offers_turn_off(st, counted)
@@ -1419,6 +1431,10 @@ impl ModulesPage {
             };
             said.push_str(secrets.as_deref().unwrap_or_default());
             d.state.note = Some(crate::discover::Note::about(&updated, said));
+        }
+        // The card is gone: the keyboard focus goes to the app's row (not behind a dialog).
+        if !waits {
+            self.focus_row = Some(updated.clone());
         }
     }
 
@@ -1921,6 +1937,11 @@ impl hideout_shell::Page for ModulesPage {
                     .any(|o| matches!(o.offer, hideout_shell::done_card::Offer::SetUp(_)))
             });
         }
+        // After an update: the row takes the keyboard focus once, in this frame.
+        let focus_key = hideout_shell::egui::Id::new("hub.modules.focus_row");
+        if let Some(id) = self.focus_row.take() {
+            ui.data_mut(|d| d.insert_temp(focus_key, id));
+        }
         let fresh = self.fresh.as_ref();
         // The app rows and "Programs outside Hideout" scroll together: a long list never
         // leaves rows below the window's edge with no way to reach them.
@@ -1953,6 +1974,7 @@ impl hideout_shell::Page for ModulesPage {
                 clicked
             })
             .inner;
+        ui.data_mut(|d| d.remove::<String>(focus_key));
         self.grant = grant;
         self.perm = perm;
         self.discover = discover;
@@ -2047,6 +2069,7 @@ pub fn pages(
         ask: Default::default(),
         told: Default::default(),
         off_for_update: Default::default(),
+        focus_row: None,
     })]
 }
 
@@ -2102,6 +2125,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
         };
         let (rows, counting) = page.rows();
         let words: Vec<_> = rows.iter().map(|r| r.state.as_str()).collect();
@@ -2143,6 +2167,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
         };
@@ -2281,6 +2306,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             discover: None,
         }
     }
@@ -2387,6 +2413,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             discover: None,
         };
         page.after_allow(done(Then::Nothing));
@@ -2426,6 +2453,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             discover: None,
         };
         page.after_allow(Done {
@@ -2472,6 +2500,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             discover: None,
         };
         page.after_allow(Done {
@@ -2522,6 +2551,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             discover: None,
         };
         page.after_allow(Done {
@@ -2580,6 +2610,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
             finder: None,
@@ -2643,6 +2674,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
             finder: None,
@@ -2706,6 +2738,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
             finder: None,
@@ -2778,6 +2811,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
         };
         assert!(page.safe_mode());
         let (rows, _) = page.rows();
@@ -2828,6 +2862,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
             finder: None,
@@ -2898,6 +2933,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
             finder: None,
@@ -2954,6 +2990,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3010,6 +3047,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3048,6 +3086,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3107,6 +3146,7 @@ mod tests {
                 ask: Default::default(),
                 told: Default::default(),
                 off_for_update: Default::default(),
+                focus_row: None,
                 grant: None,
                 perm: None,
                 finder: None,
@@ -3224,6 +3264,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
         };
         assert!(!page.installed[0].enabled && page.installed[0].adopted);
         let (rows, _) = page.rows();
@@ -3454,6 +3495,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
         };
         (page, log)
     }
@@ -3892,6 +3934,12 @@ mod tests {
                 Gate::Off { ready: false },
             ),
             (
+                "3 off, but turned on",
+                true,
+                vec![(key("state"), json!("off"))],
+                Gate::Running,
+            ),
+            (
                 "3 none, not enabled",
                 false,
                 vec![],
@@ -3979,6 +4027,88 @@ mod tests {
         assert_eq!(page.gate(GADGET), Gate::Off { ready: true });
     }
 
+    /// The card's one button keeps the keyboard focus from Turn off, through the waiting
+    /// Turning off..., to Update in Hideout (a disabled egui widget would drop it).
+    #[test]
+    fn the_cards_button_keeps_the_keyboard_focus_from_turn_off_to_update() {
+        use crate::discover::tests::GADGET;
+        use hideout_shell::egui;
+        use hideout_shell::Page;
+        let (mut page, _log) = changed_page("card-focus", true, false);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let t = hideout_shell::theme::tokens(false);
+        let key = format!("module.{GADGET}.state");
+        let phase = |page: &mut ModulesPage, on: bool, state: &'static str| {
+            page.installed[0].enabled = on;
+            let key = key.clone();
+            page.facts = Some(Box::new(move |k| (k == key).then(|| json!(state))));
+        };
+        let frame = |page: &mut ModulesPage, tab: bool| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            if tab {
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: Some(egui::Key::Tab),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+            }
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, &t));
+            });
+            out.platform_output.accesskit_update.unwrap().nodes
+        };
+        let label_of = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)],
+                        id: egui::Id| {
+            nodes
+                .iter()
+                .find(|(n, _)| n.0 == id.value())
+                .and_then(|(_, n)| n.label().map(str::to_string))
+        };
+        phase(&mut page, true, "running");
+        frame(&mut page, false);
+        let mut focused = None;
+        for _ in 0..40 {
+            let nodes = frame(&mut page, true);
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                if label_of(&nodes, id).as_deref() == Some("Turn off") {
+                    focused = Some(id);
+                    break;
+                }
+            }
+        }
+        let id = focused.expect("Tab reaches a Turn off button");
+        phase(&mut page, false, "running");
+        let nodes = frame(&mut page, false);
+        assert_eq!(label_of(&nodes, id).as_deref(), Some("Turning off\u{2026}"));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id), "while turning off");
+        phase(&mut page, false, "off");
+        let nodes = frame(&mut page, false);
+        assert_eq!(label_of(&nodes, id).as_deref(), Some("Update in Hideout"));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id), "after it is off");
+    }
+
+    /// After an update that leaves nothing to choose, the app's row has the focus request; with
+    /// a dialog to open it does not.
+    #[test]
+    fn an_update_asks_for_the_row_focus_unless_a_dialog_opens() {
+        use crate::discover::tests::GADGET;
+        let (mut page, _log) = changed_page("row-focus-1", false, true);
+        page.update_in_hideout(GADGET);
+        assert_eq!(page.focus_row.as_deref(), Some(GADGET));
+        let (mut page, _log) = changed_page("row-focus-2", false, false);
+        page.update_in_hideout(GADGET);
+        assert_eq!(page.focus_row, None);
+    }
+
     /// The card draws what the gate says: the label of the one button is its accessible name,
     /// the second line is one Status node with the same text, and the button keeps its id
     /// across Turn off, Turning off and Update (focus stays).
@@ -4048,8 +4178,7 @@ mod tests {
     /// one line and registers nothing.
     #[test]
     fn update_refuses_when_the_program_runs_outside_hideout() {
-        use crate::discover::tests::{sib, sib_added_and_allowed, sib_write, GADGET};
-        let _ = (sib, sib_added_and_allowed, sib_write);
+        use crate::discover::tests::GADGET;
         let (mut page, log) = changed_page_full("outside-runs", false, false, "0.2.0", true);
         page.update_in_hideout(GADGET);
         assert_eq!(
@@ -4185,6 +4314,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
         };
         assert_eq!(page.perm.as_ref().unwrap().tools.rows().len(), 20);
         let ctx = egui::Context::default();
@@ -4237,7 +4367,7 @@ mod tests {
 
     /// The Found card's Update button is named like the row's: one noun, no app name in it.
     #[test]
-    fn the_update_card_button_names_its_app() {
+    fn the_update_card_button_has_no_app_name() {
         use hideout_shell::egui;
         let (mut page, _log) = changed_page("row-changed-label", false, false);
         let d = page.discover.as_mut().unwrap();
@@ -4456,6 +4586,7 @@ mod tests {
                 ask: Default::default(),
                 told: Default::default(),
                 off_for_update: Default::default(),
+                focus_row: None,
             };
             page.on_click(Click::AskRemove("m.a".into()));
             page.on_click(Click::Remove("m.a".into()));
@@ -4564,6 +4695,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
         };
         page.on_click(Click::AskRemove("m.a".into()));
         let _ = page.rows();
@@ -4688,6 +4820,7 @@ mod tests {
                 ask: Default::default(),
                 told: Default::default(),
                 off_for_update: Default::default(),
+                focus_row: None,
             };
             page.on_click(Click::AskRemove(GADGET.into()));
             page.on_click(Click::Remove(GADGET.into()));
@@ -4795,6 +4928,7 @@ mod tests {
                 ask: Default::default(),
                 told: Default::default(),
                 off_for_update: Default::default(),
+                focus_row: None,
             };
             page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
             let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -4912,6 +5046,7 @@ mod tests {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
         };
         (page, waiting)
     }

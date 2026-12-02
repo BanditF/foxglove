@@ -320,6 +320,7 @@ impl Fx {
             ask: Default::default(),
             told: Default::default(),
             off_for_update: Default::default(),
+            focus_row: None,
         };
         Fx {
             base,
