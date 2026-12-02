@@ -106,6 +106,7 @@ try {
     Step 'scripts: stall-watch tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-stall-watch.ps1 }
 Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-demo-up.ps1 }
     Step 'scripts: dev copy-in tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-dev-copy-in.ps1 }
+    Step 'scripts: hideout deploy tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-deploy-hideout.ps1 }
     # Functions over 120 lines and files over 1,500 lines, listed as warnings; never fails.
     Step 'size budget' { python scripts/size_budget.py }
     if ($rustRelevant) {
