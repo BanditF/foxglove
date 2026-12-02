@@ -3,13 +3,14 @@
 #   powershell -File scripts\ops\test-dev-copy-in.ps1
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
+. (Join-Path $here 'ops-common.ps1')   # Invoke-HiddenText / Start-Hidden: every child below runs with no console window
 $fails = 0
 function Check([string]$name, $cond) { if ($cond) { Write-Host "ok   $name" } else { Write-Host "FAIL $name"; $script:fails++ } }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("dev-copy-in-test-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $tmp | Out-Null
 $ps = (Get-Command powershell).Source
 $s = Join-Path $here 'dev-copy-in.ps1'
-function Run { & $ps -NoProfile -File $s @args 2>&1 | Out-String }
+function Run { Invoke-HiddenText $ps (@('-NoProfile', '-File', $s) + $args) }
 try {
     $dev = Join-Path $tmp 'dev'; New-Item -ItemType Directory $dev | Out-Null
     $cur = Join-Path $dev 'foxglove.exe'; Set-Content $cur 'current'

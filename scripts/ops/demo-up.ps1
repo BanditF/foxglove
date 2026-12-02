@@ -41,6 +41,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $script:Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $PSScriptRoot 'ops-common.ps1')   # Start-Hidden: a started exe (or a test's .cmd mock) gets no console window
 
 function Get-DemoHome([string]$Requested) {
     $h = if ($Requested) { $Requested } else { Join-Path ([IO.Path]::GetTempPath()) 'hideout-demo' }
@@ -177,7 +178,7 @@ function Invoke-DemoUp {
                     Write-Host "Not starting ${FoxgloveExe}: it is a lab build. Start your own Foxglove from the Start menu."
                     return 1
                 }
-                if ($Launch) { $p = Start-Process -FilePath $FoxgloveExe -PassThru; Write-Host "started standalone Foxglove pid $($p.Id) (no --module, no demo environment)" }
+                if ($Launch) { $p = Start-Hidden -File $FoxgloveExe; Write-Host "started standalone Foxglove pid $($p.Id) (no --module, no demo environment)" }
                 else { Write-Host "dry run for the restart: with -Launch this starts: $FoxgloveExe (no arguments). The module-mode Foxglove ends by itself after the hub goes (30 s grace); do not start the standalone one while it still runs." }
             } else { Write-Host 'standalone Foxglove: pass -FoxgloveExe to start it, or start it as usual' }
         }
@@ -278,7 +279,7 @@ function Invoke-DemoUp {
         if ($Launch) {
             # The demo is there to be looked at: its Foxglove may put windows on the desktop (#1528).
             $env:FOXGLOVE_LAB_REAL_WINDOWS = '1'
-            $p = Start-Process -FilePath $HideoutExe -PassThru
+            $p = Start-Hidden -File $HideoutExe
             Set-Content -Path $pidFile -Value $p.Id
             Write-Host "started demo hub pid $($p.Id) (pid file $pidFile). Undo: demo-up.ps1 -Down -Clean -DemoHome '$demo'"
             Write-Host "check    : log $hubHome\logs\hideout.log; the hub window is the demo (docs/hideout-demo.md)"

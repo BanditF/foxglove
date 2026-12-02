@@ -3,6 +3,7 @@
 #   powershell -File scripts\ops\test-stall-watch.ps1
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
+. (Join-Path $here 'ops-common.ps1')   # Invoke-HiddenText / Start-Hidden: every child below runs with no console window
 $fails = 0
 function Check([string]$name, $cond) { if ($cond) { Write-Host "ok   $name" } else { Write-Host "FAIL $name"; $script:fails++ } }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("stall-watch-test-" + [guid]::NewGuid().ToString('N'))
@@ -10,7 +11,7 @@ New-Item -ItemType Directory $tmp | Out-Null
 $ps = (Get-Command powershell).Source
 $s = Join-Path $here 'stall-watch.ps1'
 $status = Join-Path $tmp 'stall-status.json'
-function Run([string[]]$More = @()) { & $ps -NoProfile -ExecutionPolicy Bypass -File $s -ToolsDir $tmp -MaxHours 0.0001 -RecheckSec 1 @More 2>&1 | Out-String }
+function Run([string[]]$More = @()) { Invoke-HiddenText $ps (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $s, '-ToolsDir', $tmp, '-MaxHours', '0.0001', '-RecheckSec', '1') + $More) }
 function Alarm([string]$line) { Set-Content $status "{`"action`":`"alarm`",`"alarm`":{`"lines`":[`"$line`"]},`"last_check`":`"t1`"}" -Encoding UTF8 }
 $watch = $null
 try {
@@ -43,14 +44,13 @@ try {
 
     # Written while the watch waits: the watch ends on its own and prints it.
     Remove-Item $status
-    $out = Join-Path $tmp 'out.txt'
-    $watch = Start-Process $ps -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$s`"", '-ToolsDir', "`"$tmp`"", '-MaxHours', '0.02', '-RecheckSec', '2'
+        $watch = Start-Hidden -File $ps -Capture -Arguments '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $s, '-ToolsDir', $tmp, '-MaxHours', '0.02', '-RecheckSec', '2'
     Start-Sleep -Seconds 3
     $waiting = -not $watch.HasExited
     Alarm 'g: stopped on a usage limit: session xyz'
     $ended = $watch.WaitForExit(30000)
     if (-not $ended) { $watch.Kill() }
-    Check 'watch: waits, then wakes on a new alarm' ($waiting -and $ended -and (Get-Content -Raw $out) -match 'session xyz')
+    Check 'watch: waits, then wakes on a new alarm' ($waiting -and $ended -and $watch.OutTask.Result -match 'session xyz')
 
     # A dead check: only awake time without a new last_check counts.
     $t = [datetime]'2026-11-20T08:00:00'
@@ -114,7 +114,7 @@ try {
     Check 'watch: an unreadable status keeps the count' ($o -match 'h: the check itself')
     Remove-Item $awakeFile, $status -ErrorAction SilentlyContinue
     # While it waits: its own wake-ups add up and end it (no status was ever written).
-    $o = & $ps -NoProfile -ExecutionPolicy Bypass -File $s -ToolsDir $tmp -MaxHours 0.01 -RecheckSec 1 -MaxGapSec 30 -StaleMin 0.05 -SettleMin 0.05 | Out-String
+    $o = Invoke-HiddenText $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $s, '-ToolsDir', $tmp, '-MaxHours', '0.01', '-RecheckSec', '1', '-MaxGapSec', '30', '-StaleMin', '0.05', '-SettleMin', '0.05')
     Check 'watch: awake time adds up while it waits' ($o -match 'h: the check itself has stopped: last check never')
     Remove-Item $awakeFile -ErrorAction SilentlyContinue
 
@@ -122,7 +122,7 @@ try {
     $r = Join-Path $here 'register-stall-check.ps1'
     $err = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($r, [ref]$null, [ref]$err)
     Check 'register script parses' (-not $err)
-    $w = & $ps -NoProfile -ExecutionPolicy Bypass -File $r -WhatIf 2>&1 | Out-String
+    $w = Invoke-HiddenText $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $r, '-WhatIf')
     Check 'register -WhatIf names the launcher' ($w -match 'would write .*stall-check-hidden\.vbs')
 }
 finally {

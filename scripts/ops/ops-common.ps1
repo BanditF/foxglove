@@ -28,8 +28,7 @@ function Start-OpsJob {
                "try { Stop-Process -InputObject `$p -Force -ErrorAction Stop } catch { exit }; " +
                "`$line = '{0} {1} killed: over the $TimeLimitSec s time limit, stopped after {2} s' -f (Get-Date -Format s), `$env:FOXGLOVE_OPS_KILL_NAME, `$ran; " +
                "foreach (`$try in 1..5) { try { Add-Content -Encoding UTF8 -LiteralPath `$env:FOXGLOVE_OPS_KILL_LOG -Value `$line -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 } }"
-        $script:OpsWatchdog = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList `
-            '-NoProfile', '-NonInteractive', '-Command', ('"' + $cmd + '"')
+        $script:OpsWatchdog = Start-Hidden -File 'powershell.exe' -Arguments '-NoProfile', '-NonInteractive', '-Command', $cmd
         Remove-Item Env:FOXGLOVE_OPS_KILL_LOG, Env:FOXGLOVE_OPS_KILL_NAME -ErrorAction SilentlyContinue
     }
     if (-not $SkipGameCheck) {
@@ -48,18 +47,50 @@ function Stop-OpsJob {
     exit $Code
 }
 
-# Runs an external command with a hard wait; returns @{Code; Out; Err}. Code -1 on timeout (killed).
+# One command-line argument, quoted the way CommandLineToArgvW reads it back.
+function ConvertTo-ArgText([string]$Arg) {
+    if ($Arg -ne '' -and $Arg -notmatch '[\s"]') { return $Arg }
+    '"' + ($Arg -replace '(\*)"', '$1$1\"' -replace '(\+)$', '$1$1') + '"'
+}
+
+# Starts a program with NO console window and no focus grab (CreateNoWindow, no shell): the way every script
+# and test here starts a console child, so a gate or service that has no console of its own never pops a
+# terminal window per child. -Capture redirects stdout/stderr (read them from .OutTask / .ErrTask after exit);
+# without it the child inherits ours. Returns the Process. A .cmd/.bat runs through cmd.exe, also windowless.
+function Start-Hidden {
+    param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @(), [string]$WorkDir, [switch]$Capture)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $File
+    $psi.Arguments = ($Arguments | ForEach-Object { ConvertTo-ArgText ([string]$_) }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    if ($WorkDir) { $psi.WorkingDirectory = $WorkDir }
+    if ($Capture) {
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if ($Capture) {
+        $p | Add-Member -NotePropertyName OutTask -NotePropertyValue $p.StandardOutput.ReadToEndAsync()
+        $p | Add-Member -NotePropertyName ErrTask -NotePropertyValue $p.StandardError.ReadToEndAsync()
+    }
+    $p
+}
+
+# Runs an external command with a hard wait, windowless; returns @{Code; Out; Err}. Code -1 on timeout (killed).
 function Invoke-Bounded {
     param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @(), [int]$TimeoutSec = 60, [string]$WorkDir)
-    $o = [IO.Path]::GetTempFileName(); $e = [IO.Path]::GetTempFileName()
-    try {
-        $sp = @{ FilePath = $File; NoNewWindow = $true; PassThru = $true; RedirectStandardOutput = $o; RedirectStandardError = $e }
-        if ($Arguments.Count) { $sp.ArgumentList = ($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ' }
-        if ($WorkDir) { $sp.WorkingDirectory = $WorkDir }
-        $p = Start-Process @sp
-        $null = $p.Handle
-        if (-not $p.WaitForExit($TimeoutSec * 1000)) { try { $p.Kill() } catch {}; return @{ Code = -1; Out = ''; Err = 'timeout' } }
-        $p.WaitForExit()
-        @{ Code = $p.ExitCode; Out = (Get-Content -Raw -Encoding UTF8 $o); Err = (Get-Content -Raw -Encoding UTF8 $e) }
-    } finally { Remove-Item $o, $e -ErrorAction SilentlyContinue }
+    $p = Start-Hidden -File $File -Arguments $Arguments -WorkDir $WorkDir -Capture
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) { try { $p.Kill() } catch {}; return @{ Code = -1; Out = ''; Err = 'timeout' } }
+    $p.WaitForExit()
+    @{ Code = $p.ExitCode; Out = $p.OutTask.Result; Err = $p.ErrTask.Result }
+}
+
+# For tests: Invoke-Bounded, but the way a native call reads: returns stdout then stderr as one string and sets
+# $LASTEXITCODE. Child output is captured, never shown; a timeout (default 10 min) returns 'timeout', code -1.
+function Invoke-HiddenText {
+    param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @(), [int]$TimeoutSec = 600)
+    $r = Invoke-Bounded -File $File -Arguments $Arguments -TimeoutSec $TimeoutSec
+    $global:LASTEXITCODE = $r.Code
+    [string]$r.Out + [string]$r.Err
 }

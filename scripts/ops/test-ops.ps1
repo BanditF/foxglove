@@ -3,6 +3,7 @@
 #   powershell -File scripts\ops\test-ops.ps1
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
+. (Join-Path $here 'ops-common.ps1')   # Invoke-HiddenText / Start-Hidden: every child below runs with no console window
 $fails = 0
 function Check([string]$name, $cond) {
     if ($cond) { Write-Host "ok   $name" } else { Write-Host "FAIL $name"; $script:fails++ }
@@ -11,28 +12,30 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ("ops-test-" + [guid]::NewGuid().ToS
 New-Item -ItemType Directory $tmp | Out-Null
 $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
 $ps = (Get-Command powershell).Source
+function Invoke-Ps { Invoke-HiddenText $ps $args }   # `& powershell ...` as text + $LASTEXITCODE, windowless
+function Invoke-TestGit { $null = Invoke-HiddenText 'git' $args }   # git, windowless; output not needed here
 
 try {
     # --- game-check: exit codes through the test hooks ---
     $gc = Join-Path $here 'game-check.ps1'
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Program Files\Foo\foo.exe'; $env:FOXGLOVE_OPS_GPU_UTIL = '5'
-    & $ps -NoProfile -File $gc -Quiet; Check 'game-check: no game -> 0' ($LASTEXITCODE -eq 0)
+    $null = Invoke-Ps -NoProfile -File $gc -Quiet; Check 'game-check: no game -> 0' ($LASTEXITCODE -eq 0)
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe'
-    & $ps -NoProfile -File $gc -Quiet; Check 'game-check: steam game -> 3' ($LASTEXITCODE -eq 3)
+    $null = Invoke-Ps -NoProfile -File $gc -Quiet; Check 'game-check: steam game -> 3' ($LASTEXITCODE -eq 3)
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Program Files (x86)\Steam\steamapps\common\Wallpaper Engine\wallpaper_engine.exe'
-    & $ps -NoProfile -File $gc -Quiet; Check 'game-check: wallpaper engine is not a game' ($LASTEXITCODE -eq 0)
+    $null = Invoke-Ps -NoProfile -File $gc -Quiet; Check 'game-check: wallpaper engine is not a game' ($LASTEXITCODE -eq 0)
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\x\y.exe'; $env:FOXGLOVE_OPS_GPU_UTIL = '90'
-    & $ps -NoProfile -File $gc -Quiet; Check 'game-check: busy GPU -> 3' ($LASTEXITCODE -eq 3)
+    $null = Invoke-Ps -NoProfile -File $gc -Quiet; Check 'game-check: busy GPU -> 3' ($LASTEXITCODE -eq 3)
 
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Users\x\.lmstudio\llama-server.exe'; $env:FOXGLOVE_OPS_GPU_UTIL = '95'
-    & $ps -NoProfile -File $gc -Quiet; Check 'game-check: busy GPU from llama-server -> 0' ($LASTEXITCODE -eq 0)
+    $null = Invoke-Ps -NoProfile -File $gc -Quiet; Check 'game-check: busy GPU from llama-server -> 0' ($LASTEXITCODE -eq 0)
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Users\x\.lmstudio\llama-server.exe;C:\Epic Games\Fortnite\f.exe'
-    & $ps -NoProfile -File $gc -Quiet; Check 'game-check: game next to llama-server -> 3' ($LASTEXITCODE -eq 3)
+    $null = Invoke-Ps -NoProfile -File $gc -Quiet; Check 'game-check: game next to llama-server -> 3' ($LASTEXITCODE -eq 3)
 
     # --- every script skips with 3 and one summary line while a game runs ---
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Epic Games\Fortnite\f.exe'; $env:FOXGLOVE_OPS_GPU_UTIL = '5'
     foreach ($s in 'pc-health-check', 'foxglove-digest', 'monthly-driver-check', 'weekly-repo-janitor', 'lab-health') {
-        $out = & $ps -NoProfile -File (Join-Path $here "$s.ps1") 2>&1
+        $out = @((Invoke-Ps -NoProfile -File (Join-Path $here "$s.ps1")) -split "`r?`n")
         Check "${s}: exit 3 in a game" ($LASTEXITCODE -eq 3)
         Check "${s}: one summary line" (@($out | Where-Object { "$_".Trim() }).Count -eq 1 -and "$out" -match "$s skipped: game running")
     }
@@ -90,15 +93,15 @@ try {
     # --- janitor on a temp git repo ---
     . (Join-Path $here 'weekly-repo-janitor.ps1') -Repo (Join-Path $tmp 'repo')
     $repo = Join-Path $tmp 'repo'
-    git init -q -b main $repo
-    git -C $repo config user.email t@t; git -C $repo config user.name t
-    Set-Content (Join-Path $repo 'a.txt') 'a'; git -C $repo add a.txt
+    Invoke-TestGit init -q -b main $repo
+    Invoke-TestGit -C $repo config user.email t@t; Invoke-TestGit -C $repo config user.name t
+    Set-Content (Join-Path $repo 'a.txt') 'a'; Invoke-TestGit -C $repo add a.txt
     $old = '2026-01-01T00:00:00'
     $env:GIT_COMMITTER_DATE = $old; $env:GIT_AUTHOR_DATE = $old
-    git -C $repo commit -q -m init
-    git -C $repo branch stale-merged
+    Invoke-TestGit -C $repo commit -q -m init
+    Invoke-TestGit -C $repo branch stale-merged
     Remove-Item Env:GIT_COMMITTER_DATE, Env:GIT_AUTHOR_DATE
-    Set-Content (Join-Path $repo '.gitignore') "tools/`n"; git -C $repo add .gitignore; git -C $repo commit -q -m ignore
+    Set-Content (Join-Path $repo '.gitignore') "tools/`n"; Invoke-TestGit -C $repo add .gitignore; Invoke-TestGit -C $repo commit -q -m ignore
     New-Item -ItemType Directory (Join-Path $repo 'tools') | Out-Null
     Set-Content (Join-Path $repo 'tools\local.ps1') 'x'
     $script:Repo = $repo
@@ -123,9 +126,9 @@ try {
     # --- gc-targets (fake tree: real git worktrees, tiny files, test hooks for PR states and free space) ---
     $g = Join-Path $tmp 'gc'; $gm = Join-Path $g 'foxglove'; $gw = Join-Path $g 'worktrees'; $gt = Join-Path $gw '_targets'
     New-Item -ItemType Directory $gm, $gt | Out-Null
-    git -C $gm init -q -b main; git -C $gm -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
-    git -C $gm update-ref refs/remotes/origin/main HEAD
-    foreach ($b in 'live', 'merged', 'mid') { git -C $gm worktree add -q (Join-Path $gw $b) -b $b }
+    Invoke-TestGit -C $gm init -q -b main; Invoke-TestGit -C $gm -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+    Invoke-TestGit -C $gm update-ref refs/remotes/origin/main HEAD
+    foreach ($b in 'live', 'merged', 'mid') { Invoke-TestGit -C $gm worktree add -q (Join-Path $gw $b) -b $b }
     function New-Tgt($n, $mb, $ageH) {
         $d = Join-Path $gt $n; New-Item -ItemType Directory $d, "$d\debug" -Force | Out-Null
         [IO.File]::WriteAllBytes("$d\debug\f.bin", (New-Object byte[] ($mb * 1MB)))
@@ -136,9 +139,9 @@ try {
     $pr = Join-Path $tmp 'prs.json'; Set-Content $pr '{"merged":"MERGED","live":"OPEN"}'
     $gcs = Join-Path $here 'gc-targets.ps1'; $gl = Join-Path $g 'review\gc-targets.log'
     $gcArgs = @('-NoProfile', '-File', $gcs, '-Repo', $gm, '-Root', $g, '-PrStatesFile', $pr, '-FreeGB', '500', '-RunningText', "rustc --out-dir $gt\busy-gone\debug")
-    & $ps @gcArgs -DryRun | Out-Null
+    Invoke-Ps @gcArgs -DryRun | Out-Null
     Check 'gc: dry run deletes nothing' ((Get-ChildItem $gt).Count -eq 7)
-    & $ps @gcArgs | Out-Null
+    Invoke-Ps @gcArgs | Out-Null
     $left = (Get-ChildItem $gt).Name
     Check 'gc: worktree gone -> removed' ($left -notcontains 'gate-gone')
     Check 'gc: merged branch -> removed' ($left -notcontains 'gate-merged')
@@ -152,18 +155,18 @@ try {
     Remove-Item -Recurse -Force $gt; New-Item -ItemType Directory $gt | Out-Null
     New-Tgt 'p1' 1 5; New-Tgt 'p2' 1 4; New-Tgt 'p3' 1 3; foreach ($n in 'p1', 'p2', 'p3', 'q1', 'q2') { New-Item -ItemType Directory (Join-Path $gw $n) -Force | Out-Null }
     $capArgs = @('-NoProfile', '-File', $gcs, '-Repo', $gm, '-Root', $g, '-PrStatesFile', $pr, '-RunningText', 'none', '-StaleHours', '999')
-    & $ps @capArgs -FreeGB 500 -CapGB 0.0025 -TargetGB 0.0015 | Out-Null
+    Invoke-Ps @capArgs -FreeGB 500 -CapGB 0.0025 -TargetGB 0.0015 | Out-Null
     $left = (Get-ChildItem $gt).Name
     Check 'gc: cap evicts the oldest first' ($left -notcontains 'p1' -and $left -contains 'p3' -and @($left).Count -eq 1)
     # floor: free 50 GB < 100 GB -> the 60 GB floor cap, shrunk here to 0.0015 GB
     New-Tgt 'q1' 1 5; New-Tgt 'q2' 1 4
-    & $ps @capArgs -FreeGB 50 -FloorCapGB 0.0015 | Out-Null
+    Invoke-Ps @capArgs -FreeGB 50 -FloorCapGB 0.0015 | Out-Null
     Check 'gc: low free space applies the floor cap' (@(Get-ChildItem $gt).Count -eq 1 -and (Get-ChildItem $gt).Name -eq 'p3')
     Check 'gc: candidate report written, no worktree removed' ((Test-Path (Join-Path $g 'review\gc-worktree-candidates.md')) -and (Test-Path (Join-Path $gw 'merged')))
     # worktree removal needs the switch, keeps dirty ones
     Set-Content (Join-Path $gw 'mid\dirty.txt') 'x'
     (Get-Item (Join-Path (git -C (Join-Path $gw 'merged') rev-parse --path-format=absolute --git-dir) 'index')).LastWriteTime = (Get-Date).AddDays(-3)
-    & $ps -NoProfile -File $gcs -Repo $gm -Root $g -PrStatesFile $pr -RunningText none -FreeGB 500 -RemoveWorktrees | Out-Null
+    Invoke-Ps -NoProfile -File $gcs -Repo $gm -Root $g -PrStatesFile $pr -RunningText none -FreeGB 500 -RemoveWorktrees | Out-Null
     Check 'gc: -RemoveWorktrees keeps a dirty tree' (Test-Path (Join-Path $gw 'mid'))
     Check 'gc: -RemoveWorktrees removes a clean merged one' (-not (Test-Path (Join-Path $gw 'merged')))
 
@@ -246,21 +249,21 @@ try {
     Set-Content $prJson ('[{"number":7,"title":"t","isDraft":false,"updatedAt":"' + (Get-Date).AddHours(-6).ToUniversalTime().ToString('o') + '"}]')
     $env:FOXGLOVE_OPS_GAME_PATHS = ''; $env:FOXGLOVE_OPS_GPU_UTIL = '5'
     $sa = @('-NoProfile', '-File', (Join-Path $here 'stall-check.ps1'), '-Root', $sr, '-ProjectDir', $sp, '-GitDir', $sg, '-PrFile', $prJson, '-JobsJson', '[]', '-FreeGB', '400', '-NoGh')
-    $o1 = & $ps @sa
+    $o1 = Invoke-Ps @sa
     Check 'stall script: run 1 exits 0, writes status' ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $st 'stall-status.json')))
     $j1 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: run 1 is a strike (rule a seen once)' ($j1.action -eq 'none' -and @($j1.stalled).Count -ge 1 -and $j1.strikes.a -eq 1 -and $j1.last_check)
     Check 'stall script: progress ignores hub and stall-check transcripts' ($j1.progress.session_min -ge 350)
-    $null = & $ps @sa
+    $null = Invoke-Ps @sa
     $j2 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: run 2 confirms the alarm and writes stall-alarm.txt' ($j2.action -eq 'alarm' -and (Test-Path (Join-Path $st 'stall-alarm.txt')))
     Set-Content (Join-Path $st 'game-freeze.flag') 'x'
-    $null = & $ps @sa
+    $null = Invoke-Ps @sa
     $j3 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: freeze flag lifted and removed' ($j3.action -eq 'freeze_lifted' -and -not (Test-Path (Join-Path $st 'game-freeze.flag')))
     $agents = Join-Path $sp 'dddd1111\subagents'; New-Item -ItemType Directory $agents | Out-Null
     Set-Content (Join-Path $agents 'agent-eeee2222.jsonl') $limRec -Encoding UTF8
-    $null = & $ps @sa
+    $null = Invoke-Ps @sa
     $j5 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: subagent transcripts count as progress' ($j5.progress.session_min -le 1)
     Check 'stall script: a subagent limit stop alarms' ($j5.action -eq 'alarm' -and ($j5.alarm.lines -join ' ') -match 'agent eeee2222 \(hit your weekly limit')
@@ -271,25 +274,25 @@ try {
     foreach ($c in @(@('cdcd5555', 1), @('efef6666', 3))) {
         Set-Content (Join-Path $sp "$($c[0]).jsonl") (LimitLine 'resets 4am' (Get-Date).AddHours(-5) (Get-Date).AddHours(-$c[1])) -Encoding UTF8
     }
-    $null = & $ps @sa
+    $null = Invoke-Ps @sa
     $j7 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     $who = @($j7.limits | ForEach-Object { $_.who }) -join ' '
     Check 'stall script: an old limit message in a fresh file is quiet' ($who -notmatch 'ffff3333')
     Check 'stall script: a current limit message alarms' ($who -match 'session abab4444' -and ($j7.alarm.lines -join ' ') -match 'abab4444')
     Check 'stall script: reset passed 1 h ago still alarms, 3 h ago is quiet' ($who -match 'session cdcd5555' -and $who -notmatch 'efef6666')
     Set-Content (Join-Path $st 'stall-test.flag') 'x'
-    $null = & $ps @sa
+    $null = Invoke-Ps @sa
     $j6 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: the test flag alarms once and is removed' ($j6.action -eq 'alarm' -and ($j6.alarm.lines -join ' ') -match 'TEST ALARM' -and -not (Test-Path (Join-Path $st 'stall-test.flag')))
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Epic Games\Fortnite\f.exe'
-    $null = & $ps @sa
+    $null = Invoke-Ps @sa
     $j4 = Get-Content -Raw (Join-Path $st 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: game running -> none, alarm file cleared' ($j4.action -eq 'none' -and $j4.game_running -and -not (Test-Path (Join-Path $st 'stall-alarm.txt')))
     $env:FOXGLOVE_OPS_GAME_PATHS = ''
     Check 'stall script: no web calls or GUI' (-not ((Get-Content -Raw (Join-Path $here 'stall-check.ps1')) -match '(?m)^[^#]*(Invoke-WebRequest|Invoke-RestMethod|notepad)'))
     $qb = "intro`n`n| # | Item | What to do | Time | Blocks |`n|---|---|---|---|---|`n| D | a | b | 1 min | x |`n| AB | c | d | 2 min | y |`n`nLabels: x"
     Check 'stall script: queue count counts the #90 table rows only' ((Get-QueueCount $qb) -eq 2)
-    $wi = & $ps -NoProfile -File (Join-Path $here 'register-stall-check.ps1') -WhatIf
+    $wi = Invoke-Ps -NoProfile -File (Join-Path $here 'register-stall-check.ps1') -WhatIf
     Check 'register-stall-check: -WhatIf registers nothing' ($LASTEXITCODE -eq 0 -and "$wi" -match 'would write' -and -not (Test-Path (Join-Path $here 'stall-check-hidden.vbs')))
 
     # The bounded head and tail reader against Get-Content, with cuts through lines and characters.
@@ -351,17 +354,17 @@ try {
     Set-Content (Join-Path $sp2 'old11111.jsonl') '{"x":1}'
     $f = Get-Item (Join-Path $sp2 'old11111.jsonl'); $f.LastWriteTime = (Get-Date).AddHours(-30); $f.CreationTime = $f.LastWriteTime
     $sa2 = @('-NoProfile', '-File', (Join-Path $here 'stall-check.ps1'), '-Root', $sr2, '-ToolsDir', $st2, '-ProjectDir', $sp2, '-GitDir', (Join-Path $sr2 'nogit'), '-JobsJson', '[]', '-FreeGB', '400', '-NoGh')
-    $null = & $ps @sa2
+    $null = Invoke-Ps @sa2
     $j8 = Get-Content -Raw (Join-Path $st2 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: only old transcripts still give the progress age' ($j8.progress.session_min -ge 1790 -and $j8.progress.session_min -le 1810 -and @($j8.limits).Count -eq 0)
     [IO.File]::WriteAllText((Join-Path $sp2 'long2222.jsonl'), "$longLim`n", $utf8)
-    $null = & $ps @sa2
+    $null = Invoke-Ps @sa2
     $j9 = Get-Content -Raw (Join-Path $st2 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: a limit in a line of several MB alarms' ($j9.action -eq 'alarm' -and ($j9.alarm.lines -join ' ') -match 'session long2222' -and $j9.cut_tails -eq 0)
     $sum = Join-Path $env:FOXGLOVE_OPS_DIR 'summary.log'
     Check 'stall script: all tails read -> ok' ($j9.unread_tails -eq 0 -and (Get-Content $sum -Tail 1) -match 'stall-check ok: ')
     $held = New-Object IO.FileStream (Join-Path $sp2 'long2222.jsonl'), ([IO.FileMode]::Open), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::None)
-    try { $null = & $ps @sa2 } finally { $held.Dispose() }
+    try { $null = Invoke-Ps @sa2 } finally { $held.Dispose() }
     $j10 = Get-Content -Raw (Join-Path $st2 'stall-status.json') | ConvertFrom-Json
     Check 'stall script: a locked transcript is counted, not logged as ok' ($j10.unread_tails -eq 1 -and @($j10.limits).Count -eq 0 -and (Get-Content $sum -Tail 1) -match 'stall-check partial: .*, 1 transcript tail\(s\) not read')
 
@@ -377,7 +380,7 @@ Start-Sleep -Seconds `$Sleep
 Stop-OpsJob -Text 'done'
 "@
     $log = Join-Path $wdOps 'summary.log'
-    $p = Start-Process $ps -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$job`"", '-Sleep', '60'
+    $p = Start-Hidden -File $ps -Arguments '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $job, '-Sleep', '60'
     $ended = $p.WaitForExit(30000); if (-not $ended) { $p.Kill() }
     $until = (Get-Date).AddSeconds(15)   # the watchdog writes just after the kill
     while ((Get-Date) -lt $until -and -not ((Test-Path $log) -and (Get-Content -Raw $log) -match 'killed')) { Start-Sleep -Milliseconds 200 }
@@ -385,13 +388,13 @@ Stop-OpsJob -Text 'done'
     Check 'watchdog: a job over its limit is ended' $ended
     Check 'watchdog: the kill leaves one summary line with the time' ($text -match '(?m)^\S+ wd-test killed: over the 4 s time limit, stopped after \d+ s\s*$' -and @($text.Trim() -split "`n").Count -eq 1)
     Remove-Item $log -ErrorAction SilentlyContinue
-    & $ps -NoProfile -ExecutionPolicy Bypass -File $job -Sleep 0 | Out-Null
+    Invoke-Ps -NoProfile -ExecutionPolicy Bypass -File $job -Sleep 0 | Out-Null
     Start-Sleep -Seconds 6
     Check 'watchdog: a job that finishes leaves no killed line' ((Get-Content -Raw $log) -match 'wd-test ok: done' -and (Get-Content -Raw $log) -notmatch 'killed')
     Remove-Item $log -ErrorAction SilentlyContinue
     $held = New-Object IO.FileStream $log, ([IO.FileMode]::OpenOrCreate), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::None)
     try {
-        $p = Start-Process $ps -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$job`"", '-Sleep', '60'
+        $p = Start-Hidden -File $ps -Arguments '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $job, '-Sleep', '60'
         $ended = $p.WaitForExit(30000); if (-not $ended) { $p.Kill() }
         Start-Sleep -Milliseconds 1500
     } finally { $held.Dispose() }
@@ -402,7 +405,7 @@ Stop-OpsJob -Text 'done'
     $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
 
     # --- the local-compute queue (#1128), on stubs ---
-    & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'test-local-queue.ps1')
+    Invoke-Ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'test-local-queue.ps1')
     Check 'local-queue tests' ($LASTEXITCODE -eq 0)
 }
 finally {
