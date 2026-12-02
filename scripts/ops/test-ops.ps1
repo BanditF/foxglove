@@ -13,6 +13,9 @@ New-Item -ItemType Directory $tmp | Out-Null
 $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
 $ps = (Get-Command powershell).Source
 function Invoke-Ps { Invoke-HiddenText $ps $args }   # `& powershell ...` as text + $LASTEXITCODE, windowless
+
+# ConvertTo-ArgText quotes like CommandLineToArgvW: an embedded quote and a trailing backslash both survive.
+Check 'argtext: embedded quote and trailing backslash round-trip' ((ConvertTo-ArgText 'a "b" c') -eq '"a \"b\" c"' -and (ConvertTo-ArgText 'd d\') -eq '"d d\\"' -and (ConvertTo-ArgText 'plain') -eq 'plain')
 function Invoke-TestGit { $null = Invoke-HiddenText 'git' $args }   # git, windowless; output not needed here
 
 try {
@@ -114,7 +117,7 @@ try {
     $sz = @(Get-DirSizes $targets 30)
     Check 'janitor: target sizes' ($sz.Count -eq 1 -and $sz[0].Name -eq 'pool-1' -and -not $sz[0].Partial)
     $card = Format-Scorecard -Stale $st -Worktrees @(Get-WorktreeRows) -Sizes $sz -Ignored @(Get-IgnoredFolders)
-    Check 'janitor: scorecard proposes, deletes nothing' ($card -match 'propose' -and (git -C $repo branch --list stale-merged))
+    Check 'janitor: scorecard proposes, deletes nothing' ($card -match 'propose' -and (Invoke-HiddenText 'git' '-C',$repo,'branch','--list','stale-merged'))
 
     # --- logi probe + lab status ---
     . (Join-Path $here 'logi-leak-probe.ps1') -Phase before
@@ -165,7 +168,7 @@ try {
     Check 'gc: candidate report written, no worktree removed' ((Test-Path (Join-Path $g 'review\gc-worktree-candidates.md')) -and (Test-Path (Join-Path $gw 'merged')))
     # worktree removal needs the switch, keeps dirty ones
     Set-Content (Join-Path $gw 'mid\dirty.txt') 'x'
-    (Get-Item (Join-Path (git -C (Join-Path $gw 'merged') rev-parse --path-format=absolute --git-dir) 'index')).LastWriteTime = (Get-Date).AddDays(-3)
+    (Get-Item (Join-Path ((Invoke-HiddenText 'git' '-C',(Join-Path $gw 'merged'),'rev-parse','--path-format=absolute','--git-dir').Trim()) 'index')).LastWriteTime = (Get-Date).AddDays(-3)
     Invoke-Ps -NoProfile -File $gcs -Repo $gm -Root $g -PrStatesFile $pr -RunningText none -FreeGB 500 -RemoveWorktrees | Out-Null
     Check 'gc: -RemoveWorktrees keeps a dirty tree' (Test-Path (Join-Path $gw 'mid'))
     Check 'gc: -RemoveWorktrees removes a clean merged one' (-not (Test-Path (Join-Path $gw 'merged')))

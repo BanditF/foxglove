@@ -44,7 +44,7 @@ try {
 
     # Written while the watch waits: the watch ends on its own and prints it.
     Remove-Item $status
-        $watch = Start-Hidden -File $ps -Capture -Arguments '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $s, '-ToolsDir', $tmp, '-MaxHours', '0.02', '-RecheckSec', '2'
+    $watch = Start-Hidden -File $ps -Capture -Arguments '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $s, '-ToolsDir', $tmp, '-MaxHours', '0.02', '-RecheckSec', '2'
     Start-Sleep -Seconds 3
     $waiting = -not $watch.HasExited
     Alarm 'g: stopped on a usage limit: session xyz'

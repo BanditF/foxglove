@@ -201,11 +201,11 @@ def scan_scripts(repo=REPO):
 PS_NATIVE_FILES = ('scripts/check.ps1',)
 PS_CONSOLE = r'(?:powershell|pwsh|cmd|python|py|git|cargo|node|gh)'
 # `& $ps ...`, `& $mockCmd ...`, `& (Join-Path $stub 'gh.cmd') ...`, `& git ...`
-PS_CALL = re.compile(r"(?:^|[;{(|]\s*|=\s*)&\s*(?P<t>\$\w+|\([^)]*\)|'[^']*'|\"[^\"]*\"|[\w.\\:/-]+)", re.I)
+PS_CALL = re.compile(r"(?:^|[;{(|,]\s*|=\s*|-(?:and|or|not)\s+\(?\s*)&\s*(?P<t>\$\w+|\([^)]*\)|'[^']*'|\"[^\"]*\"|[\w.\\:/-]+)", re.I)
 PS_TARGET = re.compile(r"^\$(?:ps|pwsh|powershell|py|python|git|cargo|node|gh)$|^\$\w*(?:exe|cmd|bat|mock)$|"
                        r"^[\"'(]?(?:[\w.\\:/$ -]*[\\/])?" + PS_CONSOLE + r"(?:\.exe)?[\"')]?$|\.(?:cmd|bat)\b", re.I)
 # a bare statement: `git -C $x init`, `python scripts/x.py`, `$null = powershell -File ...`
-PS_BARE = re.compile(r"(?:^|[;{|]\s*|=\s*)" + PS_CONSOLE + r"(?:\.exe)?\s+[-\w$\"'\\(.]", re.I)
+PS_BARE = re.compile(r"(?:^|[;{(|,]\s*|=\s*|-(?:and|or|not)\s+\(?\s*)" + PS_CONSOLE + r"(?:\.exe)?\s+[-\w$\"'\\(.]", re.I)
 WHY_INHERIT = "runs in the gate's own PowerShell host: its console (hidden when the gate is detached) is inherited by every child"
 PS_NATIVE_ALLOW = {
     ('scripts/check.ps1', ''): 'every step: ' + WHY_INHERIT,
@@ -222,7 +222,7 @@ def check_ps_native(rel, text):
         bad = False
         if scoped:
             m = PS_CALL.search(l)
-            bad = (m and PS_TARGET.search(m.group('t'))) or PS_BARE.search(l)
+            bad = (m and PS_TARGET.search(m.group('t'))) or PS_BARE.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", l))
         if bad:
             out.append((rel, i + 1, raw[i].strip()))
     return out
@@ -251,7 +251,7 @@ def self_test_ps():
     def n(t, rel='scripts/ops/test-x.ps1'):
         return len(check_ps_native(rel, t))
     for bad in ('$o = & $ps @common 2>&1 | Out-String', '& $mock a b', "& (Join-Path $stub 'gh.cmd') x", '& git status',
-                '$null = powershell -NoProfile -File x.ps1', 'git -C $gm init -q', "& 'C:\\x\\python.exe' a.py"):
+                '$null = powershell -NoProfile -File x.ps1', 'x -and (git status)', '(Join-Path (git -C a rev-parse) b)', 'f $(python a.py)', 'git -C $gm init -q', "& 'C:\\x\\python.exe' a.py"):
         assert n(bad) == 1, bad
     for good in ('$o = Invoke-HiddenText $ps $args', '$p = Start-Hidden -File $ps', "& (Join-Path $PSScriptRoot 'game-check.ps1') -Quiet",
                  '# & $ps is only a comment',                 '$ps = (Get-Command powershell).Source', 'Write-Host "run git status"', '& $Callback 1'):

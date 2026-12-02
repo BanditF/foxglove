@@ -50,7 +50,7 @@ function Stop-OpsJob {
 # One command-line argument, quoted the way CommandLineToArgvW reads it back.
 function ConvertTo-ArgText([string]$Arg) {
     if ($Arg -ne '' -and $Arg -notmatch '[\s"]') { return $Arg }
-    '"' + ($Arg -replace '(\*)"', '$1$1\"' -replace '(\+)$', '$1$1') + '"'
+    '"' + ($Arg -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
 
 # Starts a program with NO console window and no focus grab (CreateNoWindow, no shell): the way every script
@@ -83,7 +83,10 @@ function Invoke-Bounded {
     $p = Start-Hidden -File $File -Arguments $Arguments -WorkDir $WorkDir -Capture
     if (-not $p.WaitForExit($TimeoutSec * 1000)) { try { $p.Kill() } catch {}; return @{ Code = -1; Out = ''; Err = 'timeout' } }
     $p.WaitForExit()
-    @{ Code = $p.ExitCode; Out = $p.OutTask.Result; Err = $p.ErrTask.Result }
+    # a grandchild that kept our pipe open must not hold the read past the time limit
+    $o = if ($p.OutTask.Wait(5000)) { $p.OutTask.Result } else { '' }
+    $e = if ($p.ErrTask.Wait(5000)) { $p.ErrTask.Result } else { '' }
+    @{ Code = $p.ExitCode; Out = $o; Err = $e }
 }
 
 # For tests: Invoke-Bounded, but the way a native call reads: returns stdout then stderr as one string and sets

@@ -47,6 +47,10 @@ class NoConsole(unittest.TestCase):
         for body in ('$o = & $ps -File x 2>&1', '& $mock a', 'git -C $r status'):
             self.assertEqual(len(lint.check_ps_native('scripts/ops/test-a.ps1', body)), 1, body)
 
+    def test_a_native_call_inside_parentheses_is_a_problem(self):
+        for body in ('x -and (git status)', '(Join-Path (git -C a rev-parse) b)', 'f $(python a.py)'):
+            self.assertEqual(len(lint.check_ps_native('scripts/ops/test-a.ps1', body)), 1, body)
+
     def test_the_hidden_helpers_pass(self):
         for body in ('$o = Invoke-HiddenText $ps $args', 'Start-Hidden -File $ps -Capture',
                      '# & $ps in a comment'):
