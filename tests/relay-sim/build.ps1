@@ -17,6 +17,26 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 $vs = & "$vswhere" -latest -products "*" -property installationPath
 $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
 $env:PATH = "$(Split-Path $vswhere);$env:PATH" # vcvars64.bat calls vswhere.exe by name
+# vcvars64.bat starts a `powershell -Command iex ...` for its telemetry; with no console around that is a window.
+$env:VSCMD_SKIP_SENDTELEMETRY = "1"
+# cmd /c with an explicit CREATE_NO_WINDOW (CreateNoWindow): a console of its own stays hidden when this script has
+# none. Output is echoed after the run; the exit code is left in $LASTEXITCODE as `cmd /c` did.
+function Invoke-HiddenCmd([string]$Line) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path $env:SystemRoot "System32\cmd.exe"
+    $psi.Arguments = '/c "' + $Line + '"'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $err = $p.StandardError.ReadToEndAsync()
+    $out = $p.StandardOutput.ReadToEnd()
+    $p.WaitForExit()
+    if ($out) { Write-Host $out.TrimEnd() }
+    if ($err.Result) { Write-Host $err.Result.TrimEnd() }
+    $global:LASTEXITCODE = $p.ExitCode
+}
 . (Join-Path $here "config.ps1")
 $defs = ($RelaySimDefines | ForEach-Object { "/D$_" }) -join " "
 $common = "/nologo /std:c11 /Zc:preprocessor /W3 /wd4200 /wd4244 /wd4267 /wd4146 /wd4996 /Od /Zi"
@@ -46,7 +66,7 @@ if (Select-String -Quiet -Path (Join-Path $Widgets "art_relay_central.c") -Patte
 $cmd = @"
 call "$vcvars" >nul && cd /d "$Out" && cl $common /c "$here\sim_coro.c" /Fo"$Out\sim_coro.obj" && cl $common /Zp1 $defs $inc /c "$here\sim_kernel.c" "$here\sim_bt.c" "$here\sim_stubs.c" "$here\main.c" "$Widgets\art_relay_central.c" $healthSrc $hooksSrc && cl $common /Fe"$exe" "$Out\sim_coro.obj" "$Out\sim_kernel.obj" "$Out\sim_bt.obj" "$Out\sim_stubs.obj" "$Out\main.obj" "$Out\art_relay_central.obj" $healthObj $hooksObj
 "@
-cmd /c $cmd
+Invoke-HiddenCmd $cmd
 if ($LASTEXITCODE -ne 0) { throw "relay-sim: build failed" }
 # hooks-real-keys (#851, hooks_sim.c): test_hooks.c alone, built as the left and as the right.
 $hooksExe = @{}
@@ -59,7 +79,7 @@ if ((Test-Path $hooksFile) -and (Select-String -Quiet -Path $hooksFile -Pattern 
         New-Item -ItemType Directory -Force $dir | Out-Null
         $hexe = Join-Path $dir "hooks.exe"
         $hcmd = "call `"$vcvars`" >nul && cd /d `"$dir`" && cl $common /Zp1 $($h[1]) $inc /Fe`"$hexe`" `"$here\sim_kernel.c`" `"$here\hooks_sim.c`" `"$hooksFile`" `"$Out\sim_coro.obj`""
-        cmd /c $hcmd
+        Invoke-HiddenCmd $hcmd
         if ($LASTEXITCODE -ne 0) { throw "relay-sim: hooks-$($h[0]) build failed" }
         $hooksExe[$h[0]] = $hexe
     }

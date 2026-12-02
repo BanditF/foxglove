@@ -125,7 +125,7 @@ def still_running(lab_pid):
 def foxglove_running():
     out = subprocess.run(['powershell', '-NoProfile', '-Command',
                           '@(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Count'],
-                         capture_output=True, text=True).stdout.strip()
+                         capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout.strip()
     return out not in ('', '0')
 
 

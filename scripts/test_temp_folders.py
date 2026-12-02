@@ -222,7 +222,7 @@ def judge(files, scan, allowed, tests=None):
 
 def sources(*patterns):
     out = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', *patterns],
-                         cwd=ROOT, check=True, capture_output=True, timeout=60).stdout
+                         cwd=ROOT, check=True, capture_output=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
     for name in filter(None, out.decode('utf-8').split('\0')):
         path = ROOT / name
         if path.is_file() and path != Path(__file__).resolve():

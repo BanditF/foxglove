@@ -62,7 +62,7 @@ class Generator(unittest.TestCase):
     def test_it_makes_every_shipped_piece(self):
         with tempfile.TemporaryDirectory() as d:
             subprocess.run([sys.executable, "-I", os.path.join(MOTION, "bandit_motion.py"), d],
-                           check=True)
+                           check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             made = {n.split("_", 1)[1].replace("_", "-") for n in os.listdir(d)}
             shipped = {n[len("bandit-"):-len(".bin")] for n, _ in blobs()}
             self.assertEqual(made, shipped)

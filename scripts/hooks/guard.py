@@ -177,12 +177,12 @@ def base_problem(head, base):
 
 
 def gh_json(args, cwd):
-    out = subprocess.run(['gh', *args], cwd=cwd, capture_output=True, text=True, timeout=20)
+    out = subprocess.run(['gh', *args], cwd=cwd, capture_output=True, text=True, timeout=20, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else None
 
 
 def current_branch(cwd):
-    out = subprocess.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], cwd=cwd, capture_output=True, text=True, timeout=10)
+    out = subprocess.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], cwd=cwd, capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return out.stdout.strip()
 
 
@@ -234,7 +234,7 @@ def worktree_root(cwd):
     if os.environ.get('FOXGLOVE_WORKTREES'):
         return Path(os.environ['FOXGLOVE_WORKTREES'])
     out = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-                         cwd=cwd, capture_output=True, text=True, timeout=10)
+                         cwd=cwd, capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return Path(out.stdout.strip()).parent.parent / 'worktrees'
 
 

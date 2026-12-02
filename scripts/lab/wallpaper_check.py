@@ -177,7 +177,7 @@ def windows_accent():
               '[Windows.UI.ViewManagement.UIColorType]::Accent); "$($c.R) $($c.G) $($c.B)"')
     try:
         out = subprocess.run(['powershell', '-NoProfile', '-Command', script], capture_output=True, text=True,
-                             timeout=30).stdout.split()
+                             timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout.split()
         if len(out) == 3:
             return tuple(int(v) for v in out), 'UISettings Accent (as accent.rs reads it)'
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -274,7 +274,7 @@ def we_dir(arg):
 
 
 def we_running():
-    r = subprocess.run(['tasklist', '/FO', 'CSV', '/NH'], capture_output=True, text=True, errors='replace')
+    r = subprocess.run(['tasklist', '/FO', 'CSV', '/NH'], capture_output=True, text=True, errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     names = {line.split('","')[0].strip('"').lower() for line in r.stdout.splitlines() if line}
     return bool(names & {'wallpaper64.exe', 'wallpaper32.exe'})
 

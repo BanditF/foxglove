@@ -181,7 +181,7 @@ def measure(exe, folders, settle_s, window_s, state='hidden'):
         shutil.copytree(src, cfg / 'modules' / src.name)
     log = cfg / 'logs' / 'hideout.log'
     env = {**os.environ, 'HIDEOUT_CONFIG_DIR': str(cfg), 'HIDEOUT_WAKE_REPORT_S': str(REPORT_S)}
-    proc = subprocess.Popen([str(exe)], env=env)
+    proc = subprocess.Popen([str(exe)], env=env, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     try:
         time.sleep(settle_s)  # one bounded wait: first-run work finishes, nothing is polled
         if state == 'hidden':

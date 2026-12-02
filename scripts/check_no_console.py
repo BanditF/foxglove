@@ -1,5 +1,9 @@
 """No console window from a child process: every `Command::new` under crates/ and app/ sets
 CREATE_NO_WINDOW (`creation_flags(0x08000000)`, or the crate's helper that does) near the call.
+The scripts follow the same rule (the "scripts" section below): a Python `subprocess` call passes
+`creationflags=`, and a PowerShell script starts no `cmd /c` and no `Start-Process` without
+`-WindowStyle Hidden` / `-NoNewWindow`. Bash scripts (merge-pr.sh) are not scanned: they run under the
+gate's own console and their children inherit it.
 
 A test or app started without a console (a detached gate, a service) otherwise pops a visible
 window for each console program it starts (`cmd /c`, `ping`, `git`, `mklink`) and steals focus.
@@ -11,6 +15,7 @@ its own statement, or on the same `let` binding within WINDOW lines and before t
 (comments never count), or the (file, text) is in ALLOW with its reason.
 An ALLOW entry that matches nothing fails too. Exit 0 when clean, 1 with one line per problem.
 """
+import ast
 import re
 import sys
 from pathlib import Path
@@ -109,6 +114,84 @@ def scan(repo=REPO):
     return problems
 
 
+# ---- scripts: Python subprocess and PowerShell child processes ---------------------------------------
+SCRIPT_ROOTS = ('scripts', 'tests')
+SUBPROC = {'run', 'Popen', 'check_output', 'check_call', 'call'}
+PS_CMD = re.compile(r'(?<![\w.-])cmd(?:\.exe)?"?\s+/c\b|\bbash(?:\.exe)?\s+-c\b', re.I)
+PS_START = re.compile(r'\bStart-Process\b', re.I)
+PS_HIDDEN = re.compile(r'-WindowStyle\s+Hidden|-NoNewWindow', re.I)
+# (file, substring of the line): why a script spawn needs no flag.
+WIN = 'a GUI program started on purpose (no console to hide)'
+SCRIPT_ALLOW = {
+    ('scripts/lab/sitting.ps1', "Start-Process -FilePath $p -ArgumentList '--tray'"): 'gives the user app back: ' + WIN,
+    ('scripts/release-test.ps1', "Start-Process -FilePath $p -ArgumentList '--tray'"): 'gives the user app back: ' + WIN,
+    ('scripts/ops/demo-up.ps1', 'Start-Process -FilePath $FoxgloveExe -PassThru'): WIN,
+    ('scripts/ops/demo-up.ps1', 'Start-Process -FilePath $HideoutExe -PassThru'): WIN,
+    ('scripts/ops/ops-common.ps1', '$p = Start-Process @sp'): 'the splat sets NoNewWindow',
+    ('scripts/lab/quiet-launch-proof.ps1', 'cmd.exe /c ping'): 'the proof itself: a console grandchild that must not show',
+}
+
+
+def check_py(rel, text):
+    """(rel, line, text) of each `subprocess.*` call with no `creationflags=`, and each os.system/os.popen/shell=True."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    lines = text.splitlines()
+    out = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        base = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ''
+        bad = False
+        if base == 'subprocess' and f.attr in SUBPROC:
+            bad = not any(k.arg in ('creationflags', None) for k in n.keywords)
+        elif base == 'os' and f.attr in ('system', 'popen'):
+            bad = True
+        elif any(k.arg == 'shell' and isinstance(k.value, ast.Constant) and k.value.value for k in n.keywords):
+            bad = True
+        if bad:
+            out.append((rel, n.lineno, lines[n.lineno - 1].strip()))
+    return out
+
+
+def check_ps(rel, text):
+    """(rel, line, text) of each `cmd /c`, `bash -c` and Start-Process without a hidden window in a PowerShell script."""
+    lines = [l.split(' #', 1)[0] if not l.lstrip().startswith('#') else '' for l in text.splitlines()]
+    out = []
+    for i, l in enumerate(lines):
+        stmt = l
+        k = i
+        while stmt.rstrip().endswith('`') and k + 1 < len(lines):  # a backtick continues the statement
+            k += 1
+            stmt += ' ' + lines[k]
+        if PS_CMD.search(l) or (PS_START.search(l) and not PS_HIDDEN.search(stmt)):
+            out.append((rel, i + 1, text.splitlines()[i].strip()))
+    return out
+
+
+def scan_scripts(repo=REPO):
+    problems, used = [], set()
+    for root in SCRIPT_ROOTS:
+        for p in sorted((repo / root).rglob('*')):
+            rel = p.relative_to(repo).as_posix()
+            if p.suffix not in ('.py', '.ps1') or 'node_modules' in rel or rel == 'scripts/check_no_console.py':
+                continue
+            check = check_py if p.suffix == '.py' else check_ps
+            for rel_, n, text in check(rel, p.read_text(encoding='utf-8', errors='replace')):
+                key = next((k for k in SCRIPT_ALLOW if k[0] == rel_ and k[1] in text), None)
+                if key:
+                    used.add(key)
+                else:
+                    problems.append(f'{rel_}:{n}: `{text}` can open a console window (Python: pass creationflags='
+                                    'subprocess.CREATE_NO_WINDOW; PowerShell: -WindowStyle Hidden / -NoNewWindow, no `cmd /c`; '
+                                    'or add it to SCRIPT_ALLOW in scripts/check_no_console.py)')
+    problems += [f'SCRIPT_ALLOW entry matches nothing: {k}' for k in SCRIPT_ALLOW if k not in used]
+    return problems
+
+
 def self_test():
     flagged = 'let mut c = Command::new("cmd");\nc.creation_flags(0x08000000);\n'
     bare = 'fn f() {\n    let c = Command::new("ping");\n    c.arg("x");\n}\n'
@@ -124,6 +207,18 @@ def self_test():
     assert len(check_text('a.rs', note)) == 1  # a comment is not a flag
     chain = 'let mut c = Command::new("x");\nlet r = c\n    .arg(1)\n    .creation_flags(1)\n    .spawn();\n'
     assert check_text('a.rs', chain) == []  # chained from the binding
+    sub = 'import subprocess\n'
+    assert check_py('a.py', sub + "subprocess.run(['git'], creationflags=subprocess.CREATE_NO_WINDOW)\n") == []
+    assert len(check_py('a.py', sub + "subprocess.run(['git'], capture_output=True)\n")) == 1
+    assert len(check_py('a.py', sub + "r = subprocess.Popen(\n    ['x'],\n    text=True)\n")) == 1
+    assert len(check_py('a.py', "import os\nos.system('dir')\n")) == 1
+    assert check_py('a.py', sub + "subprocess.run(['x'], **kw)\n") == []  # kwargs may carry it
+    assert len(check_ps('a.ps1', 'cmd /c $line\n')) == 1
+    assert len(check_ps('a.ps1', '& cmd.exe /c ping x\n')) == 1
+    assert check_ps('a.ps1', '# cmd /c is not used\n$x = 1\n') == []
+    assert len(check_ps('a.ps1', 'Start-Process powershell -ArgumentList x\n')) == 1
+    assert check_ps('a.ps1', 'Start-Process powershell -WindowStyle Hidden -PassThru\n') == []
+    assert check_ps('a.ps1', 'Start-Process $ps `\n    -NoNewWindow -Wait\n') == []  # on the continued line
     print('check_no_console self-test ok')
 
 
@@ -131,7 +226,7 @@ def main():
     if '--self-test' in sys.argv:
         self_test()
         return 0
-    problems = scan()
+    problems = scan() + scan_scripts()
     for p in problems:
         print(p)
     return 1 if problems else 0

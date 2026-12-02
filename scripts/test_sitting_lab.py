@@ -31,7 +31,7 @@ def run(script, *args, env=None):
     e.setdefault('USERNAME', 'test')
     e.update(env or {})
     return subprocess.run([sys.executable, str(LAB / script), *args], capture_output=True, text=True,
-                          env=e, cwd=LAB, timeout=60)
+                          env=e, cwd=LAB, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 class ClickThrough(unittest.TestCase):
@@ -226,7 +226,7 @@ class PreSittingRun(unittest.TestCase):
         (cfg / 'logs' / 'foxglove.log').write_text('2026-10-29 09:08:53Z Foxglove 0.2.0 started (pid 1)\n',
                                                     encoding='utf-8')
         app = labkit.App(sys.executable, cfg)
-        app.proc = subprocess.Popen([sys.executable, '-c', 'raise SystemExit(0)'])
+        app.proc = subprocess.Popen([sys.executable, '-c', 'raise SystemExit(0)'], creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         app.proc.wait(30)
         self.assertEqual(app.exited(), 0)
         self.assertIn('not a crash', app.exit_report())
@@ -406,7 +406,7 @@ class HandsFree(unittest.TestCase):
         ps1 = LAB / 'sitting.ps1'
         cmd = ("$e = $null; [System.Management.Automation.Language.Parser]::ParseFile("
                f"'{ps1}', [ref]$null, [ref]$e) | Out-Null; $e.Count")
-        r = subprocess.run(['powershell', '-NoProfile', '-Command', cmd], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(['powershell', '-NoProfile', '-Command', cmd], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.stdout.strip(), '0', r.stdout + r.stderr)
 
 
@@ -494,9 +494,9 @@ class RestoreGuard(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'win32', 'Windows process handles')
     def test_a_killed_lab_run_loses_its_test_app(self):
         sleep = [sys.executable, '-c', 'import time; time.sleep(60)']
-        lab, app = subprocess.Popen(sleep), subprocess.Popen(sleep)
+        lab, app = subprocess.Popen(sleep, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)), subprocess.Popen(sleep, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
-            guard = subprocess.Popen([sys.executable, '-I', str(LAB / 'restore_guard.py'), str(lab.pid), str(app.pid)])
+            guard = subprocess.Popen([sys.executable, '-I', str(LAB / 'restore_guard.py'), str(lab.pid), str(app.pid)], creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             lab.kill()  # the run dies without App's __exit__
             guard.wait(30)
             self.assertIsNotNone(app.wait(5), 'the guard stopped the test app')

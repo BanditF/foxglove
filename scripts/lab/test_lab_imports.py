@@ -31,7 +31,7 @@ def run_imports(script, cwd):
     """`script`'s imports in a fresh isolated interpreter (-I: no PYTHONPATH, no current folder)."""
     env = {**os.environ, 'APPDATA': str(cwd)}  # labkit builds paths from it; the user's stay out of it
     return subprocess.run([sys.executable, '-I', '-B', '-c', IMPORTS_ONLY, str(script), str(LAB)],
-                          capture_output=True, text=True, env=env, cwd=cwd, timeout=60)
+                          capture_output=True, text=True, env=env, cwd=cwd, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 class AsReallyRun(unittest.TestCase):

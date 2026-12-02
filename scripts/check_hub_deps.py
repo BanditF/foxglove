@@ -142,7 +142,7 @@ def problems(meta, app_dir, roots=ROOTS, vendor_dir=None):
 def cargo_metadata(platform=PLATFORM):
     res = subprocess.run(['cargo', 'metadata', '--format-version', '1', '--locked', '--all-features',
                           '--filter-platform', platform],
-                         cwd=REPO, capture_output=True, text=True, encoding='utf-8')
+                         cwd=REPO, capture_output=True, text=True, encoding='utf-8', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if res.returncode:
         raise RuntimeError(f'cargo metadata failed: {res.stderr.strip()[-500:]}')
     return json.loads(res.stdout)

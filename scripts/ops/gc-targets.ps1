@@ -65,7 +65,8 @@ function Get-Touched([string]$Path) {
 }
 
 function Remove-Target([string]$Path) {
-    cmd /c rd /s /q "`"$Path`"" 2>$null | Out-Null
+    # No window (the ops jobs run with none): Invoke-Bounded starts it with -NoNewWindow, on the job's hidden console.
+    $null = Invoke-Bounded -File (Join-Path $env:SystemRoot 'System32\cmd.exe') -Arguments @('/c', 'rd', '/s', '/q', $Path) -TimeoutSec 600
     -not (Test-Path -LiteralPath $Path)
 }
 

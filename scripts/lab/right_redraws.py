@@ -44,7 +44,7 @@ def main():
 
     def lab(*a, timeout=60):
         return subprocess.run([str(args.lab), *a], capture_output=True, text=True, encoding='utf-8',
-                              errors='replace', cwd=REPO, timeout=timeout)
+                              errors='replace', cwd=REPO, timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def redraws():
         r = lab('status')

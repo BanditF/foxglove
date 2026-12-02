@@ -39,7 +39,7 @@ def suite(name, steps, env=None):
     path.write_text(f'schema = 1\n[[cases]]\nname = "{name}"\ndescription = "{name}"\nsteps = [\n  ' +
                     ',\n  '.join(steps) + ',\n]\n')
     subprocess.run([args.lab, '--allow-app', 'run', '--suite', str(path), '--non-interactive', '--out', str(out)],
-                   capture_output=True, text=True, env=env, cwd=REPO)
+                   capture_output=True, text=True, env=env, cwd=REPO, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     case = json.loads((out / 'report.json').read_text(encoding='utf-8'))['cases'][0]
     return case['status'], [s['actual'] for s in case['steps']]
 

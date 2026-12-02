@@ -44,7 +44,7 @@ class Utf8Out(unittest.TestCase):
         env.setdefault('APPDATA', str(Path.home()))
         env.setdefault('USERNAME', 'test')
         code = 'import labkit; labkit.Checks()("arrow", True, "Foxglove: overlay window → restored")'
-        r = subprocess.run([sys.executable, '-c', code], capture_output=True, env=env, cwd=LAB, timeout=60)
+        r = subprocess.run([sys.executable, '-c', code], capture_output=True, env=env, cwd=LAB, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 0, r.stderr.decode('utf-8', 'replace'))
         self.assertIn('PASS arrow: Foxglove: overlay window → restored', r.stdout.decode('utf-8'))
 
@@ -150,7 +150,7 @@ class ToolPaths(unittest.TestCase):
         env = {**os.environ, 'CARGO_TARGET_DIR': 'some-target'}
         env.setdefault('APPDATA', str(Path.home()))
         r = subprocess.run([sys.executable, '-c', 'import labkit; print(labkit.TARGET)'], capture_output=True,
-                           text=True, env=env, cwd=LAB, timeout=60)
+                           text=True, env=env, cwd=LAB, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(Path(r.stdout.strip()), REPO / 'some-target')
 
@@ -161,7 +161,7 @@ class ToolPaths(unittest.TestCase):
         # cwd is not the repo root on purpose: relative paths must still mean the repo's.
         # The real %TEMP%: only another working folder, nothing made.
         return subprocess.run([sys.executable, str(LAB / 'overlay_tray.py'), *args], capture_output=True,
-                              text=True, env=env, cwd=tempfile.gettempdir(), timeout=60)
+                              text=True, env=env, cwd=tempfile.gettempdir(), timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def test_a_lab_script_refuses_a_missing_lab_before_anything_runs(self):
         r = self.script('--app', sys.executable, '--lab', 'target/release/no-such-lab.exe')

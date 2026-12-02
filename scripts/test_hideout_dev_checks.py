@@ -87,7 +87,7 @@ class Gate(unittest.TestCase):
         import subprocess
         env = {k: v for k, v in os.environ.items() if k != 'FOXGLOVE_APP_OK'}
         r = subprocess.run([sys.executable, str(HERE / 'lab' / 'hideout_dev_checks.py'), '--app', sys.executable,
-                            '--lab', str(HERE), '--folder', str(HERE)], env=env, capture_output=True, text=True)
+                            '--lab', str(HERE), '--folder', str(HERE)], env=env, capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('RESULT BLOCKED', r.stdout)
 

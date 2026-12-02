@@ -20,7 +20,7 @@ def run(script, *args):
     env.setdefault('APPDATA', str(Path.home()))
     env.setdefault('USERNAME', 'test')
     return subprocess.run([sys.executable, str(LAB / script), *args], capture_output=True, text=True,
-                          env=env, cwd=LAB, timeout=60)
+                          env=env, cwd=LAB, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 class AppLaunchesNeedOnCall(unittest.TestCase):

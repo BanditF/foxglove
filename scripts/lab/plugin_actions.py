@@ -81,7 +81,7 @@ def check(name, ok, detail, blocked=False):
 
 
 def facts():
-    out = subprocess.run([str(args.cli), 'facts', 'focus.*'], capture_output=True, text=True, env=env).stdout
+    out = subprocess.run([str(args.cli), 'facts', 'focus.*'], capture_output=True, text=True, env=env, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
     return dict(re.findall(r'^(focus\.\w+) = (.*)$', out, re.M))
 
 
@@ -109,13 +109,13 @@ def counting(seconds=3.5):
 def tap_f13():
     r = subprocess.run([str(args.lab), '--allow-app', 'run', '--suite', str(REPO / 'tests/hil/app-actions.toml'),
                         '--non-interactive', '--out', str(root / f'lab-{time.time_ns()}')],
-                       capture_output=True, text=True, env=env, cwd=REPO)
+                       capture_output=True, text=True, env=env, cwd=REPO, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return 'PASS f13-tap' in r.stdout, (r.stdout + r.stderr).strip().splitlines()[-1:]
 
 
 def kill_plugin():  # a hard-stopped app leaves its plugin running until its next ping fails
     subprocess.run(['powershell', '-NoProfile', '-Command',
-                    'Get-Process focus-timer -ErrorAction SilentlyContinue | Stop-Process -Force'], capture_output=True)
+                    'Get-Process focus-timer -ErrorAction SilentlyContinue | Stop-Process -Force'], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 original = rgb(args.lab, dict(os.environ))  # before anything is stopped: no reading, no run
@@ -134,7 +134,7 @@ previous = [p for p in stopped.splitlines() if p.strip()]  # one path a line, sp
 time.sleep(2)
 kill_plugin()
 app = subprocess.Popen([str(args.app)], env={**env, 'FOXGLOVE_DEV_UNSIGNED_PLUGINS': '1',
-                                            'FOXGLOVE_PLUGINS_AUTOINSTALL': str(args.plugin)})
+                                            'FOXGLOVE_PLUGINS_AUTOINSTALL': str(args.plugin)}, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 try:
     start_guard(app.pid, previous)  # a killed run: it starts the user's Foxglove and says what is left
     lights_changing(underglow_way_back(original))

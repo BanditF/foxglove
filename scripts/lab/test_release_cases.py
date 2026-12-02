@@ -69,7 +69,7 @@ class Art(Folder):
             did.append(('connect', tuple(permissions)))
             return Api()
 
-        def tool(command, cwd, timeout):
+        def tool(command, cwd, timeout, **_):
             did.append(('suite', command[1:4]))
             case.noted = case.left()
             if isinstance(self.report, BaseException):
