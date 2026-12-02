@@ -17,12 +17,12 @@
 //! - **Facts:** `broadcast.connected`, `broadcast.streaming`, `broadcast.recording`,
 //!   `broadcast.paused`, `broadcast.scene`.
 //! - **Password not allowed (Hideout, #1534):** when OBS asks for one and Hideout doesn't give
-//!   this app the saved one, the tile and page say how to allow it. An Allow reaches the app when
-//!   Hideout next starts it. While a password is missing, the page's "Try again" reads it again,
-//!   and after it the app tries as above.
+//!   this app the saved one, the tile and page say how to allow it. While it isn't allowed, or a
+//!   password is missing, the page's "Try again" reads it again (Hideout gives a running app what
+//!   was just allowed, #1558), and after it the app tries as above.
 //! - **Connection not allowed (Hideout, #1534):** when Hideout refuses the connection, at start
 //!   or after it closed one, the tile and page say how to allow it. The tries stop; it asks again
-//!   only when an OBS window appears.
+//!   on the page's "Try again" (port 4455) or when an OBS window appears.
 //!
 //! The scene name goes on the panel under the symbol. Options: `--port N` (4455; the manifest's
 //! permission has to match), `--no-lights`, `--no-panel`. The app files list only 4455, so in
@@ -114,7 +114,7 @@ fn lock(face: &Mutex<Face>) -> MutexGuard<'_, Face> {
 enum Wake {
     /// OBS's windows changed.
     Obs(AppWindowEvent),
-    /// "Try again" read the password and OBS may be open: connect now.
+    /// "Try again" was let through and OBS may be open: connect now.
     Retry,
 }
 
@@ -135,15 +135,20 @@ fn answer_presses(plugin: Arc<Plugin>, face: Arc<Mutex<Face>>, wake: Sender<Wake
     let Some(inbox) = plugin.ui_inbox() else {
         return;
     };
+    // hub_test.rs's stand-in port counts as listed on the thread it was set on.
+    #[cfg(test)]
+    let also_listed = module_ui::ALSO_LISTED.get();
     std::thread::spawn(move || {
+        #[cfg(test)]
+        module_ui::ALSO_LISTED.set(also_listed);
         for message in inbox {
             press(&plugin, &face, &wake, &message);
         }
     });
 }
 
-/// One message about the panels. "Try again" reads the password again and answers at once; the
-/// connection attempt is the main loop's.
+/// One message about the panels. "Try again" asks for what was refused, the password or the
+/// connection, and answers at once; the connection that is used is the main loop's.
 fn press(plugin: &Plugin, face: &Mutex<Face>, wake: &Sender<Wake>, message: &UiIn) {
     // A visibility notice has no id and takes no answer.
     let Some(id) = &message.id else {
@@ -151,18 +156,18 @@ fn press(plugin: &Plugin, face: &Mutex<Face>, wake: &Sender<Wake>, message: &UiI
     };
     // Held until the outcome is shown, so the main loop can't show an older one over it.
     let mut face = lock(face);
-    let (answer, next) = if message.node() == module_ui::RETRY && face.link.offers_retry() {
-        let read = match plugin.secret(PASSWORD) {
-            Ok(_) => Read::Allowed,
-            Err(PluginError::Api(e)) if e.code == DENIED => Read::Denied,
-            Err(e) => {
-                eprintln!("broadcast-status: the password: {e}");
-                Read::Failed
+    let retry = message.node() == module_ui::RETRY && face.link.offers_retry(face.port);
+    let (answer, next) = if retry {
+        let tried = match face.link {
+            Link::CantConnect => {
+                let refused = connect_refused(plugin, face.port);
+                module_ui::retry_connect(refused, face.port, face.obs_open)
             }
+            _ => module_ui::retry(read_password(plugin), face.obs_open).map_err(String::from),
         };
-        match module_ui::retry(read, face.obs_open) {
+        match tried {
             Ok(link) => (Ok(()), Some(link)),
-            Err(why) => (Err(why.to_string()), None),
+            Err(why) => (Err(why), None),
         }
     } else {
         (Ok(()), None)
@@ -177,6 +182,30 @@ fn press(plugin: &Plugin, face: &Mutex<Face>, wake: &Sender<Wake>, message: &UiI
             // Fails only when the main loop has ended.
             let _ = wake.send(Wake::Retry);
         }
+    }
+}
+
+/// Reads the saved password for "Try again", to say whether Hideout lets this app.
+fn read_password(plugin: &Plugin) -> Read {
+    match plugin.secret(PASSWORD) {
+        Ok(_) => Read::Allowed,
+        Err(PluginError::Api(e)) if e.code == DENIED => Read::Denied,
+        Err(e) => {
+            eprintln!("broadcast-status: the password: {e}");
+            Read::Failed
+        }
+    }
+}
+
+/// Whether Hideout still refuses the connection to `port`, for "Try again". A connection it
+/// makes to find out is closed: the main loop makes its own.
+fn connect_refused(plugin: &Plugin, port: u16) -> bool {
+    match plugin.net_open(NetKind::Tcp, HOST, port) {
+        Ok((stream, _)) => {
+            let _ = plugin.net_close(stream);
+            false
+        }
+        Err(e) => matches!(e, PluginError::Api(e) if e.code == DENIED),
     }
 }
 

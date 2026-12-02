@@ -2111,7 +2111,7 @@ mod tests {
         assert_eq!(
             secrets_reply(Some(Staged::OnItsOwn)),
             "the running app gets its saved secrets when it restarts for its update, or, if you \
-             choose Not now on the update, after you quit Hideout and open it again"
+             choose Not now on the update, when you turn it off and on again on the Apps page"
         );
         for staged in [Some(Staged::OnReview), None] {
             assert_eq!(

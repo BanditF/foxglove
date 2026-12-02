@@ -520,9 +520,9 @@ fn the_drawn_secret_form_says_when_the_app_isnt_given_what_is_saved() {
     use hideout_panels::Inbound;
     const LINE: &str = "Hideout doesn't give this to Six. Allow \u{201c}Keep its own \
                         secrets\u{201d} for it on the Apps page.";
-    const NOT_YET: &str = "Hideout doesn't give this to Six yet. Quit Hideout from the tray \
-                           menu, then open Hideout again. Hideout's apps stop while it's \
-                           closed.";
+    const NOT_YET: &str = "Hideout doesn't give this to Six yet. It gets it when it starts \
+                           again: on the Apps page open More actions on its row, choose Turn \
+                           off, then choose Turn on.";
     let Some((mut host, draw)) = secret_form() else {
         return;
     };

@@ -1,10 +1,11 @@
 //! OBS's Hideout tile and page (docs/hideout-plugin-modules-ux.md). It only listens, so the
 //! tile has no Start or Stop: only "How to" while OBS can't be reached, "Enter password", and
 //! "How to allow" while Hideout doesn't let it connect to OBS or read the saved password
-//! (#1534). An Allow reaches the app when Hideout next starts it, so "How to allow it" ends
-//! with quitting Hideout and opening it again. "Try again", on the "Needs password" page only,
-//! reads the password again: it is never read on a timer. On a port other than
-//! [`LISTED_PORT`], a refused connection says "How to fix" instead.
+//! (#1534). "Try again", on the "Needs password" page and on both "How to allow it" pages, asks
+//! again, since Hideout gives a running app what was just allowed (#1558); nothing is asked on
+//! a timer. A
+//! "Try again" that is still refused says how to start the app again. On a port other than
+//! [`LISTED_PORT`], a refused connection says "How to fix" instead, with no "Try again".
 
 use foxglove_plugin::ui::{self, Button, Press, Tile};
 use serde_json::{json, Value};
@@ -18,23 +19,22 @@ pub const LISTED_PORT: u16 = 4455;
 pub const RETRY: &str = "retry";
 /// "Try again" while Hideout doesn't let this app read the password.
 const STILL_NOT_ALLOWED: &str = "Can't read the password. Allow “Keep its own secrets” for OBS \
-     on the Apps page, then quit Hideout and open it again. Hideout's apps stop while it's closed. \
-     This doesn't close OBS or stop a stream or recording.";
+     on the Apps page, then press Try again. If you already allowed it, on the Apps page open \
+     More actions on OBS's row, choose Turn off, then choose Turn on. This doesn't close OBS or \
+     stop a stream or recording.";
 /// "Try again" when reading the password failed for another reason.
 const NOT_READ: &str = "Couldn't read the password. Press Try again.";
 /// The log's line for [`Link::NotAllowed`].
 pub const NOT_ALLOWED_LOG: &str =
     "not allowed to read the password: allow \"Keep its own secrets\" for OBS in Hideout, \
-     then quit Hideout and open it again";
+     then press Try again on OBS's page";
 const ALLOW_STEPS: &str = "If you already allowed it, start at step 6.\n\
     1. In Hideout, open Apps.\n\
     2. Under “OBS · Permissions”, press Change….\n\
     3. If you don't see “Keep its own secrets”, press Show.\n\
     4. Tick “Keep its own secrets” if it isn't ticked.\n\
     5. Press the Allow button at the bottom.\n\
-    6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
-    This doesn't close OBS or stop a stream or recording.\n\
-    7. Open Hideout again.";
+    6. Come back to this page and press Try again.";
 
 #[cfg(test)]
 thread_local! {
@@ -64,7 +64,17 @@ pub fn cant_connect_log(port: u16) -> String {
     }
     format!(
         "not allowed to connect to OBS: allow \"Connect to 127.0.0.1 on port {port}\" for OBS \
-         in Hideout, then quit Hideout and open it again"
+         in Hideout, then press Try again on OBS's page"
+    )
+}
+
+/// "Try again" while Hideout still refuses the connection to `port`.
+fn still_cant_connect(port: u16) -> String {
+    format!(
+        "Can't connect to OBS. Allow “Connect to 127.0.0.1 on port {port}” for OBS on the Apps \
+         page, then press Try again. If you already allowed it, on the Apps page open More \
+         actions on OBS's row, choose Turn off, then choose Turn on. This doesn't close OBS or \
+         stop a stream or recording."
     )
 }
 
@@ -77,9 +87,7 @@ fn connect_steps(port: u16) -> String {
          3. Tick “Connect to 127.0.0.1 on port {port}”.\n\
          4. Tick “I understand” under it.\n\
          5. Press the Allow button at the bottom.\n\
-         6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
-         This doesn't close OBS or stop a stream or recording.\n\
-         7. Open Hideout again."
+         6. Come back to this page and press Try again."
     )
 }
 
@@ -90,9 +98,8 @@ fn fix_steps(port: u16) -> String {
          1. In OBS, open Tools > WebSocket Server Settings.\n\
          2. Set Server Port to {LISTED_PORT}.\n\
          3. In Hideout, open OBS's app file and remove “--port {port}” from its run line.\n\
-         4. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. \
-         This doesn't close OBS or stop a stream or recording.\n\
-         5. Open Hideout again."
+         4. On Hideout's Apps page, open More actions on OBS's row and choose Turn off.\n\
+         5. Choose Turn on. This doesn't close OBS or stop a stream or recording."
     )
 }
 
@@ -115,9 +122,13 @@ pub enum Link {
 }
 
 impl Link {
-    /// Whether the page has the "Try again" button.
-    pub fn offers_retry(&self) -> bool {
-        matches!(self, Link::NeedsPassword)
+    /// Whether the page has the "Try again" button; `port` is where OBS is expected.
+    pub fn offers_retry(&self, port: u16) -> bool {
+        match self {
+            Link::NeedsPassword | Link::NotAllowed => true,
+            Link::CantConnect => listed(port),
+            _ => false,
+        }
     }
 }
 
@@ -143,14 +154,30 @@ pub fn link_after(ended: Result<&Status, &str>, denied: bool) -> Link {
     }
 }
 
-/// The answer to "Try again": what to show next, or the refusal Hideout shows with the page
-/// unchanged. `obs_open`: whether OBS has a window open, if the app watch can say.
+/// The answer to "Try again" where it reads the password: what to show next, or the refusal
+/// Hideout shows with the page unchanged. `obs_open`: whether OBS has a window open, if the app
+/// watch can say.
 pub fn retry(read: Read, obs_open: Option<bool>) -> Result<Link, &'static str> {
     match read {
         Read::Denied => Err(STILL_NOT_ALLOWED),
         Read::Failed => Err(NOT_READ),
-        Read::Allowed if obs_open == Some(false) => Ok(Link::Closed),
-        Read::Allowed => Ok(Link::Connecting),
+        Read::Allowed => Ok(trying(obs_open)),
+    }
+}
+
+/// The same on a refused connection to `port`; `refused`: Hideout still refuses it.
+pub fn retry_connect(refused: bool, port: u16, obs_open: Option<bool>) -> Result<Link, String> {
+    if refused {
+        return Err(still_cant_connect(port));
+    }
+    Ok(trying(obs_open))
+}
+
+/// What a "Try again" that was let through shows.
+fn trying(obs_open: Option<bool>) -> Link {
+    match obs_open {
+        Some(false) => Link::Closed,
+        _ => Link::Connecting,
     }
 }
 
@@ -240,20 +267,23 @@ pub fn panels(link: &Link, port: u16) -> Vec<Value> {
     // Announced when it changes, and where focus goes after "Try again".
     now["children"][0]["props"]["live"] = json!(true);
     let mut page = vec![now];
-    let allow = |title: &str, steps: &str| {
-        ui::section("allow", title, vec![ui::markdown("allow-steps", steps)])
+    let button = link.offers_retry(port).then(try_again);
+    let allow = |title: &str, steps: &str, button: Option<Value>| {
+        let mut children = vec![ui::markdown("allow-steps", steps)];
+        children.extend(button);
+        ui::section("allow", title, children)
     };
     match link {
-        Link::NotAllowed => page.push(allow("How to allow it", ALLOW_STEPS)),
+        Link::NotAllowed => page.push(allow("How to allow it", ALLOW_STEPS, button)),
         Link::CantConnect if listed(port) => {
-            page.push(allow("How to allow it", &connect_steps(port)))
+            page.push(allow("How to allow it", &connect_steps(port), button))
         }
-        Link::CantConnect => page.push(allow("How to fix it", &fix_steps(port))),
+        Link::CantConnect => page.push(allow("How to fix it", &fix_steps(port), button)),
         Link::Unreachable => page.push(connect(port, "\n\nHideout connects by itself.", None)),
         Link::NeedsPassword => page.push(connect(
             port,
             "\n5. Come back to this page and press Try again.",
-            Some(try_again()),
+            button,
         )),
         Link::Closed | Link::Connecting | Link::On(_) => {}
     }
@@ -363,14 +393,31 @@ mod tests {
     }
 
     #[test]
+    fn try_again_on_a_refused_connection_answers_both_ways() {
+        for open in [Some(true), Some(false), None] {
+            assert_eq!(
+                retry_connect(true, 4455, open).unwrap_err(),
+                "Can't connect to OBS. Allow “Connect to 127.0.0.1 on port 4455” for OBS on the \
+                 Apps page, then press Try again. If you already allowed it, on the Apps page \
+                 open More actions on OBS's row, choose Turn off, then choose Turn on. This \
+                 doesn't close OBS or stop a stream or recording."
+            );
+        }
+        assert_eq!(retry_connect(false, 4455, Some(true)), Ok(Link::Connecting));
+        assert_eq!(retry_connect(false, 4455, None), Ok(Link::Connecting));
+        assert_eq!(retry_connect(false, 4455, Some(false)), Ok(Link::Closed));
+    }
+
+    #[test]
     fn try_again_answers_each_way_the_read_can_go() {
         for open in [Some(true), Some(false), None] {
             assert_eq!(
                 retry(Read::Denied, open),
                 Err(
                     "Can't read the password. Allow “Keep its own secrets” for OBS on the Apps \
-                     page, then quit Hideout and open it again. Hideout's apps stop while it's \
-                     closed. This doesn't close OBS or stop a stream or recording."
+                     page, then press Try again. If you already allowed it, on the Apps page \
+                     open More actions on OBS's row, choose Turn off, then choose Turn on. This \
+                     doesn't close OBS or stop a stream or recording."
                 )
             );
             assert_eq!(
@@ -407,16 +454,14 @@ mod tests {
              3. If you don't see “Keep its own secrets”, press Show.\n\
              4. Tick “Keep its own secrets” if it isn't ticked.\n\
              5. Press the Allow button at the bottom.\n\
-             6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
-             again. This doesn't close OBS or stop a stream or recording.\n\
-             7. Open Hideout again."
+             6. Come back to this page and press Try again."
         );
-        assert_eq!(section["children"].as_array().unwrap().len(), 1);
-        assert!(node(&Link::NotAllowed, RETRY).is_none());
+        assert_eq!(section["children"].as_array().unwrap().len(), 2);
+        assert_eq!(section["children"][1]["id"], RETRY);
         assert_eq!(
             NOT_ALLOWED_LOG,
             "not allowed to read the password: allow \"Keep its own secrets\" for OBS in \
-             Hideout, then quit Hideout and open it again"
+             Hideout, then press Try again on OBS's page"
         );
         assert!(node(&Link::NotAllowed, "connect").is_none());
         let t = tile(&Link::Connecting, 4455);
@@ -451,17 +496,15 @@ mod tests {
              3. Tick “Connect to 127.0.0.1 on port 4455”.\n\
              4. Tick “I understand” under it.\n\
              5. Press the Allow button at the bottom.\n\
-             6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
-             again. This doesn't close OBS or stop a stream or recording.\n\
-             7. Open Hideout again."
+             6. Come back to this page and press Try again."
         );
-        assert_eq!(section["children"].as_array().unwrap().len(), 1);
-        assert!(node(&Link::CantConnect, RETRY).is_none());
+        assert_eq!(section["children"].as_array().unwrap().len(), 2);
+        assert_eq!(section["children"][1]["id"], RETRY);
         assert!(node(&Link::CantConnect, "connect").is_none());
         assert_eq!(
             cant_connect_log(4455),
             "not allowed to connect to OBS: allow \"Connect to 127.0.0.1 on port 4455\" for OBS in \
-             Hideout, then quit Hideout and open it again"
+             Hideout, then press Try again on OBS's page"
         );
     }
 
@@ -503,9 +546,8 @@ mod tests {
              1. In OBS, open Tools > WebSocket Server Settings.\n\
              2. Set Server Port to 4455.\n\
              3. In Hideout, open OBS's app file and remove “--port 4460” from its run line.\n\
-             4. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it \
-             again. This doesn't close OBS or stop a stream or recording.\n\
-             5. Open Hideout again."
+             4. On Hideout's Apps page, open More actions on OBS's row and choose Turn off.\n\
+             5. Choose Turn on. This doesn't close OBS or stop a stream or recording."
         );
         assert_eq!(section["children"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -517,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn try_again_is_on_needs_password_only_and_moves_the_focus_to_the_outcome() {
+    fn try_again_is_where_asking_again_can_help_and_moves_the_focus_to_the_outcome() {
         let all = [
             Link::Closed,
             Link::Unreachable,
@@ -528,11 +570,12 @@ mod tests {
             Link::On(status(true, false, false)),
         ];
         for link in all {
-            assert_eq!(
-                node(&link, RETRY).is_some(),
-                link.offers_retry(),
-                "{link:?}"
+            let asks = matches!(
+                link,
+                Link::CantConnect | Link::NeedsPassword | Link::NotAllowed
             );
+            assert_eq!(node(&link, RETRY).is_some(), asks, "{link:?}");
+            assert_eq!(link.offers_retry(4455), asks, "{link:?}");
             assert_eq!(node(&link, "now-value").unwrap()["props"]["live"], true);
             let Some(button) = node(&link, RETRY) else {
                 continue;
@@ -553,5 +596,9 @@ mod tests {
             .as_str()
             .unwrap()
             .ends_with("Settings below.\n\nHideout connects by itself."));
+        // A port Hideout can't allow: asking again can't help.
+        assert!(!Link::CantConnect.offers_retry(4460));
+        let other = panels(&Link::CantConnect, 4460)[1].to_string();
+        assert!(!other.contains("Try again"), "{other}");
     }
 }

@@ -10,7 +10,8 @@
 //! - When the sender stops (stream terminated, or 2.5 s without data, E1.31's loss timeout),
 //!   or the plugin stops, the leases end and Foxglove gives the lights back as they were.
 //! - When Hideout doesn't let it listen, at start or after it stopped listening for the app,
-//!   the lights go back and the tile and page say how to allow it. The app stays running (#1534).
+//!   the lights go back and the tile and page say how to allow it. The app stays running (#1534),
+//!   and after an Allow the page's "Try again" listens once more (#1558).
 //!
 //! Options (in `plugin.toml`'s `run`): `--universe N` (1), `--start-channel N` (1), `--leds N`
 //! (every LED sent), `--max-hz N` (10). `--send-test R G B [--seq N] [--stop]` sends one frame
@@ -21,7 +22,9 @@ mod e131;
 mod host_test;
 mod module_ui;
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, UdpSocket};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -133,24 +136,38 @@ enum Wake {
     /// Foxglove's side of the listen is gone.
     NetGone,
     Ui(UiIn),
+    /// No more panel messages: Foxglove is gone.
+    UiGone,
 }
 
-/// The frames and Hideout's panel messages in one queue, each forwarded by its own thread.
-fn wakes(
-    frames: std::sync::mpsc::Receiver<NetEvent>,
-    ui: Option<std::sync::mpsc::Receiver<UiIn>>,
-) -> std::sync::mpsc::Receiver<Wake> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let net = tx.clone();
+/// Forwards one listen's frames into the queue. Nothing comes after the word that it closed, so
+/// a later listen's frames can share the queue.
+fn forward_frames(frames: Receiver<NetEvent>, wake: Sender<Wake>) {
     std::thread::spawn(move || {
-        if frames.into_iter().all(|e| net.send(Wake::Net(e)).is_ok()) {
-            let _ = net.send(Wake::NetGone);
+        for e in frames {
+            let closed = matches!(e, NetEvent::Closed(_));
+            if wake.send(Wake::Net(e)).is_err() || closed {
+                return;
+            }
+        }
+        let _ = wake.send(Wake::NetGone);
+    });
+}
+
+/// Forwards Hideout's panel messages into the queue.
+fn forward_ui(ui: Receiver<UiIn>, wake: Sender<Wake>) {
+    std::thread::spawn(move || {
+        if ui.into_iter().all(|m| wake.send(Wake::Ui(m)).is_ok()) {
+            let _ = wake.send(Wake::UiGone);
         }
     });
-    if let Some(ui) = ui {
-        std::thread::spawn(move || ui.into_iter().all(|m| tx.send(Wake::Ui(m)).is_ok()));
+}
+
+/// Which of Hideout's panels are on screen, from a `ui.visibility` notice.
+fn note_visible(visible: &mut HashMap<String, bool>, m: &UiIn) {
+    if let Some(v) = m.visible() {
+        visible.insert(m.panel().to_string(), v);
     }
-    rx
 }
 
 /// Whether Hideout refused `e`'s listen: this app isn't allowed to.
@@ -158,13 +175,66 @@ fn refused(e: &PluginError) -> bool {
     matches!(e, PluginError::Api(e) if e.code == DENIED)
 }
 
-/// Hideout doesn't let this app listen: logs how to allow it, and answers the panels' messages
-/// until Hideout goes away. An Allow reaches the app only at its next start.
-fn cant_listen(plugin: &Plugin, port: u16, messages: impl Iterator<Item = UiIn>) {
-    eprintln!("openrgb-e131: {}", module_ui::cant_listen_log(port));
-    for m in messages {
-        if let Some(id) = &m.id {
-            let _ = plugin.reply(id, Ok(()));
+/// Listens on `port` through Foxglove: localhost only, so other machines can't drive the
+/// lights. While it can't, the tile and page say why and the app waits for "Try again" (contract
+/// §7.7, #1558). `Err`: nothing to wait for, with what [`run`] returns.
+fn listen(
+    plugin: &Plugin,
+    port: u16,
+    panels: &mut Panels,
+    wake: Option<&Receiver<Wake>>,
+    visible: &mut HashMap<String, bool>,
+) -> Result<Receiver<NetEvent>, bool> {
+    // The "Try again" to answer, and whether Hideout had refused the listen before it.
+    let mut pressed = None;
+    loop {
+        let e = match plugin.listen_udp(port) {
+            Ok(frames) => {
+                if let Some((id, _)) = &pressed {
+                    let _ = plugin.reply(id, Ok(()));
+                }
+                return Ok(frames);
+            }
+            Err(e) => e,
+        };
+        let denied = refused(&e);
+        panels.show(module_ui::panels(&match denied {
+            true => module_ui::Feed::CantListen { port },
+            false => module_ui::Feed::PortBusy { port },
+        }));
+        if let Some((id, was_denied)) = pressed.take() {
+            // Still not allowed: said as the answer, with the page unchanged.
+            let answer = match denied && was_denied {
+                true => Err(module_ui::still_cant_listen(port)),
+                false => Ok(()),
+            };
+            let _ = plugin.reply(&id, answer);
+        }
+        // Neither is a crash (contract §7.7): Hideout shows it and the plugin waits. Foxglove
+        // has no panel for it, so there the plugin stops.
+        let (true, Some(wake)) = (panels.on(), wake) else {
+            eprintln!("openrgb-e131: can't listen on 127.0.0.1:{port}: {e}");
+            return Err(false);
+        };
+        match denied {
+            true => eprintln!("openrgb-e131: {}", module_ui::cant_listen_log(port)),
+            false => eprintln!("openrgb-e131: can't listen on 127.0.0.1:{port}: {e}"),
+        }
+        loop {
+            match wake.recv() {
+                Ok(Wake::Ui(m)) => {
+                    note_visible(visible, &m);
+                    let Some(id) = &m.id else { continue };
+                    if m.node() == module_ui::RETRY {
+                        pressed = Some((id.clone(), denied));
+                        break;
+                    }
+                    let _ = plugin.reply(id, Ok(()));
+                }
+                // What an ended listen left behind.
+                Ok(Wake::Net(_) | Wake::NetGone) => {}
+                Ok(Wake::UiGone) | Err(_) => return Err(true),
+            }
         }
     }
 }
@@ -233,179 +303,149 @@ fn main() {
 /// The app, until the host goes away or stops listening for it. False when it never listened
 /// and the host has no panels to say why.
 fn run(plugin: Arc<Plugin>, opts: &Options) -> bool {
-    // Localhost only: other machines can't drive the lights. Foxglove does the listening.
     // Hideout's tile and page (Foxglove refuses them once and they stay off).
     let mut panels = Panels::new(plugin.clone());
+    let (tx, wake) = mpsc::channel();
     let ui = plugin.ui_inbox();
-    let frames = loop {
-        match plugin.listen_udp(opts.port) {
-            Ok(rx) => break rx,
-            Err(e) => {
-                let denied = refused(&e);
-                let port = opts.port;
-                panels.show(module_ui::panels(&match denied {
-                    true => module_ui::Feed::CantListen { port },
-                    false => module_ui::Feed::PortBusy { port },
-                }));
-                // Neither is a crash (contract §7.7): Hideout shows it and the plugin waits,
-                // for a busy port until Try again. Foxglove has no panel for it, so there the
-                // plugin stops as before.
-                let (true, Some(ui)) = (panels.on(), &ui) else {
-                    eprintln!("openrgb-e131: can't listen on 127.0.0.1:{port}: {e}");
-                    return false;
-                };
-                if denied {
-                    cant_listen(&plugin, port, ui.iter());
-                    return true;
-                }
-                eprintln!("openrgb-e131: can't listen on 127.0.0.1:{port}: {e}");
-                loop {
-                    let Ok(m) = ui.recv() else { return true };
-                    if let Some(id) = &m.id {
-                        let _ = plugin.reply(id, Ok(()));
-                        if m.node() == "retry" {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    };
-    let wake = wakes(frames, ui);
+    let has_ui = ui.is_some();
+    if let Some(ui) = ui {
+        forward_ui(ui, tx.clone());
+    }
     let mut ever = false;
     // Since when nothing came, for the quiet caption ("Last colours 3 min ago").
     let mut quiet_since: Option<Instant> = None;
     // Hideout's panels on screen (`ui.visibility`): the caption's age moves only while one is.
-    let mut visible: std::collections::HashMap<String, bool> = Default::default();
+    let mut visible = HashMap::new();
     let waiting = |ever: bool, since: Option<Instant>| module_ui::Feed::Waiting {
         ever,
         ago: since.map(|t| t.elapsed()),
     };
-    panels.show(module_ui::panels(&waiting(ever, quiet_since)));
     let period = Duration::from_millis(1000 / u64::from(opts.max_hz));
-    // The last sequence number per sender (E1.31 numbers frames per source).
-    let mut last_seq: Option<([u8; 16], u8)> = None;
-    // Held while a stream runs; dropping them gives the lights back.
-    let mut leases: Option<Vec<Lease>> = None;
-    let mut last_data = Instant::now();
-    let mut wanted: Option<Hsb> = None;
-    let mut sent: Option<Hsb> = None;
-    let mut next_send = Instant::now();
+    // One round per listen: a refused one comes back here once it is allowed.
     loop {
-        // Foxglove gone (stopped, or killed): don't linger.
-        if plugin.is_closed() {
-            return true;
+        let waits = has_ui.then_some(&wake);
+        match listen(&plugin, opts.port, &mut panels, waits, &mut visible) {
+            Ok(frames) => forward_frames(frames, tx.clone()),
+            Err(done) => return done,
         }
-        let mut stop = false;
-        // Idle: block until a frame or a panel message comes (#281). Showing: wake also when
-        // the stream counts as lost, or when a held-back colour may go out. Quiet with a panel
-        // on screen: wake when the caption's age next reads differently (one-shot deadlines).
-        let deadline = if leases.is_some() {
-            let lost = last_data + LOSS_TIMEOUT;
-            Some(if wanted.is_some() && wanted != sent {
-                lost.min(next_send)
-            } else {
-                lost
-            })
-        } else {
-            quiet_since
-                .filter(|_| ever && visible.values().any(|v| *v))
-                .map(|t| Instant::now() + module_ui::next_change(t.elapsed()))
-        };
-        let event = match deadline {
-            Some(at) => wake.recv_timeout(at.saturating_duration_since(Instant::now())),
-            None => wake
-                .recv()
-                .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
-        };
-        let received = match event {
-            Ok(Wake::Net(NetEvent::Data(bytes, from))) => Some((bytes, from.unwrap_or_default())),
-            // Foxglove stopped listening, or went away.
-            Ok(Wake::Net(NetEvent::Closed(why))) => {
-                // The lights go back before anything else.
-                drop(leases.take());
-                // Hideout stops listening for an app that may no longer listen, so one more
-                // listen says whether that is why (#1534).
-                if panels.on() && plugin.listen_udp(opts.port).is_err_and(|e| refused(&e)) {
-                    let port = opts.port;
-                    panels.show(module_ui::panels(&module_ui::Feed::CantListen { port }));
-                    cant_listen(
-                        &plugin,
-                        port,
-                        wake.iter().filter_map(|w| match w {
-                            Wake::Ui(m) => Some(m),
-                            _ => None,
-                        }),
-                    );
-                    return true;
-                }
-                eprintln!("openrgb-e131: Foxglove stopped listening: {why}");
+        panels.show(module_ui::panels(&waiting(ever, quiet_since)));
+        // The last sequence number per sender (E1.31 numbers frames per source).
+        let mut last_seq: Option<([u8; 16], u8)> = None;
+        // Held while a stream runs; dropping them gives the lights back.
+        let mut leases: Option<Vec<Lease>> = None;
+        let mut last_data = Instant::now();
+        let mut wanted: Option<Hsb> = None;
+        let mut sent: Option<Hsb> = None;
+        let mut next_send = Instant::now();
+        'follow: loop {
+            // Foxglove gone (stopped, or killed): don't linger.
+            if plugin.is_closed() {
                 return true;
             }
-            Ok(Wake::NetGone) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return true
-            }
-            Ok(Wake::Ui(m)) => {
-                if let Some(v) = m.visible() {
-                    visible.insert(m.panel().to_string(), v);
+            let mut stop = false;
+            // Idle: block until a frame or a panel message comes (#281). Showing: wake also when
+            // the stream counts as lost, or when a held-back colour may go out. Quiet with a panel
+            // on screen: wake when the caption's age next reads differently (one-shot deadlines).
+            let deadline = if leases.is_some() {
+                let lost = last_data + LOSS_TIMEOUT;
+                Some(if wanted.is_some() && wanted != sent {
+                    lost.min(next_send)
+                } else {
+                    lost
+                })
+            } else {
+                quiet_since
+                    .filter(|_| ever && visible.values().any(|v| *v))
+                    .map(|t| Instant::now() + module_ui::next_change(t.elapsed()))
+            };
+            let event = match deadline {
+                Some(at) => wake.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => wake.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let received = match event {
+                Ok(Wake::Net(NetEvent::Data(bytes, from))) => {
+                    Some((bytes, from.unwrap_or_default()))
                 }
-                if let Some(id) = &m.id {
-                    // Its only button opens the page; nothing else sends a click.
-                    let _ = plugin.reply(id, Ok(()));
+                // Foxglove stopped listening, or went away.
+                Ok(Wake::Net(NetEvent::Closed(why))) => {
+                    // The lights go back before anything else.
+                    if leases.take().is_some() {
+                        quiet_since = Some(last_data);
+                    }
+                    // Hideout stops listening for an app that may no longer listen, so one more
+                    // listen says whether that is why (#1534).
+                    // A host that has gone is asked nothing.
+                    let ask = panels.on() && !plugin.is_closed();
+                    if ask && plugin.listen_udp(opts.port).is_err_and(|e| refused(&e)) {
+                        break 'follow;
+                    }
+                    eprintln!("openrgb-e131: Foxglove stopped listening: {why}");
+                    return true;
                 }
-                None
+                Ok(Wake::NetGone | Wake::UiGone) | Err(RecvTimeoutError::Disconnected) => {
+                    return true
+                }
+                Ok(Wake::Ui(m)) => {
+                    note_visible(&mut visible, &m);
+                    if let Some(id) = &m.id {
+                        // A press on a page that has since changed.
+                        let _ = plugin.reply(id, Ok(()));
+                    }
+                    None
+                }
+                Err(RecvTimeoutError::Timeout) => None,
+            };
+            if leases.is_none() && received.is_none() {
+                // Quiet: the caption shows the age now (a no-op when it reads the same).
+                panels.show(module_ui::panels(&waiting(ever, quiet_since)));
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-        };
-        if leases.is_none() && received.is_none() {
-            // Quiet: the caption shows the age now (a no-op when it reads the same).
-            panels.show(module_ui::panels(&waiting(ever, quiet_since)));
-        }
-        if let Some((buf, from)) = received {
-            if let Some(p) = e131::parse(&buf).filter(|p| p.universe == opts.universe && !p.preview)
-            {
-                if last_seq
-                    .is_some_and(|(cid, last)| cid == p.cid && e131::is_stale(last, p.sequence))
-                    && !p.terminated
+            if let Some((buf, from)) = received {
+                if let Some(p) =
+                    e131::parse(&buf).filter(|p| p.universe == opts.universe && !p.preview)
                 {
-                    continue;
-                }
-                last_seq = Some((p.cid, p.sequence));
-                last_data = Instant::now();
-                if p.terminated {
-                    stop = true;
-                } else if let Some(rgb) = average(p.channels, opts.start_channel, opts.leds) {
-                    let color = hsb(rgb);
-                    if leases.is_none() {
-                        eprintln!("openrgb-e131: first frame from {from} (universe {}): taking the lights", p.universe);
-                        leases = Some(take_over(&plugin, color));
-                        ever = true;
-                        quiet_since = None;
-                        panels.show(module_ui::panels(&module_ui::Feed::Following));
-                        sent = Some(color);
-                        next_send = Instant::now() + period;
+                    if last_seq
+                        .is_some_and(|(cid, last)| cid == p.cid && e131::is_stale(last, p.sequence))
+                        && !p.terminated
+                    {
+                        continue;
                     }
-                    wanted = Some(color);
+                    last_seq = Some((p.cid, p.sequence));
+                    last_data = Instant::now();
+                    if p.terminated {
+                        stop = true;
+                    } else if let Some(rgb) = average(p.channels, opts.start_channel, opts.leds) {
+                        let color = hsb(rgb);
+                        if leases.is_none() {
+                            eprintln!("openrgb-e131: first frame from {from} (universe {}): taking the lights", p.universe);
+                            leases = Some(take_over(&plugin, color));
+                            ever = true;
+                            quiet_since = None;
+                            panels.show(module_ui::panels(&module_ui::Feed::Following));
+                            sent = Some(color);
+                            next_send = Instant::now() + period;
+                        }
+                        wanted = Some(color);
+                    }
                 }
             }
-        }
-        let now = Instant::now();
-        if leases.is_some() && (stop || now.duration_since(last_data) > LOSS_TIMEOUT) {
-            // The leases end; Foxglove puts the lights back (and confirms them).
-            (leases, wanted, sent, last_seq) = (None, None, None, None);
-            quiet_since = Some(last_data);
-            panels.show(module_ui::panels(&waiting(ever, quiet_since)));
-            continue;
-        }
-        if let (Some(held), Some(color)) = (&leases, wanted) {
-            if sent != Some(color) && now >= next_send {
-                for lease in held {
-                    if let Err(e) = lease.set(color) {
-                        eprintln!("openrgb-e131: lighting: {e}");
+            let now = Instant::now();
+            if leases.is_some() && (stop || now.duration_since(last_data) > LOSS_TIMEOUT) {
+                // The leases end; Foxglove puts the lights back (and confirms them).
+                (leases, wanted, sent, last_seq) = (None, None, None, None);
+                quiet_since = Some(last_data);
+                panels.show(module_ui::panels(&waiting(ever, quiet_since)));
+                continue;
+            }
+            if let (Some(held), Some(color)) = (&leases, wanted) {
+                if sent != Some(color) && now >= next_send {
+                    for lease in held {
+                        if let Err(e) = lease.set(color) {
+                            eprintln!("openrgb-e131: lighting: {e}");
+                        }
                     }
+                    sent = Some(color);
+                    next_send = now + period;
                 }
-                sent = Some(color);
-                next_send = now + period;
             }
         }
     }

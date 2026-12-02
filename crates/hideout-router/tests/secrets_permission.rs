@@ -5,6 +5,8 @@
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use hideout_contract::capability::{Capability, Holder, SecretsAccess, Source};
@@ -268,19 +270,74 @@ fn an_allow_reaches_a_running_pipe_app_only_as_the_program_it_is_for() {
     }
 }
 
-/// With the program check installed, an Allow reaches an app that is already connected over its
-/// own pipes only when it connects again.
+/// What must hold (#1558): with the program check installed, an Allow reaches a running bridged
+/// app at once only when the process the hub started for that connection runs the very program
+/// the Allow is for. A turn-off reaches it either way.
 #[test]
-fn an_allow_reaches_a_connected_app_at_its_next_connection() {
-    let mut router = with_app();
-    router.set_identity_lookup(Box::new(|_, _| None));
-    router.set_secret(ID, "pw", Some("mine".into()), 1);
-    let running = connect(&mut router);
-    router.bind_module_grants(ID, r"C:\test\example.exe", &"a".repeat(64));
-    router.set_module_grants_for(ID, vec!["secrets".into()], "");
-    refused(get(&mut router, running));
-    let next = connect(&mut router);
-    assert_eq!(get(&mut router, next)["result"], json!({"value": "mine"}));
+fn an_allow_reaches_a_running_bridged_app_only_as_the_program_it_is_for() {
+    const EXE: &str = r"C:\test\example.exe";
+    const STARTED: u32 = 41;
+    for (case, bound, sha, pid, served) in [
+        ("the program allowed", EXE, "a", STARTED, true),
+        ("other contents", EXE, "b", STARTED, false),
+        ("another path", r"C:\test\other.exe", "a", STARTED, false),
+        ("a process the hub can't tell", EXE, "a", 42, false),
+    ] {
+        let mut router = with_app();
+        router.set_identity_lookup(Box::new(|id, pid| {
+            (id == ID && pid == Some(STARTED)).then(|| (EXE.to_string(), "a".repeat(64)))
+        }));
+        router.set_secret(ID, "pw", Some("mine".into()), 1);
+        router.secrets_status(ID, 2);
+        let running = connect(&mut router);
+        // The hub records the process after attaching its connection.
+        router.set_peer_pid(running, pid);
+        refused(get(&mut router, running));
+        router.bind_module_grants(ID, bound, &sha.repeat(64));
+        let out = router.set_module_grants_for(ID, vec!["secrets".into()], "");
+        if served {
+            assert_eq!(told(&out), [SecretsAccess::Allowed], "{case}");
+            assert_eq!(
+                get(&mut router, running)["result"],
+                json!({"value": "mine"}),
+                "{case}"
+            );
+        } else {
+            assert_eq!(told(&out), [SecretsAccess::NotYet], "{case}");
+            refused(get(&mut router, running));
+        }
+        router.drop_module_grants(ID, None);
+        all_refused(&mut router, running);
+    }
+}
+
+/// What must hold: a running copy of a withdrawn version is not looked at again, so an Allow
+/// gives it nothing.
+#[test]
+fn an_allow_never_looks_at_a_withdrawn_running_app() {
+    const EXE: &str = r"C:\test\example.exe";
+    for withdrawn in [false, true] {
+        let mut router = with_app();
+        let looked = Arc::new(AtomicUsize::new(0));
+        let count = looked.clone();
+        router.set_identity_lookup(Box::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Some((EXE.to_string(), "a".repeat(64)))
+        }));
+        router.secrets_status(ID, 1);
+        connect(&mut router);
+        if withdrawn {
+            router.revoke(ID, "1.0.0", "withdrawn");
+        }
+        router.bind_module_grants(ID, EXE, &"a".repeat(64));
+        let out = router.set_module_grants_for(ID, vec!["secrets".into()], "");
+        assert_eq!(looked.load(Ordering::SeqCst) == 0, withdrawn);
+        assert_eq!(
+            told(&out) == [SecretsAccess::Allowed],
+            !withdrawn,
+            "{out:?}"
+        );
+    }
 }
 
 /// A hub that starts from the install record holds to it.

@@ -139,7 +139,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   while the module runs. Wider: after the user's Allow the calls the module makes next are
   checked against the wider grant, with no restart, on each connection whose verified program
   (path and hash, §7.5) is the one the Allow was bound to; an instance of another build, or
-  one with no verified identity, keeps what it has until its next start. Narrower: after a
+  one with no verified identity, keeps what it has until its next start. A bridged connection
+  (§8.2) has no identity from `initialize` (#1558): at each such Allow the hub looks up the
+  program of the process it started or took back for the app, only when that process is the
+  connection's, and compares it. A withdrawn version is not looked up, and the answer is not
+  kept, so it never serves a keyboard grant. Narrower: after a
   turn-off (or a narrowing from the file) the next calls of every connection are checked
   against the narrower grant at once, and a fact subscription or app watch the connection may
   no longer hold ends. Not touched by this: leases the module holds as a caller, channels it
@@ -1625,13 +1629,13 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   answer 5, "Not allowed in Hideout yet. The user can allow it there.", before the name is
   looked at, and nothing is read, written or removed. Saved values are kept, and the user's own
   Save and Remove in the app's settings work either way; the settings say that Hideout doesn't
-  give the app what is saved, and, while a running instance connected without it, to quit
-  Hideout and open it again. This is what the hub answers, not what an app that runs as an
+  give the app what is saved, and, while a running instance connected without it, to turn
+  the app off and on again. This is what the hub answers, not what an app that runs as an
   ordinary program can do on its own: for such an app the permission is marked as not limited
   (#1529), and as not checked while Hideout couldn't check how it runs (#1534, §7.9). A value an app read earlier stays with that running instance. An Allow reaches a
-  running instance under the rule for a wider grant (v1.22): an instance whose program the hub
-  has not checked against the one the Allow is for, which today includes a bridged one (§8.2),
-  reads from its next start.
+  running instance under the rule for a wider grant (v1.22), a bridged one (§8.2) included
+  (#1558): an instance whose program the hub can't check against the one the Allow is for reads
+  from its next start.
 
 ### 6.4 Approval
 

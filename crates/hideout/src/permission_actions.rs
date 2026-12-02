@@ -3221,8 +3221,8 @@ mod tests {
         let reg = Registry::open_from_env(&f.home).unwrap();
         let mut conn = None;
         f.ui.hub.act(|r| {
-            // As the supervisor sets the router up: no image is recorded for an app on a stdio
-            // connection, so a running one takes a wider grant only when it connects again.
+            // A copy Hideout can't tell is the allowed program (as one taken back from an
+            // earlier Hideout): it takes a wider grant only when it starts again.
             r.set_identity_lookup(Box::new(|_, _| None));
             r.load_registry(&reg);
             let c = r.connect(hideout_router::Origin::Bridged(ID.into()));

@@ -691,9 +691,9 @@ Hideout keeps the secrets you enter for an app. It gives them to the app, and re
 removes them when the app asks, only while the app is allowed **Keep its own secrets**. Without
 that, you can still save and remove them, the app's settings say Hideout doesn't give it what is
 saved, and the saved values are kept. To change it, open **Apps** and press **Change…** under
-the app's permissions. If the app is already running when you allow it, quit Hideout from the
-tray menu, then open Hideout again. Hideout's apps stop until you open it again. This doesn't
-close OBS or stop a stream or recording.
+the app's permissions. If the app is already running when you allow it, it gets them at once.
+If Hideout can't tell that the running app is the one you allowed, the app's settings say so: on
+the Apps page open **More actions** on its row, choose **Turn off**, then choose **Turn on**.
 
 Where the permission is marked **Not limited**, the app can do this on its own, whatever is
 chosen: an app that runs as an ordinary program is marked this way. Where it isn't marked,

@@ -48,6 +48,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "active",
                       "value": "Following"
                     },
@@ -156,6 +157,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "attention",
                       "value": "Waiting for OpenRGB"
                     },
@@ -280,6 +282,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "off",
                       "value": "Waiting for OpenRGB"
                     },
@@ -387,6 +390,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "attention",
                       "value": "Port 5568 is busy"
                     },
@@ -502,6 +506,7 @@
                   {
                     "id": "now-value",
                     "props": {
+                      "live": true,
                       "tone": "attention",
                       "value": "Can't listen for OpenRGB"
                     },
@@ -534,9 +539,17 @@
                   {
                     "id": "allow-steps",
                     "props": {
-                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OpenRGB · Permissions”, press Change….\n3. Tick “Receive network messages from this PC on port 5568”.\n4. Tick “I understand” under it.\n5. Press the Allow button at the bottom.\n6. In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This doesn't close OpenRGB.\n7. Open Hideout again."
+                      "text": "If you already allowed it, start at step 6.\n1. In Hideout, open Apps.\n2. Under “OpenRGB · Permissions”, press Change….\n3. Tick “Receive network messages from this PC on port 5568”.\n4. Tick “I understand” under it.\n5. Press the Allow button at the bottom.\n6. Come back to this page and press Try again."
                     },
                     "type": "markdown"
+                  },
+                  {
+                    "id": "retry",
+                    "props": {
+                      "focus_after": "now-value",
+                      "label": "Try again"
+                    },
+                    "type": "button"
                   }
                 ],
                 "id": "allow",

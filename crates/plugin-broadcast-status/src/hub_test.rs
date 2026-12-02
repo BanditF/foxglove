@@ -191,7 +191,8 @@ fn start_app_listing(hub: &Hub, port: u16, also_listed: Option<u16>) -> ConnId {
     let (from_app, to_hub) = io::pipe().unwrap();
     let conn = hub.attach(Origin::Bridged(ID.into()), from_app, to_app);
     std::thread::spawn(move || {
-        // The app's loop, which words a refused connection, runs on this thread.
+        // The app's loop, which words a refused connection, runs on this thread and hands the
+        // port on to the one that answers a press.
         crate::module_ui::ALSO_LISTED.set(also_listed);
         let plugin = Plugin::connect_over(from_hub, to_hub, "broadcast-status", "1.0.0")
             .expect("the app connects");
@@ -243,7 +244,7 @@ fn fixture_listing(left_out: &[&str], stand_in_listed: bool) -> Fixture {
         .collect();
 
     let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
-    // As Hideout installs it: no image is recorded for an app on a stdio connection.
+    // The program check is on, and can't tell what a running copy is until a test says so.
     router.set_identity_lookup(Box::new(|_, _| None));
     router.add_module(ModuleEntry {
         id: ID.into(),
@@ -279,10 +280,20 @@ fn fixture_listing(left_out: &[&str], stand_in_listed: bool) -> Fixture {
     }
 }
 
-/// What must hold: allowing it doesn't reach the copy of the app that is running; the copy
-/// started when Hideout is opened again reads the saved password and connects.
+/// Hideout's Allow of `all`, bound to the program the running copy is looked up as.
+fn allow_running(hub: &Hub, all: Vec<String>) {
+    const EXE: &str = r"C:\test\broadcast-status.exe";
+    hub.act(|r| {
+        r.set_identity_lookup(Box::new(|_, _| Some((EXE.to_string(), "a".repeat(64)))));
+        r.bind_module_grants(ID, EXE, &"a".repeat(64));
+        r.set_module_grants(ID, all)
+    });
+}
+
+/// What must hold (#1558): after an Allow, "Try again" on the running copy reads the saved
+/// password and connects; nothing is started again.
 #[test]
-fn an_allow_reaches_the_app_when_it_is_started_again() {
+fn an_allow_reaches_the_running_app_and_try_again_connects() {
     let Fixture {
         mut hideout,
         hub,
@@ -291,26 +302,72 @@ fn an_allow_reaches_the_app_when_it_is_started_again() {
     } = fixture(&["secrets"]);
     // The user saved the password.
     hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
-
-    let running = start_app(&hub, port);
+    start_app(&hub, port);
 
     let page = hideout.shows("Can't read the password");
     assert!(page.contains("How to allow it"), "{page}");
-    assert!(page.contains("choose Quit Hideout"), "{page}");
-    assert!(!page.contains("Try again"), "{page}");
+    assert!(page.contains("press Try again"), "{page}");
+    assert!(!page.contains("Quit Hideout"), "{page}");
+    // Not allowed yet.
+    let still = hideout.press().expect_err("refused").to_string();
+    assert!(still.contains("Can't read the password. Allow"), "{still}");
 
-    // The user allows it. The running copy is still refused: a press it may still get from an
-    // older page changes nothing.
-    hub.act(|r| r.set_module_grants(ID, all));
+    allow_running(&hub, all);
     assert_eq!(hideout.press(), Ok(json!({})));
+    hideout.shows("Off air");
+}
+
+/// What must hold: where Hideout can't tell the running copy is the program the Allow is for, it
+/// stays refused, "Try again" says how to start it again, and the next copy connects.
+#[test]
+fn an_allow_hideout_cant_give_the_running_app_waits_for_its_next_start() {
+    let Fixture {
+        mut hideout,
+        hub,
+        port,
+        all,
+    } = fixture(&["secrets"]);
+    hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
+    let running = start_app(&hub, port);
+    hideout.shows("Can't read the password");
+
+    // The fixture's lookup answers nothing.
+    hub.act(|r| r.set_module_grants(ID, all));
+    let still = hideout.press().expect_err("refused").to_string();
+    assert!(
+        still.contains("choose Turn off, then choose Turn on"),
+        "{still}"
+    );
     hub.act(|r| r.secrets_status(ID, 100));
     assert_eq!(hideout.access(), SecretsAccess::NotYet);
 
-    // Its connection ends, as when Hideout is quit; the copy started next reads the password
-    // and connects.
+    // Its connection ends, as when the app is turned off; the copy started next reads the
+    // password and connects.
     hub.act(|_| vec![Out::Close(running)]);
     assert_eq!(hideout.access(), SecretsAccess::Allowed);
     start_app(&hub, port);
+    hideout.shows("Off air");
+}
+
+/// What must hold (#1558): a refused connection comes back on "Try again" once it is allowed.
+#[test]
+fn a_refused_connection_comes_back_after_allow_and_try_again() {
+    let Fixture {
+        mut hideout,
+        hub,
+        port,
+        all,
+    } = fixture(&["net.connect:"]);
+    hub.act(|r| r.set_secret(ID, "obs-password", Some("test-password".into()), 1));
+    start_app_listing(&hub, port, Some(port));
+
+    let page = hideout.goes_to("Can't connect to OBS", &NOT_THE_REASON);
+    assert!(page.contains("Try again"), "{page}");
+    let still = hideout.press().expect_err("refused").to_string();
+    assert!(still.contains("Can't connect to OBS. Allow"), "{still}");
+
+    allow_running(&hub, all);
+    assert_eq!(hideout.press(), Ok(json!({})));
     hideout.shows("Off air");
 }
 
@@ -350,7 +407,7 @@ fn an_app_not_allowed_to_connect_says_how_to_fix_it() {
 
     let page = hideout.goes_to("Can't connect to OBS", &NOT_THE_REASON);
     assert!(page.contains("How to fix it"), "{page}");
-    assert!(page.contains("choose Quit Hideout"), "{page}");
+    assert!(page.contains("choose Turn off"), "{page}");
     assert!(!page.contains("Try again"), "{page}");
 }
 

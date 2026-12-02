@@ -171,29 +171,28 @@ themselves." No setup, so no empty state: it works on first start. No microphone
   The page's section "How to allow it": "If you already allowed it, start at step 6." 1. "In
   Hideout, open Apps." 2. "Under “OBS · Permissions”, press Change…." 3. "If you don't see
   “Keep its own secrets”, press Show." 4. "Tick “Keep its own secrets” if it isn't ticked."
-  5. "Press the Allow button at the bottom." 6. "In the tray menu, choose Quit Hideout.
-  Hideout's apps stop until you open it again. This doesn't close OBS or stop a stream or
-  recording." 7. "Open Hideout again." No **Try again** here: an Allow reaches a running OBS
-  app only at its next start while the hub can't check that the running program is the allowed
-  one (contract §6.3). With OBS's authentication off the app connects as usual and says nothing
-  about the password.
+  5. "Press the Allow button at the bottom." 6. "Come back to this page and press Try again."
+  Below the steps, the **Try again** button: Hideout gives a running app what was just allowed
+  when it can check that the running program is the allowed one (contract §6.3, #1558). With
+  OBS's authentication off the app connects as usual and says nothing about the password.
 - Can't connect (#1534): Hideout doesn't let the app connect, at start or after Hideout closed
   the connection. The page's section "How to allow it": "If you already allowed it, start at step
   6." 1. "In Hideout, open Apps." 2. "Under “OBS · Permissions”, press Change…." 3. "Tick
   “Connect to 127.0.0.1 on port 4455”." 4. "Tick “I understand” under it." 5. "Press the Allow
-  button at the bottom." 6. "In the tray menu, choose Quit Hideout. Hideout's apps stop until you
-  open it again. This doesn't close OBS or stop a stream or recording." 7. "Open Hideout again."
-  No **Try again**: an Allow reaches the running app only at its next start. The app asks again
-  only when an OBS window appears. With OBS closed it still says "OBS isn't open". This state
+  button at the bottom." 6. "Come back to this page and press Try again." Below the steps, the
+  **Try again** button. The app asks again only on a press or when an OBS window appears. With OBS closed it still says "OBS isn't open". This state
   comes before "Needs password"; other errors stay "Can't reach OBS".
   With a `--port` other than 4455, which the app file doesn't list, the tile instead says "Port
   <port> can't be allowed. Use port 4455" with **How to fix**, and the section "How to fix it"
-  and the log line say how to go back to 4455 and remove `--port` from the run line in OBS's app
-  file.
-- **Try again** (on "Needs password" only) reads the password again, once per press. Read:
+  and the log line say how to go back to 4455, remove `--port` from the run line in OBS's app
+  file, and turn the app off and on from its row. No **Try again** there.
+- **Try again** on "Needs password" and "Not allowed" reads the password again, once per press. Read:
   "Connecting…" and the app connects ("OBS isn't open" if OBS is closed). Refused: "Can't read
-  the password. Allow “Keep its own secrets” for OBS on the Apps page, then quit Hideout and
-  open it again." Failed otherwise: "Couldn't read the password. Press Try again." The Now
+  the password. Allow “Keep its own secrets” for OBS on the Apps page, then press Try again. If
+  you already allowed it, on the Apps page open More actions on OBS's row, choose Turn off, then
+  choose Turn on. This doesn't close OBS or stop a stream or recording." On "Can't connect" it
+  tries the connection once; refused, it answers the same way, starting "Can't connect to OBS.
+  Allow “Connect to 127.0.0.1 on port 4455” for OBS". Failed otherwise: "Couldn't read the password. Press Try again." The Now
   value is announced politely when it changes, and the focus goes to it.
 - "OBS closed" is the empty state too: nothing to set up until OBS opens.
 - The module must tell "OBS closed" (app watch) from "Can't reach" (open, connect refused) from
@@ -237,9 +236,11 @@ themselves." No setup, so no empty state: it works on first start. No microphone
   to allow it": "If you already allowed it, start at step 6." 1. "In Hideout, open Apps." 2.
   "Under “OpenRGB · Permissions”, press Change…." 3. "Tick “Receive network messages from this PC
   on port 5568”." 4. "Tick “I understand” under it." 5. "Press the Allow button at the bottom."
-  6. "In the tray menu, choose Quit Hideout. Hideout's apps stop until you open it again. This
-  doesn't close OpenRGB." 7. "Open Hideout again." No **Try again**: an Allow reaches the running
-  app only at its next start. No "How to connect" section in this state; "On your keyboard" and
+  6. "Come back to this page and press Try again." Below the steps, the **Try again** button,
+  which listens once more (#1558). Still refused, it answers "Can't listen for OpenRGB. Allow
+  “Receive network messages from this PC on port 5568” for OpenRGB on the Apps page, then press
+  Try again. If you already allowed it, on the Apps page open More actions on OpenRGB's row,
+  choose Turn off, then choose Turn on. This doesn't close OpenRGB." No "How to connect" section in this state; "On your keyboard" and
   About stay. "Port <port> is busy" is only for other errors.
 - Today a busy port exits with code 1 (`plugin-openrgb-e131/src/main.rs`), so five tries become
   "Stopped after 5 crashes" for an outside problem. Spec S6 makes it the "Port busy" state.

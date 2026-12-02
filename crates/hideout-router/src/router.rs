@@ -1889,7 +1889,10 @@ impl Router {
     /// may no longer hold ends (the module is told which subscriptions, `module.grants
     /// {ended}`).
     /// Wider only for a connection whose verified image is the one the Allow was bound to
-    /// ([`Router::bind_module_grants`]); without a lookup (tests, lab) every connection.
+    /// ([`Router::bind_module_grants`]); without a lookup (tests, lab) every connection. A
+    /// bridged connection (§8.2) has no image from `initialize`: it is looked up here, by the
+    /// pid the hub started it with, unless its version is withdrawn. The answer serves this
+    /// comparison only and isn't kept, so a keyboard grant still never holds for it.
     /// Channels already handed out are ended by [`Router::end_lost_channels`], which follows
     /// this. A call already under way or waiting is checked when it moves on (`take_lease`,
     /// `mark_ready`). What the host services hold for a connection that lost something is
@@ -1912,7 +1915,13 @@ impl Router {
                 continue;
             }
             let widens = full.strings().iter().any(|s| !have.contains(s));
-            let same_image = || match (self.identities.get(k), self.grant_image.get(id)) {
+            // Asked at each comparison: the hub records a bridged process after attaching it.
+            let bridged = match (&c.origin, self.identity_lookup.as_mut()) {
+                (Origin::Bridged(_), Some(look)) if widens && !c.revoked => look(id, c.pid),
+                _ => None,
+            };
+            let image = self.identities.get(k).or(bridged.as_ref());
+            let same_image = || match (image, self.grant_image.get(id)) {
                 (Some((path, sha)), Some((bound, bound_sha))) => {
                     !sha.is_empty()
                         && sha.eq_ignore_ascii_case(bound_sha)
