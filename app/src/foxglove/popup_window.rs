@@ -1,6 +1,6 @@
-//! The popup kit (BanditF/foxglove#1655, PR 1): one small window per popup surface instead of one
-//! full-screen overlay carrying them all. Nothing uses it yet; the layer HUD, the knob card and
-//! the tray panel move onto it in the following PRs (`review/ux-plan-1655.md` section 6).
+//! The popup kit (BanditF/foxglove#1655): one small window per popup surface instead of one
+//! full-screen overlay carrying them all. The knob card uses it (PR 2, `knob_popup.rs`); the layer
+//! HUD and the tray panel move onto it in the following PRs (`review/ux-plan-1655.md` section 6).
 //!
 //! What a kit popup is:
 //! - it exists only while showing: made on its show event at its final place and size, dropped
@@ -23,10 +23,6 @@
 //!
 //! The geometry, style bits, gate and state machine are plain functions, tested without a
 //! window. Only the `imp` module touches Win32.
-// Unused until the surfaces move here (PRs 2 to 5 of #1655). `expect`, not `allow`: it fails the
-// build once everything here is used, which is the reminder to drop this line.
-#![expect(dead_code, reason = "no surface uses the popup kit yet (#1655 PR 1)")]
-
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -36,10 +32,24 @@ use crate::monitors::Monitor;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// The layer HUD: click-through except while Settings has focus.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+        )
+    )]
     LayerHud,
     /// The knob card: always click-through.
     KnobCard,
     /// The tray panel: clickable; its caller takes the focus on the user's click.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+        )
+    )]
     TrayPanel,
 }
 
@@ -82,6 +92,13 @@ impl Kind {
         matches!(self, Kind::LayerHud | Kind::KnobCard)
     }
 
+    /// A click on it never activates it. Every kind but the tray panel, which takes the keyboard
+    /// focus on the user's own click on the tray icon (`focus::bring_to_front`, in its own file,
+    /// and that PR turns this off for it).
+    pub fn never_activates(self) -> bool {
+        !matches!(self, Kind::TrayPanel)
+    }
+
     /// Held back while an exclusive full-screen game runs (D4a): a topmost window over it can
     /// knock it out of exclusive mode. The panel opens from the user's own click.
     pub fn yields_to_exclusive_fullscreen(self) -> bool {
@@ -98,15 +115,36 @@ impl Kind {
 const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+    )
+)]
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+    )
+)]
 const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 
 /// A popup's extended style, as the subclass hook keeps it through every style rewrite by winit:
 /// a tool window that never activates (no taskbar button, no Alt+Tab entry), and click-through
 /// for good when `always_click_through` (the HUD's passthrough changes at run time, winit's
 /// `set_cursor_hittest`, so the hook leaves its bits alone).
-pub fn popup_ex_style(ex: u32, always_click_through: bool) -> u32 {
+pub fn popup_ex_style(ex: u32, always_click_through: bool, never_activates: bool) -> u32 {
     let ex = super::overlay_restore::tool_window_ex_style(ex);
+    // A kind that may take focus (the tray panel, later) loses the no-activate bit; the others
+    // keep it whatever winit writes.
+    let ex = if never_activates {
+        ex
+    } else {
+        ex & !WS_EX_NOACTIVATE
+    };
     if always_click_through {
         ex | WS_EX_TRANSPARENT | WS_EX_LAYERED
     } else {
@@ -119,7 +157,28 @@ pub fn popup_style(style: u32) -> u32 {
     super::overlay_restore::borderless_style(style)
 }
 
+const GWL_EXSTYLE: i32 = -20;
+const GWL_STYLE: i32 = -16;
+
+/// What a popup's subclass writes into a style change winit asked for (`WM_STYLECHANGING`):
+/// `which` is the message's `wparam` (`GWL_EXSTYLE` or `GWL_STYLE`); any other value is left as
+/// it is.
+pub fn restyle(which: i32, new: u32, always_click_through: bool, never_activates: bool) -> u32 {
+    match which {
+        GWL_EXSTYLE => popup_ex_style(new, always_click_through, never_activates),
+        GWL_STYLE => popup_style(new),
+        _ => new,
+    }
+}
+
 /// The facts the lab and tests check about a popup's extended style.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+    )
+)]
 pub fn is_non_activating_tool_window(ex: u32) -> bool {
     ex & WS_EX_NOACTIVATE != 0 && ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0
 }
@@ -157,19 +216,25 @@ pub fn physical_size(content: [f32; 2], margin: f32, scale: f32) -> [i32; 2] {
 /// `rect` moved (never resized) to lie inside `area` when it fits; when it is larger, its
 /// left-top corner is the area's.
 pub fn fit_inside(rect: [i32; 4], area: [i32; 4]) -> [i32; 4] {
-    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
-    let left = rect[0].min(area[2] - w).max(area[0]);
-    let top = rect[1].min(area[3] - h).max(area[1]);
-    [left, top, left + w, top + h]
+    let (w, h) = (
+        rect[2].saturating_sub(rect[0]),
+        rect[3].saturating_sub(rect[1]),
+    );
+    let left = rect[0].min(area[2].saturating_sub(w)).max(area[0]);
+    let top = rect[1].min(area[3].saturating_sub(h)).max(area[1]);
+    [left, top, left.saturating_add(w), top.saturating_add(h)]
 }
 
 /// The window's rectangle in physical desktop pixels: left, top, right, bottom.
 pub fn physical_rect(spec: &Spec) -> [i32; 4] {
     let s = spec.monitor.scale();
     let [w, h] = physical_size(spec.content, spec.margin, s);
-    let left = spec.monitor.work_area[0] + (spec.corner[0] * s).round() as i32;
-    let top = spec.monitor.work_area[1] + (spec.corner[1] * s).round() as i32;
-    fit_inside([left, top, left + w, top + h], spec.monitor.work_area)
+    let left = spec.monitor.work_area[0].saturating_add((spec.corner[0] * s).round() as i32);
+    let top = spec.monitor.work_area[1].saturating_add((spec.corner[1] * s).round() as i32);
+    fit_inside(
+        [left, top, left.saturating_add(w), top.saturating_add(h)],
+        spec.monitor.work_area,
+    )
 }
 
 /// The window's description: hidden (Windows), transparent, undecorated, topmost, never active,
@@ -272,8 +337,22 @@ pub enum Event {
     /// One frame of the viewport's pass began.
     Frame,
     /// The fade started.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+        )
+    )]
     FadeStarted,
     /// The caller is done with it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+        )
+    )]
     Closed,
 }
 
@@ -315,6 +394,13 @@ impl Phase {
     }
 
     /// Something is on screen.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+        )
+    )]
     pub fn on_screen(self) -> bool {
         matches!(self, Phase::Visible | Phase::Fading)
     }
@@ -355,6 +441,13 @@ static PAINTS: Mutex<PaintStats> = Mutex::new(PaintStats {
 });
 
 /// The first-paint counter (the lab reads the log line; a future Health row can read this).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+    )
+)]
 pub fn first_paint_stats() -> PaintStats {
     *PAINTS.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -383,11 +476,55 @@ fn record_first_paint(kind: Kind, took: Duration) {
 
 /// Opts the root window into running its UI pass while hidden (the vendored eframe patch,
 /// #1655), for the PR that hides the overlay. Off by default: upstream behaviour.
+#[expect(
+    dead_code,
+    reason = "used by the layer HUD, tray panel and fade PRs (3-5)"
+)]
 pub fn run_root_ui_while_hidden(on: bool) {
     eframe::RUN_ROOT_UI_WHILE_HIDDEN.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 // ---- the popup --------------------------------------------------------------------------
+
+/// What a popup asks of the window system. [`Native`] is the real one; the tests pass a fake that
+/// only records, so the sequence (find, style, show without activation, uncloak after the first
+/// frames) is tested without a window. There is deliberately no "activate" or "focus" here.
+pub trait Backend {
+    /// The window made from [`builder`], found by its lookup title.
+    fn find(&self, title: &str) -> Option<isize>;
+    /// Styles, hooks, renames, cloaks and places it (still hidden).
+    fn prepare(&self, h: isize, spec: &Spec);
+    /// Shows it without activating it (and cloaked).
+    fn show_no_activate(&self, h: isize);
+    fn uncloak(&self, h: isize);
+    /// Places it, in physical pixels (left, top, right, bottom), never activating it.
+    fn place(&self, h: isize, rect: [i32; 4]);
+    fn rename(&self, h: isize, name: &str);
+}
+
+/// The window system of this platform.
+pub struct Native;
+
+impl Backend for Native {
+    fn find(&self, title: &str) -> Option<isize> {
+        imp::find(title)
+    }
+    fn prepare(&self, h: isize, spec: &Spec) {
+        imp::prepare(h, spec)
+    }
+    fn show_no_activate(&self, h: isize) {
+        imp::show_no_activate(h)
+    }
+    fn uncloak(&self, h: isize) {
+        imp::uncloak(h)
+    }
+    fn place(&self, h: isize, rect: [i32; 4]) {
+        imp::place(h, rect)
+    }
+    fn rename(&self, h: isize, name: &str) {
+        imp::rename(h, name)
+    }
+}
 
 /// One popup's life, driven by its viewport's callback: [`Popup::on_frame`] once per pass.
 #[derive(Debug)]
@@ -408,10 +545,31 @@ impl Popup {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+        )
+    )]
     pub fn phase(&self) -> Phase {
         self.phase
     }
 
+    /// Its window exists and was found (it can be renamed and placed).
+    pub fn has_window(&self) -> bool {
+        self.hwnd != 0
+    }
+
+    /// Still on its way to the screen: the caller asks for another frame.
+    pub fn is_starting(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Requested { .. } | Phase::Prepared | Phase::ShownCloaked { .. }
+        )
+    }
+
+    #[expect(dead_code, reason = "used by the layer HUD and tray panel (PR 3, 5)")]
     pub fn builder(&self) -> egui::ViewportBuilder {
         builder(&self.spec)
     }
@@ -422,15 +580,22 @@ impl Popup {
         Some(next)
     }
 
+    /// [`Popup::on_frame_with`] on this platform's windows.
+    #[expect(dead_code, reason = "used by the layer HUD and tray panel (PR 3, 5)")]
+    pub fn on_frame(&mut self) -> Option<Duration> {
+        self.on_frame_with(&Native)
+    }
+
     /// Called at the start of each pass of the popup's viewport. Steps the window through
     /// prepare, show (no activation) and uncloak; does nothing once it is on screen. Never
-    /// shows with an activating call and never focuses (the lint checks this file).
-    pub fn on_frame(&mut self) {
+    /// shows with an activating call and never focuses (the lint checks this file). Returns the
+    /// create-to-first-paint time on the frame that uncloaks it (also counted and logged).
+    pub fn on_frame_with(&mut self, b: &dyn Backend) -> Option<Duration> {
         match self.phase {
-            Phase::Requested { .. } => match imp::find(self.spec.kind.lookup_title()) {
+            Phase::Requested { .. } => match b.find(self.spec.kind.lookup_title()) {
                 Some(h) => {
                     self.hwnd = h;
-                    imp::prepare(h, &self.spec);
+                    b.prepare(h, &self.spec);
                     self.step(Event::Prepared);
                 }
                 None => {
@@ -446,44 +611,60 @@ impl Popup {
                 }
             },
             Phase::Prepared => {
-                imp::show_no_activate(self.hwnd);
+                b.show_no_activate(self.hwnd);
                 self.step(Event::Shown);
             }
             Phase::ShownCloaked { .. } => {
                 let uncloak = self.phase.uncloaks(Event::Frame);
                 self.step(Event::Frame);
                 if uncloak {
-                    imp::uncloak(self.hwnd);
-                    record_first_paint(self.spec.kind, self.born.elapsed());
+                    b.uncloak(self.hwnd);
+                    let took = self.born.elapsed();
+                    record_first_paint(self.spec.kind, took);
+                    return Some(took);
                 }
             }
             _ => {}
         }
+        None
     }
 
     /// Starts the fade (the caller draws it with egui opacity).
+    #[expect(dead_code, reason = "used by the layer HUD fade (PR 3)")]
     pub fn start_fade(&mut self) {
         self.step(Event::FadeStarted);
     }
 
     /// The caller is done: stops showing it (the viewport is no longer passed to egui).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
+        )
+    )]
     pub fn close(&mut self) {
         self.step(Event::Closed);
     }
 
-    /// Moves a showing popup onto a new place (a display change), in two steps, never
-    /// activating it.
+    /// Moves a popup onto a new place (another card, a display change), in two steps, never
+    /// activating it. Before its window is found it just takes the new spec.
+    #[expect(dead_code, reason = "used by the layer HUD and tray panel (PR 3, 5)")]
     pub fn re_place(&mut self, spec: Spec) {
+        self.re_place_with(spec, &Native);
+    }
+
+    pub fn re_place_with(&mut self, spec: Spec, b: &dyn Backend) {
         self.spec = spec;
-        if self.phase.on_screen() || matches!(self.phase, Phase::ShownCloaked { .. }) {
-            imp::place(self.hwnd, physical_rect(&self.spec));
+        if self.hwnd != 0 && !matches!(self.phase, Phase::Gone | Phase::Failed) {
+            b.place(self.hwnd, physical_rect(&self.spec));
         }
     }
 
     /// The window's accessible name, updated (the knob card's words).
-    pub fn rename(&self, name: &str) {
+    pub fn rename_with(&self, name: &str, b: &dyn Backend) {
         if self.hwnd != 0 {
-            imp::rename(self.hwnd, name);
+            b.rename(self.hwnd, name);
         }
     }
 }
@@ -529,6 +710,11 @@ mod imp_win {
     /// `WM_MOUSEACTIVATE`'s `MA_NOACTIVATE`: a click on the popup never activates it.
     const MA_NOACTIVATE: isize = 3;
 
+    /// The subclass' data: bit 0 always click-through, bit 1 never activates.
+    pub fn flags(always_click_through: bool, never_activates: bool) -> usize {
+        always_click_through as usize | (never_activates as usize) << 1
+    }
+
     fn hwnd(h: isize) -> HWND {
         HWND(h as *mut core::ffi::c_void)
     }
@@ -541,11 +727,14 @@ mod imp_win {
     /// shows, activates or focuses it.
     pub fn prepare(h: isize, spec: &super::Spec) {
         let always = spec.kind.always_click_through();
+        let never_activates = spec.kind.never_activates();
         // SAFETY: calls on a window of this (the UI) thread; a stale handle just fails. Values
         // outlive the calls.
         unsafe {
             // Per window: its `always click-through` bit rides in the subclass' data.
-            if !SetWindowSubclass(hwnd(h), Some(proc), HOOK, always as usize).as_bool() {
+            if !SetWindowSubclass(hwnd(h), Some(proc), HOOK, flags(always, never_activates))
+                .as_bool()
+            {
                 let _ = std::io::Write::write_fmt(
                     &mut std::io::stderr(),
                     format_args!("Foxglove: can't hook a popup window (no-activate style)\n"),
@@ -555,7 +744,7 @@ mod imp_win {
             let _ = SetWindowLongPtrW(
                 hwnd(h),
                 GWL_EXSTYLE,
-                super::popup_ex_style(ex, always) as isize,
+                super::popup_ex_style(ex, always, never_activates) as isize,
             );
             let style = GetWindowLongPtrW(hwnd(h), GWL_STYLE) as u32;
             let _ = SetWindowLongPtrW(hwnd(h), GWL_STYLE, super::popup_style(style) as isize);
@@ -652,29 +841,26 @@ mod imp_win {
     /// A popup's messages, before winit's: keeps the tool-window, no-activate (and, for a
     /// card, click-through) extended style and the borderless style through winit's rewrites,
     /// and answers a click with "do not activate".
-    unsafe extern "system" fn proc(
+    pub(super) unsafe extern "system" fn proc(
         window: HWND,
         message: u32,
         wparam: WPARAM,
         lparam: LPARAM,
         _id: usize,
-        always_click_through: usize,
+        flags: usize,
     ) -> LRESULT {
         // SAFETY (whole body): Windows calls this on the window's own thread with valid
         // arguments for `message`; `lparam` of WM_STYLECHANGING points at a STYLESTRUCT that may
         // be changed for the call.
         unsafe {
-            if message == WM_MOUSEACTIVATE {
+            if message == WM_MOUSEACTIVATE && flags & 2 != 0 {
                 return LRESULT(MA_NOACTIVATE);
             }
             if message == WM_STYLECHANGING {
                 let result = DefSubclassProc(window, message, wparam, lparam);
                 let s = &mut *(lparam.0 as *mut STYLESTRUCT);
-                if wparam.0 as i32 == GWL_EXSTYLE.0 {
-                    s.styleNew = super::popup_ex_style(s.styleNew, always_click_through != 0);
-                } else if wparam.0 as i32 == GWL_STYLE.0 {
-                    s.styleNew = super::popup_style(s.styleNew);
-                }
+                s.styleNew =
+                    super::restyle(wparam.0 as i32, s.styleNew, flags & 1 != 0, flags & 2 != 0);
                 return result;
             }
             if message == WM_NCDESTROY {
@@ -738,6 +924,37 @@ mod tests {
     }
 
     #[test]
+    fn odd_input_never_overflows() {
+        // Huge or infinite corners and content saturate instead of panicking (debug) or
+        // wrapping (release); NaN is a zero.
+        for corner in [
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            -1.0e30,
+        ] {
+            for content in [
+                [f32::MAX, f32::MAX],
+                [f32::INFINITY, 1.0],
+                [f32::NAN, f32::NAN],
+            ] {
+                let r = physical_rect(&spec(144, content, 0.0, [corner, corner]));
+                assert!(r[0] <= r[2] && r[1] <= r[3], "{r:?}");
+            }
+        }
+        let r = fit_inside(
+            [i32::MAX - 5, i32::MAX - 5, i32::MAX, i32::MAX],
+            [i32::MIN, i32::MIN, i32::MAX, i32::MAX],
+        );
+        assert_eq!(r[2] - r[0], 5);
+        assert_eq!(
+            fit_inside([i32::MIN, i32::MIN, i32::MAX, i32::MAX], [0, 0, 10, 10])[..2],
+            [0, 0]
+        );
+    }
+
+    #[test]
     fn builder_sizes_by_content_and_never_by_the_default() {
         let s = spec(144, [200.0, 80.0], 4.0, [0.0, 0.0]);
         let b = builder(&s);
@@ -778,7 +995,7 @@ mod tests {
     fn ex_style_is_a_non_activating_tool_window_that_is_never_an_app_window() {
         for always in [false, true] {
             for ex in [0, WS_EX_APPWINDOW, u32::MAX, 0x0000_0008] {
-                let out = popup_ex_style(ex, always);
+                let out = popup_ex_style(ex, always, true);
                 assert!(is_non_activating_tool_window(out), "{ex:#x} -> {out:#x}");
                 assert_eq!(
                     out & WS_EX_TRANSPARENT != 0,
@@ -788,14 +1005,73 @@ mod tests {
         }
         // The HUD's own click-through (set by winit at run time) is left alone.
         assert_eq!(
-            popup_ex_style(WS_EX_TRANSPARENT, false) & WS_EX_TRANSPARENT,
+            popup_ex_style(WS_EX_TRANSPARENT, false, true) & WS_EX_TRANSPARENT,
             WS_EX_TRANSPARENT
         );
-        assert_eq!(popup_ex_style(0, false) & WS_EX_TRANSPARENT, 0);
+        assert_eq!(popup_ex_style(0, false, true) & WS_EX_TRANSPARENT, 0);
         assert!(!is_non_activating_tool_window(0));
         assert!(!is_non_activating_tool_window(
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_APPWINDOW
         ));
+    }
+
+    #[test]
+    fn a_kind_that_may_take_focus_loses_only_the_no_activate_bit() {
+        // The tray panel (a later PR): a tool window, never an app window, but may activate.
+        let out = popup_ex_style(u32::MAX, false, false);
+        assert_eq!(out & WS_EX_NOACTIVATE, 0);
+        assert_ne!(out & WS_EX_TOOLWINDOW, 0);
+        assert_eq!(out & WS_EX_APPWINDOW, 0);
+        for k in [Kind::KnobCard, Kind::LayerHud] {
+            assert!(k.never_activates(), "{k:?}");
+        }
+        assert!(!Kind::TrayPanel.never_activates());
+    }
+
+    #[test]
+    fn winit_cannot_rewrite_a_popups_style_into_an_activating_one() {
+        // What the subclass writes for each style change winit asks for (WM_STYLECHANGING).
+        let ex = restyle(GWL_EXSTYLE, 0, true, true);
+        assert!(is_non_activating_tool_window(ex));
+        assert_ne!(ex & WS_EX_TRANSPARENT, 0, "the card stays click-through");
+        let ex = restyle(GWL_EXSTYLE, WS_EX_APPWINDOW, false, true);
+        assert!(is_non_activating_tool_window(ex), "{ex:#x}");
+        assert_eq!(restyle(GWL_STYLE, u32::MAX, false, true) & 0x00C0_0000, 0);
+        assert_eq!(
+            restyle(0, 0x1234, true, true),
+            0x1234,
+            "any other change is left"
+        );
+    }
+
+    /// The real subclass procedure: a click on a popup answers "do not activate" (no window
+    /// needed: the message is answered before anything is passed on).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_click_on_a_popup_never_activates_it() {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE;
+        let ask = |flags: usize| {
+            // SAFETY: WM_MOUSEACTIVATE is answered at once with no pointer read; with the bit
+            // clear nothing else is called either here (the test only passes the bit set).
+            unsafe {
+                imp_win::proc(
+                    HWND(std::ptr::null_mut()),
+                    WM_MOUSEACTIVATE,
+                    WPARAM(0),
+                    LPARAM(0),
+                    0,
+                    flags,
+                )
+            }
+        };
+        assert_eq!(ask(imp_win::flags(true, true)).0, 3, "MA_NOACTIVATE");
+        assert_eq!(ask(imp_win::flags(false, true)).0, 3);
+        assert_eq!(
+            imp_win::flags(true, false) & 2,
+            0,
+            "a focusable kind keeps the default"
+        );
     }
 
     #[test]
@@ -911,22 +1187,106 @@ mod tests {
         assert_eq!(Gone.next(Event::Shown), None);
     }
 
-    #[test]
-    fn a_popup_steps_through_its_phases() {
-        // Window-free: only on a platform whose `imp` does nothing (the Win32 one needs a real
-        // window, which no test here makes).
-        if cfg!(target_os = "windows") {
-            return;
+    use std::cell::RefCell;
+
+    /// Records what the popup asks of the window system. It has no activate or focus call, so a
+    /// popup that wanted one could not be written against it.
+    #[derive(Default)]
+    struct Fake {
+        calls: RefCell<Vec<String>>,
+        found: bool,
+    }
+
+    impl Backend for Fake {
+        fn find(&self, title: &str) -> Option<isize> {
+            self.calls.borrow_mut().push(format!("find {title}"));
+            self.found.then_some(7)
         }
+        fn prepare(&self, h: isize, _spec: &Spec) {
+            self.calls.borrow_mut().push(format!("prepare {h}"));
+        }
+        fn show_no_activate(&self, h: isize) {
+            self.calls
+                .borrow_mut()
+                .push(format!("show_no_activate {h}"));
+        }
+        fn uncloak(&self, h: isize) {
+            self.calls.borrow_mut().push(format!("uncloak {h}"));
+        }
+        fn place(&self, h: isize, rect: [i32; 4]) {
+            self.calls.borrow_mut().push(format!("place {h} {rect:?}"));
+        }
+        fn rename(&self, h: isize, name: &str) {
+            self.calls.borrow_mut().push(format!("rename {h} {name}"));
+        }
+    }
+
+    #[test]
+    fn a_popup_is_shown_without_activation_and_uncloaked_after_its_first_frames() {
+        let fake = Fake {
+            found: true,
+            ..Default::default()
+        };
         let mut p = Popup::new(spec(96, [100.0, 50.0], 0.0, [0.0, 0.0]));
+        let mut painted = None;
         let mut seen = vec![p.phase()];
         for _ in 0..6 {
-            p.on_frame();
+            if let Some(took) = p.on_frame_with(&fake) {
+                assert!(
+                    painted.replace(took).is_none(),
+                    "first paint is counted once"
+                );
+            }
             seen.push(p.phase());
         }
         assert_eq!(*seen.last().unwrap(), Phase::Visible);
+        assert!(painted.is_some(), "the first paint is measured");
+        let calls = fake.calls.borrow();
+        let order: Vec<&str> = calls.iter().map(|c| c.split(' ').next().unwrap()).collect();
+        assert_eq!(
+            order,
+            ["find", "prepare", "show_no_activate", "uncloak"],
+            "found and styled before it is shown, shown cloaked, uncloaked last: {calls:?}"
+        );
+        assert!(!p.is_starting());
         p.close();
         assert_eq!(p.phase(), Phase::Gone);
+    }
+
+    #[test]
+    fn a_window_that_is_not_found_is_given_up_without_showing_anything() {
+        let fake = Fake::default();
+        let mut p = Popup::new(spec(96, [100.0, 50.0], 0.0, [0.0, 0.0]));
+        for _ in 0..FIND_ATTEMPTS {
+            assert!(p.is_starting());
+            assert_eq!(p.on_frame_with(&fake), None);
+        }
+        assert_eq!(p.phase(), Phase::Failed);
+        assert!(!p.is_starting());
+        assert!(!p.has_window());
+        assert!(fake.calls.borrow().iter().all(|c| c.starts_with("find")));
+    }
+
+    #[test]
+    fn a_popup_is_moved_by_its_window_and_named_only_once_it_has_one() {
+        let fake = Fake {
+            found: true,
+            ..Default::default()
+        };
+        let mut p = Popup::new(spec(96, [100.0, 50.0], 0.0, [0.0, 0.0]));
+        // Before its window is found the new place is just kept (prepare will use it).
+        p.re_place_with(spec(96, [100.0, 50.0], 0.0, [10.0, 10.0]), &fake);
+        p.rename_with("early", &fake);
+        assert!(fake.calls.borrow().is_empty());
+        p.on_frame_with(&fake);
+        p.re_place_with(spec(96, [120.0, 60.0], 0.0, [10.0, 10.0]), &fake);
+        p.rename_with("Master volume 40 %", &fake);
+        let calls = fake.calls.borrow();
+        assert!(
+            calls.contains(&"place 7 [1930, 10, 2050, 70]".to_string()),
+            "{calls:?}"
+        );
+        assert!(calls.contains(&"rename 7 Master volume 40 %".to_string()));
     }
 
     #[test]

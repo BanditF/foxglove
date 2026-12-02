@@ -273,11 +273,9 @@ impl OverlayApp {
             );
             self.open_settings(ctx);
         }
-        // Foxglove (#719): the knob's card, where Windows' volume flyout sits; click-through.
-        let monitor = self.monitor().to_string();
-        crate::foxglove::knob_popup::draw(ctx, || {
-            crate::monitors::find(&crate::monitors::list(), &monitor).is_none_or(|m| m.primary)
-        });
+        // Foxglove (#719): the knob's card, where Windows' volume flyout sits; click-through. Its
+        // own window (#1655), made while it shows.
+        crate::foxglove::knob_popup::draw(ctx, self.monitor());
 
         if let Some(path) = self.ui.file_dialog.take_picked() {
             if let ConnectionDraft::Via { json_path } = &mut self.connect.draft {
