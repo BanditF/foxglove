@@ -4410,17 +4410,6 @@ appcontainer = true
         assert_eq!(date_words("later"), "later");
     }
 
-    /// An Allow in the dialog (with no keep box) keeps the OK for new builds; when it is given
-    /// again the key is made again, and turning it off in the row clears it until the next Allow.
-    fn allow_keeping(f: &mut Fx, how: Opener, keep: bool) {
-        f.ui.open(ID, how);
-        let d = f.ui.dialog.clone().expect("the dialog opens");
-        assert!(f.ui.answer(PermAnswer::Allow(d.allowed())).is_some());
-        if !keep {
-            hideout_supervisor::driver::stop_keeping_in(&f.home, ID).unwrap();
-        }
-    }
-
     /// The key (or the older folder choice) the app carries now.
     fn kept_of(f: &Fx) -> Option<hideout_registry::inventory::FollowFolder> {
         view(f).bound.and_then(|b| b.keyed.or(b.follow))
@@ -4488,7 +4477,7 @@ appcontainer = true
                 Some(true)
             ));
             let list = v.listing.code().to_string();
-            let granted: Vec<String> = v.pending.iter().cloned().collect();
+            let granted: Vec<String> = v.pending.to_vec();
             reg.approve_listed(ID, &list, &granted, &[], NOW, "dialog", false)
                 .unwrap();
             let b = reg.permission_view(ID).unwrap().bound.expect("allowed");
