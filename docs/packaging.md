@@ -197,6 +197,41 @@ installed. Foxglove stays as it is." with **Open Hideout now**, the folder-DACL 
 packaged-context refusal, an installer icon, `--uninstall-cleanup` (the MSI calls
 `--autostart-remove`, which does the same job today), and the release workflow.
 
+### Putting Hideout on this PC with a script (no MSI)
+
+`scripts/ops/deploy-hideout.ps1` is the allowed install path while the MSI stays unsigned and
+unverified. It is an On-call step on the user's PC, after the user's go, never while a game runs.
+It is per user only: no HKLM, no service, no system setting, no UAC, and it starts nothing.
+
+```powershell
+# build (build slot, no console window) and show the plan; changes nothing
+powershell -File scripts\ops\deploy-hideout.ps1 -Build -WhatIf
+# deploy a built exe (the build without lab switches; the script refuses any other)
+powershell -File scripts\ops\deploy-hideout.ps1 -Exe <target>\release\hideout.exe
+# back to the newest kept previous version / take Hideout off (previous versions and user data stay)
+powershell -File scripts\ops\rollback-hideout.ps1 [-WhatIf]
+powershell -File scripts\ops\rollback-hideout.ps1 -Remove [-WhatIf]
+```
+
+What it writes, the same as the MSI: `hideout.exe` and `LICENSE-hideout` in
+`%LOCALAPPDATA%\Programs\Hideout`; `HKCU\Software\Hideout\Installer` values `App` (folder, trailing
+backslash), `Exe`, `Version` (from `crates/hideout/Cargo.toml`, or `-Version`) and `Shortcut` = 1 (written last,
+so nothing trusts an exe that is not there yet); the Start menu shortcut "Hideout". Hand-over and Start with
+Windows trust only that recorded exe. It writes no Startup entry or Run value: Start with Windows stays off until
+the user turns it on in the app.
+
+- **Idempotent.** The same exe again changes nothing; a missing shortcut or record is repaired.
+- **Keeps the previous version.** A different exe already in place is moved (a running exe can be renamed) to
+  `Programs\Hideout\previous\<stamp>-<version>\` with its old record (`record.json`). Nothing in `previous` is ever deleted.
+  This is also Hideout's update path: run it once per merged batch after a build.
+- **Rollback** copies the newest kept exe back and sets the record's `Version`; the exe it replaced is kept as
+  `...-rolled-back` (`-To <folder>` picks one). **-Remove** deletes the exe, license, shortcut and the record values
+  (only if the record names this folder's exe; a Startup `Hideout.lnk` for this exe is first removed with
+  `hideout.exe --autostart-remove`, hidden, 20 s). It keeps `previous`, `%LOCALAPPDATA%\Hideout`, `%APPDATA%\Hideout` and Foxglove.
+- **Tests and the lab** pass `-Root <temp folder>`, `-RegistryRoot HKCU:\Software\<scratch>` and `-StartMenuDir <temp>`
+  (`-StartupDir` for rollback). `scripts/ops/test-deploy-hideout.ps1` (in the gate) does, with fake exes, and proves the real
+  `Software\Hideout\Installer` is unchanged.
+
 ### Hideout's Start with Windows (H5.2, built and tested only)
 
 The switch is in **Settings -> Start with Windows** of the Hideout hub. It is **off by default**
