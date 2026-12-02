@@ -358,7 +358,7 @@ class Watch:
         self.events, self.base = [], threading.Event()
         self.proc = subprocess.Popen([str(lab), '--allow-app', 'rgb-watch', '--seconds', str(int(seconds))],
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
-                                     errors='replace', env=env, cwd=REPO)
+                                     errors='replace', env=env, cwd=REPO, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -386,7 +386,7 @@ class Watch:
 
 def lab_out(lab, env, *argv, timeout=60):
     r = subprocess.run([str(lab), '--allow-app', *argv], capture_output=True, text=True, encoding='utf-8',
-                       errors='replace', env=env, cwd=REPO, timeout=timeout)
+                       errors='replace', env=env, cwd=REPO, timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return r.returncode, r.stdout, r.stderr
 
 

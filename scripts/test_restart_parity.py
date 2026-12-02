@@ -210,7 +210,7 @@ class Gating(unittest.TestCase):
         env.setdefault('USERNAME', 'test')
         env['FOXGLOVE_LAB_REAL_KEYBOARD'] = '1'  # past the keyboard switch (#1528); the launch is still refused
         r = subprocess.run([sys.executable, str(LAB / 'restart_parity.py'), '--app', sys.executable],
-                           capture_output=True, text=True, env=env, cwd=LAB, timeout=60)
+                           capture_output=True, text=True, env=env, cwd=LAB, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('FOXGLOVE_APP_OK=1', r.stdout)
 
@@ -218,7 +218,7 @@ class Gating(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != 'FOXGLOVE_LAB_REAL_KEYBOARD'}
         env.setdefault('USERNAME', 'test')
         r = subprocess.run([sys.executable, str(LAB / 'restart_parity.py'), '--app', sys.executable],
-                           capture_output=True, text=True, env=env, cwd=LAB, timeout=60)
+                           capture_output=True, text=True, env=env, cwd=LAB, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('FOXGLOVE_LAB_REAL_KEYBOARD=1', r.stdout)
 

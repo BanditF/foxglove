@@ -132,7 +132,7 @@ class Pure(unittest.TestCase):
     def test_the_case_is_blocked_without_the_apps_ok_and_launches_nothing(self):
         env = {k: v for k, v in os.environ.items() if k != 'FOXGLOVE_APP_OK'}
         r = subprocess.run([sys.executable, str(LAB / 'uia_start.py'), '--app', sys.executable], env=env,
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('RESULT BLOCKED', r.stdout)
 

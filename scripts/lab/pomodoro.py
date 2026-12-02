@@ -138,7 +138,7 @@ with underglow_kept(check, args.app, lab, original) as changing, App(args.app, c
     changing()
 
     def facts():
-        out = subprocess.run([str(cli), 'facts', 'focus.*'], capture_output=True, text=True, env=app.env).stdout
+        out = subprocess.run([str(cli), 'facts', 'focus.*'], capture_output=True, text=True, env=app.env, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
         return dict(re.findall(r'^(focus\.\w+) = (.*)$', out, re.M))
 
     def remaining(f=None):
@@ -161,7 +161,7 @@ with underglow_kept(check, args.app, lab, original) as changing, App(args.app, c
         suite.write_text('schema = 1\n[[cases]]\nname = "readback"\ndescription = "dump on screen"\n'
                          f'steps = [{{ panel_dump = {{ path = "{dump.as_posix()}", within_ms = 4000 }} }}]\n')
         r = subprocess.run([str(lab), '--allow-app', 'run', '--suite', str(suite), '--non-interactive', '--out',
-                            str(cfg / f'rb-{time.time_ns()}')], capture_output=True, text=True, env=app.env, cwd=REPO)
+                            str(cfg / f'rb-{time.time_ns()}')], capture_output=True, text=True, env=app.env, cwd=REPO, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return 'PASS readback' in r.stdout
 
     def tap(key_usage):
@@ -169,7 +169,7 @@ with underglow_kept(check, args.app, lab, original) as changing, App(args.app, c
         suite.write_text('schema = 1\n[[cases]]\nname = "tap"\ndescription = "tap an F13-F24 key"\n'
                          f'steps = [{{ invoke = {{ behavior = "kp", param1 = {key_usage}, hold_ms = 30 }} }}]\n')
         r = subprocess.run([str(lab), '--allow-app', 'run', '--suite', str(suite), '--non-interactive', '--out',
-                            str(cfg / f'tap-{time.time_ns()}')], capture_output=True, text=True, env=app.env, cwd=REPO)
+                            str(cfg / f'tap-{time.time_ns()}')], capture_output=True, text=True, env=app.env, cwd=REPO, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return 'PASS tap' in r.stdout
 
     read = lambda: rgb(lab, app.env)

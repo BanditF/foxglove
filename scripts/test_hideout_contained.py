@@ -240,7 +240,7 @@ class Contained(unittest.TestCase):
         # Read and execute for AppContainers on the copy only (inherited by what it holds).
         import subprocess
         subprocess.run(["icacls", str(cls.lab / "python"), "/grant", f"*{ALL_APPLICATION_PACKAGES}:(OI)(CI)RX", "/Q"],
-                       check=True, stdout=subprocess.DEVNULL)
+                       check=True, stdout=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         cls.n = 0
 
     def setUp(self):

@@ -125,7 +125,7 @@ def scan(path: str, text: str, allow=frozenset()):
 
 
 def tracked_rs():
-    out = subprocess.check_output(["git", "ls-files", "*.rs"], cwd=ROOT, text=True)
+    out = subprocess.check_output(["git", "ls-files", "*.rs"], cwd=ROOT, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     for p in out.splitlines():
         if p.startswith(("app/vendor/", "vendor/")) or "/target/" in p:
             continue

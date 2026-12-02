@@ -61,7 +61,7 @@ def workspace_of(repo=REPO):
     try:
         out = subprocess.run(
             ['git', '-C', str(repo), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0 or not out.stdout.strip():

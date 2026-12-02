@@ -220,7 +220,7 @@ class FlashLock:
 
 def pid_alive(pid):
     if os.name == 'nt':
-        out = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/NH'], capture_output=True, text=True).stdout
+        out = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/NH'], capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
         return str(pid) in out
     try:
         os.kill(pid, 0)
@@ -304,7 +304,7 @@ class WindowsOS:
         try:
             result = subprocess.run([str(exe), '--allow-app', 'run', '--suite', 'release', '--only', case,
                                      '--non-interactive', '--out', str(out)],
-                                    capture_output=True, text=True, timeout=120, cwd=root)
+                                    capture_output=True, text=True, timeout=120, cwd=root, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except subprocess.TimeoutExpired:
             log(f'{half}: typing check timed out.')
             return False
@@ -330,7 +330,7 @@ class WindowsOS:
             return None
         try:
             out = subprocess.run([str(exe), '--allow-app', 'status'], capture_output=True, text=True,
-                                 timeout=20).stdout
+                                 timeout=20, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
         except subprocess.TimeoutExpired:
             return None
         found = re.search(r'"right_link":(\d+)', out)
@@ -347,7 +347,7 @@ class WindowsOS:
         seconds = max(0, int(seconds + 0.999))
         try:
             result = subprocess.run([str(exe), '--allow-app', 'relay-wait', '--timeout-s', str(seconds)],
-                                    capture_output=True, text=True, timeout=seconds + 30)
+                                    capture_output=True, text=True, timeout=seconds + 30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except subprocess.TimeoutExpired:
             return None
         if result.returncode == 4:
@@ -362,7 +362,7 @@ class WindowsOS:
             return None
         try:
             result = subprocess.run([str(exe), '--allow-app', 'build', '--half', half],
-                                    capture_output=True, text=True, timeout=20)
+                                    capture_output=True, text=True, timeout=20, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except subprocess.TimeoutExpired:
             return None
         if result.returncode != 0:
@@ -379,7 +379,7 @@ class WindowsOS:
             log('foxglove-lab is not built (cargo build --release -p foxglove-lab), so no hands-free entry.')
             return False
         result = subprocess.run([str(exe), '--allow-app', 'bootloader', '--half', half, '--confirmed', 'FLASH'],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if result.returncode == 0:
             return True
         reason = (result.stderr or result.stdout).strip().splitlines()
@@ -388,7 +388,7 @@ class WindowsOS:
     def _ps(self, script, timeout=20):
         result = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
                                  "$ErrorActionPreference='Stop'; " + script],
-                                capture_output=True, text=True, timeout=timeout, check=True)
+                                capture_output=True, text=True, timeout=timeout, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return json.loads(result.stdout.strip() or '[]')
 
     def enumerate_bootloaders(self):
@@ -495,7 +495,7 @@ class WindowsOS:
         if not admin:
             return False, 'pnputil /scan-devices needs an administrator prompt, and this one is not elevated'
         try:
-            result = subprocess.run(['pnputil', '/scan-devices'], capture_output=True, text=True, timeout=60)
+            result = subprocess.run(['pnputil', '/scan-devices'], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except (subprocess.SubprocessError, OSError) as exc:
             return False, f'pnputil /scan-devices failed: {exc}'
         lines = (result.stdout or result.stderr).strip().splitlines()

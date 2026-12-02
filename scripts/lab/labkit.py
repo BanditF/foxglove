@@ -90,7 +90,7 @@ def ps(script, timeout=PS_TIMEOUT_S):
     would read as "nothing is running"."""
     script = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' + script
     return subprocess.run(['powershell', '-NoProfile', '-Command', script], capture_output=True, text=True,
-                          encoding='utf-8', errors='replace', timeout=timeout).stdout
+                          encoding='utf-8', errors='replace', timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
 
 
 def locked():
@@ -105,7 +105,7 @@ def away(lab):
     back, so the display-change cases can't run (#678). Without the lab's answer, the lock alone."""
     try:
         r = subprocess.run([str(lab), 'away'], capture_output=True, text=True, encoding='utf-8',
-                           errors='replace', timeout=20)
+                           errors='replace', timeout=20, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return json.loads(r.stdout)['away']
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         return 'the PC is locked' if locked() else None
@@ -574,7 +574,7 @@ def give_back(paths):
     started = without_lab_builds(paths)
     for p in started:
         # To the tray: giving the user's app back opens no window (#1528).
-        subprocess.Popen([p, '--tray'], env=users_env())
+        subprocess.Popen([p, '--tray'], env=users_env(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return started
 
 
@@ -954,7 +954,7 @@ class App:
         # ask the lab app, on its own name; restore() gives the name up again.
         os.environ['FOXGLOVE_PIPE'] = PIPE
         try:
-            self.proc = subprocess.Popen([str(self.exe)], env=self.env)
+            self.proc = subprocess.Popen([str(self.exe)], env=self.env, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except OSError:
             self.restore()  # no test app: the user's comes straight back
             raise
@@ -1270,7 +1270,7 @@ def exit_report(code, lines):
 def rgb(lab, env):
     """Both halves' underglow as RGB_STATE reports it: [{on, hue, sat, brt, effect}] * 2."""
     out = subprocess.run([str(tool(lab)), '--allow-app', 'status'], capture_output=True, text=True, encoding='utf-8',
-                         errors='replace', env=env, cwd=REPO).stdout
+                         errors='replace', env=env, cwd=REPO, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
     line = next((l for l in out.splitlines() if l.startswith('RGB_STATE')), '')
     return [dict(on=h[0] == 'true', hue=int(h[1]), sat=int(h[2]), brt=int(h[3]), effect=int(h[4]))
             for h in re.findall(r'on: (\w+), hue: (\d+), sat: (\d+), brightness: (\d+), effect: (\d+)', line)]
@@ -1281,7 +1281,7 @@ def colour_effects(lab, env):
     #626), one bit per effect number; 0 for firmware that says none; None when `foxglove-lab
     status` didn't answer with it."""
     out = subprocess.run([str(tool(lab)), '--allow-app', 'status'], capture_output=True, text=True, encoding='utf-8',
-                         errors='replace', env=env, cwd=REPO, timeout=60).stdout
+                         errors='replace', env=env, cwd=REPO, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
     line = next((l for l in out.splitlines() if l.startswith('RGB_STATE')), '')
     m = re.search(r'colour_effects: (?:None|Some\((\d+)\))', line)
     return None if not m else int(m[1] or 0)

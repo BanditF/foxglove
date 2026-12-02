@@ -40,7 +40,7 @@ def lab(tag, steps):
     with open(suite, 'w', encoding='utf-8') as f:
         f.write('schema = 1\n[[cases]]\nname = "%s"\ndescription = "%s"\nsteps = [%s]\n' % (tag, tag, ', '.join(steps)))
     subprocess.run([a.lab, '--allow-app', 'run', '--suite', suite, '--non-interactive', '--out', out],
-                   capture_output=True, timeout=120)
+                   capture_output=True, timeout=120, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     c = json.load(open(os.path.join(out, 'report.json'), encoding='utf-8'))['cases'][0]
     return c, [os.path.join(out, x) for s in c['steps'] for x in s.get('attachments', []) if x.endswith('.png')]
 

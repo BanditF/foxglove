@@ -44,7 +44,7 @@ COREAUDIO = Path(__file__).with_name('coreaudio.ps1')
 
 def audio(*a):
     r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(COREAUDIO), *a],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if r.returncode:
         raise RuntimeError(f'coreaudio {a}: {r.stderr.strip()}')
     return json.loads(r.stdout) if a[0] == 'get' else None
@@ -128,14 +128,14 @@ try:
         start_unmuted()
 
         def facts():
-            out = subprocess.run([str(cli), 'facts', 'mic.*'], capture_output=True, text=True, env=app.env).stdout
+            out = subprocess.run([str(cli), 'facts', 'mic.*'], capture_output=True, text=True, env=app.env, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
             return dict(re.findall(r'^(mic\.\w+) = (.*)$', out, re.M))
 
         def lab_run(name, step):
             suite = cfg / f'{name}.toml'
             suite.write_text(f'schema = 1\n[[cases]]\nname = "{name}"\ndescription = "{name}"\nsteps = [{step}]\n')
             r = subprocess.run([str(lab), '--allow-app', 'run', '--suite', str(suite), '--non-interactive', '--out',
-                                str(cfg / f'{name}-{time.time_ns()}')], capture_output=True, text=True, env=app.env, cwd=REPO)
+                                str(cfg / f'{name}-{time.time_ns()}')], capture_output=True, text=True, env=app.env, cwd=REPO, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             return f'PASS {name}' in r.stdout
 
         on_screen = lambda: lab_run('readback', f'{{ panel_dump = {{ path = "{dump.as_posix()}", within_ms = 4000 }} }}')

@@ -82,7 +82,7 @@ def lab(*a, env=None, timeout=180):
     """One foxglove-lab command next to the test app, within the cap."""
     return subprocess.run([args.lab, '--allow-app', *a], capture_output=True, text=True, encoding='utf-8',
                           errors='replace', env=env, cwd=REPO,
-                          timeout=min(timeout, max(1, left() - 30)))
+                          timeout=min(timeout, max(1, left() - 30)), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 def suite(name, steps, env):

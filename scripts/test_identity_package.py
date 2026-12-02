@@ -28,7 +28,7 @@ class IdentityPackage(unittest.TestCase):
             r = subprocess.run(
                 ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                  str(ROOT / 'scripts' / 'pack-identity.ps1'), '-Out', tmp],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((Path(tmp) / 'foxglove-identity.msix').is_file())
 
@@ -42,7 +42,7 @@ class IdentityPackage(unittest.TestCase):
                 ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                  str(ROOT / 'scripts' / 'pack-identity.ps1'), '-Out', str(Path(tmp) / 'out'),
                  '-Stage', str(exe_dir)],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((exe_dir / 'foxglove-identity.msix').is_file())
             for logo in ('logo50.png', 'logo150.png', 'logo44.png'):
@@ -57,7 +57,7 @@ class IdentityPackage(unittest.TestCase):
                 ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                  str(ROOT / 'scripts' / 'pack-identity.ps1'), '-Out', tmp,
                  '-Publisher', 'CN=Foxglove Dev, O=BanditF'],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((Path(tmp) / 'foxglove-identity.msix').is_file())
         self.assertEqual(manifest.read_bytes(), before, 'the checked-in manifest stays as is')

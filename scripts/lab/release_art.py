@@ -47,7 +47,7 @@ def run_suite(check, lab, out):
                '--out', str(out)]
     try:
         # The environment carries the lab app's own API name, so the tool asks that app.
-        code = subprocess.run(command, cwd=REPO, timeout=SUITE_SECONDS).returncode
+        code = subprocess.run(command, cwd=REPO, timeout=SUITE_SECONDS, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode
     except (OSError, subprocess.TimeoutExpired) as e:
         check('the art suite ran', False, str(e))
         return

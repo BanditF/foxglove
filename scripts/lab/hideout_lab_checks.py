@@ -204,7 +204,7 @@ class Hub:
 
     def start(self):
         self.proc = subprocess.Popen([str(self.exe), '--lab'], env=self.env, cwd=self.lab,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         ok, _ = self.wait(lambda s: s.get('ok'), 30, read=lambda: self.do('state', check=False))
         if not ok:
             raise RuntimeError('the lab hub did not answer on its lab control pipe within 30 s')
@@ -223,7 +223,7 @@ class Hub:
         if timeout is None:
             timeout = 90 if verb and verb[0] in self.SLOW else 30
         r = subprocess.run([str(self.exe), '--lab-do', *map(str, verb)], env=self.env, capture_output=True,
-                           text=True, encoding='utf-8', errors='replace', timeout=timeout)
+                           text=True, encoding='utf-8', errors='replace', timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
             ans = json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -251,7 +251,7 @@ class Hub:
         self.shots.mkdir(parents=True, exist_ok=True)
         out = self.shots / f'{name}.png'
         r = subprocess.run([str(self.exe), '--capture', str(out)], env=self.env, capture_output=True,
-                           text=True, encoding='utf-8', errors='replace', timeout=30)
+                           text=True, encoding='utf-8', errors='replace', timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return r.returncode == 0, r.stdout.strip().replace('\n', '; ')
 
     def log(self):
@@ -263,11 +263,11 @@ class Hub:
         exe = str(exe).replace("'", "''")
         r = subprocess.run(['powershell', '-NoProfile', '-Command',
                             f"Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -eq '{exe}' }} "
-                            "| ForEach-Object { $_.ProcessId }"], capture_output=True, text=True, timeout=60)
+                            "| ForEach-Object { $_.ProcessId }"], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return [int(x) for x in r.stdout.split() if x.isdigit()]
 
     def kill(self, pid):
-        subprocess.run(['taskkill', '/PID', str(pid), '/F'], capture_output=True, timeout=30)
+        subprocess.run(['taskkill', '/PID', str(pid), '/F'], capture_output=True, timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     # Bring the hub to a known state: window hidden, flyout and menu closed.
     def to_tray(self):

@@ -131,7 +131,7 @@ class DevIdentity(unittest.TestCase):
             ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT), *args,
              '-ExeDir', str(self.tmp / 'release'), '-StateFile', str(self.state),
              '-OpsScript', str(self.ops)],
-            capture_output=True, text=True, timeout=120, env=env)
+            capture_output=True, text=True, timeout=120, env=env, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def calls(self):
         if not self.log.exists():

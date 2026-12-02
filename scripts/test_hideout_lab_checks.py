@@ -112,7 +112,7 @@ class Verdicts(unittest.TestCase):
     def test_it_refuses_without_on_calls_ok(self):
         env = {k: v for k, v in os.environ.items() if k != 'FOXGLOVE_APP_OK'}
         r = subprocess.run([sys.executable, str(LAB / 'hideout_lab_checks.py'), '--app', sys.executable,
-                            '--lab', str(LAB)], capture_output=True, text=True, env=env, cwd=LAB, timeout=60)
+                            '--lab', str(LAB)], capture_output=True, text=True, env=env, cwd=LAB, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('RESULT BLOCKED', r.stdout)
 
@@ -141,7 +141,7 @@ class QuietStartTests(unittest.TestCase):
     def test_seconds_out_of_range_is_refused(self):
         r = subprocess.run([sys.executable, str(LAB / 'hideout_lab_checks.py'), '--app', sys.executable,
                             '--lab', str(LAB), '--start', '--seconds', '5000'],
-                           capture_output=True, text=True, cwd=LAB, timeout=60)
+                           capture_output=True, text=True, cwd=LAB, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('--seconds', r.stderr)
 

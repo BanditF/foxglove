@@ -49,7 +49,7 @@ def lab_step(args, case, env):
         # --keep-art: this script notes the borrowed place and the picture itself, for the whole run.
         r = subprocess.run([str(args.lab), '--allow-app', 'run', '--suite', str(SUITE), '--only', case, '--non-interactive',
                             '--keep-lights', '--keep-art'], capture_output=True, text=True, encoding='utf-8',
-                           errors='replace', cwd=REPO, timeout=300, env={**os.environ, **env})
+                           errors='replace', cwd=REPO, timeout=300, env={**os.environ, **env}, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except subprocess.TimeoutExpired:
         return 1, f'{case}: no end within 300 s'
     return r.returncode, (r.stdout + r.stderr).strip()[-600:]

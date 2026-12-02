@@ -58,7 +58,7 @@ def log_lines(cfg, piece):
 
 def audio(*a):
     r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(COREAUDIO), *a],
-                       capture_output=True, text=True, check=True)
+                       capture_output=True, text=True, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return json.loads(r.stdout) if a[0] == 'get' else None
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

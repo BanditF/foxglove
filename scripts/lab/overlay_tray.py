@@ -120,7 +120,7 @@ def lab_case(name, steps, env):
                     ',\n  '.join(steps) + ',\n]\n', encoding='utf-8')
     # --keep-art: keyboard_cases notes the right half's way back and puts the picture back itself.
     subprocess.run([args.lab, '--allow-app', 'run', '--suite', str(path), '--non-interactive', '--keep-art',
-                    '--out', str(out)], capture_output=True, text=True, encoding='utf-8', errors='replace', env=env, cwd=REPO, timeout=180)
+                    '--out', str(out)], capture_output=True, text=True, encoding='utf-8', errors='replace', env=env, cwd=REPO, timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     case = json.loads((out / 'report.json').read_text(encoding='utf-8'))['cases'][0]
     return case['status'], [s['actual'] for s in case['steps']]
 
@@ -289,7 +289,7 @@ def show_settings(win, hwnd):
     """A second launch shows the running test app's Settings (#345) and gives it the focus when
     Windows lets it: (the Settings window or None, whether it got the foreground)."""
     with injecting('second launch shows Settings (lab hook)'):
-        subprocess.run([str(app.exe)], env=app.env, timeout=30, capture_output=True)
+        subprocess.run([str(app.exe)], env=app.env, timeout=30, capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     ok, shown = wait(lambda: win.others(hwnd), lambda s: bool(s), 10)
     if not ok:
         return None, False
