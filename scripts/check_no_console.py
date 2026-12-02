@@ -5,6 +5,10 @@ The scripts follow the same rule (the "scripts" section below): a Python `subpro
 `-WindowStyle Hidden` / `-NoNewWindow`. Bash scripts (merge-pr.sh) are not scanned: they run under the
 gate's own console and their children inherit it.
 
+The PowerShell tests and gate scripts follow it too (the "ps native" section below): a test starts a console
+program (`& $ps`, `& $mock` for a .cmd, `git`, `python`) through ops-common.ps1's Invoke-HiddenText / Start-Hidden
+(CreateNoWindow), and Start-Process always says -WindowStyle Hidden or -NoNewWindow.
+
 A test or app started without a console (a detached gate, a service) otherwise pops a visible
 window for each console program it starts (`cmd /c`, `ping`, `git`, `mklink`) and steals focus.
 
@@ -125,9 +129,6 @@ WIN = 'a GUI program started on purpose (no console to hide)'
 SCRIPT_ALLOW = {
     ('scripts/lab/sitting.ps1', "Start-Process -FilePath $p -ArgumentList '--tray'"): 'gives the user app back: ' + WIN,
     ('scripts/release-test.ps1', "Start-Process -FilePath $p -ArgumentList '--tray'"): 'gives the user app back: ' + WIN,
-    ('scripts/ops/demo-up.ps1', 'Start-Process -FilePath $FoxgloveExe -PassThru'): WIN,
-    ('scripts/ops/demo-up.ps1', 'Start-Process -FilePath $HideoutExe -PassThru'): WIN,
-    ('scripts/ops/ops-common.ps1', '$p = Start-Process @sp'): 'the splat sets NoNewWindow',
     ('scripts/lab/quiet-launch-proof.ps1', 'cmd.exe /c ping'): 'the proof itself: a console grandchild that must not show',
 }
 
@@ -192,6 +193,73 @@ def scan_scripts(repo=REPO):
     return problems
 
 
+# ---- ps native: console programs started by the PowerShell tests and the gate -----------------------
+# Scope (a flood otherwise): the files the gate runs (scripts/check.ps1) and every
+# test-*.ps1 under scripts/. The scripts those tests start (demo-up.ps1, stall-watch.ps1 ...) run in the
+# windowless console the test gives them, so only their Start-Process calls are checked (check_ps, all of
+# scripts/ and tests/); scripts/lab and the other tools are run by hand with a console of their own.
+PS_NATIVE_FILES = ('scripts/check.ps1',)
+PS_CONSOLE = r'(?:powershell|pwsh|cmd|python|py|git|cargo|node|gh)'
+# `& $ps ...`, `& $mockCmd ...`, `& (Join-Path $stub 'gh.cmd') ...`, `& git ...`
+PS_CALL = re.compile(r"(?:^|[;{(|,]\s*|=\s*|-(?:and|or|not)\s+\(?\s*)&\s*(?P<t>\$\w+|\([^)]*\)|'[^']*'|\"[^\"]*\"|[\w.\\:/-]+)", re.I)
+PS_TARGET = re.compile(r"^\$(?:ps|pwsh|powershell|py|python|git|cargo|node|gh)$|^\$\w*(?:exe|cmd|bat|mock)$|"
+                       r"^[\"'(]?(?:[\w.\\:/$ -]*[\\/])?" + PS_CONSOLE + r"(?:\.exe)?[\"')]?$|\.(?:cmd|bat)\b", re.I)
+# a bare statement: `git -C $x init`, `python scripts/x.py`, `$null = powershell -File ...`
+PS_BARE = re.compile(r"(?:^|[;{(|,]\s*|=\s*|-(?:and|or|not)\s+\(?\s*)" + PS_CONSOLE + r"(?:\.exe)?\s+[-\w$\"'\\(.]", re.I)
+WHY_INHERIT = "runs in the gate's own PowerShell host: its console (hidden when the gate is detached) is inherited by every child"
+PS_NATIVE_ALLOW = {
+    ('scripts/check.ps1', ''): 'every step: ' + WHY_INHERIT,
+}
+
+
+def check_ps_native(rel, text):
+    """(rel, line, text) of each console program started with `&` or as a bare command (Start-Process is check_ps's)."""
+    raw = text.splitlines()
+    lines = [l.split(' #', 1)[0] if not l.lstrip().startswith('#') else '' for l in raw]
+    scoped = rel in PS_NATIVE_FILES or (rel.startswith('scripts/') and Path(rel).name.startswith('test-'))
+    out = []
+    for i, l in enumerate(lines):
+        bad = False
+        if scoped:
+            m = PS_CALL.search(l)
+            bad = (m and PS_TARGET.search(m.group('t'))) or PS_BARE.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", l))
+        if bad:
+            out.append((rel, i + 1, raw[i].strip()))
+    return out
+
+
+def scan_ps_native(repo=REPO):
+    problems, used = [], set()
+    for root in ('scripts', 'tests'):
+        for p in sorted((repo / root).rglob('*.ps1')):
+            rel = p.relative_to(repo).as_posix()
+            if 'node_modules' in rel:
+                continue
+            for rel_, n, text in check_ps_native(rel, p.read_text(encoding='utf-8', errors='replace')):
+                key = next((k for k in PS_NATIVE_ALLOW if k[0] == rel_ and k[1] in text), None)
+                if key:
+                    used.add(key)
+                else:
+                    problems.append(f'{rel_}:{n}: `{text}` can open a console window when the gate has none (start it with '
+                                    'Invoke-HiddenText / Start-Hidden from scripts/ops/ops-common.ps1, or Start-Process '
+                                    '-WindowStyle Hidden; or add it to PS_NATIVE_ALLOW in scripts/check_no_console.py with a reason)')
+    problems += [f'PS_NATIVE_ALLOW entry matches nothing: {k}' for k in PS_NATIVE_ALLOW if k not in used]
+    return problems
+
+
+def self_test_ps():
+    def n(t, rel='scripts/ops/test-x.ps1'):
+        return len(check_ps_native(rel, t))
+    for bad in ('$o = & $ps @common 2>&1 | Out-String', '& $mock a b', "& (Join-Path $stub 'gh.cmd') x", '& git status',
+                '$null = powershell -NoProfile -File x.ps1', 'x -and (git status)', '(Join-Path (git -C a rev-parse) b)', 'f $(python a.py)', 'git -C $gm init -q', "& 'C:\\x\\python.exe' a.py"):
+        assert n(bad) == 1, bad
+    for good in ('$o = Invoke-HiddenText $ps $args', '$p = Start-Hidden -File $ps', "& (Join-Path $PSScriptRoot 'game-check.ps1') -Quiet",
+                 '# & $ps is only a comment',                 '$ps = (Get-Command powershell).Source', 'Write-Host "run git status"', '& $Callback 1'):
+        assert n(good) == 0, good
+    assert n('& $ps x', 'scripts/ops/demo-up.ps1') == 0  # not a test or gate file: only Start-Process counts (check_ps)
+    assert n('python a.py', 'scripts/check.ps1') == 1
+
+
 def self_test():
     flagged = 'let mut c = Command::new("cmd");\nc.creation_flags(0x08000000);\n'
     bare = 'fn f() {\n    let c = Command::new("ping");\n    c.arg("x");\n}\n'
@@ -219,6 +287,7 @@ def self_test():
     assert len(check_ps('a.ps1', 'Start-Process powershell -ArgumentList x\n')) == 1
     assert check_ps('a.ps1', 'Start-Process powershell -WindowStyle Hidden -PassThru\n') == []
     assert check_ps('a.ps1', 'Start-Process $ps `\n    -NoNewWindow -Wait\n') == []  # on the continued line
+    self_test_ps()
     print('check_no_console self-test ok')
 
 

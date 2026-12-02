@@ -322,8 +322,9 @@ class PowerShellPaths(Fixtures):
             self.assertIn('foxglove_build_mark.py', text, script.name)
             self.assertIn(f'"{mark.refusal(name)}"', text, script.name)
             asked = text.index(f'"{mark.refusal(name)}"')
-            self.assertLess(asked, text.index('Start-Process -FilePath ' + name.replace('{', '').replace('}', ''), asked),
-                            script.name)
+            exe = name.replace('{', '').replace('}', '')
+            starts = [text.find(w + exe, asked) for w in ('Start-Process -FilePath ', 'Start-Hidden -File ')]
+            self.assertTrue([i for i in starts if i > asked], script.name)
 
     def test_an_install_that_cannot_ask_says_what_to_do(self):
         for script, option, name in (('dev-copy-in.ps1', '-NewExe', '$new'),

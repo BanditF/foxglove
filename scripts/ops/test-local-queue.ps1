@@ -4,6 +4,7 @@
 #   powershell -File scripts\ops\test-local-queue.ps1
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
+. (Join-Path $here 'ops-common.ps1')   # Invoke-HiddenText / Start-Hidden: every child below runs with no console window
 $queue = Join-Path $here '..\..\tools\local-queue.ps1'
 $fails = 0
 function Check([string]$name, $cond) {
@@ -60,7 +61,7 @@ switch ($env:LQ_LLM) {
     function Run-Queue([string[]]$More = @()) {
         $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $queue, '-OpsScripts', $stub, '-Gh', (Join-Path $stub 'gh.cmd'),
             '-LlmScript', (Join-Path $stub 'llm.ps1'), '-Lms', (Join-Path $stub 'lms.cmd'), '-AllowRoot', $log) + $More
-        $script:out = & $ps @a 2>&1 | Out-String
+        $script:out = Invoke-HiddenText $ps $a
         $script:code = $LASTEXITCODE
     }
     function Read-Log($n) { $p = Join-Path $tmp $n; if (Test-Path $p) { @(Get-Content $p) } else { @() } }

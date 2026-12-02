@@ -40,6 +40,30 @@ class NoConsole(unittest.TestCase):
         for key, why in lint.ALLOW.items():
             self.assertTrue(why.strip(), key)
 
+    def test_the_ps_scripts_are_clean(self):
+        self.assertEqual(lint.scan_ps_native(), [])
+
+    def test_a_native_call_in_a_test_is_a_problem(self):
+        for body in ('$o = & $ps -File x 2>&1', '& $mock a', 'git -C $r status'):
+            self.assertEqual(len(lint.check_ps_native('scripts/ops/test-a.ps1', body)), 1, body)
+
+    def test_a_native_call_inside_parentheses_is_a_problem(self):
+        for body in ('x -and (git status)', '(Join-Path (git -C a rev-parse) b)', 'f $(python a.py)'):
+            self.assertEqual(len(lint.check_ps_native('scripts/ops/test-a.ps1', body)), 1, body)
+
+    def test_the_hidden_helpers_pass(self):
+        for body in ('$o = Invoke-HiddenText $ps $args', 'Start-Hidden -File $ps -Capture',
+                     '# & $ps in a comment'):
+            self.assertEqual(lint.check_ps_native('scripts/ops/test-a.ps1', body), [], body)
+
+    def test_only_tests_and_gate_files_are_scoped_for_native_calls(self):
+        self.assertEqual(lint.check_ps_native('scripts/ops/demo-up.ps1', '& $ps x'), [])
+        self.assertEqual(len(lint.check_ps_native('scripts/check.ps1', 'python a.py')), 1)
+
+    def test_every_ps_allow_entry_has_a_reason(self):
+        for key, why in lint.PS_NATIVE_ALLOW.items():
+            self.assertTrue(why.strip(), key)
+
 
 if __name__ == '__main__':
     unittest.main()
