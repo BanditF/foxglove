@@ -1929,7 +1929,9 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   must hold: the file the link leads to stays inside the install folder, on a local drive no cloud
   service syncs, and neither it nor the install folder can be changed by another account; else
   the path is read as resolved and a different path asks again. Bindings stored with a resolved
-  path ask once more.
+  path ask once more. The hub's own Add and update refresh (`find_installed`) register the
+  record's declared `Exe` under the same rule (the link and its target inside the record's own
+  `App` folder, local, not synced); otherwise the resolved path, as before.
 - (#1465) **Keep my OK after updates in this folder.** The Allow dialog can set a `follow`
   record on an adopted app's grant (only the dialog sets it). It lets a new build saved at the
   same path in the same folder carry the grant without a new Allow, with these limits:

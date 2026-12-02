@@ -431,7 +431,12 @@ fn service_program(
     if inside(&exe, &hub) {
         return Err(words::INSIDE_HUB.into());
     }
-    Ok(exe)
+    // Behind a link inside the folder (an Arete `venv` junction) the program stays named by
+    // the path the app file gives, so a rebuild behind the link is the same program.
+    let declared = m
+        .declared_exe(&folder.join(run0), folder)
+        .filter(|d| d.is_absolute() && m.is_local_fixed(d) && m.is_file(d));
+    Ok(declared.unwrap_or(exe))
 }
 
 /// A `service` app file as an `adopted` one: the same text with only `kind` and `run[0]`
