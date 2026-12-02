@@ -185,7 +185,6 @@ pub(crate) const ROUTED_CONN: u64 = 0;
 pub const MANIFEST: &str = include_str!("hub_link/module.toml");
 
 /// The manifest for this build, with `exe` as `run[0]`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn manifest(exe: &str) -> String {
     MANIFEST
         .replace("@VERSION@", env!("CARGO_PKG_VERSION"))

@@ -120,6 +120,12 @@ are, and no data is moved or copied when Hideout is installed.
 - Hideout finds an installed Foxglove through Windows Installer's own records (planned, H5.4) and
   offers **Use in Hideout**. Until the user turns that on, Foxglove runs on its own and owns the
   keyboard as it does today.
+- A Foxglove run from a folder (the app-main build, no MSI) registers itself at start: it writes
+  `module.toml` beside `foxglove.exe` and sets `HKCU\Software\Hideout\Modules\foxglove` to that
+  folder, the key Hideout's Found card reads first (`app/src/foxglove/hideout_register.rs`). It
+  skips an MSI install, a debug or worktree build, a kept `foxglove-<hash>.exe`, a test or lab run,
+  and leaves another Foxglove's registration alone while that one still exists. It adds nothing to
+  Hideout; the user chooses Add.
 - The Hideout MSI writes no Startup entry: **Start with Windows** stays a switch in
   the app, and Hideout never reads or writes `Foxglove.lnk`.
 - Rolling back is uninstalling Hideout. Foxglove was never moved, so it keeps running as before.

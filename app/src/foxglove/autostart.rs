@@ -744,7 +744,7 @@ mod windows_places {
 
 /// A test isolation run, or a lab build (#1449): the user's entry is never touched.
 #[cfg(windows)]
-fn isolated() -> bool {
+pub(super) fn isolated() -> bool {
     super::build_mark::LAB_BUILD
         || super::store::test_sandbox().is_some()
         || std::env::var_os("FOXGLOVE_CONFIG_DIR").is_some()
