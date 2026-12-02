@@ -59,7 +59,8 @@ pub fn panel_look(p: &HostedPanel, popped: bool) -> Look {
 /// The strip's state for a panel state (§7.8 words, never ids).
 pub fn panel_state(s: &PanelState) -> TabState {
     match s {
-        PanelState::Live => TabState::Live,
+        // The hub's own page (v1.30): the facts give the look (`panel_look`), not the panel.
+        PanelState::Live | PanelState::Cold { .. } => TabState::Live,
         PanelState::Greyed(id) => match id.as_str() {
             "starting" | "updating" | "restarting" => {
                 TabState::Busy(hideout_panels::state_words(id).into())

@@ -1,6 +1,7 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.29** (v1.28 plus `[[launch]]` and the button prop `launch`,
+Status: spec, contract version **1.30** (v1.29 plus the optional `label` of a `[[launch]]` entry and the
+hub-made cold page of an app that has not drawn its page yet, #1218; v1.29 was v1.28 plus `[[launch]]` and the button prop `launch`,
 a program an app declares that the user starts from the app's page, #1218; v1.28 was v1.27 plus a provider event sent to one lease reaching
 its holder only while it has the event's permission, #1534; v1.27 was v1.26 plus the hub closing the network connections and listeners an app may no longer use, #1534; v1.26 was v1.25 plus asked and not allowed meaning off: a declaration in the manifest does nothing for an app that asks for the permission covering it and isn't allowed it, #1534; v1.25 was v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
 and the user's Resume that ends them, #1142; v1.16 was v1.15 plus the tray menu's quick actions: an `action`
@@ -66,6 +67,9 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   or Remove ends what the module started before the restart too, and the jobs ended instances
   left with processes in them stay listed across restarts (§7.9, with the limits). No message,
   no manifest key, no new version.
+- **1.30** (#1218, the cold page), hub 1.7: the optional `label` key of `[[launch]]` (§4.11)
+  and the page the hub itself draws for an app that has not registered one (§2.4). No message
+  and no error id.
 - **1.29** (#1218, a start button for a program the app declares), hub 1.6: the manifest table
   `[[launch]]` (§4.11), the button prop `launch` on a `page` panel (§5.2), the `ui.event`
   kinds `launched` and `launch-failed` (§5.3), the error ids `manifest.launch` and `ui.launch`
@@ -606,6 +610,22 @@ The hub MUST NOT contain:
   module id and version. A version change discards the cache.
 - A cold panel draws from the cache at once, with "Starting…" in its header and its controls
   disabled until `module.ready`. Then the live tree replaces it in place.
+- **The cold page (v1.30):** an app whose manifest declares a `page` panel but which has not
+  registered one (it is not running, or has not drawn yet) has that page drawn by the hub from
+  the manifest: its title and icon, one line that says why nothing is drawn yet, and one button
+  for each `[[launch]]` entry (§4.11) so that the user can start it. The hub draws it from the
+  module's state facts only, sends the app nothing, and keeps nothing of it across a restart.
+  When the app registers its own page under the same id, that page replaces it in place, with
+  the same scroll and open sections, and keyboard focus on a Start button moves to the app's
+  button for the same entry when it has one. A registration of another panel (a tile) does not
+  replace it. A press on a Start button of the cold page tells the app nothing, not even the
+  outcome (`ui.event`); the page shows it. The cold page never counts as something that needs
+  attention. A button is drawn but does nothing while the app is off, withdrawn, waiting for the
+  user's OK or for a newer hub, and while a card of the hub's own holds the way to start it: the
+  app stopped after crashes, is restarting, could not be started, or is updating. It does
+  nothing either while safe mode holds the app (`module.<id>.held`, #1517); the hub then refuses
+  a `launch` press with "Safe mode is on. Press Start normally in the Apps page." and starts
+  nothing, whatever page the press came from.
 - **Optimistic input:** toggles, choices and sliders change at once in the hub and send
   `ui.event`. If the module refuses, the hub restores the old value and shows the reason inline.
   A node with `confirm: true` opts out (for example Flash).
@@ -1144,7 +1164,11 @@ file:
 ### 4.11 `[[launch]]` (v1.29, hub 1.6)
 
 A program the app declares, which the user starts with a button on the app's page. Keys: `id`
-(`a-z`, `0-9`, `-`, unique in the list) and `run` (the program, then its fixed arguments).
+(`a-z`, `0-9`, `-`, unique in the list), `run` (the program, then its fixed arguments) and,
+new in v1.30 (`hub = "1.7"`), `label`: the words on the button that starts it, plain text of 1 to
+32 characters with no control or hidden characters (`manifest.launch`), untrusted. Without it the
+button reads "Start" and the app's name. A `label` in a manifest that says a `hub` below 1.7 is
+`manifest.hub`.
 
 - For `adopted` apps only (any other kind is `manifest.launch`). `run[0]` ends in `.exe` and is
   the app's own `run[0]`; the entry's other arguments are fixed. Anything else is
@@ -3163,8 +3187,9 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   doesn't hold (§8.5); no message and no manifest key. (v1.15) Spec 1.15 stays `hub` 1.3: one
   more refusal, `lease.limit` (§8.5). (v1.16) Spec 1.16 stays `hub` 1.3: the `action` slot and
   the `tray` source were in the vocabulary since 1.0; it adds hub behaviour only (§4.6, §5.1).
-  (v1.19 to v1.29) Spec 1.19 is `hub` 1.4 and 1.20 is `hub` 1.5 (above); spec 1.29 is `hub` 1.6
-  (`[[launch]]`, the button prop `launch`, §4.11).
+  (v1.19 to v1.30) Spec 1.19 is `hub` 1.4 and 1.20 is `hub` 1.5 (above); spec 1.29 is `hub` 1.6
+  (`[[launch]]`, the button prop `launch`, §4.11); spec 1.30 is `hub` 1.7 (the `label` of a
+  `[[launch]]`, §4.11).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).

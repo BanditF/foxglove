@@ -7293,3 +7293,77 @@ fn quitting_waits_for_a_save_and_gives_up_after_its_bound() {
     );
     saver.join().unwrap();
 }
+
+/// An adopted app with a `page` panel and a launch entry: the hub makes its cold page (v1.30).
+fn cold_manifest() -> hideout_contract::module::Module {
+    let toml = r#"
+id = "foxglove.cold-art"
+name = "Cold Art"
+version = "0.4.0"
+kind = "adopted"
+family = "foxglove"
+hub = "1.7"
+run = ["C:/Apps/Art/art.exe"]
+
+[[launch]]
+id = "web-ui"
+run = ["C:/Apps/Art/art.exe", "--web"]
+
+[[ui.panels]]
+id = "page"
+slot = "page"
+title = "Cold Art"
+icon = "mic"
+"#;
+    hideout_contract::module::Module::parse(toml, &Default::default()).expect("manifest parses")
+}
+
+#[test]
+fn a_cold_page_is_not_counted_in_what_needs_you_and_hands_over_to_the_real_one() {
+    const COLD: &str = "foxglove.cold-art";
+    let dir = temp_dir("cold-needs");
+    let mut hub = hub_in(&dir, None);
+    hub.panels.set_manifest(cold_manifest());
+    let key = hideout_panels::PanelKey::new(COLD, "page");
+    let cold = hub.panels.panel(&key).expect("the cold page");
+    assert!(cold.cold);
+    assert!(matches!(hub.panel_look(cold, false).state, TabState::Live));
+    // A state the hub's own look calls Stopped: not a count on Home for a page the hub made.
+    hub.panels.set_fact(
+        &format!("module.{COLD}.state"),
+        serde_json::json!("needs-hub"),
+    );
+    let cold = hub.panels.panel(&key).unwrap();
+    assert!(matches!(
+        hub.panel_look(cold, false).state,
+        TabState::Stopped(_)
+    ));
+    assert!(hub.home_needs().is_empty());
+    assert_eq!(hub.home_look(false).mark, Mark::None);
+    // The app's own page, in the same state, counts as it always did.
+    hub.panels
+        .register(COLD, "Cold Art", None, &params("page", "Cold Art"));
+    assert!(!hub.panels.panel(&key).unwrap().cold);
+    assert_eq!(hub.home_needs().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An off app's cold tab reads off like a greyed page's (UX review of #1218), and goes back to
+/// live when the app is on.
+#[test]
+fn an_off_apps_cold_tab_looks_off() {
+    const COLD: &str = "foxglove.cold-art";
+    let dir = temp_dir("cold-off-tab");
+    let mut hub = hub_in(&dir, None);
+    hub.panels.set_manifest(cold_manifest());
+    let key = hideout_panels::PanelKey::new(COLD, "page");
+    let state = format!("module.{COLD}.state");
+    hub.panels.set_fact(&state, serde_json::json!("off"));
+    let cold = hub.panels.panel(&key).expect("the cold page");
+    assert!(cold.cold);
+    assert!(matches!(hub.panel_look(cold, false).state, TabState::Off));
+    hub.panels.set_fact(&state, serde_json::json!("idle"));
+    let cold = hub.panels.panel(&key).unwrap();
+    assert!(matches!(hub.panel_look(cold, false).state, TabState::Live));
+    let _ = std::fs::remove_dir_all(&dir);
+}

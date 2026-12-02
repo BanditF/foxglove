@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.29",
+  "contract": "1.30",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -574,7 +574,7 @@
       ],
       "result": "invalid",
       "id": "manifest.hub",
-      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7.)"
+      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8.)"
     },
     "manifests/invalid/hub-newer-minor-new-key.toml": {
       "spec": [
@@ -4889,6 +4889,45 @@
         "id": "foxglove.example-art",
         "hub": "1.6"
       }
+    },
+    "manifests/valid/launch-label.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "valid",
+      "note": "A [[launch]] may carry a label: the words on its button, plain text, 32 characters at most (v1.30, hub 1.7).",
+      "normalized": {
+        "id": "foxglove.example-art",
+        "hub": "1.7"
+      }
+    },
+    "manifests/invalid/launch-label-hub-1-6.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "invalid",
+      "id": "manifest.hub",
+      "note": "A launch label is new in hub 1.7 (v1.30): a manifest using it says hub = \"1.7\"."
+    },
+    "manifests/invalid/launch-label-too-long.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "invalid",
+      "id": "manifest.launch",
+      "note": "A launch label is at most 32 characters of plain text. (v1.30)"
+    },
+    "manifests/invalid/launch-label-hidden.toml": {
+      "spec": [
+        "4.2",
+        "4.11"
+      ],
+      "result": "invalid",
+      "id": "manifest.launch",
+      "note": "A launch label has no control or hidden characters (the bidi override here). (v1.30)"
     },
     "manifests/invalid/launch-hub-1-5.toml": {
       "spec": [

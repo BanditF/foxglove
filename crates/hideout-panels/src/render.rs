@@ -123,6 +123,15 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
         {
             view.refocus = None;
         }
+        if view.handover.is_some() {
+            let now = ui.ctx().cumulative_frame_nr();
+            if view.handover_frame == 0 {
+                view.handover_frame = now.max(1);
+            } else if now > view.handover_frame.saturating_add(3) {
+                view.handover = None;
+                view.handover_frame = 0;
+            }
+        }
         let page = panel.slot == Slot::Page;
         let mut d = Draw {
             key,
@@ -375,17 +384,39 @@ fn text_of(v: &Value) -> String {
     }
 }
 
+/// A line the hub says about a page it made (v1.30): one node, role Status, heard politely
+/// when its words change, named by exactly what is drawn.
+fn cold_line(ui: &mut Ui, text: &str, color: Option<egui::Color32>) {
+    let mut words = RichText::new(text);
+    if let Some(c) = color {
+        words = words.color(c);
+    }
+    let r = ui.label(words);
+    ui.ctx().accesskit_node_builder(r.id, |a| {
+        a.set_role(egui::accesskit::Role::Status);
+        a.set_live(egui::accesskit::Live::Polite);
+        a.set_label(text);
+    });
+}
+
 fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
-    if let Some(b) = panel
+    if let (PanelState::Cold { line }, true) = (&panel.state, body.banner) {
+        // The hub's own page: its line in the text colour (nothing is wrong with the page), the
+        // outcome of the last press under it.
+        cold_line(ui, line, None);
+    } else if let Some(b) = panel
         .state
         .banner(&panel.module_name)
-        .filter(|_| body.banner)
+        .filter(|_| body.banner && !matches!(panel.state, PanelState::Cold { .. }))
     {
         let label = ui.label(RichText::new(b).color(ui.visuals().warn_fg_color));
         // The state or error id lives in the tooltip, not in the line a person reads.
         if let Some(d) = panel.state.details() {
             label.on_hover_text(d);
         }
+    }
+    if let (Some(note), PanelState::Cold { .. }) = (&panel.cold_note, &panel.state) {
+        cold_line(ui, note, None);
     }
     if let Some(n) = &panel.notice {
         let r = ui.label(RichText::new(n).color(ui.visuals().error_fg_color));
@@ -402,7 +433,8 @@ fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
         return;
     }
     let tree = &panel.tree;
-    let live = panel.state == PanelState::Live;
+    // A cold page's buttons carry their own `disabled`: the page itself is enabled.
+    let live = panel.state == PanelState::Live || matches!(panel.state, PanelState::Cold { .. });
     ui.add_enabled_ui(live, |ui| {
         if body.scroll {
             d.scrolled(ui, tree, f32::INFINITY, |ui, d| node(ui, tree, d));
@@ -561,6 +593,20 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 } else {
                     ui.add(egui::Button::new(&label))
                 };
+                if let Some(l) = &launch {
+                    if n.id.starts_with("cold-launch-") {
+                        // The hub-made page: remember the focus for the hand-over (v1.30).
+                        if button.has_focus() {
+                            d.view.cold_focus = Some(l.clone());
+                        } else if d.view.cold_focus.as_deref() == Some(l.as_str()) {
+                            d.view.cold_focus = None;
+                        }
+                    } else if d.view.handover.as_deref() == Some(l.as_str()) && !off {
+                        button.request_focus();
+                        d.view.handover = None;
+                        d.view.handover_frame = 0;
+                    }
+                }
                 // A screen reader hears the key with the name: "Unmute, F13".
                 if let Some(k) = bound {
                     let (enabled, name) = (ui.is_enabled() && !off, format!("{label}, {k}"));

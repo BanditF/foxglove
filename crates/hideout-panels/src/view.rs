@@ -28,6 +28,13 @@ pub struct ViewState {
     pub refocus: Option<String>,
     /// The frame `refocus` was asked in: a line that is not drawn within a few frames drops it.
     pub refocus_frame: u64,
+    /// The `launch` entry whose cold button holds the keyboard focus (the hub-made page, v1.30).
+    pub cold_focus: Option<String>,
+    /// The entry whose button in the app's own page takes the focus when it replaces the cold
+    /// page; dropped after a few frames when the app has no such button.
+    pub handover: Option<String>,
+    /// The frame `handover` was first seen at a draw (0: not yet).
+    pub handover_frame: u64,
     /// Set when the panel was (re)built: the next draw pushes the scroll offsets back into egui.
     pub(crate) restore: bool,
 }

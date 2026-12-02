@@ -1668,6 +1668,15 @@ impl Hub {
         if let Some(s) = self.state_look(&key.module) {
             look.state = s;
         }
+        // An off app's cold page (v1.30) has the look its greyed page would: off, or "stopped"
+        // while the choice is not saved yet (#1553), as `unregistered_look` has it.
+        if p.cold && self.panels.module_state(&key.module) == Some("off") {
+            look.state = if self.off_unsaved(&key.module).is_some() {
+                TabState::Stopped(hideout_panels::state_words("stopped").into())
+            } else {
+                TabState::Off
+            };
+        }
         // Restarting: "Restarting, try 3 of 5", which changes once per crash and so
         // needs no repaint (the live countdown is the crash bar's).
         if self.panels.module_state(&key.module) == Some("restarting") {
@@ -2517,6 +2526,9 @@ impl Hub {
         self.panels
             .in_slot(Slot::Page)
             .filter(|p| !self.search_off.contains_key(&p.key.module))
+            // The hub's own page for an app that hasn't drawn (v1.30) needs nothing more than the
+            // app did before it had one: never counted here.
+            .filter(|p| !p.cold)
             .filter_map(|p| {
                 let look = self.panel_look(p, false);
                 let needs =

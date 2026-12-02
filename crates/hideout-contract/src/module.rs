@@ -18,6 +18,10 @@ pub const LEGACY_HUB: &str = "1.0";
 const HUB_1_1: Version = Version { major: 1, minor: 1 };
 const HUB_1_2: Version = Version { major: 1, minor: 2 };
 const HUB_1_6: Version = Version { major: 1, minor: 6 };
+const HUB_1_7: Version = Version { major: 1, minor: 7 };
+
+/// The longest `[[launch]]` `label`, in characters (§4.11, spec v1.30).
+pub const LAUNCH_LABEL_MAX_CHARS: usize = 32;
 
 /// The smallest `limits.memory_mb` a manifest may ask for (§4.2 v1.10): below it no module
 /// process starts.
@@ -343,6 +347,10 @@ pub struct ModuleLaunch {
     pub id: String,
     /// The program, then its fixed arguments.
     pub run: Vec<String>,
+    /// The words on the button that starts it (spec v1.30, `hub = "1.7"`): plain text, at most
+    /// [`LAUNCH_LABEL_MAX_CHARS`] characters, untrusted. Absent: "Start <app name>".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// A read manifest, after defaults, the `arete` alias and the legacy mapping.
@@ -440,7 +448,7 @@ const SCHEMA: &[(&str, &[&str])] = &[
         ],
     ),
     ("actions", &["id", "name", "when", "hint"]),
-    ("launch", &["id", "run"]),
+    ("launch", &["id", "run", "label"]),
     ("secrets", &["name", "label"]),
     ("mcp", &["tools"]),
     (
@@ -883,6 +891,20 @@ fn check_launches(
         "launch",
     )?;
     for l in launches {
+        if let Some(label) = &l.label {
+            if label.trim().is_empty()
+                || label.chars().count() > LAUNCH_LABEL_MAX_CHARS
+                || label.chars().any(hidden_in_name)
+            {
+                return fail(
+                    ManifestLaunch,
+                    format!(
+                        "launch {}: label is plain text, 1 to {LAUNCH_LABEL_MAX_CHARS} characters",
+                        l.id
+                    ),
+                );
+            }
+        }
         let Some(program) = l.run.first() else {
             return fail(ManifestLaunch, format!("launch {}: run is empty", l.id));
         };
@@ -1213,6 +1235,12 @@ impl Module {
         // `[[launch]]` is new in hub 1.6 (spec v1.29).
         if !launches.is_empty() && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_6) {
             return fail(ManifestHub, "[[launch]] needs hub = \"1.6\"");
+        }
+        // A launch `label` is new in hub 1.7 (spec v1.30).
+        if launches.iter().any(|l| l.label.is_some())
+            && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_7)
+        {
+            return fail(ManifestHub, "a launch label needs hub = \"1.7\"");
         }
         check_launches(kind, raw.run.as_deref(), &launches)?;
         whens(

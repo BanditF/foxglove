@@ -63,6 +63,77 @@ pub enum PanelState {
     Broken,
     /// Started quarantined after repeated hub restarts on this module's panel (§5.5).
     Quarantined,
+    /// The hub's own page for an app that has not registered one (spec v1.30, §2.4): `line` says
+    /// why nothing is drawn yet, and the tree is the app's launch buttons. Drawn from facts
+    /// only; the app is sent nothing.
+    Cold {
+        line: String,
+    },
+}
+
+/// The cold page's lines (spec v1.30, §2.4), as (before the name, after it). The name is the
+/// manifest's, cut so the line stays within [`COLD_LINE_MAX`] bytes. No ids, no hashes, nothing
+/// a person can't act on.
+pub const COLD_IDLE: (&str, &str) = ("", " isn't running yet.");
+pub const COLD_STARTING: (&str, &str) = ("Starting ", "\u{2026}");
+pub const COLD_OFF: (&str, &str) = ("", " is off. Turn it on in the Apps page.");
+pub const COLD_NEEDS_OK: (&str, &str) = ("", " needs your OK. Review it in the Apps page.");
+pub const COLD_FAILED: (&str, &str) = ("", " couldn't start. Try again in the Apps page.");
+pub const COLD_CRASHED: (&str, &str) = ("", " stopped after 5 crashes. See the Apps page.");
+pub const COLD_RESTARTING: (&str, &str) = ("", " is restarting.");
+pub const COLD_REVOKED: &str = "This version was withdrawn. Update the app.";
+pub const COLD_NEEDS_HUB: (&str, &str) = ("", " needs a newer Hideout. Update Hideout.");
+pub const COLD_WAITING: (&str, &str) = ("", " is waiting for another app.");
+/// The result line after a start the hub made.
+pub const COLD_STARTED: &str = "Started in the background.";
+/// The most bytes in a cold line.
+pub const COLD_LINE_MAX: usize = 64;
+/// The most characters of an app's name in a cold line or button.
+const COLD_NAME_CHARS: usize = 20;
+/// The most characters of a launch label drawn on a cold button.
+const COLD_LABEL_CHARS: usize = 32;
+
+/// `pre` + the name + `post`, the name cut with an ellipsis until the line is at most
+/// [`COLD_LINE_MAX`] bytes.
+fn cold_fit((pre, post): (&str, &str), name: &str) -> String {
+    let mut keep = COLD_NAME_CHARS;
+    loop {
+        let line = format!("{pre}{}{post}", crate::render::ellipsize(name, keep));
+        if line.len() <= COLD_LINE_MAX || keep <= 1 {
+            return line;
+        }
+        keep -= 1;
+    }
+}
+
+/// The cold page's line and whether its buttons are disabled, for the module's state (§7.8)
+/// and `failed` facts. `None` for a quarantined module (the existing banner speaks). `safe`:
+/// safe mode holds the app (`module.<id>.held`, #1517), so nothing may start it, and the
+/// shell's own line says why. A state whose card has its own button (the stopped, crashed,
+/// restarting, couldn't-start and updating cards) greys these too: one way to start at a time.
+fn cold_words(
+    state: Option<&str>,
+    failed: Option<&str>,
+    name: &str,
+    safe: bool,
+) -> Option<(String, bool)> {
+    let (line, off) = match state {
+        Some("quarantined") => return None,
+        // `running` with no page yet: the app is up and its page is coming. An update state
+        // is not starting: the app is not running, the idle line fits.
+        Some("starting" | "running") => (cold_fit(COLD_STARTING, name), false),
+        Some("off" | "stopped") => (cold_fit(COLD_OFF, name), true),
+        Some("install-failed") if failed == Some("ok") => (cold_fit(COLD_NEEDS_OK, name), true),
+        Some("install-failed") => (cold_fit(COLD_FAILED, name), true),
+        Some("crash-stopped" | "crash-looped") => (cold_fit(COLD_CRASHED, name), true),
+        Some("restarting") => (cold_fit(COLD_RESTARTING, name), true),
+        Some("revoked") => (COLD_REVOKED.to_string(), true),
+        Some("needs-hub") => (cold_fit(COLD_NEEDS_HUB, name), true),
+        Some("waiting") => (cold_fit(COLD_WAITING, name), false),
+        Some("updating") => (cold_fit(COLD_IDLE, name), true),
+        _ => (cold_fit(COLD_IDLE, name), false),
+    };
+    Some((line, off || safe))
 }
 
 /// The words a person reads for a module state id (section 7.8). Unknown ids read "Not running".
@@ -93,6 +164,7 @@ impl PanelState {
         match self {
             PanelState::Live => None,
             PanelState::Greyed(state) => Some(format!("{module_name}: {}.", state_words(state))),
+            PanelState::Cold { line } => Some(line.clone()),
             PanelState::Rejected(_) | PanelState::Broken | PanelState::Quarantined => {
                 Some(format!("{module_name}'s page couldn't be shown."))
             }
@@ -104,6 +176,7 @@ impl PanelState {
         match self {
             PanelState::Live => None,
             PanelState::Greyed(state) => Some(format!("State: {state}")),
+            PanelState::Cold { .. } => None,
             PanelState::Rejected(id) => Some(format!("Error: {id}")),
             PanelState::Broken => Some("Drawing it failed".into()),
             PanelState::Quarantined => Some("Quarantined after repeated hub restarts".into()),
@@ -128,6 +201,12 @@ pub struct HostedPanel {
     pub badge: Badge,
     /// The count with `Badge::Count` (at least 1), else `None`.
     pub badge_count: Option<u32>,
+    /// The hub made this panel from the manifest: the app has not registered it (v1.30). It is
+    /// `Cold`, or `Quarantined` while the module is.
+    pub cold: bool,
+    /// A cold page's plain result line ("Started in the background."), until the next press or
+    /// the state line changes. A refusal is the `notice`.
+    pub cold_note: Option<String>,
     gate: PatchGate,
 }
 
@@ -258,6 +337,9 @@ pub struct PanelHost {
     /// Modules a page of which came on screen since the hub last asked: the `open` activation
     /// event (§4.6, v1.10), registered panels or not (a cold module's tab).
     opened_out: Vec<String>,
+    /// Modules that have registered a panel since the hub started: their cold page is gone for
+    /// good, whatever the app does next (v1.30).
+    registered: HashSet<String>,
 }
 
 /// A call the hub makes to a module for its own UI (not a `ui.event`).
@@ -283,6 +365,9 @@ pub enum HubCall {
         launch: String,
         panel: String,
         node: String,
+        /// The press was on the hub-made page: the app drew no such button, so it is told
+        /// nothing of the outcome (spec v1.30, §2.4).
+        cold: bool,
     },
     /// The user typed a secret: the hub stores it for the module (`None` clears it).
     SetSecret {
@@ -397,6 +482,7 @@ impl PanelHost {
             streams: Default::default(),
             removed_out: Vec::new(),
             opened_out: Vec::new(),
+            registered: HashSet::new(),
         }
     }
 
@@ -518,7 +604,109 @@ impl PanelHost {
         {
             p.module_name = manifest.name.clone();
         }
-        self.manifests.insert(manifest.id.clone(), manifest);
+        let id = manifest.id.clone();
+        self.manifests.insert(id.clone(), manifest);
+        self.sync_cold(&id);
+    }
+
+    /// The hub-made page of an app that has not registered its own (spec v1.30, §2.4): one cold
+    /// panel for each `page` panel its manifest declares, with the state line and a button for
+    /// each `[[launch]]`. Called when the manifest, the module's `state` or `failed` fact, or
+    /// its quarantine changes. Once the module has registered its page, none are made again.
+    fn sync_cold(&mut self, module: &str) {
+        let wanted: Vec<(String, String, String)> = match self.manifests.get(module) {
+            Some(m) if !self.registered.contains(module) => m
+                .panels
+                .iter()
+                // A page with a `when` clause shows by its own rules: the hub makes none for it.
+                .filter(|p| p.slot == Slot::Page && p.when.is_none())
+                .map(|p| (p.id.clone(), p.title.clone(), p.icon.clone()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.panels.retain(|p| {
+            !(p.cold && p.key.module == module && !wanted.iter().any(|w| w.0 == p.key.panel))
+        });
+        let Some(m) = self.manifests.get(module) else {
+            return;
+        };
+        let name = m.name.clone();
+        let launches: Vec<(String, Option<String>)> = m
+            .launches
+            .iter()
+            .map(|l| (l.id.clone(), l.label.clone()))
+            .collect();
+        let state = self.module_state(module).map(String::from);
+        let failed = self
+            .facts
+            .get(&format!("module.{module}.failed"))
+            .and_then(Value::as_str)
+            .map(String::from);
+        let held = self.quarantined.contains(module) || state.as_deref() == Some("quarantined");
+        let safe = self
+            .facts
+            .get(&format!("module.{module}.held"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        let words = cold_words(state.as_deref(), failed.as_deref(), &name, safe);
+        for (id, title, icon) in wanted {
+            let key = PanelKey::new(module, &id);
+            if self.panels.iter().any(|p| p.key == key && !p.cold) {
+                continue;
+            }
+            let (line, disabled) = words.clone().unwrap_or_default();
+            let tree = cold_tree(&launches, &name, disabled);
+            let state = if held {
+                PanelState::Quarantined
+            } else {
+                PanelState::Cold { line }
+            };
+            match self.panels.iter_mut().find(|p| p.key == key) {
+                Some(p) => {
+                    if p.state != state {
+                        p.notice = None;
+                        p.cold_note = None;
+                    }
+                    p.state = state;
+                    p.title = title;
+                    p.icon = icon;
+                    p.module_name = name.clone();
+                    p.tree = tree;
+                }
+                None => self.panels.push(HostedPanel {
+                    key,
+                    module_name: name.clone(),
+                    instance: String::new(),
+                    slot: Slot::Page,
+                    title,
+                    icon,
+                    tree,
+                    state,
+                    notice: None,
+                    badge: Badge::None,
+                    badge_count: None,
+                    cold: true,
+                    cold_note: None,
+                    gate: PatchGate::default(),
+                }),
+            }
+        }
+    }
+
+    /// How a press of a `launch` button ended, for a cold page (v1.30): `None` clears the last
+    /// result line (the press was taken), `Some(Ok)` says it started, `Some(Err)` shows the
+    /// refusal's own words. Nothing for a panel the app drew itself: the app hears the outcome.
+    pub fn launch_outcome(&mut self, key: &PanelKey, result: Option<Result<(), String>>) {
+        let Some(p) = self.panels.iter_mut().find(|p| &p.key == key && p.cold) else {
+            return;
+        };
+        p.notice = None;
+        p.cold_note = None;
+        match result {
+            None => {}
+            Some(Ok(())) => p.cold_note = Some(COLD_STARTED.to_string()),
+            Some(Err(why)) => p.notice = Some(why),
+        }
     }
 
     pub fn manifest(&self, module: &str) -> Option<&Module> {
@@ -788,11 +976,22 @@ impl PanelHost {
     /// The user pressed a `launch` button: queues [`HubCall::Launch`]. Only the renderer calls
     /// it.
     pub(crate) fn launch_pressed(&mut self, module: &str, launch: &str, panel: &str, node: &str) {
+        let key = PanelKey::new(module, panel);
+        let found = self.panel(&key);
+        // A greyed button never sends, whoever asks (the renderer draws it hover-only too).
+        let greyed = found
+            .and_then(|p| tree::find(&p.tree, node))
+            .is_some_and(|n| n.props.get("disabled").and_then(Value::as_bool) == Some(true));
+        if greyed {
+            return;
+        }
+        let cold = found.is_some_and(|p| p.cold);
         self.hub_calls.push(HubCall::Launch {
             module: module.into(),
             launch: launch.into(),
             panel: panel.into(),
             node: node.into(),
+            cold,
         });
     }
 
@@ -921,7 +1120,14 @@ impl PanelHost {
                 .find(|o| o.key == key && o.instance == params.instance && o.slot == p.slot);
             let (badge, badge_count) =
                 kept.map_or((Badge::None, None), |o| (o.badge, o.badge_count));
-            self.views.entry(key.clone()).or_default().rebuilt(&p.tree);
+            let view = self.views.entry(key.clone()).or_default();
+            view.rebuilt(&p.tree);
+            // The hub's page gave way to the app's own: the focus on its button follows to the
+            // app's button for the same entry (v1.30).
+            if old.iter().any(|o| o.key == key && o.cold) {
+                view.handover = view.cold_focus.take();
+                view.handover_frame = 0;
+            }
             fresh.push(HostedPanel {
                 key,
                 module_name: module_name.to_string(),
@@ -938,6 +1144,8 @@ impl PanelHost {
                 notice: None,
                 badge,
                 badge_count,
+                cold: false,
+                cold_note: None,
                 gate: PatchGate::default(),
             });
         }
@@ -972,10 +1180,26 @@ impl PanelHost {
                 notice: None,
                 badge: Badge::None,
                 badge_count: None,
+                cold: false,
+                cold_note: None,
                 gate: PatchGate::default(),
             });
         }
+        // The app has drawn its page, accepted or refused: the hub's page for it is gone and not
+        // made again (v1.30). A registration of a tile or any other panel is not the page.
+        let drew_page = |f: &HostedPanel| match self.manifests.get(module) {
+            Some(m) => m
+                .panels
+                .iter()
+                .any(|p| p.slot == Slot::Page && p.id == f.key.panel),
+            None => f.slot == Slot::Page,
+        };
+        let drew = fresh.iter().any(drew_page);
         self.panels.splice(at..at, fresh);
+        if drew {
+            self.registered.insert(module.to_string());
+        }
+        self.sync_cold(module);
         // Answers still owed for the old instance's events no longer apply.
         self.forget_pending(module);
         rejected
@@ -1069,6 +1293,7 @@ impl PanelHost {
             self.end_capture(false);
         }
         self.manifests.remove(module);
+        self.registered.remove(module);
         self.quarantined.remove(module);
         self.gone_at.remove(module);
         self.restart_since.remove(module);
@@ -1225,7 +1450,7 @@ impl PanelHost {
     fn sync_visibility(&mut self) {
         let mut out = Vec::new();
         let shown = &self.shown;
-        for p in &self.panels {
+        for p in self.panels.iter().filter(|p| !p.cold) {
             let want = match p.slot {
                 Slot::Page if self.closed.contains(&p.key) => Visibility::Closed,
                 Slot::Page if shown.contains(&p.key) => Visibility::Visible,
@@ -1282,6 +1507,7 @@ impl PanelHost {
         for p in self.panels.iter_mut().filter(|p| p.key.module == module) {
             p.state = PanelState::Quarantined;
         }
+        self.sync_cold(module);
     }
 
     /// The modules quarantined since the last call, for the supervisor's `quarantine`.
@@ -1293,10 +1519,11 @@ impl PanelHost {
     pub fn release(&mut self, module: &str) {
         self.quarantined.remove(module);
         for p in self.panels.iter_mut().filter(|p| p.key.module == module) {
-            if p.state == PanelState::Quarantined {
+            if p.state == PanelState::Quarantined && !p.cold {
                 p.state = PanelState::Live;
             }
         }
+        self.sync_cold(module);
     }
 
     /// The panel being drawn right now, if any (§5.5). The hub persists it to tell a restart
@@ -1359,6 +1586,13 @@ impl PanelHost {
                         self.module_gone(m, &s);
                     }
                 }
+                self.sync_cold(m);
+                true
+            }
+            // Why an install failed: "ok" is the app waiting for the user's OK (v1.30). `held`:
+            // safe mode holds the app, so the cold page's Start is greyed (#1517).
+            Some((m, "failed" | "held")) => {
+                self.sync_cold(m);
                 true
             }
             // Panels already greyed as off take the other word when this changes (#1553).
@@ -1573,6 +1807,40 @@ impl PanelHost {
     }
 }
 
+/// A cold page's tree: one `launch` button for each `[[launch]]` entry, "Start <name>" unless
+/// the entry has a label (§4.11). `disabled`: drawn but never sends.
+fn cold_tree(launches: &[(String, Option<String>)], name: &str, disabled: bool) -> Node {
+    let button = |(id, label): &(String, Option<String>)| {
+        let label = match label {
+            // The contract caps it at 32 characters; cut again here, it is untrusted.
+            Some(l) => crate::render::ellipsize(l, COLD_LABEL_CHARS),
+            None => format!("Start {}", crate::render::ellipsize(name, COLD_NAME_CHARS)),
+        };
+        let mut props = Map::new();
+        props.insert("label".into(), Value::from(label));
+        props.insert("launch".into(), Value::from(id.as_str()));
+        if disabled {
+            props.insert("disabled".into(), Value::from(true));
+        }
+        Node {
+            kind: "button".into(),
+            id: format!("cold-launch-{id}"),
+            props,
+            bind: None,
+            stream: None,
+            children: Vec::new(),
+        }
+    };
+    Node {
+        kind: "column".into(),
+        id: "cold-root".into(),
+        props: Map::new(),
+        bind: None,
+        stream: None,
+        children: launches.iter().map(button).collect(),
+    }
+}
+
 fn empty_tree() -> Node {
     Node {
         kind: "column".into(),
@@ -1606,4 +1874,54 @@ pub fn binding(n: &Node) -> Option<&str> {
         .as_deref()
         .or_else(|| n.props.get("bind").and_then(Value::as_str))
         .and_then(|b| b.strip_prefix("fact:"))
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    /// A greyed button never queues a start, whoever calls `launch_pressed` (the renderer
+    /// draws it hover-only too, but the refusal does not live there alone).
+    #[test]
+    fn a_greyed_launch_button_queues_nothing() {
+        let mut host = PanelHost::default();
+        let tree = |off: bool| {
+            let mut props = Map::new();
+            props.insert("label".into(), Value::from("Start"));
+            props.insert("launch".into(), Value::from("web-ui"));
+            if off {
+                props.insert("disabled".into(), Value::from(true));
+            }
+            Node {
+                kind: "column".into(),
+                id: "root".into(),
+                props: Map::new(),
+                bind: None,
+                stream: None,
+                children: vec![Node {
+                    kind: "button".into(),
+                    id: "go".into(),
+                    props,
+                    bind: None,
+                    stream: None,
+                    children: Vec::new(),
+                }],
+            }
+        };
+        for (off, queued) in [(true, 0), (false, 1)] {
+            let params: Register = serde_json::from_value(serde_json::json!({
+                "instance": "i1",
+                "panels": [{"id": "page", "slot": "page", "title": "T", "icon": "x",
+                            "tree": serde_json::to_value(tree(off)).unwrap()}]}))
+            .unwrap();
+            assert!(host.register("m", "M", None, &params).is_empty());
+            host.launch_pressed("m", "web-ui", "page", "go");
+            let calls = host
+                .take_hub_calls()
+                .into_iter()
+                .filter(|c| matches!(c, HubCall::Launch { .. }))
+                .count();
+            assert_eq!(calls, queued, "disabled: {off}");
+        }
+    }
 }

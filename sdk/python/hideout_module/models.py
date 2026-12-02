@@ -10,8 +10,8 @@ from typing import Any, ClassVar, Literal, Optional, Union
 
 from ._model import Model
 
-HUB = '1.6'
-SPEC = '1.29'
+HUB = '1.7'
+SPEC = '1.30'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -805,10 +805,12 @@ class ModuleLaunch(Model):
 user's press on the app's page starts."""
 
     id: str
+    label: Optional[str] = None
     run: list[str]
 
     FIELDS: ClassVar[dict] = {
         'id': ('id', 'str'),
+        'label': ('label', ('opt', 'str')),
         'run': ('run', ('list', 'str')),
     }
     CLOSED: ClassVar[bool] = True
