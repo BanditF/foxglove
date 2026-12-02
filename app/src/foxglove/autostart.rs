@@ -925,6 +925,39 @@ fn lab_build_switch(ui: &mut egui::Ui, lab_build: bool) -> bool {
     lab_build
 }
 
+/// The row's lines and switch (UX plan, Hideout gap 8): the status line, the switch labelled for
+/// what it does now, the line under it, then a failure in the danger colour. True when the
+/// switch was clicked.
+fn draw_row(ui: &mut egui::Ui, hosted: bool, on: &mut bool, failure: Option<&str>) -> bool {
+    use super::signin_flag as flag;
+    let (status, label, under) = flag::row_copy(hosted, *on);
+    if let Some(status) = status {
+        ui.label(status);
+    }
+    let hover = if hosted {
+        flag::HOVER_BACKUP
+    } else {
+        flag::HOVER_PLAIN
+    };
+    let changed = ui.checkbox(on, label).on_hover_text(hover).changed();
+    if let Some(under) = under {
+        ui.weak(under);
+    }
+    if let Some(m) = failure {
+        ui.colored_label(super::theme::palette(ui).danger, m);
+    }
+    changed
+}
+
+/// What the row shows after a change of the switch: nothing, or the failure line (the OS error
+/// goes to the log).
+fn failure_of(result: Result<(), String>) -> Option<String> {
+    result.err().map(|e| {
+        eprintln!("Foxglove: {e}");
+        super::signin_flag::CHANGE_FAILED.to_string()
+    })
+}
+
 /// The switch, for the Settings page.
 pub fn checkbox(ui: &mut egui::Ui) {
     if lab_build_switch(ui, super::build_mark::LAB_BUILD) {
@@ -933,23 +966,19 @@ pub fn checkbox(ui: &mut egui::Ui) {
     let focused = ui.ctx().input(|i| i.viewport().focused).unwrap_or(false);
     if focused && !FOCUSED.replace(focused) {
         refresh();
+        super::signin_flag::forget_if_gone_now();
     } else if !focused {
         FOCUSED.set(false);
     }
     let mut on = enabled();
-    if ui
-        .checkbox(&mut on, "Start with Windows")
-        .on_hover_text(
-            "Start Foxglove when you sign in to Windows. The same switch as Foxglove's in \
-             Windows Settings › Apps › Startup and Task Manager's Startup apps.",
-        )
-        .changed()
-    {
-        MESSAGE.set(set_enabled(on).err());
-    }
-    super::signin_flag::hosted_note(ui, super::signin_flag::hosted(), on);
-    if let Some(m) = MESSAGE.with_borrow(|m| m.clone()) {
-        ui.colored_label(super::theme::palette(ui).danger, m);
+    let failure = MESSAGE.with_borrow(|m| m.clone());
+    if draw_row(
+        ui,
+        super::signin_flag::hosted(),
+        &mut on,
+        failure.as_deref(),
+    ) {
+        MESSAGE.set(failure_of(set_enabled(on)));
     }
 }
 

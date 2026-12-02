@@ -79,19 +79,37 @@ pub fn apply(
     true
 }
 
-/// Foxglove's Start with Windows line when Hideout starts it, switch on (UX plan, slice 4).
-pub const HOSTED_BACKUP_ON: &str = "Hideout starts Foxglove when you sign in. This switch is the backup: if Hideout does not start, Foxglove starts on its own.";
-/// The same line with the switch off.
-pub const HOSTED_BACKUP_OFF: &str =
-    "Hideout starts Foxglove when you sign in. With this off there is no backup.";
+/// The label of the switch when Hideout starts Foxglove (UX plan, Hideout gap 8).
+pub const LABEL_PLAIN: &str = "Start with Windows";
+pub const LABEL_BACKUP: &str = "Start on its own if Hideout does not";
+/// The status line above the switch while Hideout starts Foxglove.
+pub const STATUS_HOSTED: &str = "Hideout starts Foxglove when you sign in.";
+pub const UNDER_BACKUP_ON: &str =
+    "If Hideout does not start, Foxglove starts about 30 seconds later.";
+pub const UNDER_BACKUP_OFF: &str =
+    "No backup: if Hideout does not start, open Foxglove from the Start menu.";
+pub const UNDER_NEITHER: &str =
+    "Foxglove does not start when you sign in. Turn this on, or open it from the Start menu.";
+/// Shown when writing Windows' startup list failed; the OS error goes to the log.
+pub const CHANGE_FAILED: &str =
+    "Could not change Windows' startup list. Try again, or use Windows Settings > Apps > Startup.";
+/// The switch's hover text.
+pub const HOVER_PLAIN: &str = "Start Foxglove when you sign in to Windows. The same switch as Foxglove's in Windows Settings › Apps › Startup and Task Manager's Startup apps.";
+pub const HOVER_BACKUP: &str =
+    "Foxglove's own entry in Windows Settings > Apps > Startup. Hideout's entry is separate.";
 
-/// The line under the Start with Windows switch: only while Hideout starts Foxglove.
-pub fn hosted_line(hosted: bool, switch_on: bool) -> Option<&'static str> {
-    hosted.then_some(if switch_on {
-        HOSTED_BACKUP_ON
-    } else {
-        HOSTED_BACKUP_OFF
-    })
+/// What the Start with Windows row says: (status line above, switch label, line under).
+/// The label is also the switch's accessible name.
+pub fn row_copy(
+    hosted: bool,
+    switch_on: bool,
+) -> (Option<&'static str>, &'static str, Option<&'static str>) {
+    match (hosted, switch_on) {
+        (false, true) => (None, LABEL_PLAIN, None),
+        (false, false) => (None, LABEL_PLAIN, Some(UNDER_NEITHER)),
+        (true, true) => (Some(STATUS_HOSTED), LABEL_BACKUP, Some(UNDER_BACKUP_ON)),
+        (true, false) => (Some(STATUS_HOSTED), LABEL_BACKUP, Some(UNDER_BACKUP_OFF)),
+    }
 }
 
 /// Remembered `hideout_starts_me`: 0 = not read yet, 1 = no, 2 = yes.
@@ -113,20 +131,42 @@ pub fn hosted() -> bool {
     HOSTED.load(Relaxed) == 2
 }
 
-/// Draws the line under the switch; nothing when Hideout does not start Foxglove.
-pub fn hosted_note(ui: &mut egui::Ui, hosted: bool, switch_on: bool) {
-    if let Some(text) = hosted_line(hosted, switch_on) {
-        ui.weak(text);
-    }
-}
-
 /// Forgets the flag and the exe (the recorded Hideout is gone). Written only when it was set.
 pub fn forget() {
-    let section = super::store::section(STORE_OWNER, SECTION);
+    forget_in(&super::store::section(STORE_OWNER, SECTION));
+}
+
+fn forget_in(section: &super::store::Section) {
     if section.try_load::<SigninSettings>().unwrap_or_default() != SigninSettings::default() {
         if let Err(e) = section.save(&SigninSettings::default()) {
             eprintln!("Foxglove: sign-in hand-over: couldn't forget the hub: {e}");
         }
+    }
+    remember_hosted(false);
+}
+
+/// The Settings window got the focus: if the recorded Hideout exe is gone (uninstalled, moved),
+/// forget it now, as the next sign-in would. Writes only when something was recorded. True when
+/// it forgot.
+pub fn forget_if_gone(section: &super::store::Section, exists: impl Fn(&Path) -> bool) -> bool {
+    let s = section.try_load::<SigninSettings>().unwrap_or_default();
+    let gone = s.hideout_starts_me
+        && !s
+            .hideout_exe
+            .as_deref()
+            .is_some_and(|p| usable_exe(p, &exists));
+    if gone {
+        forget_in(section);
+    }
+    gone
+}
+
+/// [`forget_if_gone`] on the real store and file system.
+pub fn forget_if_gone_now() {
+    if forget_if_gone(&super::store::section(STORE_OWNER, SECTION), |p| {
+        p.try_exists().unwrap_or(false)
+    }) {
+        super::app_log::line("Hideout is no longer installed; Foxglove starts on its own again");
     }
 }
 
@@ -200,37 +240,69 @@ mod tests {
     }
 
     #[test]
-    fn the_line_shows_only_when_hosted_and_follows_the_switch() {
-        assert_eq!(hosted_line(false, true), None);
-        assert_eq!(hosted_line(false, false), None);
-        assert_eq!(hosted_line(true, true), Some(HOSTED_BACKUP_ON));
-        assert_eq!(hosted_line(true, false), Some(HOSTED_BACKUP_OFF));
+    fn the_row_says_who_starts_foxglove() {
+        assert_eq!(row_copy(false, true), (None, "Start with Windows", None));
         assert_eq!(
-            HOSTED_BACKUP_ON,
-            "Hideout starts Foxglove when you sign in. This switch is the backup: if Hideout does not start, Foxglove starts on its own."
+            row_copy(false, false),
+            (
+                None,
+                "Start with Windows",
+                Some("Foxglove does not start when you sign in. Turn this on, or open it from the Start menu.")
+            )
         );
         assert_eq!(
-            HOSTED_BACKUP_OFF,
-            "Hideout starts Foxglove when you sign in. With this off there is no backup."
+            row_copy(true, true),
+            (
+                Some("Hideout starts Foxglove when you sign in."),
+                "Start on its own if Hideout does not",
+                Some("If Hideout does not start, Foxglove starts about 30 seconds later.")
+            )
+        );
+        assert_eq!(
+            row_copy(true, false),
+            (
+                Some("Hideout starts Foxglove when you sign in."),
+                "Start on its own if Hideout does not",
+                Some("No backup: if Hideout does not start, open Foxglove from the Start menu.")
+            )
+        );
+        assert_eq!(
+            CHANGE_FAILED,
+            "Could not change Windows' startup list. Try again, or use Windows Settings > Apps > Startup."
         );
     }
 
     #[test]
-    fn the_note_renders_only_when_hosted() {
-        let height = |hosted, on| {
-            let ctx = egui::Context::default();
-            let mut h = 0.0;
-            let out = ctx.run_ui(Default::default(), |ui| {
-                hosted_note(ui, hosted, on);
-                h = ui.min_rect().height();
-            });
-            out.drop_without_applying_deltas();
-            h
-        };
-        assert_eq!(height(false, true), 0.0);
-        assert_eq!(height(false, false), 0.0);
-        assert!(height(true, true) > 0.0);
-        assert!(height(true, false) > 0.0);
+    fn the_copy_says_app_not_internals() {
+        let mut all = vec![CHANGE_FAILED, HOVER_PLAIN, HOVER_BACKUP, STATUS_HOSTED];
+        for (h, on) in [(false, true), (false, false), (true, true), (true, false)] {
+            let (s, l, u) = row_copy(h, on);
+            all.extend(s);
+            all.push(l);
+            all.extend(u);
+        }
+        for text in all {
+            for bad in ["module", "hash", "grant", "flag", "fact"] {
+                assert!(!text.to_lowercase().contains(bad), "{text}: {bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_gone_hideout_is_forgotten_on_focus_and_a_present_one_writes_nothing() {
+        let section = crate::foxglove::store::test_section("signin_gone");
+        section.save(&on()).unwrap();
+        assert!(!forget_if_gone(&section, yes), "exe present");
+        assert_eq!(section.try_load::<SigninSettings>(), Some(on()));
+        assert!(forget_if_gone(&section, |_| false), "exe gone");
+        assert_eq!(
+            section.try_load::<SigninSettings>(),
+            Some(SigninSettings::default())
+        );
+        assert!(
+            !forget_if_gone(&section, |_| false),
+            "nothing left to forget"
+        );
     }
 
     #[test]

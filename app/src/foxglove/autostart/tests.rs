@@ -710,3 +710,89 @@ fn a_lab_builds_switch_is_off_and_says_why() {
     assert!(!drew);
     assert!(!nodes.iter().any(|n| n.role() == Role::CheckBox));
 }
+
+/// Hideout gap 8: the switch's accessible name is the visible label, hosted or not; a failure
+/// shows the one line and not the OS error.
+#[test]
+fn the_row_names_its_switch_as_it_reads() {
+    use egui::accesskit::{Role, Toggled};
+    for (hosted, on) in [(false, true), (false, false), (true, true), (true, false)] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let mut on = on;
+            draw_row(ui, hosted, &mut on, None);
+        });
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.expect("a tree");
+        let nodes: Vec<_> = tree.nodes.into_iter().map(|(_, n)| n).collect();
+        let (status, label, under) = crate::foxglove::signin_flag::row_copy(hosted, on);
+        let switch = nodes
+            .iter()
+            .find(|n| n.role() == Role::CheckBox)
+            .expect("the switch");
+        assert_eq!(switch.label(), Some(label));
+        assert_eq!(
+            switch.toggled(),
+            Some(if on { Toggled::True } else { Toggled::False })
+        );
+        let has = |t: &str| nodes.iter().any(|n| n.value().or(n.label()) == Some(t));
+        assert_eq!(status.is_some_and(has), status.is_some());
+        assert_eq!(under.is_some_and(has), under.is_some());
+    }
+}
+
+#[test]
+fn a_failed_change_shows_one_line_and_logs_the_error() {
+    use crate::foxglove::signin_flag::CHANGE_FAILED;
+    assert_eq!(failure_of(Ok(())), None);
+    let line = failure_of(Err(
+        "Start with Windows: Access is denied. (os error 5)".into()
+    ));
+    assert_eq!(line.as_deref(), Some(CHANGE_FAILED));
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        draw_row(ui, true, &mut true, line.as_deref());
+    });
+    out.textures_delta.clear();
+    let tree = out.platform_output.accesskit_update.expect("a tree");
+    let texts: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string))
+        .collect();
+    assert!(texts.iter().any(|t| t == CHANGE_FAILED));
+    assert!(!texts.iter().any(|t| t.contains("os error")));
+}
+
+/// Hideout gap 8: nothing but the Settings switch turns Foxglove's own entry off while Hideout
+/// starts it, and the Settings switch does it through `checkbox` alone.
+#[test]
+fn only_the_switch_calls_set_enabled() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut callers = Vec::new();
+    let mut stack = vec![dir];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs")
+                && !p.to_string_lossy().contains("autostart")
+            {
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                if text.contains("autostart::set_enabled(") {
+                    callers.push(p);
+                }
+            }
+        }
+    }
+    assert!(callers.is_empty(), "{callers:?}");
+    let own = include_str!("../autostart.rs");
+    assert_eq!(
+        own.matches("set_enabled(on)").count(),
+        1,
+        "one call, in checkbox"
+    );
+}
