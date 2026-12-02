@@ -620,6 +620,50 @@ impl Registry {
         self.program(id)
     }
 
+    /// Where the declared program of `id` leads now, read as a place
+    /// ([`crate::keyboard::place_of`]).
+    fn place(&self, id: &str) -> Option<crate::keyboard::Place> {
+        let exe = adopted_exe(&self.manifest_checked(id).ok()?).ok()?;
+        crate::keyboard::place_of(&exe).ok()
+    }
+
+    /// The path a check made on a pinned file compares with the binding: the app's identity
+    /// path when `pinned` (canonical, from the handle the caller holds) is the file the declared
+    /// path leads to now, else `pinned` itself (another file, another path).
+    fn identity_of_pinned(&self, id: &str, pinned: &str) -> String {
+        match self.place(id) {
+            Some(p) if crate::keyboard::same_path(&p.target, pinned) => p.path,
+            _ => pinned.to_string(),
+        }
+    }
+
+    /// Whether the program of `id`, named by `path`, is on this PC's own drive and in a folder
+    /// no cloud service keeps in step: asked of the identity path and, when it is reached
+    /// through a link, of the file it leads to as well. A reading that can't be made counts as
+    /// no (fails closed).
+    fn place_is_local(&self, id: &str, path: &str) -> bool {
+        let ok = |p: &str| {
+            on_local_fixed_drive(p)
+                && self.probes.sync.check(p) == crate::sync_root::SyncAnswer::Local
+        };
+        ok(path)
+            && match self.place(id) {
+                Some(p) if p.path != p.target => ok(&p.target),
+                _ => true,
+            }
+    }
+
+    /// Whether another account can change the program of `id` named by `path`: the file and
+    /// its folder (read through the link, so the file it leads to), and the install folder a
+    /// link sits in, where the link could be put somewhere else.
+    fn place_is_open_to_others(&self, id: &str, path: &str) -> bool {
+        crate::dev_folder::program_open_to_others(path)
+            || self
+                .place(id)
+                .and_then(|p| p.root)
+                .is_some_and(|root| crate::dev_folder::folder_open_to_others(&root))
+    }
+
     fn program(&self, id: &str) -> Result<(String, String), Failure> {
         let m = self
             .inventory
@@ -630,7 +674,7 @@ impl Registry {
             let exe = adopted_exe(&self.manifest_checked(id)?)?;
             // "Not there" keeps its own answer; any other failure (the file is busy, access
             // was refused) is passed on as it is, so the binding check can tell the two apart.
-            let path = canonical_path(&exe).map_err(|e| {
+            let place = crate::keyboard::place_of(&exe).map_err(|e| {
                 Failure::Io(if e.kind() == std::io::ErrorKind::NotFound {
                     crate::not_found(&exe)
                 } else {
@@ -639,11 +683,13 @@ impl Registry {
             })?;
             // Something at that path that is not a file (a folder put in its place) is not the
             // app file: "not there", so it is never taken for a file that is only busy.
-            if std::fs::metadata(&path).is_ok_and(|d| !d.is_file()) {
+            if std::fs::metadata(&place.target).is_ok_and(|d| !d.is_file()) {
                 return Err(Failure::Io(crate::not_found(&exe)));
             }
-            let bytes = std::fs::read(&path)?;
-            Ok((path, foxglove_plugin_trust::sha256_hex(&bytes)))
+            // The bytes are the file the declared path leads to now; the path is the app's
+            // identity ([`crate::keyboard::Place`]).
+            let bytes = std::fs::read(&place.target)?;
+            Ok((place.path, foxglove_plugin_trust::sha256_hex(&bytes)))
         } else {
             let text = serde_json::to_string(&m.files).map_err(std::io::Error::other)?;
             Ok((
@@ -886,13 +932,20 @@ impl Registry {
             one_run,
             asks_again,
             folder_sync: if m.source == ADOPTED && !listing_path.is_empty() {
-                self.probes.sync.check(&listing_path)
+                match self.probes.sync.check(&listing_path) {
+                    crate::sync_root::SyncAnswer::Local
+                        if !self.place_is_local(id, &listing_path) =>
+                    {
+                        crate::sync_root::SyncAnswer::Unknown
+                    }
+                    a => a,
+                }
             } else {
                 crate::sync_root::SyncAnswer::Local
             },
             open_to_others: m.source == ADOPTED
                 && !listing_path.is_empty()
-                && crate::dev_folder::program_open_to_others(&listing_path),
+                && self.place_is_open_to_others(id, &listing_path),
         })
     }
 
@@ -963,11 +1016,7 @@ impl Registry {
         if !list.matches(list_code) {
             return Err(list_changed(list_code, list.code()));
         }
-        let one_run = if self.inventory.modules[id].source == ADOPTED {
-            crate::one_run::one_run_rule(&list.exe_path, self.windows_folder.as_deref())
-        } else {
-            None
-        };
+        let one_run = self.one_run(id);
         if follow && one_run.is_some() {
             return Err(io_invalid(
                 "the OK for this app is for one run only and can't be kept; to be asked only \
@@ -1010,9 +1059,8 @@ impl Registry {
             && (!chosen.is_empty() || list.items.is_empty())
             && self.inventory.modules[id].source == ADOPTED
             && !list.exe_path.is_empty()
-            && on_local_fixed_drive(&list.exe_path)
-            && self.probes.sync.check(&list.exe_path) == crate::sync_root::SyncAnswer::Local
-            && !crate::dev_folder::program_open_to_others(&list.exe_path)
+            && self.place_is_local(id, &list.exe_path)
+            && !self.place_is_open_to_others(id, &list.exe_path)
         {
             let (folder, file_name) = split_program(&list.exe_path);
             Some(FollowFolder {
@@ -1298,7 +1346,7 @@ impl Registry {
             .get(id)
             .ok_or_else(|| Failure::NotInstalled(id.into()))?;
         let path = list.exe_path.clone();
-        let one_run = crate::one_run::one_run_rule(&path, self.windows_folder.as_deref());
+        let one_run = self.one_run(id);
         let bound_ok = m.source == ADOPTED
             && (!m.granted.is_empty() || list.items.is_empty())
             && one_run.is_none()
@@ -1309,11 +1357,7 @@ impl Registry {
                     && !path.is_empty()
                     && crate::keyboard::same_path(&path, &b.exe_path)
             });
-        if !bound_ok
-            || !on_local_fixed_drive(&path)
-            || self.probes.sync.check(&path) != crate::sync_root::SyncAnswer::Local
-            || crate::dev_folder::program_open_to_others(&path)
-        {
+        if !bound_ok || !self.place_is_local(id, &path) || self.place_is_open_to_others(id, &path) {
             return Err(io_invalid(
                 "the OK can be kept for new builds only for an allowed app in a folder that is on this PC's own drive and that only you can change",
             ));
@@ -1373,11 +1417,8 @@ impl Registry {
             args: None,
             counted: false,
         };
-        self.binding_void_with(
-            id,
-            || Ok((path.to_string(), sha256.to_string())),
-            Some(launch),
-        )
+        let path = self.identity_of_pinned(id, path);
+        self.binding_void_with(id, || Ok((path, sha256.to_string())), Some(launch))
     }
 
     /// [`Registry::binding_void_pinned`] for the launch itself: `args` are the arguments the
@@ -1397,11 +1438,8 @@ impl Registry {
             args: Some(args),
             counted,
         };
-        self.binding_void_with(
-            id,
-            || Ok((path.to_string(), sha256.to_string())),
-            Some(launch),
-        )
+        let path = self.identity_of_pinned(id, path);
+        self.binding_void_with(id, || Ok((path, sha256.to_string())), Some(launch))
     }
 
     /// Whether the last [`Registry::keep_followed`] of this registry counted a start of `id` as
@@ -1663,7 +1701,7 @@ impl Registry {
         // beside a binding some other caller wrote does not hold.
         b.by == FOLLOW_SET_BY
             && self.holds(id, b, b.keyed.as_ref(), path)
-            && !crate::dev_folder::program_open_to_others(path)
+            && !self.place_is_open_to_others(id, path)
     }
 
     fn holds(&self, id: &str, b: &Bound, key: Option<&FollowFolder>, path: &str) -> bool {
@@ -1677,10 +1715,10 @@ impl Registry {
             && crate::keyboard::same_path(path, &b.exe_path)
             && crate::keyboard::same_path(&folder, &f.folder)
             && file_name.eq_ignore_ascii_case(&f.file_name)
-            && on_local_fixed_drive(path)
             // A folder a cloud service keeps in step can be rewritten from elsewhere: nothing
             // is kept there, and a reading that can't be made counts the same (fails closed).
-            && self.probes.sync.check(path) == crate::sync_root::SyncAnswer::Local
+            // For a program reached through a link the file it leads to is read the same way.
+            && self.place_is_local(id, path)
             && self.run_args(id) == b.run_args
     }
 

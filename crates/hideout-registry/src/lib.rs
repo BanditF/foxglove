@@ -1535,8 +1535,11 @@ impl Registry {
     /// `old` runs is read from its copy of the file, else from its binding; with neither it is
     /// not known to be the same.
     fn same_program(&self, new: &Module, exe: &Path, old: &Installed) -> bool {
+        // The app's path as an Allow names it (a link below its install folder is not followed).
         let canonical = |p: &Path| {
-            keyboard::canonical_path(p).unwrap_or_else(|_| p.to_string_lossy().into_owned())
+            keyboard::place_of(p)
+                .map(|p| p.path)
+                .unwrap_or_else(|_| p.to_string_lossy().into_owned())
         };
         let recorded = self.manifest(&new.id).and_then(|m| {
             let run = m.run?;

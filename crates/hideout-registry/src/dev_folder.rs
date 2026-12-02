@@ -306,6 +306,20 @@ pub(crate) fn program_open_to_others(exe: &str) -> bool {
             .is_none_or(|d| writable_by_others(d, FOLDER_WRITE, Where::Folder, &me))
 }
 
+/// Whether the folder `folder` itself can be changed by another account (a link in it could be
+/// put somewhere else). Fails closed on anything that can't be read.
+pub(crate) fn folder_open_to_others(folder: &str) -> bool {
+    let Ok(me) = current_sid() else {
+        return true;
+    };
+    writable_by_others(
+        std::path::Path::new(folder),
+        FOLDER_WRITE,
+        Where::Folder,
+        &me,
+    )
+}
+
 /// Deepest level of folders read inside the dev folder (the folder's own children are level 1)
 /// and the most entries looked at.
 const TREE_DEPTH: usize = 8;
