@@ -208,7 +208,11 @@ pub fn place_of(declared: &Path) -> io::Result<Place> {
         };
         // A link counts only inside an install folder no other account can change; else the
         // path is the resolved one (every user of this function sees the same answer).
-        if !inside(&target, &root) || crate::dev_folder::folder_open_to_others(&root) {
+        if !inside(&target, &root) {
+            return Ok(plain());
+        }
+        if crate::dev_folder::folder_open_to_others(&root) {
+            note_open_root(&root);
             return Ok(plain());
         }
         let mut path = PathBuf::from(&root);
@@ -222,6 +226,26 @@ pub fn place_of(declared: &Path) -> io::Result<Place> {
         });
     }
     Ok(plain())
+}
+
+/// Says once per folder why a link was read as its resolved path: other accounts can write the
+/// install folder (often an inherited entry, e.g. from `AppData\Local`).
+fn note_open_root(root: &str) {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    let fresh = seen.lock().is_ok_and(|mut s| s.insert(root.to_lowercase()));
+    if fresh {
+        let who = crate::dev_folder::folder_other_writers(root);
+        log::warn!(
+            "{root}: the folder link is not kept because other accounts can change this folder ({});              the Allow names the resolved file",
+            if who.is_empty() {
+                "owner or permissions unreadable".to_string()
+            } else {
+                who.join(", ")
+            }
+        );
+    }
 }
 
 /// Whether `path` is below the folder `root` (both canonical; whole components, case folded).
