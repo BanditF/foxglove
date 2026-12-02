@@ -88,7 +88,7 @@ fn words((pre, post): (&str, &str)) -> String {
 /// Rows 1 to 10 of the plan: the state, the line, and whether the button is greyed.
 #[test]
 fn each_state_has_its_line_and_its_button() {
-    let rows: [(Option<&str>, Option<&str>, String, bool); 14] = [
+    let rows: [(Option<&str>, Option<&str>, String, bool); 18] = [
         (None, None, words(COLD_IDLE), false),
         (Some("idle"), None, words(COLD_IDLE), false),
         (Some("starting"), None, words(COLD_STARTING), false),
@@ -113,6 +113,11 @@ fn each_state_has_its_line_and_its_button() {
         (Some("revoked"), None, COLD_REVOKED.to_string(), true),
         (Some("needs-hub"), None, words(COLD_NEEDS_HUB), true),
         (Some("waiting"), None, words(COLD_WAITING), false),
+        // The app is up, its page is coming; an update state is not "starting": the idle line.
+        (Some("running"), None, words(COLD_STARTING), false),
+        (Some("updating"), None, words(COLD_IDLE), false),
+        (Some("update-busy"), None, words(COLD_IDLE), false),
+        (Some("update-waiting"), None, words(COLD_IDLE), false),
     ];
     for (state, failed, want, disabled) in rows {
         let host = host_with(state, failed);
@@ -187,6 +192,30 @@ fn a_launch_label_names_the_button_and_the_default_is_start_name() {
     host.set_manifest(manifest(NAME, Some("Open the web console"), ""));
     let b = &host.panel(&key()).unwrap().tree.children[0];
     assert_eq!(b.props["label"], "Open the web console");
+    // 32 characters of label are the most (§4.11); one more is not a manifest.
+    let wide = "W".repeat(32);
+    let mut host = PanelHost::default();
+    host.set_manifest(manifest(NAME, Some(&wide), ""));
+    assert_eq!(
+        host.panel(&key()).unwrap().tree.children[0].props["label"],
+        wide.as_str()
+    );
+    let text = format!(
+        "id = \"{M}\"
+name = \"N\"
+version = \"0.4.0\"
+kind = \"adopted\"
+family = \"foxglove\"
+hub = \"1.7\"
+run = [\"C:/x.exe\"]
+[[launch]]
+id = \"a\"
+label = \"{}\"
+run = [\"C:/x.exe\"]
+",
+        "W".repeat(33)
+    );
+    assert!(Module::parse(&text, &Context::default()).is_err());
     // The ellipsised name, not the whole of a long one.
     let mut host = PanelHost::default();
     host.set_manifest(manifest(&"N".repeat(80), None, ""));
@@ -361,6 +390,7 @@ fn a_press_on_the_cold_page_asks_for_one_start_only_when_the_button_is_enabled()
             launch: "web-ui".into(),
             panel: "page".into(),
             node: "cold-launch-web-ui".into(),
+            cold: true,
         }]
     );
     assert!(host.take_events().is_empty());
@@ -458,15 +488,147 @@ fn showing_the_cold_page_is_the_open_activation_and_sends_the_app_nothing() {
 fn the_tile_and_the_apps_registrations_are_not_the_cold_pages_business() {
     let mut host = host_with(Some("off"), None);
     assert!(host.panel(&PanelKey::new(M, "tile")).is_none());
-    // A registered tile, and the page still cold: the tile is the app's own.
+    // A registered tile, and the page still cold: the tile is the app's own, not the page.
     let reg: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
         {"id": "tile", "slot": "tile", "title": "T", "icon": "mic", "tree":
             {"type": "column", "id": "root", "children": []}}]}))
     .unwrap();
     assert!(host.register(M, NAME, None, &reg).is_empty());
-    // The module has registered: its cold page is gone with the first registration (§2.4).
-    assert!(
-        host.panel(&key()).is_none(),
-        "no cold page once the app has registered"
+    let p = host.panel(&key()).expect("the cold page stays");
+    assert!(p.cold, "still the hub's page");
+    assert!(host
+        .panel(&PanelKey::new(M, "tile"))
+        .is_some_and(|t| !t.cold));
+    host.set_fact(&format!("module.{M}.state"), json!("starting"));
+    assert_eq!(
+        line(&host),
+        words(COLD_STARTING),
+        "and it still follows the state"
     );
+    // Its own page, registered later, takes over; the cold page does not come back.
+    assert!(host
+        .register(M, NAME, None, &real_page(json!([text("t")])))
+        .is_empty());
+    assert!(!host.panel(&key()).unwrap().cold);
+    host.set_fact(&format!("module.{M}.state"), json!("off"));
+    assert!(host.panels().iter().all(|p| !p.cold));
+}
+
+/// The status line is one polite status node named with the visible text, and the Start button
+/// is named as drawn, enabled or not (the plan's "label = visible line").
+#[test]
+fn the_cold_line_and_button_are_named_as_drawn_for_a_screen_reader() {
+    let Some(ctx) = ctx() else { return };
+    ctx.enable_accesskit();
+    for (state, name, enabled) in [
+        (Some("idle"), "Start Example Art", true),
+        (Some("off"), "Start Example Art", false),
+    ] {
+        let mut host = host_with(state, None);
+        let want = line(&host);
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    panel_ui(&mut host, ui, &key());
+                });
+            });
+            nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        }
+        let status: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .collect();
+        assert_eq!(status.len(), 1, "{state:?}: one status node");
+        assert_eq!(status[0].1.label(), Some(want.as_str()));
+        assert_eq!(status[0].1.live(), Some(egui::accesskit::Live::Polite));
+        let button = nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label() == Some(name))
+            .unwrap_or_else(|| panic!("{state:?}: a button named {name}"));
+        assert_eq!(button.1.is_disabled(), !enabled, "{state:?}");
+    }
+}
+
+/// The longest ordinary label (32 characters) stays inside the smallest pop-out window (360 wide).
+#[test]
+fn the_longest_label_stays_in_a_narrow_window() {
+    let Some(ctx) = ctx() else { return };
+    let mut host = PanelHost::default();
+    host.set_manifest(manifest(NAME, Some("Open the web console and sign in"), ""));
+    let mut right = 0.0;
+    for _ in 0..2 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(360.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = panel_ui(&mut host, ui, &key());
+                right = r.rects.get("cold-launch-web-ui").map_or(0.0, |r| r.max.x);
+            });
+        });
+    }
+    assert!(right > 0.0 && right <= 360.0, "the button ends at {right}");
+}
+
+/// The focus on the cold Start button moves to the app's button for the same entry when the
+/// app's own page replaces the cold one (plan: hand-over).
+#[test]
+fn keyboard_focus_follows_the_start_button_to_the_apps_own_page() {
+    let Some(ctx) = ctx() else { return };
+    ctx.enable_accesskit();
+    let mut host = host_with(Some("idle"), None);
+    let draw = |host: &mut PanelHost, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel_ui(host, ui, &key());
+            });
+        });
+        out.platform_output.accesskit_update.unwrap()
+    };
+    let tab = egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: Some(egui::Key::Tab),
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    draw(&mut host, vec![]);
+    draw(&mut host, vec![tab]);
+    draw(&mut host, vec![]);
+    assert_eq!(
+        host.view(&key())
+            .and_then(|v| v.cold_focus.clone())
+            .as_deref(),
+        Some("web-ui"),
+        "the cold button holds the focus"
+    );
+    let real = real_page(
+        json!([{"type": "button", "id": "go", "props": {"label": "Go", "launch": "web-ui"}}]),
+    );
+    assert!(host.register(M, NAME, None, &real).is_empty());
+    let mut update = draw(&mut host, vec![]);
+    for _ in 0..2 {
+        update = draw(&mut host, vec![]);
+    }
+    let go = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Go"))
+        .map(|(id, _)| *id)
+        .expect("the app's button");
+    assert_eq!(update.focus, go, "the focus is on the app's Start button");
+    assert!(host.view(&key()).unwrap().handover.is_none());
 }

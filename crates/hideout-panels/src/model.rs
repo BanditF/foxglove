@@ -90,6 +90,8 @@ pub const COLD_STARTED: &str = "Started in the background.";
 pub const COLD_LINE_MAX: usize = 64;
 /// The most characters of an app's name in a cold line or button.
 const COLD_NAME_CHARS: usize = 20;
+/// The most characters of a launch label drawn on a cold button.
+const COLD_LABEL_CHARS: usize = 32;
 
 /// `pre` + the name + `post`, the name cut with an ellipsis until the line is at most
 /// [`COLD_LINE_MAX`] bytes.
@@ -109,9 +111,9 @@ fn cold_fit((pre, post): (&str, &str), name: &str) -> String {
 fn cold_words(state: Option<&str>, failed: Option<&str>, name: &str) -> Option<(String, bool)> {
     Some(match state {
         Some("quarantined") => return None,
-        Some("starting" | "running" | "updating" | "update-busy" | "update-waiting") => {
-            (cold_fit(COLD_STARTING, name), false)
-        }
+        // `running` with no page yet: the app is up and its page is coming. An update state
+        // is not starting: the app is not running, the idle line fits.
+        Some("starting" | "running") => (cold_fit(COLD_STARTING, name), false),
         Some("off" | "stopped") => (cold_fit(COLD_OFF, name), true),
         Some("install-failed") if failed == Some("ok") => (cold_fit(COLD_NEEDS_OK, name), true),
         Some("install-failed") => (cold_fit(COLD_FAILED, name), false),
@@ -353,6 +355,9 @@ pub enum HubCall {
         launch: String,
         panel: String,
         node: String,
+        /// The press was on the hub-made page: the app drew no such button, so it is told
+        /// nothing of the outcome (spec v1.30, §2.4).
+        cold: bool,
     },
     /// The user typed a secret: the hub stores it for the module (`None` clears it).
     SetSecret {
@@ -597,7 +602,7 @@ impl PanelHost {
     /// The hub-made page of an app that has not registered its own (spec v1.30, §2.4): one cold
     /// panel for each `page` panel its manifest declares, with the state line and a button for
     /// each `[[launch]]`. Called when the manifest, the module's `state` or `failed` fact, or
-    /// its quarantine changes. Once the module has registered a panel, none are made again.
+    /// its quarantine changes. Once the module has registered its page, none are made again.
     fn sync_cold(&mut self, module: &str) {
         let wanted: Vec<(String, String, String)> = match self.manifests.get(module) {
             Some(m) if !self.registered.contains(module) => m
@@ -956,11 +961,22 @@ impl PanelHost {
     /// The user pressed a `launch` button: queues [`HubCall::Launch`]. Only the renderer calls
     /// it.
     pub(crate) fn launch_pressed(&mut self, module: &str, launch: &str, panel: &str, node: &str) {
+        let key = PanelKey::new(module, panel);
+        let found = self.panel(&key);
+        // A greyed button never sends, whoever asks (the renderer draws it hover-only too).
+        let greyed = found
+            .and_then(|p| tree::find(&p.tree, node))
+            .is_some_and(|n| n.props.get("disabled").and_then(Value::as_bool) == Some(true));
+        if greyed {
+            return;
+        }
+        let cold = found.is_some_and(|p| p.cold);
         self.hub_calls.push(HubCall::Launch {
             module: module.into(),
             launch: launch.into(),
             panel: panel.into(),
             node: node.into(),
+            cold,
         });
     }
 
@@ -1089,7 +1105,14 @@ impl PanelHost {
                 .find(|o| o.key == key && o.instance == params.instance && o.slot == p.slot);
             let (badge, badge_count) =
                 kept.map_or((Badge::None, None), |o| (o.badge, o.badge_count));
-            self.views.entry(key.clone()).or_default().rebuilt(&p.tree);
+            let view = self.views.entry(key.clone()).or_default();
+            view.rebuilt(&p.tree);
+            // The hub's page gave way to the app's own: the focus on its button follows to the
+            // app's button for the same entry (v1.30).
+            if old.iter().any(|o| o.key == key && o.cold) {
+                view.handover = view.cold_focus.take();
+                view.handover_frame = 0;
+            }
             fresh.push(HostedPanel {
                 key,
                 module_name: module_name.to_string(),
@@ -1147,9 +1170,21 @@ impl PanelHost {
                 gate: PatchGate::default(),
             });
         }
+        // The app has drawn its page, accepted or refused: the hub's page for it is gone and not
+        // made again (v1.30). A registration of a tile or any other panel is not the page.
+        let drew_page = |f: &HostedPanel| match self.manifests.get(module) {
+            Some(m) => m
+                .panels
+                .iter()
+                .any(|p| p.slot == Slot::Page && p.id == f.key.panel),
+            None => f.slot == Slot::Page,
+        };
+        let drew = fresh.iter().any(drew_page);
         self.panels.splice(at..at, fresh);
-        // The app has drawn: the hub's page for it is gone and not made again (v1.30).
-        self.registered.insert(module.to_string());
+        if drew {
+            self.registered.insert(module.to_string());
+        }
+        self.sync_cold(module);
         // Answers still owed for the old instance's events no longer apply.
         self.forget_pending(module);
         rejected
@@ -1760,9 +1795,11 @@ impl PanelHost {
 /// the entry has a label (§4.11). `disabled`: drawn but never sends.
 fn cold_tree(launches: &[(String, Option<String>)], name: &str, disabled: bool) -> Node {
     let button = |(id, label): &(String, Option<String>)| {
-        let label = label.clone().unwrap_or_else(|| {
-            format!("Start {}", crate::render::ellipsize(name, COLD_NAME_CHARS))
-        });
+        let label = match label {
+            // The contract caps it at 32 characters; cut again here, it is untrusted.
+            Some(l) => crate::render::ellipsize(l, COLD_LABEL_CHARS),
+            None => format!("Start {}", crate::render::ellipsize(name, COLD_NAME_CHARS)),
+        };
         let mut props = Map::new();
         props.insert("label".into(), Value::from(label));
         props.insert("launch".into(), Value::from(id.as_str()));
@@ -1821,4 +1858,54 @@ pub fn binding(n: &Node) -> Option<&str> {
         .as_deref()
         .or_else(|| n.props.get("bind").and_then(Value::as_str))
         .and_then(|b| b.strip_prefix("fact:"))
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    /// A greyed button never queues a start, whoever calls `launch_pressed` (the renderer
+    /// draws it hover-only too, but the refusal does not live there alone).
+    #[test]
+    fn a_greyed_launch_button_queues_nothing() {
+        let mut host = PanelHost::default();
+        let tree = |off: bool| {
+            let mut props = Map::new();
+            props.insert("label".into(), Value::from("Start"));
+            props.insert("launch".into(), Value::from("web-ui"));
+            if off {
+                props.insert("disabled".into(), Value::from(true));
+            }
+            Node {
+                kind: "column".into(),
+                id: "root".into(),
+                props: Map::new(),
+                bind: None,
+                stream: None,
+                children: vec![Node {
+                    kind: "button".into(),
+                    id: "go".into(),
+                    props,
+                    bind: None,
+                    stream: None,
+                    children: Vec::new(),
+                }],
+            }
+        };
+        for (off, queued) in [(true, 0), (false, 1)] {
+            let params: Register = serde_json::from_value(serde_json::json!({
+                "instance": "i1",
+                "panels": [{"id": "page", "slot": "page", "title": "T", "icon": "x",
+                            "tree": serde_json::to_value(tree(off)).unwrap()}]}))
+            .unwrap();
+            assert!(host.register("m", "M", None, &params).is_empty());
+            host.launch_pressed("m", "web-ui", "page", "go");
+            let calls = host
+                .take_hub_calls()
+                .into_iter()
+                .filter(|c| matches!(c, HubCall::Launch { .. }))
+                .count();
+            assert_eq!(calls, queued, "disabled: {off}");
+        }
+    }
 }

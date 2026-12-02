@@ -156,6 +156,7 @@ fn start_pressed(
     hub: Hub,
     shared: &Shared,
     (module, launch, panel, node): (String, String, String, String),
+    cold: bool,
     tag: u64,
 ) {
     let entry = (module.clone(), launch.clone());
@@ -199,7 +200,9 @@ fn start_pressed(
                 panel: panel.clone(),
                 result: Some(started.clone()),
             });
-            tell_outcome(&hub, (&module, &panel, &node), tag, &started);
+            if !cold {
+                tell_outcome(&hub, (&module, &panel, &node), tag, &started);
+            }
         });
     if let Err(e) = spawned {
         // The closure, and with it the mark, is gone: the next press is taken.
@@ -210,12 +213,14 @@ fn start_pressed(
             panel: panel.clone(),
             result: Some(Err(START_FAILED.into())),
         });
-        tell_outcome(
-            &hub_for_failure,
-            (module, panel, node),
-            tag,
-            &Err(START_FAILED.into()),
-        );
+        if !cold {
+            tell_outcome(
+                &hub_for_failure,
+                (module, panel, node),
+                tag,
+                &Err(START_FAILED.into()),
+            );
+        }
     }
 }
 
@@ -685,10 +690,11 @@ impl PanelFeed for HubFeed {
                 launch,
                 panel,
                 node,
+                cold,
             }) => {
                 let tag = self.next.fetch_add(1, Ordering::Relaxed);
                 let press = (module, launch, panel, node);
-                start_pressed(self.hub.clone(), &self.shared, press, tag);
+                start_pressed(self.hub.clone(), &self.shared, press, cold, tag);
             }
             Outbound::Call(HubCall::Invoke { module, action }) => {
                 let params = json!({"action": action, "source": "panel"});
@@ -1040,6 +1046,7 @@ mod tests {
                 launch: launch.into(),
                 panel: "page".into(),
                 node: "start".into(),
+                cold: false,
             }));
         };
         let failed = ("launch-failed", json!("It didn't start. Try again."));
@@ -1076,6 +1083,46 @@ mod tests {
         assert_eq!(
             told,
             [None, Some(Ok(())), None, Some(no()), None, Some(no())]
+        );
+        // A press on the hub-made page tells the app nothing (§2.4): its outcome reaches the
+        // page only, and the next ui.event on the pipe is the one for the later real press.
+        feed.send(Outbound::Call(HubCall::Launch {
+            module: APP.into(),
+            launch: "other".into(),
+            panel: "page".into(),
+            node: "cold-launch-other".into(),
+            cold: true,
+        }));
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut cold_told = Vec::new();
+        while cold_told.len() < 2 && Instant::now() < until {
+            cold_told.extend(
+                PanelFeed::drain(&mut feed)
+                    .into_iter()
+                    .filter_map(|i| match i {
+                        Inbound::LaunchOutcome { result, .. } => Some(result),
+                        _ => None,
+                    }),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            cold_told,
+            [None, Some(Err("It didn't start. Try again.".to_string()))]
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        feed.send(Outbound::Call(HubCall::Launch {
+            module: APP.into(),
+            launch: "other".into(),
+            panel: "page".into(),
+            node: "start".into(),
+            cold: false,
+        }));
+        let told = read();
+        assert_eq!(told["method"], "ui.event");
+        assert_eq!(
+            told["params"]["node"], "start",
+            "the cold press was not told"
         );
     }
 
@@ -1149,6 +1196,7 @@ mod tests {
                 hub.clone(),
                 &feed.shared,
                 ("a.b".into(), "web-ui".into(), "page".into(), "start".into()),
+                false,
                 FIRST_TAG,
             )
         };

@@ -1418,7 +1418,7 @@
           "type": "string"
         },
         "label": {
-          "description": "The words on the button that starts it (spec v1.30, `hub = \"1.7\"`): plain text, at most\n[`LAUNCH_LABEL_MAX_BYTES`] bytes, untrusted. Absent: \"Start <app name>\".",
+          "description": "The words on the button that starts it (spec v1.30, `hub = \"1.7\"`): plain text, at most\n[`LAUNCH_LABEL_MAX_CHARS`] characters, untrusted. Absent: \"Start <app name>\".",
           "type": [
             "string",
             "null"

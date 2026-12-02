@@ -8,5 +8,5 @@ run = ["C:/Apps/Example/example.exe"]
 
 [[launch]]
 id = "web-ui"
-label = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+label = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 run = ["C:/Apps/Example/example.exe", "--web"]

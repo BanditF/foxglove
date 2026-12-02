@@ -616,7 +616,10 @@ The hub MUST NOT contain:
   for each `[[launch]]` entry (§4.11) so that the user can start it. The hub draws it from the
   module's state facts only, sends the app nothing, and keeps nothing of it across a restart.
   When the app registers its own page under the same id, that page replaces it in place, with
-  the same scroll and open sections. The cold page never counts as something that needs
+  the same scroll and open sections, and keyboard focus on a Start button moves to the app's
+  button for the same entry when it has one. A registration of another panel (a tile) does not
+  replace it. A press on a Start button of the cold page tells the app nothing, not even the
+  outcome (`ui.event`); the page shows it. The cold page never counts as something that needs
   attention. A button is drawn but does nothing while the app is off, withdrawn, waiting for the
   user's OK or for a newer hub.
 - **Optimistic input:** toggles, choices and sliders change at once in the hub and send
@@ -1159,7 +1162,7 @@ file:
 A program the app declares, which the user starts with a button on the app's page. Keys: `id`
 (`a-z`, `0-9`, `-`, unique in the list), `run` (the program, then its fixed arguments) and,
 new in v1.30 (`hub = "1.7"`), `label`: the words on the button that starts it, plain text of 1 to
-64 bytes with no control or hidden characters (`manifest.launch`), untrusted. Without it the
+32 characters with no control or hidden characters (`manifest.launch`), untrusted. Without it the
 button reads "Start" and the app's name. A `label` in a manifest that says a `hub` below 1.7 is
 `manifest.hub`.
 

@@ -124,6 +124,7 @@ fn only_a_press_of_the_enabled_button_asks_for_a_start() {
             launch: "web-ui".into(),
             panel: "page".into(),
             node: "go".into(),
+            cold: false,
         }]
     );
     assert!(host.take_events().is_empty());

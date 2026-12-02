@@ -20,8 +20,8 @@ const HUB_1_2: Version = Version { major: 1, minor: 2 };
 const HUB_1_6: Version = Version { major: 1, minor: 6 };
 const HUB_1_7: Version = Version { major: 1, minor: 7 };
 
-/// The longest `[[launch]]` `label`, in bytes (§4.11, spec v1.30).
-pub const LAUNCH_LABEL_MAX_BYTES: usize = 64;
+/// The longest `[[launch]]` `label`, in characters (§4.11, spec v1.30).
+pub const LAUNCH_LABEL_MAX_CHARS: usize = 32;
 
 /// The smallest `limits.memory_mb` a manifest may ask for (§4.2 v1.10): below it no module
 /// process starts.
@@ -348,7 +348,7 @@ pub struct ModuleLaunch {
     /// The program, then its fixed arguments.
     pub run: Vec<String>,
     /// The words on the button that starts it (spec v1.30, `hub = "1.7"`): plain text, at most
-    /// [`LAUNCH_LABEL_MAX_BYTES`] bytes, untrusted. Absent: "Start <app name>".
+    /// [`LAUNCH_LABEL_MAX_CHARS`] characters, untrusted. Absent: "Start <app name>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
@@ -893,13 +893,13 @@ fn check_launches(
     for l in launches {
         if let Some(label) = &l.label {
             if label.trim().is_empty()
-                || label.len() > LAUNCH_LABEL_MAX_BYTES
+                || label.chars().count() > LAUNCH_LABEL_MAX_CHARS
                 || label.chars().any(hidden_in_name)
             {
                 return fail(
                     ManifestLaunch,
                     format!(
-                        "launch {}: label is plain text, 1 to {LAUNCH_LABEL_MAX_BYTES} bytes",
+                        "launch {}: label is plain text, 1 to {LAUNCH_LABEL_MAX_CHARS} characters",
                         l.id
                     ),
                 );

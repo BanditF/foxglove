@@ -4896,7 +4896,7 @@
         "4.11"
       ],
       "result": "valid",
-      "note": "A [[launch]] may carry a label: the words on its button, plain text, 64 bytes at most (v1.30, hub 1.7).",
+      "note": "A [[launch]] may carry a label: the words on its button, plain text, 32 characters at most (v1.30, hub 1.7).",
       "normalized": {
         "id": "foxglove.example-art",
         "hub": "1.7"
@@ -4918,7 +4918,7 @@
       ],
       "result": "invalid",
       "id": "manifest.launch",
-      "note": "A launch label is at most 64 bytes of plain text. (v1.30)"
+      "note": "A launch label is at most 32 characters of plain text. (v1.30)"
     },
     "manifests/invalid/launch-label-hidden.toml": {
       "spec": [

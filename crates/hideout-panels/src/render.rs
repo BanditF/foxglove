@@ -123,6 +123,15 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
         {
             view.refocus = None;
         }
+        if view.handover.is_some() {
+            let now = ui.ctx().cumulative_frame_nr();
+            if view.handover_frame == 0 {
+                view.handover_frame = now.max(1);
+            } else if now > view.handover_frame.saturating_add(3) {
+                view.handover = None;
+                view.handover_frame = 0;
+            }
+        }
         let page = panel.slot == Slot::Page;
         let mut d = Draw {
             key,
@@ -584,6 +593,20 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 } else {
                     ui.add(egui::Button::new(&label))
                 };
+                if let Some(l) = &launch {
+                    if n.id.starts_with("cold-launch-") {
+                        // The hub-made page: remember the focus for the hand-over (v1.30).
+                        if button.has_focus() {
+                            d.view.cold_focus = Some(l.clone());
+                        } else if d.view.cold_focus.as_deref() == Some(l.as_str()) {
+                            d.view.cold_focus = None;
+                        }
+                    } else if d.view.handover.as_deref() == Some(l.as_str()) && !off {
+                        button.request_focus();
+                        d.view.handover = None;
+                        d.view.handover_frame = 0;
+                    }
+                }
                 // A screen reader hears the key with the name: "Unmute, F13".
                 if let Some(k) = bound {
                     let (enabled, name) = (ui.is_enabled() && !off, format!("{label}, {k}"));
