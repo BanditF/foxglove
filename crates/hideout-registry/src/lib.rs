@@ -1230,7 +1230,7 @@ impl Registry {
         });
         // Kept over an update or repair; new for an app that was not added, and for one from
         // another origin than the record's.
-        let (addition, fresh) = match old.filter(|_| same_app) {
+        let (addition, fresh) = match old.as_ref().filter(|_| same_app) {
             Some(o) => (o.addition.clone(), None),
             None => {
                 let a = new_addition();
@@ -1378,8 +1378,8 @@ impl Registry {
         }
         // The record as the file has it now.
         self.reload_inventory()?;
-        let old = self.inventory.modules.get(&m.id);
-        if old.is_some_and(|o| o.source != ADOPTED) {
+        let old = self.inventory.modules.get(&m.id).cloned();
+        if old.as_ref().is_some_and(|o| o.source != ADOPTED) {
             return Err(Failure::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{} is installed, not adopted", m.id),
@@ -1388,22 +1388,35 @@ impl Registry {
         if self.running.contains_key(&m.id) {
             return Err(Failure::Running(m.id));
         }
+        // The app's earlier id, when this one is its new name and holds no record yet.
+        let from = self.renamed_from(&m.id, old.is_some());
+        if let Some(f) = &from {
+            if self.running.contains_key(f) {
+                return Err(Failure::Running(f.clone()));
+            }
+            // Before the record moves, so an error here leaves the earlier app as it was and
+            // adding again retries: its saved settings go into the new folder (nothing there is
+            // replaced; a different copy of the same name lands beside it) and it is turned on
+            // like the earlier one.
+            let target = self.module_dir(&m.id, &m.version);
+            self.carry_before_move(f, &m.id, &target)?;
+        }
         // Read first: once values are set aside, only a write may still stop this.
         let text = std::fs::read(folder.join("module.toml"))?;
         // Asked before the record's copy of the file is replaced.
-        let same_app = old.is_some_and(|o| {
+        let same_app = old.as_ref().is_some_and(|o| {
             o.same_origin(ADOPTED, None, m.kind, None) && self.same_program(&m, &exe, o)
         });
         // Kept when the same program is registered again (an update, a repair, a go-back);
         // new for an app that was not added, and for another program or other arguments.
-        let (addition, fresh) = match old.filter(|_| same_app) {
+        let (addition, fresh) = match old.as_ref().filter(|_| same_app) {
             Some(o) => (o.addition.clone(), None),
             None => {
                 let a = new_addition();
                 (Some(a.clone()), Some(a))
             }
         };
-        let mut checked = listed_as(old);
+        let mut checked = listed_as(old.as_ref());
         // Done before the record's copy of the file is replaced: should anything after this
         // stop, the record that stays no longer reads the earlier app's secrets, whatever its
         // copy then names (#1496).
@@ -1425,6 +1438,16 @@ impl Registry {
                     return Err(inventory::busy().into());
                 }
                 let mut old = record.cloned();
+                // Under its new name an app keeps what its earlier id held (the Allow, what was
+                // declined, the keyboard grant): moved, never made. The program check still
+                // reads the file the Allow was for.
+                let moved_from = match (record, &from) {
+                    (None, Some(f)) => inv.modules.get(f).filter(|o| o.source == ADOPTED).cloned(),
+                    _ => None,
+                };
+                if let (None, Some(o)) = (&old, &moved_from) {
+                    old = Some(o.clone());
+                }
                 if let Some(o) = old.as_mut() {
                     if !o.same_origin(ADOPTED, None, m.kind, None) {
                         void_carried(o, now);
@@ -1432,8 +1455,7 @@ impl Registry {
                 }
                 std::fs::create_dir_all(&dir)?;
                 std::fs::write(dir.join("module.toml"), text)?;
-                let replaced = old
-                    .as_ref()
+                let replaced = record
                     .filter(|o| o.version != m.version)
                     .map(|o| base.join(&o.version));
                 let entry = Installed {
@@ -1471,6 +1493,12 @@ impl Registry {
                 };
                 inv.modules.insert(m.id.clone(), entry);
                 inv.ask(&m.id, &m.permissions);
+                if moved_from.is_some() {
+                    if let Some(f) = &from {
+                        inv.modules.remove(f);
+                        log::info!("registry: {f}: its record moved to {}", m.id);
+                    }
+                }
                 Ok(replaced)
             },
             // The record of the version it replaced goes once the saved list no longer names
@@ -1483,7 +1511,53 @@ impl Registry {
                 }
             },
         )?;
+        if let Some(f) = from.filter(|f| !self.inventory.modules.contains_key(f)) {
+            // The earlier id's turned-on flag goes with its record: adding it again later asks
+            // as a new app does.
+            if let Err(e) = self.change_hub_file(|disk| {
+                disk.set_enabled(&f, false);
+                Ok((true, ()))
+            }) {
+                log::warn!("registry: {f}: its turned-on flag was not cleared: {e}");
+            }
+            self.hub.set_enabled(&f, false);
+        }
         Ok(self.inventory.modules[&m.id].clone())
+    }
+
+    /// The earlier id of an app registered under `id` that has no record yet (`has_record`
+    /// false), when the hub's list still holds that earlier id as an adopted app (see
+    /// [`hideout_contract::module::earlier_id`]).
+    fn renamed_from(&self, id: &str, has_record: bool) -> Option<String> {
+        let f = hideout_contract::module::earlier_id(id).filter(|_| !has_record)?;
+        self.inventory
+            .modules
+            .get(f)
+            .is_some_and(|o| o.source == ADOPTED)
+            .then(|| f.to_string())
+    }
+
+    /// Before an app's record moves from `from` to `id`: its turned-on state follows (in the
+    /// hub's file, so it holds before the record exists), and its newest saved `settings*` and
+    /// `data` folders are copied into `dir`. Existing entries of the new app are never
+    /// replaced ([`carry_copy`]); the earlier copies stay. Safe to run again. Secrets saved
+    /// under the earlier app's addition are not carried: the new app starts a fresh one.
+    fn carry_before_move(&mut self, from: &str, id: &str, dir: &Path) -> Result<(), Failure> {
+        if let Some(v) = self.inventory.modules.get(from).map(|o| o.version.clone()) {
+            let old = self.module_dir(from, &v);
+            if old.is_dir() {
+                std::fs::create_dir_all(dir)?;
+                carry_copy(&old, dir, true)?;
+            }
+        }
+        if self.hub.enabled(from) && !self.hub.enabled(id) {
+            self.change_hub_file(|disk| {
+                disk.set_enabled(id, true);
+                Ok((true, ()))
+            })?;
+            self.hub.set_enabled(id, true);
+        }
+        Ok(())
     }
 
     /// Before the list or an app's file names a different app under `id`: the values saved

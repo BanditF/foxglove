@@ -768,6 +768,13 @@ pub fn discover(m: &dyn Machine, home: &Path, installed: &[String]) -> Vec<Candi
         if out.iter().any(|c| c.id == p.id) {
             continue;
         }
+        // One row for the one app: once it is found, or added, under its new name, the earlier
+        // name is not offered beside it.
+        if hideout_contract::module::earlier_id("thicket") == Some(p.id.as_str())
+            && (out.iter().any(|c| c.id == "thicket") || installed.iter().any(|i| i == "thicket"))
+        {
+            continue;
+        }
         if let Some(f) = find_installed::find(m, p) {
             out.push(Candidate {
                 id: p.id.clone(),
@@ -1604,6 +1611,53 @@ pub(crate) mod tests {
         assert_eq!(names, [("gizmo", "Gizmo"), ("widget", "Widget")]);
         assert_eq!(found[1].version, "0.3.0");
         assert!(matches!(&found[0].origin, Origin::Folder(p) if *p == dir("gizmo")));
+    }
+
+    /// Records of the same app under both names, as an old and a new install leave them.
+    fn both_names(f: &mut Fake, which: &[&str]) {
+        for (name, key, folder) in [
+            ("thicket", r"Software\Thicket\Installer", "Thicket"),
+            ("vulpes", r"Software\Vulpes\Installer", "Arete"),
+        ] {
+            if !which.contains(&name) {
+                continue;
+            }
+            let app = format!(r"C:\Users\t\AppData\Local\Programs\{folder}");
+            let exe = format!(
+                r"{app}\venv\Scripts\{}.exe",
+                if name == "vulpes" { "arete" } else { name }
+            );
+            let man = format!(r"{app}\hideout\module.toml");
+            for (k, v) in [("App", &app), ("Exe", &exe), ("Manifest", &man)] {
+                f.reg.insert((key.into(), k.into()), v.clone());
+            }
+            f.reg.insert((key.into(), "Version".into()), "0.9.2".into());
+            f.files.insert(PathBuf::from(&exe), ("0.9.2".into(), None));
+            f.files.insert(PathBuf::from(&man), (String::new(), None));
+        }
+    }
+
+    #[test]
+    fn an_app_found_under_both_names_is_one_row_and_the_new_name_wins() {
+        let mut f = Fake::default();
+        both_names(&mut f, &["thicket", "vulpes"]);
+        let ids: Vec<_> = discover(&f, &hh(), &[]).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["thicket"]);
+        // Found only under the old name: still offered, under the old name.
+        let mut old = Fake::default();
+        both_names(&mut old, &["vulpes"]);
+        let ids: Vec<_> = discover(&old, &hh(), &[])
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["vulpes"]);
+        // Already added under the new name: the old record is not offered beside it.
+        let found = discover(&f, &hh(), &["thicket".to_string()]);
+        assert!(
+            found.is_empty(),
+            "{:?}",
+            found.iter().map(|c| &c.id).collect::<Vec<_>>()
+        );
     }
 
     #[test]

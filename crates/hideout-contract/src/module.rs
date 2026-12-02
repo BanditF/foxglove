@@ -50,11 +50,13 @@ pub const FILE: &str = "module.toml";
 /// Manifest files a reader looks for, in order (§4.10).
 pub const FILES: &[&str] = &["module.toml", "plugin.toml", "kit.toml"];
 
-/// Reserved first labels and the family each one needs (§4.3). `arete` is `vulpes`.
+/// Reserved first labels and the family each one needs (§4.3). `arete` is `vulpes`; `thicket`
+/// is the same app under its new name, and both ids are read while the move lasts.
 const RESERVED: &[(&str, Family)] = &[
     ("hideout", Family::Hideout),
     ("foxglove", Family::Foxglove),
     ("vulpes", Family::Vulpes),
+    ("thicket", Family::Vulpes),
     ("arete", Family::Vulpes),
     ("digitalis", Family::Digitalis),
 ];
@@ -623,6 +625,12 @@ pub fn write_vulpes(id: &str) -> String {
         Some(rest) if rest.is_empty() || rest.starts_with('.') => format!("vulpes{rest}"),
         _ => id.to_string(),
     }
+}
+
+/// The id an app held before it was renamed, for the one-time move of its record: `thicket`
+/// was `vulpes`. Readers keep accepting both; nothing here rewrites an id.
+pub fn earlier_id(id: &str) -> Option<&'static str> {
+    (id == "thicket").then_some("vulpes")
 }
 
 /// `a-z`, `0-9`, `-`: ids of contributions and names of settings.
@@ -1829,6 +1837,23 @@ run = [\"pages.exe\"]
             let r = Module::parse(&manifest(id, family), &Context::default());
             assert!(r.is_ok(), "{id}: {:?}", r.err());
         }
+    }
+
+    /// `thicket` is the first-party app `vulpes` under its new name: both ids read, both need
+    /// the `vulpes` family, `arete` still folds to `vulpes`, and nothing rewrites `thicket`.
+    #[test]
+    fn thicket_and_vulpes_both_read_and_need_the_same_family() {
+        for id in ["thicket", "thicket.ui", "vulpes", "vulpes.ui", "arete"] {
+            let r = Module::parse(&manifest(id, "vulpes"), &Context::default());
+            assert!(r.is_ok(), "{id}: {:?}", r.err());
+            let e = Module::parse(&manifest(id, "third-party"), &Context::default());
+            assert!(e.is_err(), "{id} needs the vulpes family");
+        }
+        assert_eq!(write_vulpes("thicket"), "thicket");
+        assert_eq!(write_vulpes("thicket.ui"), "thicket.ui");
+        assert_eq!(write_vulpes("arete.ui"), "vulpes.ui");
+        assert_eq!(earlier_id("thicket"), Some("vulpes"));
+        assert_eq!(earlier_id("vulpes"), None);
     }
 
     /// A manifest already on disk with such an id (installed before the rule) is a plain refusal
