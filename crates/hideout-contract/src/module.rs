@@ -17,6 +17,7 @@ pub const LEGACY_HUB: &str = "1.0";
 /// The `hub` minor that brought `kind = "file"` settings (spec v1.4).
 const HUB_1_1: Version = Version { major: 1, minor: 1 };
 const HUB_1_2: Version = Version { major: 1, minor: 2 };
+const HUB_1_6: Version = Version { major: 1, minor: 6 };
 
 /// The smallest `limits.memory_mb` a manifest may ask for (§4.2 v1.10): below it no module
 /// process starts.
@@ -334,6 +335,16 @@ pub struct Edition {
     pub modules: Vec<String>,
 }
 
+/// `[[launch]]` (§4.11, spec v1.29, `hub = "1.6"`): a program the app declares, which only the
+/// user's press on the app's page starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleLaunch {
+    pub id: String,
+    /// The program, then its fixed arguments.
+    pub run: Vec<String>,
+}
+
 /// A read manifest, after defaults, the `arete` alias and the legacy mapping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
@@ -363,6 +374,8 @@ pub struct Module {
     pub windows: Vec<WindowDecl>,
     pub settings: Vec<ModuleSetting>,
     pub actions: Vec<ModuleAction>,
+    /// `[[launch]]` (spec v1.29).
+    pub launches: Vec<ModuleLaunch>,
     pub secrets: Vec<SecretDecl>,
     pub mcp_tools: Vec<McpTool>,
     pub pin: Vec<Pin>,
@@ -406,6 +419,7 @@ const SCHEMA: &[(&str, &[&str])] = &[
             "ui",
             "settings",
             "actions",
+            "launch",
             "secrets",
             "mcp",
             "pin",
@@ -426,6 +440,7 @@ const SCHEMA: &[(&str, &[&str])] = &[
         ],
     ),
     ("actions", &["id", "name", "when", "hint"]),
+    ("launch", &["id", "run"]),
     ("secrets", &["name", "label"]),
     ("mcp", &["tools"]),
     (
@@ -544,6 +559,8 @@ struct Raw {
     settings: Vec<toml::Value>,
     #[serde(default)]
     actions: Vec<toml::Value>,
+    #[serde(default)]
+    launch: Vec<toml::Value>,
     #[serde(default)]
     secrets: Vec<SecretDecl>,
     #[serde(default)]
@@ -837,6 +854,56 @@ fn absolute(program: &str) -> bool {
     (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
         || program.starts_with("\\\\")
         || Path::new(program).is_absolute()
+}
+
+/// Whether two `run[0]` spellings name the same file as written: `/` and `\\` alike, ASCII
+/// case aside.
+fn same_program(a: &str, b: &str) -> bool {
+    a.replace('/', "\\")
+        .eq_ignore_ascii_case(&b.replace('/', "\\"))
+}
+
+/// The `[[launch]]` rules (§4.11): an adopted app only, unique ids, an `.exe` that is the app's
+/// own `run[0]`.
+fn check_launches(
+    kind: Kind,
+    run: Option<&[String]>,
+    launches: &[ModuleLaunch],
+) -> Result<(), Error> {
+    use ErrorId::ManifestLaunch;
+    if launches.is_empty() {
+        return Ok(());
+    }
+    if kind != Kind::Adopted {
+        return fail(ManifestLaunch, "[[launch]] is for adopted apps only");
+    }
+    unique_ids(
+        launches.iter().map(|l| l.id.as_str()),
+        ManifestLaunch,
+        "launch",
+    )?;
+    for l in launches {
+        let Some(program) = l.run.first() else {
+            return fail(ManifestLaunch, format!("launch {}: run is empty", l.id));
+        };
+        if !program.to_ascii_lowercase().ends_with(".exe") {
+            return fail(
+                ManifestLaunch,
+                format!("launch {}: run[0] is an .exe file", l.id),
+            );
+        }
+        let own = run.and_then(|r| r.first());
+        if !own.is_some_and(|own| same_program(own, program)) {
+            return fail(
+                ManifestLaunch,
+                format!(
+                    "launch {}: an adopted app's launch starts its own run[0]",
+                    l.id
+                ),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn unique_ids<'a>(
@@ -1138,6 +1205,16 @@ impl Module {
                 Some(l)
             }
         };
+        let launches: Vec<ModuleLaunch> = raw
+            .launch
+            .into_iter()
+            .map(|v| part(v, ManifestLaunch))
+            .collect::<Result<_, _>>()?;
+        // `[[launch]]` is new in hub 1.6 (spec v1.29).
+        if !launches.is_empty() && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_6) {
+            return fail(ManifestHub, "[[launch]] needs hub = \"1.6\"");
+        }
+        check_launches(kind, raw.run.as_deref(), &launches)?;
         whens(
             panels
                 .iter()
@@ -1254,6 +1331,7 @@ impl Module {
             windows,
             settings,
             actions,
+            launches,
             secrets: raw.secrets,
             mcp_tools,
             pin,
@@ -1317,6 +1395,7 @@ impl Module {
                     hint: None,
                 })
                 .collect(),
+            launches: vec![],
             secrets: m.secrets,
             mcp_tools: vec![],
             pin: vec![],

@@ -2092,6 +2092,23 @@ impl Supervisor {
         true
     }
 
+    /// The user pressed a `launch` button on the app `id`'s page (§4.11, v1.29): checks the
+    /// declared program and starts it apart from the hub ([`crate::launch_button`]). `Err` is
+    /// the line the app shows. Only that press may reach this.
+    pub fn launch_declared(&self, id: &str, launch: &str) -> Result<(), String> {
+        let off = {
+            let c = self.choices();
+            let policy = self.0.policy.lock().unwrap();
+            c.off.contains_key(id) || policy.enabled(id) == Some(false)
+        };
+        crate::launch_button::start_declared(&self.0.home, id, launch, off, &|exe, args| {
+            let started =
+                crate::launch_button::spawn_apart(exe, args, &crate::launch_button::in_a_job)?;
+            log::info!("supervisor: {id}: {launch} started, pid {}", started.pid());
+            Ok(())
+        })
+    }
+
     /// The `choosing` lock, if it is free now and no choice waits to be saved before this one.
     fn free_to_choose(&self) -> Option<MutexGuard<'_, ()>> {
         if self.choices().queued > 0 {

@@ -15,6 +15,8 @@
 //! - `--stdio <file outside its folder>`: a bridged plugin (the Foxglove SDK's
 //!   `Plugin::connect` over stdin and stdout, §8.2): says whether it could read the file and
 //!   write `data\probe.txt`, then waits for the hub (60 s at most).
+//! - `--report <file>`: writes to the file the names of the `HIDEOUT_*` variables it was
+//!   given, then a `done` line, and waits to be ended (60 s at most).
 //! - `--job-rights`: for each handle it holds on a job, asks for a duplicate with each right and
 //!   says refused, or what the new handle grants. Nothing is done to a job. Then it exits 0.
 
@@ -36,6 +38,7 @@ fn main() {
         "--provide" => module(&arg(2), Mode::Provide),
         "--consume" => module(&arg(2), Mode::Consume(arg(3))),
         "--stdio" => stdio(&arg(2)),
+        "--report" => report(&arg(2)),
         #[cfg(windows)]
         "--job-rights" => job_rights::report(),
         _ => {
@@ -46,6 +49,20 @@ fn main() {
             module(&arg(1), if exit { Mode::Exit } else { Mode::Wait });
         }
     }
+}
+
+fn report(file: &str) {
+    let mut out: String = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().to_uppercase())
+        .filter(|k| k.starts_with("HIDEOUT_"))
+        .map(|k| k + "\n")
+        .collect();
+    out.push_str("done\n");
+    let part = format!("{file}.part");
+    if std::fs::write(&part, out).is_ok() {
+        let _ = std::fs::rename(&part, file);
+    }
+    std::thread::sleep(Duration::from_secs(60));
 }
 
 enum Mode {

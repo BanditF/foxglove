@@ -1,6 +1,7 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.28** (v1.27 plus a provider event sent to one lease reaching
+Status: spec, contract version **1.29** (v1.28 plus `[[launch]]` and the button prop `launch`,
+a program an app declares that the user starts from the app's page, #1218; v1.28 was v1.27 plus a provider event sent to one lease reaching
 its holder only while it has the event's permission, #1534; v1.27 was v1.26 plus the hub closing the network connections and listeners an app may no longer use, #1534; v1.26 was v1.25 plus asked and not allowed meaning off: a declaration in the manifest does nothing for an app that asks for the permission covering it and isn't allowed it, #1534; v1.25 was v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
 and the user's Resume that ends them, #1142; v1.16 was v1.15 plus the tray menu's quick actions: an `action`
 panel is a tray menu item, a press on a cold module starts it and is delivered, and `tray` is a
@@ -65,6 +66,10 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   or Remove ends what the module started before the restart too, and the jobs ended instances
   left with processes in them stay listed across restarts (§7.9, with the limits). No message,
   no manifest key, no new version.
+- **1.29** (#1218, a start button for a program the app declares), hub 1.6: the manifest table
+  `[[launch]]` (§4.11), the button prop `launch` on a `page` panel (§5.2), the `ui.event`
+  kinds `launched` and `launch-failed` (§5.3), the error ids `manifest.launch` and `ui.launch`
+  (§15), and §5.8 lets the Vulpes web server start on the user's press.
 - **1.28** (#1534, an event follows its permission): `devices.changed`, `key.event` and
   `gpu.changed` reach a connection only while it holds the event's permission, whether the
   provider broadcasts them or sends them `to` a lease (§8.5). An addressed one whose holder
@@ -833,6 +838,7 @@ plug-ins** (no dylibs, no scripts in the hub).
 | `[[ui.panels]]`, `[[ui.windows]]` | arrays of tables | no | UI contributions (§4.7). |
 | `[[settings]]`, `[[actions]]`, `[[secrets]]` | arrays of tables | no | As plugin.toml, plus `when` (§4.7); (v1.4, hub 1.1) settings also take `kind = "file"` and `filter`. |
 | `[[mcp.tools]]` | array of tables | no | Tools for the MCP bridge (§9). |
+| `[[launch]]` | array of tables | no | (v1.29, hub 1.6) Programs an adopted app lets the user start from its page (§4.11). |
 | `[[pin]]` | array of tables | `runtime` only | Upstream archives (§4.8). |
 | `[edition]` | table | edition content only | §4.9. |
 
@@ -856,6 +862,8 @@ Checks every reader MUST make (error ids in §15):
   value over the hub's maximum is valid: the supervisor clamps it (§7.7).
 - (v1.4) A `kind = "file"` setting needs `hub = "1.1"` or later (`manifest.hub`); `filter` is for
   `file` settings only and follows §4.7 (`manifest.settings`).
+- (v1.29) `[[launch]]` needs `hub = "1.6"` or later (`manifest.hub`) and follows §4.11
+  (`manifest.launch`).
 
 Example, a public first-party service module (from the design's inventory, §2):
 
@@ -1133,6 +1141,37 @@ file:
   version (`crates/plugin-api`'s `API_VERSION`, the one `plugin-host` serves), and a reader
   checks it against that version (`lifecycle.api` when not served), never against `hub`.
 
+### 4.11 `[[launch]]` (v1.29, hub 1.6)
+
+A program the app declares, which the user starts with a button on the app's page. Keys: `id`
+(`a-z`, `0-9`, `-`, unique in the list) and `run` (the program, then its fixed arguments).
+
+- For `adopted` apps only (any other kind is `manifest.launch`). `run[0]` ends in `.exe` and is
+  the app's own `run[0]`; the entry's other arguments are fixed. Anything else is
+  `manifest.launch`. A hub refuses a press for an app that is not adopted.
+- What starts is not sandboxed: it is an ordinary program of the user, outside the app's
+  AppContainer even when the app itself runs contained. That is why only the user's own
+  press in the hub's UI, the one verified `run[0]` of an adopted app and fixed arguments
+  qualify.
+- What starts has no window: the program is started hidden, so it suits a program that serves
+  or works in the background.
+- The hub starts it only on the user's own press of a `launch` button (§5.2) in the hub's own
+  UI: never on a request or method call of an app, a registration, patch or redraw, a timer,
+  a tray or key action, the palette, or an outside program. A hub that serves lab control
+  refuses every press.
+- At each press the hub MUST check the program as it checks the app's own start, holding the
+  file it checked until it has started it, and MUST refuse when it can't: the app is off,
+  withdrawn or not installed, or its files can't be verified. An `adopted` app additionally
+  needs a current Allow for that file, and an app allowed for one run only starts nothing this
+  way.
+- What starts is not supervised: it runs outside the hub's Job Objects, inherits no handle
+  and gets none of `HIDEOUT_PIPE`, `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE` or `HIDEOUT_HUB_PID`.
+  The hub neither stops nor restarts it. A hub that can't start it that way refuses.
+- The hub tells the app the outcome (§5.3). The app shows the refusal's words and finds out
+  for itself whether its program is running.
+- Another press of the same entry while it is being started, or within 1 s of a start, is the
+  same press: it starts nothing and sends nothing.
+
 ## 5. Panels across the process boundary
 
 Pick B. Design §4.3.
@@ -1222,8 +1261,14 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   queued like a key press while the module restarts (UX3). The hub shows the bound key as a chip
   next to the button. An id that isn't action-shaped (`a-z`, `0-9`, `-`) is `ui.prop`; one that
   names no `[[actions]]` entry of the module is `ui.action`. No `ui.event` is sent.
-- A button has at most one of `opens` and `action` (both: `ui.prop`); with neither it sends
-  `ui.event` as before. `tone`, `opens` and `action` are optional props: a hub of contract 1.3 or
+- **`launch` (v1.29)** on `button`, in a `page` panel only: the button starts that
+  `[[launch]]` entry (§4.11) when the user presses it. No `click` event is sent; the outcome
+  comes as `launched` or `launch-failed` (§5.3). In another slot, or not id-shaped, it is
+  `ui.prop`; naming no `[[launch]]` entry of the module is `ui.launch`. A hub of contract 1.28
+  or older ignores the prop (the button then sends `ui.event`), so such an app declares
+  `hub = "1.6"`.
+- A button has at most one of `opens`, `action` and `launch` (two: `ui.prop`); with none it
+  sends `ui.event` as before. `tone`, `opens` and `action` are optional props: a hub of contract 1.3 or
   older ignores them (the button then sends `ui.event`), so a module that must run there also
   answers that `ui.event`.
 - **`disabled` (#1117)** on `button`: `true` draws the button greyed and unclickable; it sends
@@ -1259,6 +1304,9 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   stream keeps appending after it (§5.4).
 - `ui.event {panel, node, kind, value}` goes to the owning module only, checked like any call.
   An error result means "refused": the hub reverts optimistic input and shows `data.reason`.
+- (v1.29) After a press of a `launch` button the hub sends the module `ui.event` with the
+  button's `panel` and `node`: `kind = "launched"`, `value = null`, or
+  `kind = "launch-failed"`, `value` a line of at most 64 bytes saying what to do next.
 - `ui.asset.put {hash, mime, data}` uploads an image once, keyed by SHA-256, at most 256 KiB.
   Nodes refer to it by hash. (v1.7) The hub's panel host answers it: the router passes the call
   on and sends its answer back, `{}` once stored, or error -32602 with `data.id` `ui.limits`
@@ -1399,8 +1447,8 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
 
 - The Vulpes module (`arete hub` today) is a Python process on the hub's pipe. It calls Arete's
   core in process (broker, agents, chat, image, vault).
-- It MUST NOT start the web server unless the user turns on "Use from phone or tailnet". The
-  browser UI is for the phone and the tailnet only.
+- It MUST NOT start the web server by itself. It starts on the user's press of Start web UI
+  (this PC only) and is shared beyond this PC only by Arete's own sharing choice.
 - Its full UI is native panels, and each page can pop out: AI (tile and status), Chat, Images,
   Agents, Models, Schedules, Settings (design §4.3.1 has the node list per page).
 - Chat tokens stream through a `text` stream, never patches.
@@ -3095,6 +3143,8 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   doesn't hold (§8.5); no message and no manifest key. (v1.15) Spec 1.15 stays `hub` 1.3: one
   more refusal, `lease.limit` (§8.5). (v1.16) Spec 1.16 stays `hub` 1.3: the `action` slot and
   the `tray` source were in the vocabulary since 1.0; it adds hub behaviour only (§4.6, §5.1).
+  (v1.19 to v1.29) Spec 1.19 is `hub` 1.4 and 1.20 is `hub` 1.5 (above); spec 1.29 is `hub` 1.6
+  (`[[launch]]`, the button prop `launch`, §4.11).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -3732,6 +3782,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `manifest.activation` | a bad `activation.on` or `when` entry |
 | `manifest.limits` | (v1.10) a `[limits]` value of the wrong type or out of range |
 | `manifest.ui` | a bad `[[ui.panels]]` or `[[ui.windows]]` entry |
+| `manifest.launch` | (v1.29) a bad `[[launch]]` entry (§4.11) |
 | `manifest.mcp` | a bad `[[mcp.tools]]` entry |
 | `manifest.mcp-method` | (v1.1) an `[[mcp.tools]]` `method` the module doesn't provide |
 | `manifest.window-missing` | (v1.1) `[[ui.windows]]` without the `ui.window` permission |
@@ -3748,8 +3799,9 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `permission.caller` | (#1178) a grant request over the control pipe from a process that may not grant (inside a module's Job Object, or not `hideout.exe`) |
 | `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]` |
 | `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile) |
-| `ui.prop` | (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>` or `settings`, an `action` that isn't an action id, or a button with both; (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.prop` | (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>` or `settings`, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
 | `ui.action` | (v1.4) a button `action` that names no `[[actions]]` entry of the module |
+| `ui.launch` | (v1.29) a button `launch` that names no `[[launch]]` entry of the module |
 | `lifecycle.api` | a needed API isn't served |
 | `lifecycle.requires` | a required module is missing, too old or off, or a cycle |
 | `lifecycle.required-by` | disabling would break an enabled module |
@@ -3818,7 +3870,8 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).
-A panel vector's index entry may carry `context.actions`, the module's `[[actions]]` ids. The
+A panel vector's index entry may carry `context.actions`, the module's `[[actions]]` ids, and
+(v1.29) `context.launches`, its `[[launch]]` ids. The
 spec version is kept in step by a drift test: this file's status line, `index.json`'s `contract`,
 the vectors README and the schema's `spec` (`SPEC_VERSION` in the Rust crate) must agree.
 `index.json` gives each file's expected result: `valid` (with the normalized fields) or `invalid`

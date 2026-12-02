@@ -10,6 +10,7 @@ use crate::stream_view::{self, StreamDraw};
 use crate::streams::{StreamAct, StreamKey, Streams};
 use crate::view::ViewState;
 use egui::{Color32, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use hideout_contract::module::Slot;
 use hideout_contract::panel::Node;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -52,6 +53,14 @@ pub enum Go {
     Open { module: String, target: String },
     /// `action`: one of the module's `[[actions]]`.
     Action { module: String, action: String },
+    /// `launch` (v1.29): one of the module's `[[launch]]` entries, from the user's own press of
+    /// a button on its `page` panel. Already queued as [`HubCall::Launch`].
+    Launch {
+        module: String,
+        launch: String,
+        panel: String,
+        node: String,
+    },
 }
 
 /// Draws the panel `key` into `ui`. Unknown keys draw nothing.
@@ -114,8 +123,10 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
         {
             view.refocus = None;
         }
+        let page = panel.slot == Slot::Page;
         let mut d = Draw {
             key,
+            page,
             view,
             facts,
             assets,
@@ -144,8 +155,15 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
         host.emit(i);
     }
     for g in &go {
-        if let Go::Action { module, action } = g {
-            host.invoke(module, action);
+        match g {
+            Go::Action { module, action } => host.invoke(module, action),
+            Go::Launch {
+                module,
+                launch,
+                panel,
+                node,
+            } => host.launch_pressed(module, launch, panel, node),
+            Go::Open { .. } => {}
         }
     }
     report.go = go;
@@ -261,6 +279,8 @@ pub fn ellipsize(text: &str, max: usize) -> String {
 
 struct Draw<'a> {
     key: &'a PanelKey,
+    /// The panel is the module's `page`: the only place a `launch` button works.
+    page: bool,
     view: &'a mut ViewState,
     facts: &'a HashMap<String, Value>,
     assets: &'a Assets,
@@ -523,6 +543,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         "button" => {
             let action = s(&p, "action").map(String::from);
             let opens = s(&p, "opens").map(String::from);
+            let launch = s(&p, "launch").map(String::from);
             // `disabled` (#1117): drawn greyed, never clicked, never sends. The module says why beside it.
             let off = p.get("disabled").and_then(Value::as_bool).unwrap_or(false);
             ui.horizontal(|ui| {
@@ -553,8 +574,12 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, false, &name)
                     });
                 }
-                // A declared accessible name beats the visible words ("Reconnect Bandit HUD").
-                if let (Some(name), true) = (s(&p, "name"), bound.is_none() && !off) {
+                // A declared accessible name beats the visible words ("Reconnect Bandit HUD"),
+                // except on a `launch` button, which is announced as drawn: what it starts is
+                // what the person reads.
+                if let (Some(name), true) =
+                    (s(&p, "name"), bound.is_none() && !off && launch.is_none())
+                {
                     let (enabled, name) = (ui.is_enabled(), name.to_string());
                     button.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &name)
@@ -571,14 +596,32 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                     return;
                 }
                 let module = d.key.module.clone();
+                // Only a keyboard press moves the focus (a mouse click leaves it).
+                let refocus = s(&p, "focus_after").filter(|_| button.has_focus() || pressed);
+                if let Some(launch) = launch {
+                    // Only the user's own click or key on the button itself, on the app's page,
+                    // while it is enabled: never a press made for them (`pressed`), and no
+                    // `click` event.
+                    if !(d.page && button.clicked() && !off && ui.is_enabled()) {
+                        return;
+                    }
+                    if let Some(to) = refocus {
+                        d.view.refocus = Some(to.to_string());
+                        d.view.refocus_frame = ui.ctx().cumulative_frame_nr();
+                    }
+                    d.go.push(Go::Launch {
+                        module,
+                        launch,
+                        panel: d.key.panel.clone(),
+                        node: n.id.clone(),
+                    });
+                    return;
+                }
                 match (action, opens) {
                     (Some(action), _) => d.go.push(Go::Action { module, action }),
                     (None, Some(target)) => d.go.push(Go::Open { module, target }),
                     (None, None) => {
-                        // Only a keyboard press moves the focus (a mouse click leaves it).
-                        if let (Some(to), true) =
-                            (s(&p, "focus_after"), button.has_focus() || pressed)
-                        {
+                        if let Some(to) = refocus {
                             d.view.refocus = Some(to.to_string());
                             d.view.refocus_frame = ui.ctx().cumulative_frame_nr();
                         }
@@ -1021,6 +1064,85 @@ mod tests {
     use super::*;
     use hideout_contract::panel::Register;
     use serde_json::json;
+
+    /// A press made for the user (Space on a focused tile in the tray) presses an ordinary
+    /// button and never a `launch` one, whatever panel it draws.
+    #[test]
+    fn a_press_made_for_the_user_starts_nothing() {
+        let Some(fonts) = crate::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts);
+        for (props, calls) in [
+            (json!({"label": "Start", "launch": "web-ui"}), 0),
+            (json!({"label": "Toggle", "action": "toggle"}), 1),
+        ] {
+            let mut host = PanelHost::default();
+            let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+                {"id": "page", "slot": "page", "title": "T", "icon": "x",
+                 "tree": {"type": "button", "id": "go", "props": props}}]}))
+            .unwrap();
+            assert!(host.register("m", "Example", None, &params).is_empty());
+            let key = PanelKey::new("m", "page");
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    tile_body(&mut host, ui, &key, true);
+                });
+            });
+            assert_eq!(host.take_hub_calls().len(), calls, "{props}");
+        }
+    }
+
+    /// The renderer's own page check, behind the one at registration and at a patch: the same
+    /// click asks for a start on a page and for nothing on a panel in another slot.
+    #[test]
+    fn only_a_page_panel_takes_a_launch_click() {
+        let Some(fonts) = crate::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        for (slot, calls) in [(Slot::Page, 1), (Slot::Tile, 0)] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts.clone());
+            let mut host = PanelHost::default();
+            let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+                {"id": "page", "slot": "page", "title": "T", "icon": "x", "tree":
+                    {"type": "button", "id": "go",
+                     "props": {"label": "Start", "launch": "web-ui"}}}]}))
+            .unwrap();
+            assert!(host.register("m", "Example", None, &params).is_empty());
+            let key = PanelKey::new("m", "page");
+            host.parts(&key).unwrap().0.slot = slot;
+            let mut at = egui::Pos2::ZERO;
+            let mut frame = |events: Vec<egui::Event>, host: &mut PanelHost| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if let Some(r) = panel_ui(host, ui, &key).rects.get("go") {
+                            at = r.center();
+                        }
+                    });
+                });
+                at
+            };
+            frame(vec![], &mut host);
+            let on = frame(vec![], &mut host);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: on,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(on), button(true)], &mut host);
+            frame(vec![button(false)], &mut host);
+            assert_eq!(host.take_hub_calls().len(), calls, "{slot:?}");
+        }
+    }
 
     #[test]
     fn a_panicking_panel_greys_itself_not_the_hub() {

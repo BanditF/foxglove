@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use crate::app_launch::Launcher;
 use hideout_router::server::Hub;
 use hideout_router::Out;
 use hideout_shell::hideout_panels::feed::Waker;
@@ -62,6 +63,9 @@ struct Shared {
     /// What the router said about the panel host's streams, in order.
     stream_news: Arc<Mutex<Vec<StreamNews>>>,
     notifier: Notifier,
+    /// Set once the supervisor runs; a `launch` button's press goes through it.
+    launcher: Arc<Mutex<Option<Launcher>>>,
+    starts: Arc<Mutex<Starts>>,
     next_tray: Arc<AtomicU64>,
 }
 
@@ -79,6 +83,123 @@ fn toast(n: Notice) {
             }
         }),
     );
+}
+
+/// How soon after a start another press of the same entry still counts as that press.
+const DOUBLE_PRESS: Duration = Duration::from_secs(1);
+
+/// The presses being answered, by (app, `[[launch]]` id): `None` while the start runs, then
+/// when it succeeded.
+#[derive(Default)]
+struct Starts(HashMap<(String, String), Option<Instant>>);
+
+impl Starts {
+    /// Takes a press, unless its entry is being started or was started within [`DOUBLE_PRESS`].
+    fn begin(&mut self, entry: &(String, String), now: Instant) -> bool {
+        let busy = self.0.get(entry).is_some_and(|started| {
+            started.is_none_or(|at| now.saturating_duration_since(at) < DOUBLE_PRESS)
+        });
+        if !busy {
+            self.0.insert(entry.clone(), None);
+        }
+        !busy
+    }
+
+    /// The start is over. After a failed one the next press is taken at once.
+    fn end(&mut self, entry: (String, String), started: bool, now: Instant) {
+        if started {
+            self.0.insert(entry, Some(now));
+        } else {
+            self.0.remove(&entry);
+        }
+    }
+}
+
+/// What the app is told when a start can't be made or ends in a panic.
+const START_FAILED: &str = "It didn't start. Try again.";
+
+/// The mark of a press being started, taken off on every way out of the start: the answer, a
+/// panic, or a thread that never ran (the closure holding it is dropped).
+struct Busy {
+    starts: Arc<Mutex<Starts>>,
+    entry: (String, String),
+    started: bool,
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut starts = self.starts.lock().unwrap_or_else(|e| e.into_inner());
+        starts.end(self.entry.clone(), self.started, Instant::now());
+    }
+}
+
+/// Tells the app how its `launch` button's press ended, with `ui.event` for the pressed node.
+fn tell_outcome(
+    hub: &Hub,
+    (module, panel, node): (&str, &str, &str),
+    tag: u64,
+    outcome: &Result<(), String>,
+) {
+    let (kind, value) = match outcome {
+        Ok(()) => ("launched", Value::Null),
+        Err(why) => ("launch-failed", Value::from(why.as_str())),
+    };
+    let params = json!({"panel": panel, "node": node, "kind": kind, "value": value});
+    hub.act(|r| r.call_module(module, "ui.event", params, tag, Instant::now()));
+}
+
+/// A `launch` button's press (§5.2, v1.29): starts the program on a thread of its own, then
+/// tells the app the outcome with `ui.event` for the pressed node. A double press is one press
+/// ([`Starts`]); the entry is free again however the start ends ([`Busy`]). `tag` is in no
+/// table: the app's answer needs nothing.
+fn start_pressed(
+    hub: Hub,
+    shared: &Shared,
+    (module, launch, panel, node): (String, String, String, String),
+    tag: u64,
+) {
+    let entry = (module.clone(), launch.clone());
+    if !shared.starts.lock().unwrap().begin(&entry, Instant::now()) {
+        return;
+    }
+    let mut busy = Busy {
+        starts: shared.starts.clone(),
+        entry,
+        started: false,
+    };
+    let launcher = shared.launcher.lock().unwrap().clone();
+    let (hub_for_failure, names) = (hub.clone(), (module.clone(), panel.clone(), node.clone()));
+    let spawned = std::thread::Builder::new()
+        .name("app-launch".into())
+        .spawn(move || {
+            let started = match launcher {
+                Some(start) => {
+                    // A panic in the start is a start that didn't happen.
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        start(&module, &launch)
+                    }))
+                    .unwrap_or_else(|_| Err(START_FAILED.into()))
+                }
+                None => Err("Hideout is still starting. Try again.".into()),
+            };
+            busy.started = started.is_ok();
+            drop(busy);
+            if let Err(why) = &started {
+                log::info!("panels: {module}: launch {launch}: {why}");
+            }
+            tell_outcome(&hub, (&module, &panel, &node), tag, &started);
+        });
+    if let Err(e) = spawned {
+        // The closure, and with it the mark, is gone: the next press is taken.
+        log::warn!("panels: a launch was not started: {e}");
+        let (module, panel, node) = &names;
+        tell_outcome(
+            &hub_for_failure,
+            (module, panel, node),
+            tag,
+            &Err(START_FAILED.into()),
+        );
+    }
 }
 
 /// A router event for the streams.
@@ -138,6 +259,8 @@ pub fn feed_with(hub: Hub, notifier: Notifier) -> (RouterSide, HubFeed) {
         tags: Arc::new(Mutex::new(HashMap::new())),
         stream_news: Arc::new(Mutex::new(Vec::new())),
         notifier,
+        launcher: Arc::new(Mutex::new(None)),
+        starts: Arc::default(),
         next_tray: Arc::new(AtomicU64::new(FIRST_TRAY_TAG)),
     };
     (
@@ -202,6 +325,11 @@ fn reason(e: &Value) -> String {
 }
 
 impl RouterSide {
+    /// What a `launch` button's press starts programs with, once the supervisor runs.
+    pub fn set_launcher(&self, launcher: Launcher) {
+        *self.0.launcher.lock().unwrap() = Some(launcher);
+    }
+
     /// Hands a module's manifest to the panel host.
     pub fn manifest(&self, m: hideout_contract::module::Module) {
         // The tray names a stopped module by its name (docs/hideout-supervisor-ux.md).
@@ -535,6 +663,16 @@ impl PanelFeed for HubFeed {
                 self.hub
                     .act(|r| r.notify_module(&module, "ui.visibility", params));
             }
+            Outbound::Call(HubCall::Launch {
+                module,
+                launch,
+                panel,
+                node,
+            }) => {
+                let tag = self.next.fetch_add(1, Ordering::Relaxed);
+                let press = (module, launch, panel, node);
+                start_pressed(self.hub.clone(), &self.shared, press, tag);
+            }
             Outbound::Call(HubCall::Invoke { module, action }) => {
                 let params = json!({"action": action, "source": "panel"});
                 let tag = self.tag(Tag::Invoke {
@@ -816,6 +954,185 @@ mod tests {
         let call = read();
         assert_eq!(call["method"], "action.invoke");
         assert_eq!(call["params"], json!({"action": "toggle", "source": "key"}));
+    }
+
+    /// A `launch` button's press reaches the launcher, and the app is told the outcome with
+    /// `ui.event` (§5.3, v1.29). A bound key reaches no launcher, a quick second press of a
+    /// started entry is ignored, and a failed one can be pressed again at once. Nothing is
+    /// started: the launcher is the test's.
+    #[test]
+    fn app_told_launched_and_failed() {
+        const APP: &str = "foxglove.example-start";
+        let mut router = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
+        router.add_module(ModuleEntry {
+            id: APP.into(),
+            name: "Example Start".into(),
+            holder: Holder::FirstParty,
+            granted: vec![],
+            catalog_provide: None,
+            channel_risk: Default::default(),
+            activate_on_call: false,
+            panels: None,
+            settings_dir: String::new(),
+            data_dir: String::new(),
+            registered_version: None,
+        });
+        router.set_token(APP, "tok-start");
+        let (events, _rx) = mpsc::channel();
+        let hub = Hub::new(router, events);
+        let (side, mut feed) = feed(hub.clone());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        side.set_launcher(Arc::new(move |app: &str, launch: &str| {
+            seen.lock().unwrap().push(format!("{app} {launch}"));
+            match launch {
+                "web-ui" => Ok(()),
+                _ => Err("It didn't start. Try again.".to_string()),
+            }
+        }));
+        let name = format!(r"\\.\pipe\hideout-launch-press-test-{}", std::process::id());
+        hub.serve_pipe(&name).expect("serve the test pipe");
+        let pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .expect("router pipe");
+        let mut from_hub = BufReader::new(pipe.try_clone().unwrap());
+        let mut read = move || {
+            let mut line = String::new();
+            from_hub.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let mut to_hub = pipe;
+        writeln!(
+            to_hub,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "id": APP, "token": "tok-start", "instance": "i1", "version": "0.1.0", "hub": "1.6",
+            "api": {}, "client": {"name": "example-start", "version": "0.1.0"}}})
+        )
+        .unwrap();
+        assert!(read().get("result").is_some());
+        let invoke = feed.key_invoker().expect("the hub feed has a key invoker");
+        invoke(APP, "web-ui");
+        assert_eq!(read()["method"], "action.invoke");
+        assert!(asked.lock().unwrap().is_empty(), "a key starts nothing");
+        let mut press = |launch: &str| {
+            feed.send(Outbound::Call(HubCall::Launch {
+                module: APP.into(),
+                launch: launch.into(),
+                panel: "page".into(),
+                node: "start".into(),
+            }));
+        };
+        let failed = ("launch-failed", json!("It didn't start. Try again."));
+        for (pressed, (kind, value)) in [
+            (&["web-ui"][..], ("launched", Value::Null)),
+            // The second press of the started entry says and starts nothing.
+            (&["web-ui", "other"][..], failed.clone()),
+            (&["other"][..], failed),
+        ] {
+            for launch in pressed {
+                press(launch);
+            }
+            let told = read();
+            assert_eq!(told["method"], "ui.event");
+            assert_eq!(
+                told["params"],
+                json!({"panel": "page", "node": "start", "kind": kind, "value": value})
+            );
+        }
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["web-ui", "other", "other"].map(|l| format!("{APP} {l}"))
+        );
+    }
+
+    #[test]
+    fn a_press_being_answered_takes_no_second_one() {
+        let (mut starts, t0) = (Starts::default(), Instant::now());
+        let entry = ("a.b".to_string(), "web-ui".to_string());
+        assert!(starts.begin(&entry, t0));
+        let later = t0 + Duration::from_secs(60);
+        assert!(!starts.begin(&entry, later), "still being started");
+        assert!(starts.begin(&("a.b".into(), "other".into()), t0));
+        starts.end(entry.clone(), true, later);
+        assert!(!starts.begin(&entry, later + DOUBLE_PRESS / 2));
+        assert!(starts.begin(&entry, later + DOUBLE_PRESS));
+        starts.end(entry.clone(), false, later + DOUBLE_PRESS);
+        assert!(starts.begin(&entry, later + DOUBLE_PRESS), "failed: again");
+    }
+
+    #[test]
+    fn a_press_is_free_again_however_its_start_ends() {
+        let starts = Arc::new(Mutex::new(Starts::default()));
+        let entry = ("a.b".to_string(), "web-ui".to_string());
+        let take = |starts: &Arc<Mutex<Starts>>| {
+            let busy = starts.lock().unwrap().begin(&entry, Instant::now());
+            busy.then(|| Busy {
+                starts: starts.clone(),
+                entry: entry.clone(),
+                started: false,
+            })
+        };
+        // A start that panics: its thread ends and the mark goes with it.
+        let busy = take(&starts).expect("the first press is taken");
+        assert!(take(&starts).is_none(), "being started");
+        let thread = std::thread::spawn(move || {
+            let _busy = busy;
+            panic!("the start panicked (expected in this test)");
+        });
+        assert!(thread.join().is_err());
+        let again = take(&starts).expect("a press after a panic is taken");
+        // A start that never ran: the guard is dropped with its closure.
+        drop(again);
+        assert!(
+            take(&starts).is_some(),
+            "a press after a dropped start is taken"
+        );
+    }
+
+    #[test]
+    fn a_start_that_panics_tells_the_app_and_frees_the_press() {
+        let (hub, _events) = {
+            let (events, rx) = mpsc::channel();
+            (
+                Hub::new(
+                    Router::new(Settings::default(), Box::new(|_, _| Vec::new())),
+                    events,
+                ),
+                rx,
+            )
+        };
+        let (side, feed) = feed(hub.clone());
+        let calls = Arc::new(AtomicU64::new(0));
+        let seen = calls.clone();
+        side.set_launcher(Arc::new(move |_: &str, _: &str| {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("the start panicked (expected in this test)");
+            }
+            Ok(())
+        }));
+        let press = || {
+            start_pressed(
+                hub.clone(),
+                &feed.shared,
+                ("a.b".into(), "web-ui".into(), "page".into(), "start".into()),
+                FIRST_TAG,
+            )
+        };
+        press();
+        let until = Instant::now() + Duration::from_secs(10);
+        let free = || feed.shared.starts.lock().unwrap().0.is_empty();
+        while !free() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(free(), "the entry is freed after a panic");
+        press();
+        while calls.load(Ordering::SeqCst) < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the next press is taken");
     }
 
     /// A press that never got an answer says so; busy (a double click) says nothing.

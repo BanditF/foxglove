@@ -432,6 +432,14 @@ pub fn start(
     // After the pipe is served, so modules it starts or takes back can connect. Router events
     // wait in the channel until then.
     let sup = Supervisor::start(home, hub.clone());
+    // A `launch` button on an app's page (v1.29): only the panel host's press reaches this.
+    {
+        let sup = sup.clone();
+        side.set_launcher(crate::app_launch::launcher(
+            paths.clone(),
+            std::sync::Arc::new(move |app, launch| sup.launch_declared(app, launch)),
+        ));
+    }
     // Activation facts already set (§4.6, v1.10): once the supervisor knows its modules. The
     // Activate events wait in the channel for the events thread below.
     hub.act(|r| r.activation_due(None));

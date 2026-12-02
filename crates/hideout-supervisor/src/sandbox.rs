@@ -567,7 +567,7 @@ fn quote(arg: &str, out: &mut String) {
     out.push('"');
 }
 
-fn command_line(exe: &Path, args: &[String]) -> String {
+pub(crate) fn command_line(exe: &Path, args: &[String]) -> String {
     let mut s = String::new();
     quote(&exe.to_string_lossy(), &mut s);
     for a in args {
@@ -647,7 +647,7 @@ fn contained_env(
 
 /// `vars` as a UTF-16 environment block: `name=value` and a NUL for each, then one more NUL.
 /// A block with no entries is two NULs.
-fn env_block_of(vars: &[(String, String)]) -> Vec<u16> {
+pub(crate) fn env_block_of(vars: &[(String, String)]) -> Vec<u16> {
     let mut block = Vec::new();
     for (k, v) in vars {
         block.extend(format!("{k}={v}").encode_utf16());

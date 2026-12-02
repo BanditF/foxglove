@@ -233,12 +233,18 @@ fn check_stream_props(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks the v1.4 and v1.5 props of one node (§5.2): `tone` is a string; a button's `disabled` is a
-/// boolean; a button's `opens` is
-/// a target of its own module and its `action` an action id, never both; the stream and size
-/// props of [`check_stream_props`]. `actions` is the module's `[[actions]]` ids, when known; an
-/// unknown one is `ui.action`.
-fn check_props(panel: &str, node: &Node, actions: Option<&[String]>) -> Result<(), Error> {
+/// Checks the v1.4, v1.5 and v1.29 props of one node (§5.2): `tone` is a string; a button's
+/// `disabled` is a boolean; a button has at most one of `opens` (a target of its own module),
+/// `action` (an action id) and `launch` (a `[[launch]]` id, on the `page` panel only); the stream
+/// and size props of [`check_stream_props`]. `actions` and `launches` are the module's
+/// `[[actions]]` and `[[launch]]` ids, when known; an unknown one is `ui.action` or `ui.launch`.
+fn check_props(
+    panel: &str,
+    slot: Slot,
+    node: &Node,
+    actions: Option<&[String]>,
+    launches: Option<&[String]>,
+) -> Result<(), Error> {
     let bad = |what: String| fail(ErrorId::UiProp, format!("{panel}/{}: {what}", node.id));
     if let Some(tone) = node.props.get("tone") {
         if !tone.is_string() {
@@ -254,8 +260,23 @@ fn check_props(panel: &str, node: &Node, actions: Option<&[String]>) -> Result<(
     }
     let opens = node.props.get("opens");
     let action = node.props.get("action");
-    if opens.is_some() && action.is_some() {
-        return bad("a button has opens or action, not both".into());
+    let launch = node.props.get("launch");
+    if [opens, action, launch].iter().flatten().count() > 1 {
+        return bad("a button has one of opens, action and launch".into());
+    }
+    if let Some(l) = launch {
+        if slot != Slot::Page {
+            return bad("launch is for a page panel".into());
+        }
+        let Some(l) = l.as_str().filter(|l| crate::module::item_id_ok(l)) else {
+            return bad(format!("launch {l} is not a launch id"));
+        };
+        if launches.is_some_and(|known| !known.iter().any(|k| k == l)) {
+            return fail(
+                ErrorId::UiLaunch,
+                format!("{panel}/{}: no [[launch]] entry {l:?}", node.id),
+            );
+        }
     }
     if let Some(o) = opens {
         if !o.as_str().is_some_and(opens_ok) {
@@ -288,6 +309,17 @@ pub fn validate_with(
     panel: &Panel,
     limits: &Limits,
     actions: Option<&[String]>,
+) -> Result<(), Error> {
+    validate_known(panel, limits, actions, None)
+}
+
+/// [`validate_with`], also checking each button's `launch` against the module's `[[launch]]`
+/// ids when they are known (spec v1.29).
+pub fn validate_known(
+    panel: &Panel,
+    limits: &Limits,
+    actions: Option<&[String]>,
+    launches: Option<&[String]>,
 ) -> Result<(), Error> {
     let tile = panel.slot == Slot::Tile;
     let limits = &if tile {
@@ -350,7 +382,7 @@ pub fn validate_with(
                 return over("tile buttons");
             }
         }
-        check_props(&panel.id, node, actions)?;
+        check_props(&panel.id, panel.slot, node, actions, launches)?;
         stack.extend(node.children.iter().map(|c| (c, depth + 1)));
     }
     Ok(())
@@ -388,6 +420,18 @@ pub fn register_with(
     actions: Option<&[String]>,
     limits: &Limits,
 ) -> (Vec<Panel>, Vec<Rejected>) {
+    register_known(params, declared, actions, None, limits)
+}
+
+/// [`register_with`], also checking each button's `launch` against the module's `[[launch]]`
+/// ids (`launches`), when known (spec v1.29, `ui.launch`).
+pub fn register_known(
+    params: &Register,
+    declared: Option<&[String]>,
+    actions: Option<&[String]>,
+    launches: Option<&[String]>,
+    limits: &Limits,
+) -> (Vec<Panel>, Vec<Rejected>) {
     let mut ok = Vec::new();
     let mut rejected = Vec::new();
     for value in &params.panels {
@@ -411,7 +455,7 @@ pub fn register_with(
             continue;
         }
         match serde_json::from_value::<Panel>(value.clone()) {
-            Ok(panel) => match validate_with(&panel, limits, actions) {
+            Ok(panel) => match validate_known(&panel, limits, actions, launches) {
                 Ok(()) => ok.push(panel),
                 Err(e) => rejected.push(reject(e.id)),
             },

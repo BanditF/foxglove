@@ -1,5 +1,5 @@
 {
-  "hub": "1.5",
+  "hub": "1.6",
   "icons": [
     "module",
     "battery",
@@ -59,7 +59,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.28",
+  "spec": "1.29",
   "streams": {
     "nodes": [
       "canvas",
@@ -1408,6 +1408,28 @@
         "name"
       ],
       "title": "ModuleAction",
+      "type": "object"
+    },
+    "module.ModuleLaunch": {
+      "additionalProperties": false,
+      "description": "`[[launch]]` (§4.11, spec v1.29, `hub = \"1.6\"`): a program the app declares, which only the\nuser's press on the app's page starts.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "run": {
+          "description": "The program, then its fixed arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "run"
+      ],
+      "title": "ModuleLaunch",
       "type": "object"
     },
     "module.ModuleSetting": {

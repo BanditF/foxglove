@@ -10,8 +10,8 @@ from typing import Any, ClassVar, Literal, Optional, Union
 
 from ._model import Model
 
-HUB = '1.5'
-SPEC = '1.28'
+HUB = '1.6'
+SPEC = '1.29'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -799,6 +799,21 @@ class ModuleAction(Model):
     }
 
 
+@dataclass(kw_only=True)
+class ModuleLaunch(Model):
+    """`[[launch]]` (§4.11, spec v1.29, `hub = "1.6"`): a program the app declares, which only the
+user's press on the app's page starts."""
+
+    id: str
+    run: list[str]
+
+    FIELDS: ClassVar[dict] = {
+        'id': ('id', 'str'),
+        'run': ('run', ('list', 'str')),
+    }
+    CLOSED: ClassVar[bool] = True
+
+
 ModuleSettingKind = Any
 MODULESETTINGKIND_SPEC = 'any'
 
@@ -1149,6 +1164,7 @@ TYPES = {
     'module.Identity': Identity,
     'module.McpTool': McpTool,
     'module.ModuleAction': ModuleAction,
+    'module.ModuleLaunch': ModuleLaunch,
     'module.ModuleSetting': ModuleSetting,
     'module.ModuleSettingKind': ModuleSettingKind,
     'module.PanelDecl': PanelDecl,

@@ -275,6 +275,15 @@ pub enum HubCall {
     },
     /// Which of the module's `[[secrets]]` have a value saved (never the values).
     SecretsStatus { module: String },
+    /// The user pressed a `launch` button on the module's page (v1.29): the hub checks and
+    /// starts the declared program, then tells the module with a `ui.event` for `panel`/`node`.
+    /// Only a drawn press makes one: never a method, a key, a tray press or a timer.
+    Launch {
+        module: String,
+        launch: String,
+        panel: String,
+        node: String,
+    },
     /// The user typed a secret: the hub stores it for the module (`None` clears it).
     SetSecret {
         module: String,
@@ -291,6 +300,7 @@ impl HubCall {
             | HubCall::SettingsGet { module }
             | HubCall::SettingsSet { module, .. }
             | HubCall::SecretsStatus { module }
+            | HubCall::Launch { module, .. }
             | HubCall::SetSecret { module, .. } => module,
         }
     }
@@ -772,6 +782,17 @@ impl PanelHost {
         self.hub_calls.push(HubCall::Invoke {
             module: module.into(),
             action: action.into(),
+        });
+    }
+
+    /// The user pressed a `launch` button: queues [`HubCall::Launch`]. Only the renderer calls
+    /// it.
+    pub(crate) fn launch_pressed(&mut self, module: &str, launch: &str, panel: &str, node: &str) {
+        self.hub_calls.push(HubCall::Launch {
+            module: module.into(),
+            launch: launch.into(),
+            panel: panel.into(),
+            node: node.into(),
         });
     }
 
