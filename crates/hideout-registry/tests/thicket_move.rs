@@ -86,6 +86,9 @@ fn the_allow_turned_on_and_settings_move_to_thicket_without_asking_again() {
     let again = Registry::open(&home, true).unwrap();
     assert!(again.inventory.modules.contains_key("thicket"));
     assert!(!again.inventory.modules.contains_key("vulpes"));
+    // The earlier id is no longer turned on, so adding it later starts off.
+    assert!(!again.hub.enabled("vulpes"));
+    assert!(again.hub.enabled("thicket"));
     // Turned on, and the saved settings are copied (the earlier copy stays).
     assert!(reg.pre_launch("thicket").is_ok());
     let copied = reg
@@ -159,4 +162,69 @@ fn an_earlier_app_that_is_running_is_not_moved() {
     );
     assert!(reg.inventory.modules.contains_key("vulpes"));
     assert!(!reg.inventory.modules.contains_key("thicket"));
+}
+
+#[test]
+fn settings_already_under_thicket_are_kept_and_the_earlier_copy_lands_beside_them() {
+    let (home, exe) = old_hub("keep");
+    let mut reg = Registry::open(&home, true).unwrap();
+    let live = reg.module_dir("thicket", "1.0.0").join("settings");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("values.toml"), "level = 9\n").unwrap();
+    let f = folder("keep-new", "thicket", &exe);
+    reg.register_adopted(&f, NOW, &|_, _| Ok(())).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(live.join("values.toml")).unwrap(),
+        "level = 9\n"
+    );
+    let beside = reg
+        .module_dir("thicket", "1.0.0")
+        .join("settings.from-1.0.0")
+        .join("values.toml");
+    assert_eq!(std::fs::read_to_string(beside).unwrap(), "level = 3\n");
+}
+
+#[test]
+fn an_error_before_the_move_leaves_vulpes_whole_and_adding_again_carries_everything() {
+    let (home, exe) = old_hub("retry");
+    let mut reg = Registry::open(&home, true).unwrap();
+    // A different copy already sits where the earlier settings would go beside it.
+    let base = reg.module_dir("thicket", "1.0.0");
+    for d in ["settings", "settings.from-1.0.0"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+        std::fs::write(base.join(d).join("values.toml"), "level = 9\n").unwrap();
+    }
+    let f = folder("retry-new", "thicket", &exe);
+    assert!(reg.register_adopted(&f, NOW, &|_, _| Ok(())).is_err());
+    assert!(reg.inventory.modules.contains_key("vulpes"));
+    assert!(!reg.inventory.modules.contains_key("thicket"));
+    // Cleared up: adding again moves the record, the Allow, turned-on and the settings.
+    std::fs::remove_dir_all(base.join("settings.from-1.0.0")).unwrap();
+    let t = reg.register_adopted(&f, NOW, &|_, _| Ok(())).unwrap();
+    assert_eq!(t.granted, ["hub.notify"]);
+    assert!(!reg.inventory.modules.contains_key("vulpes"));
+    assert!(reg.pre_launch("thicket").is_ok(), "turned on");
+    assert!(base.join("settings.from-1.0.0").join("values.toml").is_file());
+    // The earlier id's flag went with its record.
+    let reopened = Registry::open(&home, true).unwrap();
+    assert!(reopened.pre_launch("thicket").is_ok());
+}
+
+#[test]
+fn both_ids_already_added_stay_two_apps_untouched() {
+    let (_home, exe) = old_hub("both");
+    let home2 = temp("both-home2");
+    let mut reg = Registry::open(&home2, true).unwrap();
+    reg.register_adopted(&folder("both-t", "thicket", &exe), NOW, &|_, _| Ok(()))
+        .unwrap();
+    reg.register_adopted(&folder("both-v", "vulpes", &exe), NOW, &|_, _| Ok(()))
+        .unwrap();
+    let (t, v) = (
+        reg.inventory.modules["thicket"].clone(),
+        reg.inventory.modules["vulpes"].clone(),
+    );
+    reg.register_adopted(&folder("both-t2", "thicket", &exe), NOW, &|_, _| Ok(()))
+        .unwrap();
+    assert_eq!(reg.inventory.modules["vulpes"], v);
+    assert_eq!(reg.inventory.modules["thicket"].granted, t.granted);
 }

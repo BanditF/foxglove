@@ -1230,7 +1230,7 @@ impl Registry {
         });
         // Kept over an update or repair; new for an app that was not added, and for one from
         // another origin than the record's.
-        let (addition, fresh) = match old.filter(|_| same_app) {
+        let (addition, fresh) = match old.as_ref().filter(|_| same_app) {
             Some(o) => (o.addition.clone(), None),
             None => {
                 let a = new_addition();
@@ -1378,8 +1378,8 @@ impl Registry {
         }
         // The record as the file has it now.
         self.reload_inventory()?;
-        let old = self.inventory.modules.get(&m.id);
-        if old.is_some_and(|o| o.source != ADOPTED) {
+        let old = self.inventory.modules.get(&m.id).cloned();
+        if old.as_ref().is_some_and(|o| o.source != ADOPTED) {
             return Err(Failure::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{} is installed, not adopted", m.id),
@@ -1394,23 +1394,29 @@ impl Registry {
             if self.running.contains_key(f) {
                 return Err(Failure::Running(f.clone()));
             }
+            // Before the record moves, so an error here leaves the earlier app as it was and
+            // adding again retries: its saved settings go into the new folder (nothing there is
+            // replaced; a different copy of the same name lands beside it) and it is turned on
+            // like the earlier one.
+            let target = self.module_dir(&m.id, &m.version);
+            self.carry_before_move(f, &m.id, &target)?;
         }
         // Read first: once values are set aside, only a write may still stop this.
         let text = std::fs::read(folder.join("module.toml"))?;
         // Asked before the record's copy of the file is replaced.
-        let same_app = old.is_some_and(|o| {
+        let same_app = old.as_ref().is_some_and(|o| {
             o.same_origin(ADOPTED, None, m.kind, None) && self.same_program(&m, &exe, o)
         });
         // Kept when the same program is registered again (an update, a repair, a go-back);
         // new for an app that was not added, and for another program or other arguments.
-        let (addition, fresh) = match old.filter(|_| same_app) {
+        let (addition, fresh) = match old.as_ref().filter(|_| same_app) {
             Some(o) => (o.addition.clone(), None),
             None => {
                 let a = new_addition();
                 (Some(a.clone()), Some(a))
             }
         };
-        let mut checked = listed_as(old);
+        let mut checked = listed_as(old.as_ref());
         // Done before the record's copy of the file is replaced: should anything after this
         // stop, the record that stays no longer reads the earlier app's secrets, whatever its
         // copy then names (#1496).
@@ -1506,7 +1512,15 @@ impl Registry {
             },
         )?;
         if let Some(f) = from.filter(|f| !self.inventory.modules.contains_key(f)) {
-            self.carry_settings(&f, &m.id, &dir);
+            // The earlier id's turned-on flag goes with its record: adding it again later asks
+            // as a new app does.
+            if let Err(e) = self.change_hub_file(|disk| {
+                disk.set_enabled(&f, false);
+                Ok((true, ()))
+            }) {
+                log::warn!("registry: {f}: its turned-on flag was not cleared: {e}");
+            }
+            self.hub.set_enabled(&f, false);
         }
         Ok(self.inventory.modules[&m.id].clone())
     }
@@ -1523,28 +1537,27 @@ impl Registry {
             .then(|| f.to_string())
     }
 
-    /// After an app's record moved from `from` to `id`: its turned-on state follows, and its
-    /// saved settings are copied into the new record's folder (the earlier copy stays). Both
-    /// are best effort and logged; the Allow is already saved.
-    fn carry_settings(&mut self, from: &str, id: &str, dir: &Path) {
-        if self.hub.enabled(from) {
-            if let Err(e) = self.set_enabled(id, true) {
-                log::warn!("registry: {id}: not turned on like {from}: {e}");
+    /// Before an app's record moves from `from` to `id`: its turned-on state follows (in the
+    /// hub's file, so it holds before the record exists), and its newest saved `settings*` and
+    /// `data` folders are copied into `dir`. Existing entries of the new app are never
+    /// replaced ([`carry_copy`]); the earlier copies stay. Safe to run again. Secrets saved
+    /// under the earlier app's addition are not carried: the new app starts a fresh one.
+    fn carry_before_move(&mut self, from: &str, id: &str, dir: &Path) -> Result<(), Failure> {
+        if let Some(v) = self.inventory.modules.get(from).map(|o| o.version.clone()) {
+            let old = self.module_dir(from, &v);
+            if old.is_dir() {
+                std::fs::create_dir_all(dir)?;
+                carry_copy(&old, dir, true)?;
             }
         }
-        let old = self.home.join("modules").join(from);
-        let Ok(versions) = std::fs::read_dir(&old) else {
-            return;
-        };
-        let newest = versions
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-        if let Some(v) = newest {
-            if let Err(e) = copy_kept(&v.path(), dir) {
-                log::warn!("registry: {id}: settings of {from} not copied: {e}");
-            }
+        if self.hub.enabled(from) && !self.hub.enabled(id) {
+            self.change_hub_file(|disk| {
+                disk.set_enabled(id, true);
+                Ok((true, ()))
+            })?;
+            self.hub.set_enabled(id, true);
         }
+        Ok(())
     }
 
     /// Before the list or an app's file names a different app under `id`: the values saved
