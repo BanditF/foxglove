@@ -228,7 +228,7 @@ pub fn keep_helper(file: &str) -> String {
 
 /// The row's helper for an older folder choice (it keeps all but Sensitive and keyboard).
 pub fn keep_helper_folder(file: &str) -> String {
-    format!("New builds of {file} keep it, except Sensitive and keyboard.")
+    format!("New builds of {file} keep all but Sensitive and keyboard.")
 }
 
 /// The row's helper while keeping is off.
@@ -319,6 +319,11 @@ pub fn keep_off_note(name: Option<&str>) -> String {
 /// The muted text instead of a button when Turn on is not offered yet.
 pub fn keep_allow_first(name: &str) -> String {
     format!("Allow {name} first.")
+}
+
+/// The muted text instead of Turn on for an app that was allowed outside the window.
+pub fn keep_press_change() -> &'static str {
+    "Press Change… and Allow to keep your OK for new builds."
 }
 
 /// Shown on the app's entry when its list changed while the confirm was open (the confirm has
@@ -1126,23 +1131,15 @@ impl PermDialog {
             ],
             // It will not carry: the reason and what to do about it.
             Some(KeepOffer::Refused(why)) => vec![
-                if n == 0 {
-                    format!("Your OK is only for this copy of {}{above}:", self.name)
-                } else {
-                    format!("Only for this copy of {}{above}:", self.name)
-                },
+                format!("Only for this copy of {}{above}:", self.name),
                 why.why().into(),
                 why.next().into(),
                 off_line(n),
             ],
             None => vec![
+                format!("Only for this copy of {}{above}:", self.name),
                 if n == 0 {
-                    format!("Your OK is only for this copy of {}{above}:", self.name)
-                } else {
-                    format!("Only for this copy of {}{above}:", self.name)
-                },
-                if n == 0 {
-                    "If this file changes or it asks for something, Hideout asks again.".into()
+                    "If this file changes or asks for something, Hideout asks again.".into()
                 } else {
                     "If this file or this list changes, Hideout asks again.".into()
                 },
@@ -2371,8 +2368,8 @@ mod tests {
         assert_eq!(
             d.binding_lines(),
             vec![
-                "Your OK is only for this copy of Foxglove (the file above):".to_string(),
-                "If this file changes or it asks for something, Hideout asks again.".into(),
+                "Only for this copy of Foxglove (the file above):".to_string(),
+                "If this file changes or asks for something, Hideout asks again.".into(),
                 "You can turn Foxglove off any time in Apps.".into(),
             ]
         );
@@ -2862,7 +2859,7 @@ mod tests {
         );
         assert_eq!(
             keep_helper_folder("foxglove.exe"),
-            "New builds of foxglove.exe keep it, except Sensitive and keyboard."
+            "New builds of foxglove.exe keep all but Sensitive and keyboard."
         );
         assert_eq!(
             keep_helper_off("Foxglove"),
@@ -2940,7 +2937,7 @@ mod tests {
         assert_eq!((folder.word(), folder.button()), ("On", Some("Turn off")));
         assert_eq!(
             folder.helper_lines(),
-            ["New builds of foxglove.exe keep it, except Sensitive and keyboard."]
+            ["New builds of foxglove.exe keep all but Sensitive and keyboard."]
         );
         let off = keep_row(KeepState::Off);
         assert_eq!((off.word(), off.button()), ("Off", Some("Turn on\u{2026}")));
@@ -3011,12 +3008,13 @@ mod tests {
             CANCEL.into(),
             KEEP_TURN_ON_SAID.into(),
             KEEP_TURN_OFF_SAID.into(),
-            keep_helper("vulpes.exe"),
-            keep_helper_folder("vulpes.exe"),
+            keep_helper("foxglove.exe"),
+            keep_helper_folder("foxglove.exe"),
             keep_helper_off("Foxglove"),
-            keep_confirm_line("vulpes.exe"),
+            keep_confirm_line("foxglove.exe"),
             keep_off_note(Some("Foxglove")),
             keep_allow_first("Foxglove"),
+            keep_press_change().into(),
             earlier_label(3),
         ];
         for c in CAUSES {
@@ -3044,6 +3042,30 @@ mod tests {
             .filter(|t| !spoken.contains(&t.as_str()) && !t.contains(when))
         {
             assert!(t.len() <= 64, "{} bytes: {t:?}", t.len());
+        }
+    }
+
+    /// The dialog's lines under the list, for the longest app name and file the plan allows
+    /// (Foxglove and foxglove.exe, with and without arguments), fit in 64 bytes in every state.
+    #[test]
+    fn the_dialog_lines_fit_for_long_names_and_files() {
+        let name = "Foxglove";
+        for args in [Vec::<String>::new(), vec!["--serve".to_string()]] {
+            let mut states = vec![kept(), dialog()];
+            states.extend(CAUSES.iter().map(|c| refused(*c)));
+            for mut d in states {
+                d.name = name.into();
+                d.path = r"C:\Apps\Foxoxglove.exe".into();
+                d.args = args.clone();
+                for n in [0usize, 3] {
+                    d.items = (0..n)
+                        .map(|i| item(&format!("net.out:h{i}"), Group::MakeChanges, false, true))
+                        .collect();
+                    for l in d.binding_lines() {
+                        assert!(l.len() <= 64, "{} bytes: {l:?}", l.len());
+                    }
+                }
+            }
         }
     }
 
@@ -3618,7 +3640,7 @@ mod tests {
         );
         assert_eq!(
             nothing.binding_lines()[0],
-            "Your OK is only for this copy of Foxglove (the file and arguments above):"
+            "Only for this copy of Foxglove (the file and arguments above):"
         );
         // Spoken after the path, before the rest of the lines.
         let l = d.binding_lines();

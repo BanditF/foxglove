@@ -651,14 +651,21 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
     })
 }
 
+/// The app has an OK to keep: something is allowed, or it asks for nothing and was allowed.
+fn has_ok(v: &View) -> bool {
+    !v.granted.is_empty() || (v.listing.items.is_empty() && v.bound.is_some())
+}
+
 /// Whether the choice can be turned on for this fresh view: the OK is live (not void, grants
 /// stay), the app is an adopted one on this PC's own drive.
 fn keep_can_turn_on(v: &View) -> bool {
     v.adopted
         && v.one_run.is_none()
         && v.void.is_none()
-        && !v.granted.is_empty()
-        && v.bound.as_ref().is_some_and(|b| !b.void)
+        && has_ok(v)
+        && v.bound
+            .as_ref()
+            .is_some_and(|b| !b.void && b.by == hideout_registry::permission::FOLLOW_SET_BY)
         && keep_cause(v).is_none()
 }
 
@@ -679,10 +686,13 @@ fn keep_row(name: &str, v: &View) -> Option<KeepRow> {
             None if b.is_some_and(|b| b.keyed.is_some()) => KeepState::On,
             None => KeepState::OnFolder,
         }
-    } else if v.granted.is_empty() || v.bound.is_none() || v.void.is_some() {
+    } else if !has_ok(v) || v.bound.is_none() || v.void.is_some() {
         KeepState::Unavailable(keep_allow_first(name))
     } else if let Some(why) = keep_cause(v) {
         KeepState::Blocked(why)
+    } else if !keep_can_turn_on(v) {
+        // Allowed outside the window: only a new Allow in the window can keep it.
+        KeepState::Unavailable(hideout_shell::permission_dialog::keep_press_change().into())
     } else {
         KeepState::Off
     };
@@ -4482,6 +4492,43 @@ appcontainer = true
                 .unwrap();
             let b = reg.permission_view(ID).unwrap().bound.expect("allowed");
             assert!(b.keyed.is_none(), "{answer:?}: no key");
+        }
+    }
+
+    /// An app that asks for nothing: its dialog Allow keys it, and the row then reads On.
+    #[test]
+    fn an_app_that_asks_for_nothing_reads_on_after_its_allow() {
+        let mut f = fx("keep-nothing", &[]);
+        f.ui.open(ID, Opener::TurnOn);
+        let d = f.ui.dialog.clone().expect("the dialog opens");
+        assert!(d.items.is_empty());
+        assert!(f.ui.answer(PermAnswer::Allow(d.allowed())).is_some());
+        let v = view(&f);
+        assert!(kept_of(&f).is_some(), "the Allow is kept");
+        let row = keep_row(&v.listing.name, &v).expect("a row");
+        assert!(matches!(row.state, KeepState::On), "{:?}", row.state);
+    }
+
+    /// An app allowed outside the window cannot be turned on from the row (the setter would
+    /// refuse): the row says what to press instead and offers no button.
+    #[test]
+    fn an_app_allowed_outside_the_window_points_to_change_not_turn_on() {
+        let f = fx("keep-cli", &["hub.notify", "screens.write"]);
+        let mut reg = Registry::open(&f.home, false).unwrap();
+        let v = reg.permission_view(ID).unwrap();
+        let list = v.listing.code().to_string();
+        let all: Vec<String> = v.pending.to_vec();
+        reg.approve_listed(ID, &list, &all, &[], NOW, "cli", false)
+            .unwrap();
+        let v = view(&f);
+        assert!(!keep_can_turn_on(&v));
+        let row = keep_row(&v.listing.name, &v).expect("a row");
+        match row.state {
+            KeepState::Unavailable(t) => {
+                assert_eq!(t, hideout_shell::permission_dialog::keep_press_change());
+                assert!(t.len() <= 64);
+            }
+            other => panic!("{other:?}"),
         }
     }
 

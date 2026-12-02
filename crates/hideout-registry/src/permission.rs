@@ -999,14 +999,15 @@ impl Registry {
         // The Allow is keyed to the app's identity (Hub rule, gap 3): the id, the program's
         // canonical path and file name, and its arguments. Only the hub's own dialog keys one, only
         // for an adopted app with a program file of its own on this PC's own drive, in a folder
-        // no cloud service keeps in step, and only when something was allowed. A box the user
+        // no cloud service keeps in step, and only when something was allowed (or the app asks for
+        // nothing, so there is nothing to choose). A box the user
         // checked ("Keep my OK ... except Sensitive and keyboard") is the narrower choice and
         // stays as it is; the CLI keys nothing.
         let keyed = if by == FOLLOW_SET_BY
             && !deny
             && follow.is_none()
             && one_run.is_none()
-            && !chosen.is_empty()
+            && (!chosen.is_empty() || list.items.is_empty())
             && self.inventory.modules[id].source == ADOPTED
             && !list.exe_path.is_empty()
             && on_local_fixed_drive(&list.exe_path)
@@ -1299,7 +1300,7 @@ impl Registry {
         let path = list.exe_path.clone();
         let one_run = crate::one_run::one_run_rule(&path, self.windows_folder.as_deref());
         let bound_ok = m.source == ADOPTED
-            && !m.granted.is_empty()
+            && (!m.granted.is_empty() || list.items.is_empty())
             && one_run.is_none()
             && self.binding_void(id).is_none()
             && m.bound.as_ref().is_some_and(|b| {

@@ -540,3 +540,35 @@ fn the_keyboard_record_does_not_ride_a_rebuild_once_the_key_is_gone() {
         .is_some_and(|k| k.allows(&path, &new));
     assert!(!carried, "the keyboard record stayed with the old build");
 }
+
+// ---- an app that asks for nothing ----
+
+#[test]
+fn an_app_that_asks_for_nothing_is_keyed_by_its_allow_and_a_rebuild_is_carried() {
+    let mut f = fx("nothing");
+    let run = f.exe.display().to_string();
+    f.readopt_with(&[&run], "");
+    assert!(f.reg.permission_list(ID).unwrap().items.is_empty());
+    allow(&mut f, "dialog", false).unwrap();
+    let b = f.bound();
+    assert_eq!(
+        (b.by.as_str(), b.keyed.as_ref().map(|k| k.by.as_str())),
+        ("dialog", Some("dialog"))
+    );
+    std::fs::write(&f.exe, b"build 2").unwrap();
+    assert_eq!(f.reg.void_if_changed(ID, LATER).unwrap(), None);
+    assert!(!f.bound().void);
+    // The row's Turn on works for it too, once it was turned off.
+    assert!(f.reg.stop_keeping(ID).unwrap());
+    let code = f.reg.permission_list(ID).unwrap().code().to_string();
+    assert!(f.reg.keep_keyed(ID, &code, LATER, "dialog").unwrap());
+}
+
+#[test]
+fn a_cli_allow_of_an_app_that_asks_for_nothing_gets_no_key() {
+    let mut f = fx("nothing-cli");
+    let run = f.exe.display().to_string();
+    f.readopt_with(&[&run], "");
+    allow(&mut f, "cli", false).unwrap();
+    assert!(f.bound().keyed.is_none());
+}
