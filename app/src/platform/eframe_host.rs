@@ -346,6 +346,27 @@ pub fn run(
     run_inner(settings, devices, false)
 }
 
+// Foxglove (#1654): the primary screen's size in pixels, where the overlay starts.
+#[cfg(target_os = "windows")]
+fn primary_screen_px() -> Option<(i32, i32)> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    // SAFETY: GetSystemMetrics takes no pointers and only reads a system value; 0 on failure.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    Some((w, h))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn primary_screen_px() -> Option<(i32, i32)> {
+    None
+}
+
+// Foxglove (#1654): the overlay's first size: the screen's pixels as points (at a scale above
+// 100% that is larger than the screen, never smaller), or eframe's default if unknown.
+fn initial_inner_size(screen_px: Option<(i32, i32)>) -> Option<egui::Vec2> {
+    let (w, h) = screen_px?;
+    (w > 0 && h > 0).then(|| egui::vec2(w as f32, h as f32))
+}
+
 fn run_inner(
     settings: Settings,
     devices: Vec<DiscoveredDevice>,
@@ -375,6 +396,12 @@ fn run_inner(
             eframe::icon_data::from_png_bytes(include_bytes!("../../resources/icon.png"))
                 .unwrap_or_default(),
         ));
+
+    // Foxglove (#1654): no 800-px first frame (winit's default), whose top row the later, wider
+    // surface never overwrites (a stale white line). Until the placement sizes it to its monitor.
+    if let Some(size) = initial_inner_size(primary_screen_px()) {
+        viewport = viewport.with_inner_size(size);
+    }
 
     // Foxglove (#1528): off the desktop, clicks pass through from the window's creation, not
     // only once a frame asks for it.
@@ -534,4 +561,20 @@ fn run_inner(
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initial_inner_size;
+
+    // Foxglove (#1654): window-free; the first frame is never the default 800-px window.
+    #[test]
+    fn first_size_covers_the_screen() {
+        assert_eq!(
+            initial_inner_size(Some((2560, 1440))),
+            Some(egui::vec2(2560.0, 1440.0))
+        );
+        assert_eq!(initial_inner_size(Some((0, 0))), None);
+        assert_eq!(initial_inner_size(None), None);
+    }
 }
