@@ -244,7 +244,9 @@ pub fn physical_rect(spec: &Spec) -> [i32; 4] {
 /// The window's description: hidden (Windows), transparent, undecorated, topmost, never active,
 /// no taskbar button, no shadow, not resizable, sized by its content (never winit's 800 px
 /// default) and placed at its final spot. The Win32 side ([`Popup::on_frame`]) then places it
-/// exactly, in physical pixels.
+/// exactly, in physical pixels. On Windows `with_has_shadow(false)` does nothing (egui-winit
+/// asks winit for its undecorated shadow anyway); the subclass undoes that shadow's 1 px frame
+/// (`imp_win::answer_before_winit`).
 pub fn builder(spec: &Spec) -> egui::ViewportBuilder {
     let s = spec.monitor.scale();
     let rect = physical_rect(spec);
@@ -725,8 +727,8 @@ mod imp_win {
         GetLayeredWindowAttributes, GetWindowLongPtrW, SetLayeredWindowAttributes,
         SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
         LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCDESTROY,
-        WM_STYLECHANGED, WM_STYLECHANGING,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCCALCSIZE,
+        WM_NCDESTROY, WM_STYLECHANGED, WM_STYLECHANGING,
     };
 
     /// Our subclass of a popup window ("FoxP").
@@ -960,9 +962,27 @@ mod imp_win {
         }
     }
 
+    /// The messages a popup's subclass answers itself, never passing them on to winit:
+    /// - a click (`WM_MOUSEACTIVATE`) on a kind that never activates: "do not activate";
+    /// - `WM_NCCALCSIZE`, always: 0 with the rectangle untouched, so the client area is the
+    ///   whole window. egui-winit 0.36 turns winit's undecorated shadow on for every undecorated
+    ///   window on Windows (`with_has_shadow(false)` is ignored there), and winit 0.30.13 then
+    ///   answers this message with the client area moved down 1 px (`top += 1; bottom += 1`).
+    ///   That left a 1 px non-client row at the window's top, which Windows drew as a white
+    ///   line, and pushed the card 1 px down with its last row cut off. A popup is never
+    ///   maximized, so winit's other branch (maximized: the work area) never applies.
+    pub(super) fn answer_before_winit(message: u32, flags: usize) -> Option<isize> {
+        match message {
+            WM_MOUSEACTIVATE if flags & 2 != 0 => Some(MA_NOACTIVATE),
+            WM_NCCALCSIZE => Some(0),
+            _ => None,
+        }
+    }
+
     /// A popup's messages, before winit's: keeps the tool-window, no-activate (and, for a
     /// card, click-through) extended style and the borderless style through winit's rewrites,
-    /// and answers a click with "do not activate".
+    /// answers a click with "do not activate" and gives the client area the whole window
+    /// ([`answer_before_winit`]).
     pub(super) unsafe extern "system" fn proc(
         window: HWND,
         message: u32,
@@ -975,8 +995,8 @@ mod imp_win {
         // arguments for `message`; `lparam` of WM_STYLECHANGING points at a STYLESTRUCT that may
         // be changed for the call.
         unsafe {
-            if message == WM_MOUSEACTIVATE && flags & 2 != 0 {
-                return LRESULT(MA_NOACTIVATE);
+            if let Some(answer) = answer_before_winit(message, flags) {
+                return LRESULT(answer);
             }
             if message == WM_STYLECHANGING {
                 let result = DefSubclassProc(window, message, wparam, lparam);
@@ -1204,6 +1224,60 @@ mod tests {
             imp_win::flags(true, false) & 2,
             0,
             "a focusable kind keeps the default"
+        );
+    }
+
+    /// The client area is the whole window: the subclass answers `WM_NCCALCSIZE` itself, so
+    /// winit's undecorated-shadow answer (client moved 1 px down, a white top row) never runs.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_popups_client_area_is_its_whole_window() {
+        use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{NCCALCSIZE_PARAMS, WM_NCCALCSIZE};
+        for flags in [0, 1, 2, 3] {
+            assert_eq!(
+                imp_win::answer_before_winit(WM_NCCALCSIZE, flags),
+                Some(0),
+                "never passed on to winit ({flags})"
+            );
+        }
+        let window = RECT {
+            left: 1160,
+            top: 1378,
+            right: 1400,
+            bottom: 1430,
+        };
+        let mut params = NCCALCSIZE_PARAMS {
+            rgrc: [window; 3],
+            ..Default::default()
+        };
+        // SAFETY: WM_NCCALCSIZE is answered at once (nothing passed on, no window used); the
+        // params outlive the call.
+        let answer = unsafe {
+            imp_win::proc(
+                HWND(std::ptr::null_mut()),
+                WM_NCCALCSIZE,
+                WPARAM(1),
+                LPARAM(&mut params as *mut NCCALCSIZE_PARAMS as isize),
+                0,
+                imp_win::flags(true, true),
+            )
+        };
+        assert_eq!(answer.0, 0);
+        let c = params.rgrc[0];
+        assert_eq!(
+            (c.left, c.top, c.right, c.bottom),
+            (1160, 1378, 1400, 1430),
+            "no non-client row, nothing moved down"
+        );
+        // Other messages still go on to winit (the click answer only for a never-activating kind).
+        assert_eq!(imp_win::answer_before_winit(WM_NCCALCSIZE + 1, 3), None);
+        assert_eq!(
+            imp_win::answer_before_winit(
+                windows::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE,
+                1
+            ),
+            None
         );
     }
 
