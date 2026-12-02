@@ -475,8 +475,8 @@ modules. Every feature (the keyboard link, lights, scenes, screens, art, overlay
 integrations, Vulpes) is a module. Design §0, §3.
 
 **Sources this spec grows out of.** Foxglove's plugin system ([local-api.md](local-api.md),
-`crates/plugin-api`, `crates/plugin-trust`) and Arete's component installer
-(`src/arete/components.py`, `footprint.py`, `selfupdate.py`). Where they agree with this spec,
+`crates/plugin-api`, `crates/plugin-trust`) and Thicket's (formerly Arete) component installer
+(`src/thicket_ai/components.py`, `footprint.py`, `selfupdate.py`). Where they agree with this spec,
 their code is the reference.
 
 **Words.**
@@ -510,6 +510,7 @@ User decisions of 11/09 (design §9).
 Kept from the first scope:
 - **One Hideout root key** delegates a catalog key per family (§12).
 - **Arete becomes Vulpes** in phase 6. `arete` stays an alias; `C:\AI` is unchanged (§4.3).
+  Later the app took the name Thicket (BanditF/Arete#736); the family stays `vulpes` (§4.3).
 - **Lagopus, Zerda and Velox** are module profiles (editions) of one Vulpes build (§4.9).
 
 User requirement of 11/09: **public and private modules** (§13).
@@ -752,7 +753,7 @@ plug-ins** (no dylibs, no scripts in the hub).
 | `runtime` | A pinned third-party program a service launches. No API of its own. | no | the service that owns it |
 | `content` | Data only: board profiles, catalogs, art, agent packs, editions. | no | never runs |
 | `firmware` | Digitalis images, under `crates/flash`'s rules. Installed and verified, never enabled or started. | no | never runs on the PC |
-| `adopted` | An install the hub registers but did not make (Arete today). Checked by path and version only. | yes (absolute `run[0]`) | the hub, on activation |
+| `adopted` | An install the hub registers but did not make (Thicket today). Checked by path and version only. | yes (absolute `run[0]`) | the hub, on activation |
 
 - There is no `core` and no `builtin` kind.
 - Only `service` and `adopted` modules are processes the hub starts and stops.
@@ -761,8 +762,9 @@ plug-ins** (no dylibs, no scripts in the hub).
   the manifest into the hub's record, prints one line and exits; it opens no window and starts
   nothing. Any adopted module registers this way; which program and id is the file's data. A
   running hub picks up the new inventory and shows the module's tile and page. Registering again
-  updates the version and keeps the grants. For Arete: copy its `module.toml` to a folder, set
-  `run[0]` to this PC's `arete.exe`, keep `hub` as the second argument.
+  updates the version and keeps the grants. For Thicket: its installer renders
+  `hideout\module.toml` in the install folder (`%LOCALAPPDATA%\Programs\Thicket`); by hand, copy
+  `src/thicket_ai/hideout/module.toml` to a folder, set `run[0]` to this PC's `thicket.exe`, keep `hub` as the second argument.
 - **Self-registration and discovery (#1292).** An app's installer may write
   `HKCU\Software\Hideout\Modules\<id>`; the hub also reads a bundled `products.json`. Found apps
   show on a Found card, and **Add an app...** takes a folder. Adding opens the same first-run OK;
@@ -923,8 +925,9 @@ name = "Next art"
 - **One-label ids** (such as `vulpes`, `digitalis`, `obs`) are allowed for first-party modules
   only: family `hideout`, `foxglove`, `vulpes` or `digitalis`, listed as an exact id in that
   family's root scope (§12.3). Every other id has two or more labels (`manifest.id`).
-- **Reserved first labels:** `hideout`, `foxglove`, `vulpes`, `digitalis`, and `arete` (alias of
-  `vulpes`). A module whose id starts with one MUST have the matching `family`.
+- **Reserved first labels:** `hideout`, `foxglove`, `vulpes`, `digitalis`, `thicket` (family
+  `vulpes`), and `arete` (alias of `vulpes`). A module whose id starts with one MUST have the
+  matching `family`.
 - **`hub` as a first label is refused for every family** (`manifest.id`): `hub.*` ids are the
   hub's own pages (`hub.modules`, `hub.settings`), and `family` is declared in the manifest, so
   no family can be trusted to claim one.
@@ -933,6 +936,11 @@ name = "Next art"
 - The legacy prefix `org.foxglove.` (today's plugins) is family `foxglove`.
 - Readers MUST accept `arete` as an alias of `vulpes` in ids, `family` and `api` keys, and MUST
   write `vulpes`. `C:\AI` stays Vulpes's home.
+- Thicket's adopted module id is `thicket`; its family, `api` key and method names stay `vulpes`.
+  The earlier id `vulpes` is still accepted, and readers MUST NOT rewrite `thicket`. Adding
+  `thicket` moves an adopted `vulpes` record (permissions, on state, settings) to it. Nothing moves
+  while `vulpes` runs; saved secrets are not carried; and if the program path changed (`arete.exe`
+  to `thicket.exe`) the Allow is void and is asked again.
 - A `private` module's id MUST NOT start with a reserved first label (§13.2).
 
 ### 4.4 `requires`
@@ -1107,7 +1115,7 @@ v1.1).
 
 ### 4.8 `[[pin]]` and `[identity]`
 
-`[[pin]]` (runtime modules; Arete's component pins, now signed through the catalog):
+`[[pin]]` (runtime modules; Thicket's component pins, now signed through the catalog):
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
@@ -1302,7 +1310,7 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   must run there also answers the `ui.event` of a click it meant to refuse.
 - **`live` (#1142)** on `value`: `true` makes the value a status line for a screen reader: a
   focusable node with the polite live role, announced when its words change (use it for the one
-  line that says what just happened, such as "Resumed. Arete can pause them again."). When it has a `name`,
+  line that says what just happened, such as "Resumed. <name> can pause them again."). When it has a `name`,
   that name is what is announced. Anything but `true` is a plain value (the hub does not
   validate it). Optional; a hub that doesn't know
   it draws a plain value.
@@ -1469,16 +1477,16 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
 
 ### 5.8 Vulpes in the hub (pick C)
 
-- The Vulpes module (`arete hub` today) is a Python process on the hub's pipe. It calls Arete's
-  core in process (broker, agents, chat, image, vault).
+- The Vulpes module (`thicket hub` today) is a Python process on the hub's pipe. It calls
+  Thicket's core in process (broker, agents, chat, image, vault).
 - It MUST NOT start the web server by itself. It starts on the user's press of Start web UI
-  (this PC only) and is shared beyond this PC only by Arete's own sharing choice.
+  (this PC only) and is shared beyond this PC only by Thicket's own sharing choice.
 - Its full UI is native panels, and each page can pop out: AI (tile and status), Chat, Images,
   Agents, Models, Schedules, Settings (design §4.3.1 has the node list per page).
 - Chat tokens stream through a `text` stream, never patches.
 - Chat draws from the panel cache first (§2.4), never waiting on Python's start-up.
 - Exception until a `paint` node exists: "Change part" opens in the browser, marked as such.
-- Safety stays in Arete's core: the GPU lock, the under-18 rule and the privacy filter apply to
+- Safety stays in Thicket's core: the GPU lock, the under-18 rule and the privacy filter apply to
   every UI path.
 
 ### 5.9 Tabs (v1.3)
@@ -1667,7 +1675,7 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
   (#1120).
 - (#1118) An `adopted` module has no catalog entry; registering it is the user's act (§7.4). It
   may provide only the `method:` patterns of its registered manifest that its `provide:` grant
-  covers, and never a first-party area (the list above) except `gpu.*` (Arete's hub is the GPU
+  covers, and never a first-party area (the list above) except `gpu.*` (Thicket's hub is the GPU
   broker, §8.9), and never an area any root-signed catalog assigns to another module (§13.6),
   installed or not, whatever id the adopted module carries (§6.5). One check serves
   `module.register`, routing and a registry reload: a reload drops an adopted route the catalog
@@ -3505,7 +3513,8 @@ Design §4.7.
   grants (no tool installs, enables, disables or approves anything).
 - **Private modules** (§13.5): their tools and status are left out unless the user turns on
   "Show private modules to AI agents" in `[privacy]`.
-- **Vulpes keeps its own MCP server** (`arete mcp`, later `vulpes mcp`), so Claude Code and LM
+- **Vulpes keeps its own MCP server** (`thicket mcp`; the `arete` command is
+  an alias for one release), so Claude Code and LM
   Studio work without the hub. Vulpes agents drive the desk through `hideout mcp` with their
   `mcp_client`.
 - **No loop:** `hideout mcp` MUST NOT re-export Vulpes's own MCP tools.
@@ -3577,6 +3586,8 @@ Hideout root key (offline, minisign; public key pinned in hideout.exe)
 ```
 
 - A scope entry is an exact id or a prefix ending in `.*`. `*` alone is refused.
+- The example's `vulpes` scope does not list `thicket`. The adopted module is not affected; a root
+  that is to cover a one-label `thicket` module has to list it as an exact id (§4.3).
 - Third-party public modules are listed in a first-party family's catalog under a scope the root
   grants that family.
 - Scopes MUST NOT overlap between families (`trust.scope-overlap`). A key appears in one family
@@ -3808,7 +3819,8 @@ scope = ["<reverse-dns>.*"]       # user anchors only: the ids it may sign
   keep working for good. `screens.info_*` aliases arrive in a minor; the SDK gains
   `info_screen_*`, and the old names are deprecated, not removed.
 - **Hideout** is the product. **Foxglove** names the keyboard family (`foxglove.*`, Digitalis, the
-  models). **Vulpes** is the AI module (Arete today).
+  models). **Vulpes** is the AI module; its app is **Thicket**
+  (formerly Arete).
 - "Style" is for image generation only; it never stands for palette, wallpaper, effect or look.
 
 ## 15. Error ids

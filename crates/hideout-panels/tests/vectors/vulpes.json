@@ -2200,7 +2200,7 @@
                   {
                     "id": "web-sub",
                     "props": {
-                      "text": "Try again, or open Arete from the Start menu."
+                      "text": "Try again, or open Thicket from the Start menu."
                     },
                     "type": "label"
                   },
@@ -2309,7 +2309,7 @@
               {
                 "id": "sub",
                 "props": {
-                  "text": "Arete couldn't read the GPU"
+                  "text": "Thicket couldn't read the GPU"
                 },
                 "type": "label"
               },
@@ -2345,7 +2345,7 @@
                   {
                     "id": "now-sub",
                     "props": {
-                      "text": "Arete couldn't read the GPU"
+                      "text": "Thicket couldn't read the GPU"
                     },
                     "type": "label"
                   },
@@ -4049,7 +4049,7 @@
                   {
                     "id": "web-sub",
                     "props": {
-                      "text": "Try again, or start Arete from the Start menu."
+                      "text": "Try again, or start Thicket from the Start menu."
                     },
                     "type": "label"
                   },
@@ -5093,7 +5093,7 @@
               {
                 "id": "sub",
                 "props": {
-                  "text": "the lock is held by another Arete process for a long time, sorry"
+                  "text": "the lock is held by another Thicket process for a long time, sor"
                 },
                 "type": "label"
               },
@@ -5129,7 +5129,7 @@
                   {
                     "id": "now-sub",
                     "props": {
-                      "text": "the lock is held by another Arete process for a long time, sorry"
+                      "text": "the lock is held by another Thicket process for a long time, sor"
                     },
                     "type": "label"
                   },

@@ -212,12 +212,12 @@ fn ai_host(state: Option<&str>) -> PanelHost {
     if let Some(name) = state {
         let v = vector();
         let s = state_named(name);
-        host.set_fact("module.vulpes.state", json!("running"));
+        host.set_fact("module.thicket.state", json!("running"));
         let declared: Vec<String> = serde_json::from_value(v["declared"].clone()).unwrap();
         let actions: Vec<String> = serde_json::from_value(v["actions"].clone()).unwrap();
         let params: Register =
             serde_json::from_value(json!({"instance": "i1", "panels": s["panels"]})).unwrap();
-        let rej = host.register_with("vulpes", "AI", Some(&declared), Some(&actions), &params);
+        let rej = host.register_with("thicket", "AI", Some(&declared), Some(&actions), &params);
         assert!(rej.is_empty(), "{rej:?}");
     }
     host
@@ -322,7 +322,7 @@ fn renders_the_game_mode_proposal_for_review() {
                     });
                     ui.allocate_ui(Vec2::new(380.0, 195.0), |ui| {
                         ui.set_width(380.0);
-                        let _ = tile_ui_at(ai, ui, &PanelKey::new("vulpes", "tile"), now);
+                        let _ = tile_ui_at(ai, ui, &PanelKey::new("thicket", "tile"), now);
                     });
                 });
                 ui.add_space(4.0);

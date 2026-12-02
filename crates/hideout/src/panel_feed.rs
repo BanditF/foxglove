@@ -1231,12 +1231,12 @@ mod tests {
     #[test]
     fn a_tray_press_reaches_the_module_and_a_refusal_is_told_once() {
         use hideout_contract::module::{Context, Module};
-        const VULPES: &str = "vulpes";
+        const VULPES: &str = "thicket";
         let manifest = Module::parse(
             include_str!("../../hideout-panels/tests/vectors/vulpes.module.toml"),
             &Context::default(),
         )
-        .expect("Arete's manifest");
+        .expect("Thicket's manifest");
         let mut router = Router::new(Settings::default(), Box::new(|_, _| Vec::new()));
         router.add_module(ModuleEntry {
             id: VULPES.into(),
@@ -1282,7 +1282,7 @@ mod tests {
             "{}",
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "id": VULPES, "token": "tok-tray", "instance": "i1", "version": "0.1.0", "hub": "1.0",
-            "api": {}, "client": {"name": "arete", "version": "0.1.0"}}})
+            "api": {}, "client": {"name": "thicket", "version": "0.1.0"}}})
         )
         .unwrap();
         // One synchronous pipe handle serialises its reads and writes, so reads happen only
@@ -1363,12 +1363,12 @@ mod tests {
     #[test]
     fn a_key_bound_to_free_gpu_sends_the_action_and_game_mode_changes_nothing() {
         use hideout_contract::module::{Context, Module};
-        const VULPES: &str = "vulpes";
+        const VULPES: &str = "thicket";
         let manifest = Module::parse(
             include_str!("../../hideout-panels/tests/vectors/vulpes.module.toml"),
             &Context::default(),
         )
-        .expect("Arete's manifest parses");
+        .expect("Thicket's manifest parses");
         assert!(manifest.actions.iter().any(|a| a.decl.id == "free-gpu"));
         let mut host = PanelHost::default();
         host.set_manifest(manifest);
@@ -1397,7 +1397,7 @@ mod tests {
             data_dir: String::new(),
             registered_version: None,
         });
-        router.set_token(VULPES, "tok-vulpes");
+        router.set_token(VULPES, "tok-thicket");
         let (events, _rx) = mpsc::channel();
         let hub = Hub::new(router, events);
         let (_side, feed) = feed(hub.clone());
@@ -1414,8 +1414,8 @@ mod tests {
             to_hub,
             "{}",
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "id": VULPES, "token": "tok-vulpes", "instance": "i1", "version": "0.1.0", "hub": "1.0",
-            "api": {}, "client": {"name": "arete", "version": "0.1.0"}}})
+            "id": VULPES, "token": "tok-thicket", "instance": "i1", "version": "0.1.0", "hub": "1.0",
+            "api": {}, "client": {"name": "thicket", "version": "0.1.0"}}})
         )
         .unwrap();
         let mut line = String::new();
