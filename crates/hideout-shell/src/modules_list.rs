@@ -489,6 +489,13 @@ impl Held {
     }
 }
 
+/// A row narrower than this has its buttons under the text: beside them the name and version
+/// have no room. It covers the main window at its minimum; the width alone decides, so a button
+/// keeps its id, and the focus, when its label changes.
+const ROW_STACK_BELOW: f32 = 440.0;
+/// The least a cut name keeps beside the version; with less, the version goes under it.
+const NAME_MIN: f32 = 120.0;
+
 /// One drawn row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -1359,6 +1366,31 @@ pub fn page_ui_with(ui: &mut egui::Ui, t: &Tokens, rows: &[Row], top: Top) -> Op
     page_ui_with_head(ui, t, rows, top, &mut |_| {})
 }
 
+/// The width `text` takes on one line.
+fn text_width(ui: &egui::Ui, text: egui::RichText) -> f32 {
+    let wrap = Some(egui::TextWrapMode::Extend);
+    egui::WidgetText::from(text)
+        .into_galley(ui, wrap, f32::INFINITY, egui::TextStyle::Body)
+        .size()
+        .x
+}
+
+/// The row's version words, with what a screen reader says for them.
+fn version_ui(ui: &mut egui::Ui, t: &Tokens, r: &Row) {
+    let version = ui.label(egui::RichText::new(&r.version).color(c(t.text_muted)));
+    let said = r.version_said.clone();
+    let desc = r.dev_said.clone();
+    ui.ctx().accesskit_node_builder(version.id, |n| {
+        n.set_label(said);
+        if let Some(d) = desc {
+            n.set_description(d);
+        }
+    });
+    if let Some(tip) = &r.dev_said {
+        version.on_hover_text(tip);
+    }
+}
+
 /// [`page_ui`] with the banner's search parts and, during a search, Turn on and Turn off
 /// locked: they keep the focus, say the lock line as their description and do nothing, and
 /// the line shows under the list (#1033).
@@ -1413,167 +1445,172 @@ pub fn page_ui_with_head(
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     // Buttons first and kept whole; the name and state take what is left (the
-                    // name is cut with an ellipsis, the state wraps), so a narrow window never
-                    // pushes the buttons off the edge.
-                    egui::containers::Sides::new().shrink_left().wrap().show(
-                        ui,
-                        |ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    if r.stopped {
-                                        ui.label(
-                                            RichText::new("\u{26A0}").size(15.0).color(c(mark_col)),
-                                        );
-                                    }
-                                    let name = ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&r.name)
-                                                .size(15.0)
-                                                .strong()
-                                                .color(c(name_col)),
-                                        )
-                                        .truncate(),
+                    // name is cut with an ellipsis, the state wraps). In a narrow window the
+                    // buttons go under the text instead, and wrap there.
+                    let text = |ui: &mut egui::Ui| {
+                        ui.vertical(|ui| {
+                            let mut beside = true;
+                            ui.horizontal(|ui| {
+                                if r.stopped {
+                                    ui.label(
+                                        RichText::new("\u{26A0}").size(15.0).color(c(mark_col)),
                                     );
-                                    let said = r.label.clone();
-                                    ui.ctx()
-                                        .accesskit_node_builder(name.id, |n| n.set_label(said));
-                                    let version =
-                                        ui.label(RichText::new(&r.version).color(c(t.text_muted)));
-                                    let said = r.version_said.clone();
-                                    let desc = r.dev_said.clone();
-                                    ui.ctx().accesskit_node_builder(version.id, |n| {
-                                        n.set_label(said);
-                                        if let Some(d) = desc {
-                                            n.set_description(d);
-                                        }
-                                    });
-                                    if let Some(tip) = &r.dev_said {
-                                        version.on_hover_text(tip);
-                                    }
-                                });
-                                if r.removal == Some(Removal::Removing) {
-                                    ui.label(RichText::new(REMOVING).color(c(t.text_muted)));
+                                }
+                                let name_text = RichText::new(&r.name)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(c(name_col));
+                                let name_w = text_width(ui, name_text.clone());
+                                let version_w = text_width(ui, RichText::new(&r.version));
+                                let room =
+                                    ui.available_width() - version_w - ui.spacing().item_spacing.x;
+                                beside = room >= name_w.min(NAME_MIN);
+                                let add = |ui: &mut egui::Ui| {
+                                    ui.add(egui::Label::new(name_text).truncate())
+                                };
+                                let name = if beside && name_w > room {
+                                    ui.scope(|ui| {
+                                        ui.set_max_width(room);
+                                        add(ui)
+                                    })
+                                    .inner
                                 } else {
-                                    // The visible words are the accessible label; a finished rebuild
-                                    // restart is told once through the shell's announcement.
-                                    let state =
-                                        ui.label(RichText::new(&r.state).color(c(state_col)));
-                                    if r.saving {
-                                        ui.ctx().accesskit_node_builder(state.id, |n| {
-                                            n.set_live(egui::accesskit::Live::Polite);
-                                        });
-                                    }
+                                    add(ui)
+                                };
+                                let said = r.label.clone();
+                                ui.ctx()
+                                    .accesskit_node_builder(name.id, |n| n.set_label(said));
+                                if beside {
+                                    version_ui(ui, t, r);
                                 }
                             });
-                        },
-                        |ui| {
-                            let busy = r.removal == Some(Removal::Removing);
-                            {
-                                if busy {
-                                    return;
-                                }
-                                // No menu in a hub that can't remove (no supervisor).
-                                if top.can_remove {
-                                    let said = format!("{MORE} for {}", r.name);
-                                    let more = ui.menu_button(
-                                        RichText::new("\u{2026}").size(16.0),
-                                        |ui| {
-                                            // A search locks both like Turn on / Turn off.
-                                            if r.can_start_again {
-                                                let on = egui::Button::new(START_AGAIN_ON);
-                                                if ui.add_enabled(!top.locked, on).clicked() {
-                                                    let id = r.id.clone();
-                                                    click = Some(Click::Primary(
-                                                        id,
-                                                        Does::StartAgainOn,
-                                                    ));
-                                                    ui.close();
-                                                }
-                                                ui.separator();
-                                            }
-                                            if r.can_turn_off {
-                                                let off = egui::Button::new(TURN_OFF);
-                                                if ui.add_enabled(!top.locked, off).clicked() {
-                                                    let id = r.id.clone();
-                                                    click = Some(Click::Primary(id, Does::TurnOff));
-                                                    ui.close();
-                                                }
-                                                // Apart from Remove: one stops, one forgets.
-                                                ui.separator();
-                                            }
-                                            if ui
-                                                .add_enabled(
-                                                    !top.locked && !r.saving,
-                                                    egui::Button::new(REMOVE_MENU),
-                                                )
-                                                .clicked()
-                                            {
-                                                click = Some(Click::AskRemove(r.id.clone()));
-                                                ui.close();
-                                            }
-                                        },
-                                    );
-                                    more.response.widget_info(move || {
-                                        egui::WidgetInfo::labeled(
-                                            egui::WidgetType::Button,
-                                            true,
-                                            &said,
-                                        )
+                            if !beside {
+                                version_ui(ui, t, r);
+                            }
+                            if r.removal == Some(Removal::Removing) {
+                                ui.label(RichText::new(REMOVING).color(c(t.text_muted)));
+                            } else {
+                                // The visible words are the accessible label; a finished rebuild
+                                // restart is told once through the shell's announcement.
+                                let state = ui.label(RichText::new(&r.state).color(c(state_col)));
+                                if r.saving {
+                                    ui.ctx().accesskit_node_builder(state.id, |n| {
+                                        n.set_live(egui::accesskit::Live::Polite);
                                     });
                                 }
-                                let b = ui.button(OPEN).on_hover_text(words::open_module(&r.name));
-                                if b.clicked() {
-                                    click = Some(Click::Open(r.id.clone()));
-                                }
-                                // Asked by the page (after an update): a row with no main button
-                                // yet (the app is starting) takes it on Open, the stable widget.
-                                if r.primary.is_none() {
-                                    let want = egui::Id::new("hub.modules.focus_row");
-                                    if ui.data(|d| d.get_temp::<String>(want)).as_deref()
-                                        == Some(r.id.as_str())
-                                    {
-                                        b.request_focus();
-                                        ui.data_mut(|d| d.remove::<String>(want));
-                                    }
-                                }
-                                if let Some(p) = &r.primary {
-                                    let locked = top.locked && toggles(p.does);
-                                    let (fg, bg) = if locked || r.checking {
-                                        (t.text_muted, t.surface)
-                                    } else {
-                                        (t.on_accent, t.accent)
-                                    };
-                                    let b = egui::Button::new(RichText::new(&p.label).color(c(fg)))
-                                        .fill(c(bg));
-                                    // A running check: the button waits, and the row or the line
-                                    // under it says what is happening. Try again stays focusable,
-                                    // so the focus keeps its place until the row changes (#1534).
-                                    let waits =
-                                        r.saving || (r.checking && p.does == Does::TryAgain);
-                                    let resp = ui.add_enabled(!r.checking || waits, b);
-                                    // Asked by the page (after an update): once, for this row.
-                                    let want = egui::Id::new("hub.modules.focus_row");
-                                    if ui.data(|d| d.get_temp::<String>(want)).as_deref()
-                                        == Some(r.id.as_str())
-                                    {
-                                        resp.request_focus();
-                                        ui.data_mut(|d| d.remove::<String>(want));
-                                    }
-                                    if waits {
-                                        ui.ctx()
-                                            .accesskit_node_builder(resp.id, |n| n.set_disabled());
-                                    } else if locked {
-                                        // Focusable, so its description is read (#1033 follow-up 5).
-                                        ui.ctx().accesskit_node_builder(resp.id, |n| {
-                                            n.set_description(lock_line);
-                                        });
-                                    } else if resp.clicked() {
-                                        click = Some(Click::Primary(r.id.clone(), p.does));
-                                    }
+                            }
+                        });
+                    };
+                    let buttons = |ui: &mut egui::Ui| {
+                        let busy = r.removal == Some(Removal::Removing);
+                        {
+                            if busy {
+                                return;
+                            }
+                            // No menu in a hub that can't remove (no supervisor).
+                            if top.can_remove {
+                                let said = format!("{MORE} for {}", r.name);
+                                let more =
+                                    ui.menu_button(RichText::new("\u{2026}").size(16.0), |ui| {
+                                        // A search locks both like Turn on / Turn off.
+                                        if r.can_start_again {
+                                            let on = egui::Button::new(START_AGAIN_ON);
+                                            if ui.add_enabled(!top.locked, on).clicked() {
+                                                let id = r.id.clone();
+                                                click =
+                                                    Some(Click::Primary(id, Does::StartAgainOn));
+                                                ui.close();
+                                            }
+                                            ui.separator();
+                                        }
+                                        if r.can_turn_off {
+                                            let off = egui::Button::new(TURN_OFF);
+                                            if ui.add_enabled(!top.locked, off).clicked() {
+                                                let id = r.id.clone();
+                                                click = Some(Click::Primary(id, Does::TurnOff));
+                                                ui.close();
+                                            }
+                                            // Apart from Remove: one stops, one forgets.
+                                            ui.separator();
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !top.locked && !r.saving,
+                                                egui::Button::new(REMOVE_MENU),
+                                            )
+                                            .clicked()
+                                        {
+                                            click = Some(Click::AskRemove(r.id.clone()));
+                                            ui.close();
+                                        }
+                                    });
+                                more.response.widget_info(move || {
+                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &said)
+                                });
+                            }
+                            let b = ui.button(OPEN).on_hover_text(words::open_module(&r.name));
+                            if b.clicked() {
+                                click = Some(Click::Open(r.id.clone()));
+                            }
+                            // Asked by the page (after an update): a row with no main button
+                            // yet (the app is starting) takes it on Open, the stable widget.
+                            if r.primary.is_none() {
+                                let want = egui::Id::new("hub.modules.focus_row");
+                                if ui.data(|d| d.get_temp::<String>(want)).as_deref()
+                                    == Some(r.id.as_str())
+                                {
+                                    b.request_focus();
+                                    ui.data_mut(|d| d.remove::<String>(want));
                                 }
                             }
-                        },
-                    );
+                            if let Some(p) = &r.primary {
+                                let locked = top.locked && toggles(p.does);
+                                let (fg, bg) = if locked || r.checking {
+                                    (t.text_muted, t.surface)
+                                } else {
+                                    (t.on_accent, t.accent)
+                                };
+                                let b = egui::Button::new(RichText::new(&p.label).color(c(fg)))
+                                    .fill(c(bg));
+                                // A running check: the button waits, and the row or the line
+                                // under it says what is happening. Try again stays focusable,
+                                // so the focus keeps its place until the row changes (#1534).
+                                let waits = r.saving || (r.checking && p.does == Does::TryAgain);
+                                let resp = ui.add_enabled(!r.checking || waits, b);
+                                // Asked by the page (after an update): once, for this row.
+                                let want = egui::Id::new("hub.modules.focus_row");
+                                if ui.data(|d| d.get_temp::<String>(want)).as_deref()
+                                    == Some(r.id.as_str())
+                                {
+                                    resp.request_focus();
+                                    ui.data_mut(|d| d.remove::<String>(want));
+                                }
+                                if waits {
+                                    ui.ctx()
+                                        .accesskit_node_builder(resp.id, |n| n.set_disabled());
+                                } else if locked {
+                                    // Focusable, so its description is read (#1033 follow-up 5).
+                                    ui.ctx().accesskit_node_builder(resp.id, |n| {
+                                        n.set_description(lock_line);
+                                    });
+                                } else if resp.clicked() {
+                                    click = Some(Click::Primary(r.id.clone(), p.does));
+                                }
+                            }
+                        }
+                    };
+                    if ui.available_width() < ROW_STACK_BELOW {
+                        text(ui);
+                        ui.add_space(4.0);
+                        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                        let row = egui::Layout::right_to_left(egui::Align::Center);
+                        ui.allocate_ui_with_layout(size, row.with_main_wrap(true), buttons);
+                    } else {
+                        egui::containers::Sides::new()
+                            .shrink_left()
+                            .wrap()
+                            .show(ui, text, buttons);
+                    }
                     if top.remove == Some(r.id.as_str()) {
                         ui.add_space(8.0);
                         ui.separator();

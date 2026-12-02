@@ -4084,12 +4084,13 @@ mod tests {
         assert_eq!(page.focus_row, None);
     }
 
-    /// In a 360 px window nothing of the page runs off the right edge: the Found card's and the
-    /// row's buttons, Keep my OK's Turn off, and the long lines and paths above the card. 360 is
-    /// the popped-out page's minimum width; with the sidebar beside it (narrower than the main
-    /// window can be made) the page is narrower still. Also with a 60-character name.
+    /// In a narrow window nothing of the page runs off the right edge, no button covers text,
+    /// and no text is squeezed into a sliver: the Found card's and the row's buttons, Keep my
+    /// OK's Turn off, and the long lines and paths. 360 is the popped-out page's minimum width
+    /// and 560 the main window's; 360 with the sidebar beside it is narrower than either can be
+    /// made. Also with a 60-character name.
     #[test]
-    fn nothing_on_the_apps_page_runs_off_a_360_px_window() {
+    fn the_apps_page_stays_readable_at_360_and_560_px() {
         use crate::discover::tests::{GADGET, NOW};
         use hideout_shell::egui;
         use hideout_shell::Page;
@@ -4104,8 +4105,9 @@ mod tests {
             ("narrow-running", true, "Gadget".to_string()),
             ("narrow-long", false, long),
         ] {
-            for rail in [0.0, hideout_shell::kit::RAIL] {
-                let name = format!("{name}-{rail}");
+            let bar = hideout_shell::kit::RAIL;
+            for (width, rail) in [(360.0, 0.0), (360.0, bar), (560.0, 0.0), (560.0, bar)] {
+                let name = format!("{name}-{width}-{rail}");
                 let (mut page, _log) = changed_page(&name, running, true);
                 page.installed[0].name = app_name.clone();
                 page.discover.as_mut().unwrap().state.found[0].name = app_name.clone();
@@ -4124,7 +4126,7 @@ mod tests {
                     let raw = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
-                            egui::vec2(360.0, 800.0),
+                            egui::vec2(width, 800.0),
                         )),
                         events,
                         ..Default::default()
@@ -4177,12 +4179,57 @@ mod tests {
                 for (_, n) in &nodes {
                     let Some(b) = n.bounds() else { continue };
                     assert!(
-                        b.x0 >= 0.0 && b.x1 <= 360.0 - 24.0 + 1.0,
+                        b.x0 >= 0.0 && b.x1 <= f64::from(width) - 24.0 + 1.0,
                         "{name}: {:?} {:?} runs off the window: {b:?}",
                         n.role(),
                         n.label().or(n.value())
                     );
                 }
+                use egui::accesskit::Role;
+                let drawn = |buttons: bool| {
+                    nodes.iter().filter_map(move |(_, n)| {
+                        let is = match n.role() {
+                            Role::Button => buttons,
+                            Role::Label | Role::Status => !buttons,
+                            _ => false,
+                        };
+                        let said = n.label().or(n.value()).unwrap_or_default();
+                        n.bounds().filter(|_| is).map(|b| (said.to_string(), b))
+                    })
+                };
+                // The buttons this is about are all there: Keep my OK's, the card's, the row's.
+                for want in ["keep my OK", "More actions for "] {
+                    assert!(
+                        drawn(true).any(|(s, _)| s.contains(want)),
+                        "{name}: no {want:?} button"
+                    );
+                }
+                let main = drawn(true)
+                    .filter(|(s, _)| s == "Turn off" || s == "Update in Hideout")
+                    .count();
+                assert!(main >= 2, "{name}: {main} card and row buttons");
+                for (said, b) in drawn(true) {
+                    for (text, l) in drawn(false) {
+                        let x = b.x1.min(l.x1) - b.x0.max(l.x0);
+                        let y = b.y1.min(l.y1) - b.y0.max(l.y0);
+                        assert!(x <= 0.5 || y <= 0.5, "{name}: {said:?} covers {text:?}");
+                    }
+                }
+                // The Keep line, the row's version and name, the card's line and the paths.
+                let mut seen = 0;
+                for (text, l) in drawn(false) {
+                    let long = text.starts_with("version ")
+                        || text.starts_with("Keep my OK")
+                        || text.contains(" you have ")
+                        || text.contains('\\')
+                        // A cut name still shows a part worth reading.
+                        || (app_name.len() > 20 && text.starts_with(&format!("{app_name}, ")));
+                    if long {
+                        seen += 1;
+                        assert!(l.x1 - l.x0 >= 90.0, "{name}: {text:?} is a sliver: {l:?}");
+                    }
+                }
+                assert!(seen >= 4, "{name}: only {seen} lines checked");
             }
         }
     }
