@@ -82,9 +82,9 @@ pub fn release_page(url: &str) -> Option<&str> {
 }
 
 thread_local! {
-    /// Set on the UI thread when an Update Hideout press found no release and opened nothing,
-    /// so the Update Hideout rows say [`NO_RELEASE_LINE`].
-    static NO_RELEASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When, on the UI thread, an Update Hideout press found no release and opened nothing, so
+    /// the Update Hideout rows say [`NO_RELEASE_LINE`] for [`NOTE_FOR`]. Lost on a restart.
+    static NO_RELEASE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// Carries out an Update Hideout press for `url`: `open` runs only for a `hideout-v*` release
@@ -92,16 +92,29 @@ thread_local! {
 /// Returns whether a page was opened.
 pub fn press_update(url: &str, open: impl FnOnce(&str)) -> bool {
     let page = release_page(url);
-    NO_RELEASE.with(|n| n.set(page.is_none()));
+    NO_RELEASE.with(|n| n.set(page.is_none().then(std::time::Instant::now)));
     if let Some(p) = page {
         open(p);
     }
     page.is_some()
 }
 
-/// [`NO_RELEASE_LINE`] once an Update Hideout press has opened nothing (on this thread).
+/// How long the note stays after the press that opened nothing, so it never greets a later
+/// Needs a newer Hideout row on its own.
+pub const NOTE_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`NO_RELEASE_LINE`] for [`NOTE_FOR`] after an Update Hideout press opened nothing (on this
+/// thread); `None` before, after, or once a release page was opened.
 pub fn no_release_note() -> Option<&'static str> {
-    NO_RELEASE.with(|n| n.get()).then_some(NO_RELEASE_LINE)
+    NO_RELEASE
+        .with(|n| n.get())
+        .filter(|t| t.elapsed() < NOTE_FOR)
+        .map(|_| NO_RELEASE_LINE)
+}
+
+/// Forgets the note now (a test, or a surface that left the state).
+pub fn clear_no_release_note() {
+    NO_RELEASE.with(|n| n.set(None));
 }
 
 /// Whether Update Hideout may open `url`: `https`, host `github.com` exactly, and the path
@@ -224,6 +237,16 @@ mod tests {
         assert!(press_update(TAG, |u| opened.push(u.to_string())));
         assert_eq!(opened, [TAG]);
         assert_eq!(no_release_note(), None, "a real release clears the note");
+        assert!(!press_update("", |_| ()));
+        assert!(no_release_note().is_some());
+        clear_no_release_note();
+        assert_eq!(no_release_note(), None);
+        NO_RELEASE.with(|n| {
+            n.set(
+                std::time::Instant::now().checked_sub(NOTE_FOR + std::time::Duration::from_secs(1)),
+            )
+        });
+        assert_eq!(no_release_note(), None, "the note times out");
     }
 
     /// The line is short, plain and keeps the words the UI never uses.

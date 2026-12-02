@@ -1015,14 +1015,14 @@ pub(crate) fn flyout_id() -> egui::ViewportId {
 
 /// **Update Hideout** with no module's release known (the tray tile): no release page is known,
 /// so nothing opens and the Update Hideout rows say [`hideout_contract::release::NO_RELEASE_LINE`].
-pub fn open_update_page() {
-    open_update_page_at("");
+pub fn open_update_page() -> bool {
+    open_update_page_at("")
 }
 
 /// **Update Hideout** for a module whose catalog names the Hideout release it needs (#991,
 /// §7.8 v1.11): opens that `hideout-v*` release's page ([`crate::update_page`] of `url`) and
 /// nothing else. With no such release it opens no web page (gap 6).
-pub fn open_update_page_at(url: &str) {
+pub fn open_update_page_at(url: &str) -> bool {
     let opened = hideout_contract::release::press_update(url, |page| {
         log::info!("update hideout: opening {page}");
         platform::open_url(page);
@@ -1030,6 +1030,7 @@ pub fn open_update_page_at(url: &str) {
     if !opened {
         log::info!("update hideout: no hideout-v* release; opened nothing");
     }
+    opened
 }
 
 fn layout_from(p: &crate::prefs::TrayPrefs) -> TrayLayout {
@@ -1626,8 +1627,8 @@ impl Hub {
                     leave = true;
                 }
                 TrayAction::UpdateHub => {
-                    open_update_page();
-                    leave = true;
+                    // Stays open when nothing opened, so the line under the button is seen.
+                    leave |= open_update_page();
                 }
                 TrayAction::LayoutChanged => self.save_tray_layout(),
             }
@@ -2678,7 +2679,7 @@ impl Hub {
                     }
                 }
                 TrayAction::UpdateHub => {
-                    open_update_page();
+                    let _ = open_update_page();
                 }
                 TrayAction::LayoutChanged => self.save_tray_layout(),
                 TrayAction::OpenHub => {}

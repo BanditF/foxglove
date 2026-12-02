@@ -184,6 +184,8 @@ mod tests {
         );
         assert_eq!(shell.matches("TrayAction::UpdateHub => {").count(), 2);
         assert_eq!(shell.matches("open_update_page();").count(), 2);
+        // The flyout closes only when a page opened (the line stays in view otherwise).
+        assert!(shell.contains("leave |= open_update_page();"));
         assert!(shell.contains("press_update(url"));
     }
 }
