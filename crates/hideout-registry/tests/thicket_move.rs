@@ -204,7 +204,10 @@ fn an_error_before_the_move_leaves_vulpes_whole_and_adding_again_carries_everyth
     assert_eq!(t.granted, ["hub.notify"]);
     assert!(!reg.inventory.modules.contains_key("vulpes"));
     assert!(reg.pre_launch("thicket").is_ok(), "turned on");
-    assert!(base.join("settings.from-1.0.0").join("values.toml").is_file());
+    assert!(base
+        .join("settings.from-1.0.0")
+        .join("values.toml")
+        .is_file());
     // The earlier id's flag went with its record.
     let reopened = Registry::open(&home, true).unwrap();
     assert!(reopened.pre_launch("thicket").is_ok());
