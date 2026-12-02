@@ -145,26 +145,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -370,18 +379,49 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI is running."
+                      "live": true,
+                      "tone": "active",
+                      "value": "Web UI is running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Open in browser"
+                        },
+                        "type": "button"
+                      },
+                      {
+                        "id": "web-stop",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Stop web UI"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  },
+                  {
+                    "id": "web-help",
                     "props": {
-                      "label": "Open in browser"
+                      "text": "Stopping it also unloads every model."
                     },
-                    "type": "button"
+                    "type": "label"
                   }
                 ],
                 "id": "web",
@@ -587,18 +627,49 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI is running."
+                      "live": true,
+                      "tone": "active",
+                      "value": "Web UI is running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Open in browser"
+                        },
+                        "type": "button"
+                      },
+                      {
+                        "id": "web-stop",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Stop web UI"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  },
+                  {
+                    "id": "web-help",
                     "props": {
-                      "label": "Open in browser"
+                      "text": "Stopping it also unloads every model."
                     },
-                    "type": "button"
+                    "type": "label"
                   }
                 ],
                 "id": "web",
@@ -804,26 +875,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -1029,26 +1109,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -1254,26 +1343,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -1479,26 +1577,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -1663,26 +1770,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -1864,26 +1980,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -2064,18 +2189,34 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Couldn't open the browser"
+                      "live": true,
+                      "tone": "attention",
+                      "value": "Couldn't open the browser"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Try again, or open Arete from the Start menu."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "label": "Try again"
-                    },
-                    "type": "button"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Try again"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -2254,26 +2395,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -2450,6 +2600,2115 @@
               {
                 "children": [
                   {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "active",
+                      "value": "Starting web UI\u2026"
+                    },
+                    "type": "value"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-starting"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "active",
+                      "value": "Web UI is running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Your phone can reach it too."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Open in browser"
+                        },
+                        "type": "button"
+                      },
+                      {
+                        "id": "web-stop",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Stop web UI"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  },
+                  {
+                    "id": "web-help",
+                    "props": {
+                      "text": "Stopping it also unloads every model and ends phone access."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-outside-shared"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "active",
+                      "value": "Web UI is running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Started outside Hideout. Only this PC can reach it."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Open in browser"
+                        },
+                        "type": "button"
+                      },
+                      {
+                        "id": "web-stop",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Stop web UI"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  },
+                  {
+                    "id": "web-help",
+                    "props": {
+                      "text": "Stopping it also unloads every model."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-outside"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "active",
+                      "value": "Web UI is running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Your phone can reach it too."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Open in browser"
+                        },
+                        "type": "button"
+                      },
+                      {
+                        "id": "web-stop",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Stop web UI"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  },
+                  {
+                    "id": "web-help",
+                    "props": {
+                      "text": "Stopping it also unloads every model and ends phone access."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-shared"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "active",
+                      "value": "Stopping web UI\u2026"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Unloading models"
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-stopping"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "attention",
+                      "value": "Couldn't start the web UI"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Port 8765 is busy. Close what uses it, then try again."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Try again",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-start-failed"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "attention",
+                      "value": "Couldn't start the web UI"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Try again, or start Arete from the Start menu."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Try again",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-start-failed-bare"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "attention",
+                      "value": "Couldn't stop the web UI"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "It refused. Try again, or use Stop UI in the web UI."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Try again"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-stop-failed"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "chat-profile",
+                    "props": {
+                      "label": "Chat profile",
+                      "options": [
+                        "daily",
+                        "fast",
+                        "smart"
+                      ],
+                      "value": "daily"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "chat-help",
+                    "props": {
+                      "text": "The next chat uses it. Switching loads nothing now."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "chat",
+                "props": {
+                  "title": "Chat"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "web-state",
+                    "props": {
+                      "live": true,
+                      "tone": "attention",
+                      "value": "Couldn't stop the web UI"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Try again, or use Stop UI on the web UI's Controls page."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Try again"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  }
+                ],
+                "id": "web",
+                "props": {
+                  "title": "Web UI"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "about-text",
+                    "props": {
+                      "text": "Local AI on this PC: who holds the GPU, chat profile and web UI."
+                    },
+                    "type": "markdown"
+                  }
+                ],
+                "id": "about",
+                "props": {
+                  "title": "About"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "free-gpu",
+          "slot": "action",
+          "title": "Free GPU",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "release-gpu-reservation",
+          "slot": "action",
+          "title": "Release GPU reservation",
+          "tree": {
+            "children": [
+              {
+                "id": "item",
+                "props": {
+                  "action": "release-gpu-reservation",
+                  "label": "Release GPU reservation"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "root",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "web-stop-failed-bare"
+    },
+    {
+      "panels": [
+        {
+          "icon": "sparkle",
+          "id": "tile",
+          "slot": "tile",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "off",
+                  "value": "GPU free"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Nothing loaded"
+                },
+                "type": "label"
+              },
+              {
+                "id": "meter",
+                "props": {
+                  "label": "VRAM 1.7 of 12.0 GiB",
+                  "max": 12288,
+                  "value": 1700
+                },
+                "type": "meter"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "action": "free-gpu",
+                  "label": "Free GPU"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "sparkle",
+          "id": "page",
+          "slot": "page",
+          "title": "AI",
+          "tree": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "id": "now-value",
+                    "props": {
+                      "tone": "off",
+                      "value": "GPU free"
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "now-sub",
+                    "props": {
+                      "text": "Nothing loaded"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "now-meter",
+                    "props": {
+                      "label": "VRAM 1.7 of 12.0 GiB",
+                      "max": 12288,
+                      "value": 1700
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "now-go",
+                    "props": {
+                      "action": "free-gpu",
+                      "label": "Free GPU"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "now-help",
+                    "props": {
+                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "now",
+                "props": {
+                  "title": "Now"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
                     "id": "chat-text",
                     "props": {
                       "text": "No chat profiles yet. Add one in the web UI's Settings."
@@ -2466,26 +4725,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -2690,18 +4958,49 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI is running."
+                      "live": true,
+                      "tone": "active",
+                      "value": "Web UI is running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Open in browser"
+                        },
+                        "type": "button"
+                      },
+                      {
+                        "id": "web-stop",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Stop web UI"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
+                  },
+                  {
+                    "id": "web-help",
                     "props": {
-                      "label": "Open in browser"
+                      "text": "Stopping it also unloads every model."
                     },
-                    "type": "button"
+                    "type": "label"
                   }
                 ],
                 "id": "web",
@@ -2880,26 +5179,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
@@ -3078,26 +5386,35 @@
               {
                 "children": [
                   {
-                    "id": "web-text",
+                    "id": "web-state",
                     "props": {
-                      "text": "Web UI isn't running."
+                      "live": true,
+                      "tone": "off",
+                      "value": "Web UI isn't running."
+                    },
+                    "type": "value"
+                  },
+                  {
+                    "id": "web-sub",
+                    "props": {
+                      "text": "Only this PC can reach it."
                     },
                     "type": "label"
                   },
                   {
-                    "id": "web-open",
-                    "props": {
-                      "disabled": true,
-                      "label": "Open in browser"
-                    },
-                    "type": "button"
-                  },
-                  {
-                    "id": "web-hint",
-                    "props": {
-                      "text": "Start the web UI from Arete first."
-                    },
-                    "type": "label"
+                    "children": [
+                      {
+                        "id": "web-go",
+                        "props": {
+                          "focus_after": "web-state",
+                          "label": "Start web UI",
+                          "launch": "web-ui"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "web-buttons",
+                    "type": "row"
                   }
                 ],
                 "id": "web",
