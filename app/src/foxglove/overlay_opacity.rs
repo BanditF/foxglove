@@ -132,9 +132,16 @@ pub fn linked(follow: bool, shown: u8) -> Option<u8> {
     (!follow).then_some(shown)
 }
 
-/// The faint outline that marks a hidden (0%) overlay while it's dragged.
-pub fn paint_outline(ui: &egui::Ui, rect: egui::Rect) {
-    let colour = egui::Color32::from_white_alpha(70);
+/// The outline's opacity (0..=255) at the HUD's fade `alpha` (0..=1): it fades with the HUD
+/// instead of staying at full strength while the HUD around it is gone (#1655).
+pub fn outline_alpha(alpha: f32) -> u8 {
+    (70.0 * alpha.clamp(0.0, 1.0)).round() as u8
+}
+
+/// The faint outline that marks a hidden (0%) overlay while it's dragged; `alpha` is the HUD's
+/// fade (1 when it's fully shown).
+pub fn paint_outline(ui: &egui::Ui, rect: egui::Rect, alpha: f32) {
+    let colour = egui::Color32::from_white_alpha(outline_alpha(alpha));
     ui.painter().rect_stroke(
         rect.shrink(1.0),
         6.0,
@@ -241,6 +248,15 @@ fn detent_x(x: egui::Rangef, radius: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outline_fades_with_the_hud() {
+        // #1655 (PR 3 nit): the 0% outline stayed at full strength while the HUD faded away.
+        assert_eq!(outline_alpha(1.0), 70);
+        assert_eq!(outline_alpha(0.0), 0);
+        assert!(outline_alpha(0.5) < 70 && outline_alpha(0.5) > 0);
+        assert_eq!(outline_alpha(2.0), 70, "never above its own strength");
+    }
 
     #[test]
     fn a_drag_near_twenty_rests_on_it() {

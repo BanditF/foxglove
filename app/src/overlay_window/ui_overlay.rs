@@ -33,6 +33,7 @@ impl OverlayApp {
             let monitor = crate::monitors::find(&monitors, &self.settings.active.monitor);
             if crate::foxglove::hud_popup::in_own_window(embedded, monitor.is_some()) {
                 if let Some(monitor) = monitor {
+                    self.ui.hud_on_overlay = false;
                     self.draw_hud_popup(ctx, keyboard, visible, &monitor);
                     return;
                 }
@@ -40,6 +41,8 @@ impl OverlayApp {
         }
         // Wayland's one surface, or no display list: the HUD is drawn on the overlay.
         self.ui.hud = Default::default();
+        self.ui.hud_on_overlay = true;
+        crate::foxglove::editor_window::set_anchor(None);
         self.draw_hud_on_overlay(ctx, keyboard, visible);
     }
 
@@ -63,6 +66,8 @@ impl OverlayApp {
                 hud_popup::anchor_corner(align, offset, work.size(), content)
             });
         let hit_test_enabled = self.is_any_window_open();
+        // Foxglove (#1655): where the editor's window opens beside it.
+        crate::foxglove::editor_window::set_anchor(Some(hud_anchor(monitor, corner, content)));
         let want = Want {
             visible,
             content,
@@ -168,6 +173,11 @@ impl OverlayApp {
         // A closing editor is saving; it must not be retargeted.
         if keys.clicked && !self.editor.closing {
             if let Some((row, col, target_layer)) = keys.hovered {
+                if self.editor.target.is_none() {
+                    // Foxglove (#1655): the user's own click opens the editor's window, which
+                    // may take the focus once; a click on another key only retargets it.
+                    self.editor.window.user_opens();
+                }
                 self.editor.retarget(
                     keyboard,
                     crate::keymap_editor::EditTarget {
@@ -210,7 +220,7 @@ impl OverlayApp {
             ui.allocate_space(egui::vec2(layout_size.0 * size, layout_size.1 * size));
         let overlay_rect = overlay_space.1;
         if outline {
-            crate::foxglove::overlay_opacity::paint_outline(ui, overlay_rect);
+            crate::foxglove::overlay_opacity::paint_outline(ui, overlay_rect, alpha);
         }
         // Foxglove: the overlay's opacity settings, on top of its fade.
         ui.multiply_opacity(whole * alpha);
@@ -352,4 +362,50 @@ fn show_pointer_tooltip(ui: &egui::Ui, id: egui::Id, text: &str) {
     .show(|ui| {
         ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
     });
+}
+
+/// The HUD's window rectangle in physical desktop pixels: `corner` and `content` are in points
+/// of `monitor`, from its work area's corner.
+pub(super) fn hud_anchor(
+    monitor: &crate::monitors::Monitor,
+    corner: egui::Pos2,
+    content: egui::Vec2,
+) -> crate::foxglove::editor_window::Anchor {
+    let s = monitor.scale();
+    let left = monitor.work_area[0] + (corner.x * s).round() as i32;
+    let top = monitor.work_area[1] + (corner.y * s).round() as i32;
+    crate::foxglove::editor_window::Anchor {
+        hud: [
+            left,
+            top,
+            left + (content.x * s).round() as i32,
+            top + (content.y * s).round() as i32,
+        ],
+        monitor: monitor.id.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hud_anchor;
+    use crate::monitors::Monitor;
+
+    #[test]
+    fn the_editor_is_told_where_the_hud_is_in_pixels() {
+        let monitor = |dpi| Monitor {
+            id: "B".into(),
+            label: "B".into(),
+            primary: false,
+            work_area: [1920, 0, 3840, 1040],
+            dpi,
+        };
+        let at = egui::pos2(100.0, 200.0);
+        let size = egui::vec2(300.0, 120.0);
+        let anchor = hud_anchor(&monitor(96), at, size);
+        assert_eq!(anchor.hud, [2020, 200, 2320, 320]);
+        assert_eq!(anchor.monitor, "B");
+        // 150 %: points are 1.5 pixels, from the work area's corner.
+        let anchor = hud_anchor(&monitor(144), at, size);
+        assert_eq!(anchor.hud, [2070, 300, 2520, 480]);
+    }
 }

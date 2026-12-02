@@ -77,8 +77,14 @@ impl Bench {
     }
 
     fn frame(&mut self) {
+        self.frame_with(Vec::new());
+    }
+
+    /// A frame with `events` (a key press) arriving in it.
+    fn frame_with(&mut self, events: Vec<egui::Event>) {
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, CANVAS)),
+            events,
             ..Default::default()
         };
         let (editor, keyboard, style) = (&mut self.editor, &self.keyboard, &self.style);
@@ -298,6 +304,41 @@ fn closing_with_unsaved_changes_asks_save_discard_or_keep_editing() {
         assert_eq!(bench.board.saved_param(0, 3), expected);
         assert_eq!(bench.board.live_param(0, 3), expected);
     }
+}
+
+fn escape() -> Vec<egui::Event> {
+    vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]
+}
+
+/// #1655: the editor is a window of its own now, and Esc closes it like any dialog.
+#[test]
+fn escape_closes_the_editor_window() {
+    let mut bench = Bench::open(FakeBoard::corne());
+    bench.idle();
+    bench.frame();
+    assert!(bench.editor.target.is_some(), "nothing closes it by itself");
+    bench.frame_with(escape());
+    assert!(bench.editor.target.is_none());
+}
+
+/// Esc on an editor with unsaved changes asks first, as the close button does.
+#[test]
+fn escape_with_unsaved_changes_asks_instead_of_closing() {
+    let board = FakeBoard::plank3();
+    board.unlock();
+    let mut bench = Bench::open(board);
+    bench.ready();
+    bench.write(at(0, 3), key(0x14));
+    assert!(bench.editor.zmk_dirty);
+    bench.frame_with(escape());
+    assert!(bench.editor.target.is_some(), "still open");
+    assert_eq!(bench.editor.studio.prompt, Some(Prompt::Close));
 }
 
 /// ZMK locks an idle board again: the next write brings the prompt back, and the editor carries

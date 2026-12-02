@@ -16,7 +16,6 @@ pub use zmk_editor::ZmkDraft;
 use crate::key_action::KeyAction;
 use crate::keyboard::Keyboard;
 use crate::protocols::WriteSupport;
-use egui::Window;
 use std::sync::mpsc;
 
 /// Target key position in the keymap.
@@ -103,6 +102,8 @@ pub struct EditorState {
     pub search_query: String,
     /// Foxglove (#578): the Studio session: lock, undo history, prompts.
     pub studio: crate::foxglove::keymap_session::KeymapSession,
+    /// Foxglove (#1655): the editor's window of its own (`foxglove::editor_window`).
+    pub window: crate::foxglove::editor_window::EditorWindow,
 }
 
 impl Default for EditorState {
@@ -119,6 +120,7 @@ impl Default for EditorState {
             closing: false,
             search_query: String::new(),
             studio: Default::default(),
+            window: Default::default(),
         }
     }
 }
@@ -130,6 +132,8 @@ impl EditorState {
 
     /// Resets the editor state to default values.
     pub fn reset(&mut self) {
+        // Foxglove (#1655): its window remembers its place and gives the focus back first.
+        self.window.closed();
         *self = Self::default();
     }
 
@@ -364,59 +368,92 @@ impl EditorState {
         }
 
         let closing = self.closing;
-        let title = if self.zmk_dirty {
-            "Edit key (Unsaved changes)"
-        } else {
-            "Edit key"
-        };
-        let mut window = Window::new(title)
-            .id(egui::Id::new("edit_key_window"))
-            .resizable(true)
-            .default_size(egui::vec2(440.0, 525.0))
-            .min_size(egui::vec2(440.0, 525.0));
-        let mut open = true;
-        if !closing {
-            window = window.open(&mut open);
-        }
-        window.show(ctx, |ui| {
-            if let Some(error) = &self.error {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), error);
-            }
-
-            let is_enabled = self.overlay().is_none();
-            ui.add_enabled_ui(is_enabled, |ui| {
-                if keyboard.write_support() == WriteSupport::Session {
-                    self.draw_session_bar(ui, keyboard); // Foxglove (#578)
-                    ui.add_space(6.0);
-                }
-                let target = self.draw_editor_header(ui, keyboard, target, style);
-
-                let write_support = keyboard.write_support();
-                match write_support {
-                    WriteSupport::Immediate => {
-                        ui.add_space(8.0);
-                        self.draw_qmk_editor_body(ui, keyboard, target, style);
-                    }
-                    WriteSupport::Session => {
-                        ui.add_space(8.0);
-                        self.draw_zmk_editor_body(ui, keyboard, target, style);
-                    }
-                    WriteSupport::None => {
-                        ui.add_space(8.0);
-                        // Foxglove (#581): VIA/Vial keyboards are read-only in 0.2.
-                        ui.weak("Read-only: Foxglove 0.2 doesn't write to VIA/Vial keyboards.");
+        let dirty = self.zmk_dirty;
+        // Foxglove (#1655): a window of its own, a normal one (no dim, nothing behind it blocked);
+        // a host without native windows (Wayland) draws it inside the overlay instead.
+        let mut close = false;
+        ctx.show_viewport_immediate(
+            crate::foxglove::editor_window::id(),
+            crate::foxglove::editor_window::builder(dirty),
+            |ui, class| {
+                let vctx = ui.ctx().clone();
+                self.window.frame(&vctx, dirty);
+                if vctx.input(|i| i.viewport().close_requested()) {
+                    if closing {
+                        // Saving first: it closes when the save is done.
+                        vctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    } else {
+                        close = true;
                     }
                 }
-            });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if class == egui::ViewportClass::EmbeddedWindow
+                        && !closing
+                        && ui.button("Close").clicked()
+                    {
+                        close = true;
+                    }
+                    self.draw_body(ui, keyboard, target, style);
+                });
+                // Esc closes it, unless it means something else right now: a text field has the
+                // focus (the search clears first), a menu is open, or the session's prompt took
+                // the key above.
+                if !closing
+                    && vctx.memory(|m| m.focused().is_none())
+                    && !egui::Popup::is_any_open(&vctx)
+                    && vctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                {
+                    close = true;
+                }
+            },
+        );
 
-            self.draw_editor_overlay(ui);
-            self.draw_session_prompt(ui, keyboard); // Foxglove (#578)
-        });
-
-        if !open && self.request_close() {
+        if close && self.request_close() {
             keyboard.end_edit_session();
         }
+    }
+
+    /// The window's content.
+    fn draw_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        keyboard: &Keyboard,
+        target: EditTarget,
+        style: &crate::key_paint::KeyPaintStyle,
+    ) {
+        if let Some(error) = &self.error {
+            ui.add_space(4.0);
+            ui.colored_label(egui::Color32::from_rgb(220, 80, 80), error);
+        }
+
+        let is_enabled = self.overlay().is_none();
+        ui.add_enabled_ui(is_enabled, |ui| {
+            if keyboard.write_support() == WriteSupport::Session {
+                self.draw_session_bar(ui, keyboard); // Foxglove (#578)
+                ui.add_space(6.0);
+            }
+            let target = self.draw_editor_header(ui, keyboard, target, style);
+
+            let write_support = keyboard.write_support();
+            match write_support {
+                WriteSupport::Immediate => {
+                    ui.add_space(8.0);
+                    self.draw_qmk_editor_body(ui, keyboard, target, style);
+                }
+                WriteSupport::Session => {
+                    ui.add_space(8.0);
+                    self.draw_zmk_editor_body(ui, keyboard, target, style);
+                }
+                WriteSupport::None => {
+                    ui.add_space(8.0);
+                    // Foxglove (#581): VIA/Vial keyboards are read-only in 0.2.
+                    ui.weak("Read-only: Foxglove 0.2 doesn't write to VIA/Vial keyboards.");
+                }
+            }
+        });
+
+        self.draw_editor_overlay(ui);
+        self.draw_session_prompt(ui, keyboard); // Foxglove (#578)
     }
 
     /// Applies a staged binding if it is complete and different from the current key.

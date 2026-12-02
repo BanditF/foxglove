@@ -68,7 +68,7 @@ fn overlay_opacity_renders() {
                         egui::vec2(labels.len() as f32 * unit, unit),
                     );
                     if *outline {
-                        overlay_opacity::paint_outline(&keys, span);
+                        overlay_opacity::paint_outline(&keys, span, 1.0);
                     }
                     keys.multiply_opacity(whole);
                     for (col, label) in labels.iter().enumerate() {

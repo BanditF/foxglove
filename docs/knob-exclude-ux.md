@@ -16,8 +16,9 @@ Foxglove's DARK tokens; the script fails under 4.5:1, lowest 5.4:1):
 
 What exists (read from `app/src/foxglove/knob.rs`, `knob_popup.rs`, `tray_panel.rs`,
 `crates/info-screen/src/sessions.rs`):
-- The knob's **card** (`knob_popup.rs`, "Flyout twin") is drawn on the overlay window (since #1655 PR 2 in its own popup window, `popup_window.rs`),
-  **click-through and never activating**, by design: it must not take a click or focus mid-game.
+- The knob's **card** (`knob_popup.rs`, "Flyout twin") is drawn on the overlay window (since
+  #1655 PR 2 in its own popup window, `popup_window.rs`), **click-through and never
+  activating**, by design: it must not take a click or focus mid-game.
   So it can't carry a button without undoing #719's choice.
 - **#854 already skips silent sessions:** the knob offers only sessions heard (peak above 0) during
   this run (`Heard`). Part 1a of #952 is therefore mostly done; what's left is "background

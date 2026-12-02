@@ -105,6 +105,8 @@ impl OverlayApp {
             open,
             overlay_focused: ctx.input(|i| i.viewport().focused).unwrap_or(false),
             dragging: self.ui.overlay_grab.is_some(),
+            // Foxglove (#1655): the editor has its own window; it took the focus from Settings.
+            editor_focused: self.editor.window.focused(),
             ..Default::default()
         };
         ctx.show_viewport_immediate(
@@ -526,8 +528,9 @@ impl OverlayApp {
             self.cancel_overlay_drag();
             crate::foxglove::overlay_opacity::release_preview();
             self.persist_settings();
+            // Foxglove (#1655): the editor's window is owned by Settings' and goes with it.
+            self.request_close_editor();
             if !self.session.ever_connected {
-                self.request_close_editor();
                 // Foxglove: no quit here. KeyPeek ended the app when Settings closed before a
                 // keyboard ever connected; Foxglove lives in the tray (lights, screens, the local
                 // API), and minimizing Settings closes it (#549), so that quit took the whole app

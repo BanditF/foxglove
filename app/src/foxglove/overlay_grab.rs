@@ -26,6 +26,9 @@ pub struct Seen {
     pub overlay_focused: bool,
     /// A drag of the overlay is under way.
     pub dragging: bool,
+    /// The keymap editor's window has the focus (it opened from a click on a key, taking the
+    /// focus from Settings; #1655).
+    pub editor_focused: bool,
 }
 
 /// Whether the overlay takes the mouse after `seen`, given whether it did (`armed`).
@@ -38,7 +41,7 @@ pub fn next(armed: bool, seen: Seen) -> bool {
     }
     // Focus went from Settings to the overlay (a click or drag on it): keep it. Anything
     // else in front (another app, the desktop): click-through.
-    armed && (seen.overlay_focused || seen.dragging)
+    armed && (seen.overlay_focused || seen.dragging || seen.editor_focused)
 }
 
 #[cfg(test)]
@@ -65,6 +68,23 @@ mod tests {
         assert!(next(false, focused()));
         assert!(!next(false, other_app()));
         assert!(!next(true, other_app()), "another app took the focus");
+    }
+
+    #[test]
+    fn the_editor_taking_the_focus_keeps_the_keys_clickable() {
+        // #1655: the editor is a window of its own that the click on a key opens; the focus
+        // went from Settings to it, so the keys (another click retargets it) stay clickable.
+        let in_editor = Seen {
+            editor_focused: true,
+            ..other_app()
+        };
+        assert!(next(true, in_editor));
+        // Another app in front of both ends it, and only Settings starts it again.
+        assert!(!next(true, other_app()));
+        assert!(
+            !next(false, in_editor),
+            "the editor never arms it by itself"
+        );
     }
 
     #[test]
