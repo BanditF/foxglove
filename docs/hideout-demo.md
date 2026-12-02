@@ -1,7 +1,7 @@
-# Hideout demo: hub with Foxglove and Vulpes as modules
+# Hideout demo: hub with Foxglove and Thicket as modules
 
-Goal: the Hideout hub starts and shows Foxglove (keyboard tiles and page) and Vulpes (Arete's
-"AI" tile and page) as modules, both live. Everything runs in an isolated demo folder; the real
+Goal: the Hideout hub starts and shows Foxglove (keyboard tiles and page) and Thicket (its
+"AI" tile and page, family `vulpes`) as modules, both live. Everything runs in an isolated demo folder; the real
 Hideout and Foxglove data are never read or written.
 
 **Status: steps 1 to 3 are verified by the window-free tests (`scripts/ops/test-demo-up.ps1`, on a
@@ -14,8 +14,8 @@ Nothing here was launched when this page was written.
 |---|---|---|
 | `hideout.exe` | `cargo build -p hideout` in this checkout (own `CARGO_TARGET_DIR`) | Windows only |
 | `foxglove.exe` of this build | `cargo build --manifest-path app/Cargo.toml` (the `app/` crate, outside the root workspace) | Its version (`app/Cargo.toml`, 0.3.0) goes into the manifest; the hub stops a module whose `initialize` version differs (contract 7.4, "verify") |
-| Arete's module folder | a folder with Arete's `module.toml` (its repo: `src/arete/hideout/module.toml`) | `run[0]` is a placeholder in the vendored copy, so pass `-AreteExe` |
-| `arete.exe` | this PC's Arete install | Its version MUST equal the manifest `version` (0.1.0 in the vendored copy) |
+| Thicket's module folder | a folder with Thicket's `module.toml` (repo BanditF/Arete: `src/thicket_ai/hideout/module.toml`) | `run[0]` is a placeholder in the vendored copy, so pass `-AreteExe` |
+| `thicket.exe` | this PC's Thicket install | Its version MUST equal the manifest `version` (0.1.0 in the vendored copy) |
 
 ## Steps
 
@@ -23,7 +23,7 @@ Run from the checkout in PowerShell. `$exe` values are your paths.
 
 1. **Dry run (default, safe).** Writes nothing, starts nothing:
    ```powershell
-   powershell -File scripts\ops\demo-up.ps1 -AreteModuleDir <arete-module-folder> -AreteExe <arete.exe> `
+   powershell -File scripts\ops\demo-up.ps1 -AreteModuleDir <thicket-module-folder> -AreteExe <thicket.exe> `
      -HideoutExe <hideout.exe> -FoxgloveExe <foxglove.exe>
    ```
    Shows: the demo folder (default `%TEMP%\hideout-demo`), both `run[0]` paths and versions, the
@@ -33,8 +33,11 @@ Run from the checkout in PowerShell. `$exe` values are your paths.
    is not yet in `<demo>\hub\inventory.json`, with `HIDEOUT_CONFIG_DIR=<demo>\hub` and
    `FOXGLOVE_CONFIG_DIR=<demo>\foxglove-data`. Opens no window and starts nothing.
 3. **Check the registration.** The script prints `inventory has vulpes: True` and `foxglove: True`
-   (the parse of `inventory.json`). A refused manifest prints the hub's sentence (for example "not
-   registered: ...") and exits 1.
+   (the parse of `inventory.json`). The script still uses the old names: the `-Arete*` switches,
+   and the id `vulpes` in this check, so with Thicket's manifest (id `thicket`) it reports
+   `vulpes: False` even after a good registration; look for `thicket` in `inventory.json`. The
+   hub still accepts a manifest with the old id `vulpes`. A refused manifest prints the hub's
+   sentence (for example "not registered: ...") and exits 1.
 4. **Start the demo hub (UNVERIFIED).** Same command plus `-Launch` (implies `-Adopt`). Starts
    `hideout.exe` with the demo environment and records its pid in `<demo>\hub.pid`. This is the
    only switch that starts anything. Expect the hub window with the Apps page. The demo Foxglove
@@ -43,7 +46,7 @@ Run from the checkout in PowerShell. `$exe` values are your paths.
    no tray icon of its own, shows no notification and asks no published update or catalogue
    address.
 5. **See the modules (UNVERIFIED).** Expected: a Foxglove page and three tiles (Keyboard, Keyboard
-   lights, Keyboard art), and an "AI" page and tile (Vulpes). Vulpes starts when its page is
+   lights, Keyboard art), and an "AI" page and tile (Thicket). Thicket starts when its page is
    opened or a method it provides is called (`activation on = open, call`); a cold tile reads "Not
    running". Foxglove has no `[activation]`, so the default `enable` applies and the hub may start
    it at hub start (contract 4.6). Both modules ask the user for `provide:` grants (permission
@@ -52,7 +55,7 @@ Run from the checkout in PowerShell. `$exe` values are your paths.
 6. **What each shows (UNVERIFIED live; the content is pinned by tests).**
    - Foxglove (`app/src/foxglove/hub_panels.rs`): read-only tiles drawn from the `keyboard.*`
      facts; one button, "Open Foxglove settings".
-   - Vulpes (`crates/hideout-panels/tests/vulpes.rs` and `crates/hideout-panels/tests/vectors/vulpes.json`): GPU holder and
+   - Thicket (`crates/hideout-panels/tests/vulpes.rs` and `crates/hideout-panels/tests/vectors/vulpes.json`): GPU holder and
      the gaming reservation, with the actions "Free GPU" and "Release GPU reservation".
 
 ## One fixed app folder (rebuilds keep the same exe path)
@@ -80,7 +83,7 @@ read) it prints `WARNING: foxglove is registered at ...` and
   binding to the exe is re-asked once, as any moved exe);
 - hub running: adopts nothing and exits 1 with the manual step: run `demo-up.ps1 -DemoHome <demo> -Down`,
   then run again with `-Adopt`.
-It never leaves the hub quietly on an older build. Vulpes (Arete's own exe) is unchanged: skipped
+It never leaves the hub quietly on an older build. Thicket (its own exe) is unchanged: skipped
 when registered.
 
 ## Rollback to standalone Foxglove (one step)
@@ -121,7 +124,7 @@ never by name). If the module is still in its 30 s grace, `-Clean` may fail to d
 - A real `hideout.exe` `--adopt` of both manifests from this script (the Rust test
   `adopt::tests` covers the verb on a synthetic manifest; the script's tests use a fake exe).
 - That the demo hub shows both modules, that the grants flow works, and that both go live (the
-  Vulpes `initialize` version equal to the manifest's, Foxglove's equal to `app/Cargo.toml`).
+  Thicket `initialize` version equal to the manifest's, Foxglove's equal to `app/Cargo.toml`).
 - That the module child inherits `FOXGLOVE_CONFIG_DIR` from the hub (the hub's launch values are
   fixed by contract 7.5; whether the rest of the environment passes through is not checked). The
   same applies to `FOXGLOVE_LAB_REAL_WINDOWS`.
