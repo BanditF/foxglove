@@ -522,6 +522,13 @@ impl NativeWindow for Shown<'_> {
     }
 }
 
+/// This thread's top-level window titled `title` (the lookup the Settings window uses, shared with
+/// the popup kit, `popup_window.rs`). Windows only.
+#[cfg(target_os = "windows")]
+pub fn find_window(title: &str) -> Option<isize> {
+    imp::find(title)
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use windows::core::BOOL;

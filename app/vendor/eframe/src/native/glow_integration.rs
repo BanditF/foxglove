@@ -625,8 +625,14 @@ impl GlowWinitRunning<'_> {
             let mut raw_input = egui_winit.take_egui_input(window);
             let viewport_ui_cb = viewport.viewport_ui_cb.clone();
 
-            let show_ui =
-                is_visible || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id);
+            // FOXGLOVE PATCH (BanditF/foxglove#1655): an app that hides its root window and opens
+            // its popups from the root's UI pass opts in (`RUN_ROOT_UI_WHILE_HIDDEN`), so that
+            // pass keeps running; painting is still skipped for a hidden window (`is_visible`).
+            let root_ui_while_hidden = viewport_id == ViewportId::ROOT
+                && crate::RUN_ROOT_UI_WHILE_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
+            let show_ui = is_visible
+                || root_ui_while_hidden
+                || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id);
 
             self.integration.pre_update();
 

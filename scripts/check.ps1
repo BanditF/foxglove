@@ -71,6 +71,8 @@ try {
     # Source lint: every Command::new in crates/ and app/ sets CREATE_NO_WINDOW (or is vetted in the script's
     # allow list), so a run without a console never pops a window per console child and steals focus.
     Step 'lint: no console window from child processes' { python scripts/check_no_console.py --self-test; if (!$LASTEXITCODE) { python scripts/check_no_console.py } }
+    # Source lint (#1655): popup-kit windows are shown only with no-activate calls; a popup never takes focus.
+    Step 'lint: popups never take focus' { python scripts/check_popup_focus.py --self-test; if (!$LASTEXITCODE) { python scripts/check_popup_focus.py } }
     # Source lint (#1526): a volume or mute write is named only in the guarded files (a lab or test run
     # never changes the PC's real audio); every .rs file, recursively.
     Step 'lint: audio writes only behind the guard' { python scripts/check_audio_writes.py --self-test; if (!$LASTEXITCODE) { python scripts/check_audio_writes.py } }
