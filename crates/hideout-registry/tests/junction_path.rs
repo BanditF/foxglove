@@ -76,6 +76,9 @@ impl Drop for Fx {
     fn drop(&mut self) {
         // The junction first, so nothing below it is reached through it.
         let _ = std::fs::remove_dir(&self.venv);
+        for d in [&self.root, &self.folder, &self.home] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
 
@@ -354,9 +357,26 @@ fn an_install_folder_other_accounts_can_write_gets_no_key() {
     // The folder itself only (no inheritance): the junction could be put somewhere else.
     grant_everyone(&f.root, "M");
     allow(&mut f, "dialog").unwrap();
-    assert!(f.bound().keyed.is_none());
+    // No link leniency: the Allow names the file the link leads to, so a rebuild is another path.
+    assert!(f.bound().exe_path.to_lowercase().contains("versions"));
     f.install("b2", b"build b2");
-    assert_voids(&mut f, VoidReason::Changed);
+    assert_voids(&mut f, VoidReason::Moved);
+}
+
+/// The follow-folder Allow (the older box) gets no link leniency either when the install folder
+/// can be changed by other accounts: a link moved to a new build there asks again.
+#[test]
+fn a_follow_allow_in_an_install_folder_others_can_write_asks_again_after_a_retarget() {
+    let mut f = fx("open-root-follow");
+    grant_everyone(&f.root, "M");
+    let list = f.reg.permission_list(ID).unwrap();
+    let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
+    f.reg
+        .approve_listed(ID, list.code(), &all, &[], NOW, "dialog", true)
+        .unwrap();
+    f.reg.set_enabled(ID, true).unwrap();
+    f.install("b2", b"build b2");
+    assert_voids(&mut f, VoidReason::Moved);
 }
 
 /// Answers "synced" for a path that does not go through the junction.

@@ -206,7 +206,9 @@ pub fn place_of(declared: &Path) -> io::Result<Place> {
         let Some(root) = at.parent().and_then(|r| canonical_path(r).ok()) else {
             return Ok(plain());
         };
-        if !inside(&target, &root) {
+        // A link counts only inside an install folder no other account can change; else the
+        // path is the resolved one (every user of this function sees the same answer).
+        if !inside(&target, &root) || crate::dev_folder::folder_open_to_others(&root) {
             return Ok(plain());
         }
         let mut path = PathBuf::from(&root);
