@@ -1333,25 +1333,32 @@ mod ui {
                     for f in &shown {
                         let view = f.card(&gate(&f.id));
                         ui.push_id(("hub.found", &f.id), |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(f.line()).color(c(t.text)));
-                                    if let Some(l2) = &view.line2 {
-                                        // One node: Status, polite, the label is the text.
-                                        let n = ui.label(RichText::new(l2).color(c(t.text)));
-                                        ui.ctx().accesskit_node_builder(n.id, |x| {
-                                            x.set_role(egui::accesskit::Role::Status);
-                                            x.set_live(egui::accesskit::Live::Polite);
-                                            x.set_label(l2.as_str());
-                                        });
-                                    }
-                                    ui.label(
-                                        RichText::new(f.folder()).small().color(c(t.text_muted)),
-                                    );
-                                });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
+                            // The button column is laid out first and keeps its width; the
+                            // text takes what is left and wraps, so a narrow window or a long
+                            // name never pushes the button off the edge.
+                            egui::containers::Sides::new().shrink_left().wrap().show(
+                                ui,
+                                |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new(f.line()).color(c(t.text)));
+                                        if let Some(l2) = &view.line2 {
+                                            // One node: Status, polite, the label is the text.
+                                            let n = ui.label(RichText::new(l2).color(c(t.text)));
+                                            ui.ctx().accesskit_node_builder(n.id, |x| {
+                                                x.set_role(egui::accesskit::Role::Status);
+                                                x.set_live(egui::accesskit::Live::Polite);
+                                                x.set_label(l2.as_str());
+                                            });
+                                        }
+                                        ui.label(
+                                            RichText::new(f.folder())
+                                                .small()
+                                                .color(c(t.text_muted)),
+                                        );
+                                    });
+                                },
+                                |ui| {
+                                    {
                                         let Some(bv) = &view.button else { return };
                                         // The slot keeps its id whatever the label says, so
                                         // focus stays when Turn off becomes Update in Hideout.
@@ -1389,9 +1396,9 @@ mod ui {
                                                 });
                                             }
                                         });
-                                    },
-                                );
-                            });
+                                    }
+                                },
+                            );
                         });
                     }
                     if !self.state.adding {
