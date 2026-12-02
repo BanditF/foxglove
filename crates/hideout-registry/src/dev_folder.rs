@@ -320,6 +320,36 @@ pub(crate) fn folder_open_to_others(folder: &str) -> bool {
     )
 }
 
+/// The accounts (SIDs) other than you, SYSTEM, Administrators and TrustedInstaller that a folder's
+/// own permissions let change it (inherited entries included), for the log line that says why a
+/// link was not trusted. Empty when none is found or the permissions can't be read.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn folder_other_writers(folder: &str) -> Vec<String> {
+    let Ok(me) = current_sid() else {
+        return Vec::new();
+    };
+    let Ok(d) = hideout_acl::dacl(std::path::Path::new(folder)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = d
+        .aces
+        .iter()
+        .filter(|a| a.allow && a.kind <= 1 && a.mask & FOLDER_WRITE != 0)
+        .filter(|a| !trusted_writer(&a.sid, &me))
+        .map(|a| a.sid.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[cfg(not(windows))]
+#[doc(hidden)]
+pub fn folder_other_writers(_: &str) -> Vec<String> {
+    Vec::new()
+}
+
 /// Deepest level of folders read inside the dev folder (the folder's own children are level 1)
 /// and the most entries looked at.
 const TREE_DEPTH: usize = 8;

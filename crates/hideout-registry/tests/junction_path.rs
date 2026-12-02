@@ -404,3 +404,84 @@ fn a_file_the_junction_leads_to_in_a_synced_folder_gets_no_key() {
     f.install("b2", b"build b2");
     assert_voids(&mut f, VoidReason::Changed);
 }
+
+// ---- the real Arete folder shape ----
+//
+// `Programs\Arete` as the installer lays it out: `hideout\module.toml` inside the install folder,
+// `venv` a junction to `versions\<build>`, the program at `venv\Scripts\arete.exe`. On the real
+// install the folder inherits Modify for other accounts (Codex sandbox users) from
+// `AppData\Local`, so the rule "install folder closed to other accounts" refuses the link there.
+
+/// Builds `<temp>\Programs\Arete` in the real shape. With `inherited_modify` an account other
+/// than you, SYSTEM and Administrators (here Users) holds an inherited Modify entry, as the real
+/// folder does; the grant is on `Programs` and flows down.
+fn fx_real(name: &str, inherited_modify: bool) -> (Fx, PathBuf) {
+    let programs = temp(&format!("{name}-programs"));
+    let root = programs.join("Arete");
+    let first = root.join("versions").join("20261201-224047-ffe8be4");
+    std::fs::create_dir_all(first.join("Scripts")).unwrap();
+    std::fs::write(first.join("Scripts").join("arete.exe"), b"build 1").unwrap();
+    std::fs::create_dir_all(root.join("hideout")).unwrap();
+    std::fs::write(root.join("install.json"), b"{}").unwrap();
+    let venv = root.join("venv");
+    junction(&venv, &first);
+    let folder = root.join("hideout");
+    let declared = venv.join("Scripts").join("arete.exe").display().to_string();
+    std::fs::write(folder.join("module.toml"), manifest(&[&declared])).unwrap();
+    if inherited_modify {
+        use std::os::windows::process::CommandExt as _;
+        let st = std::process::Command::new("icacls")
+            .creation_flags(0x0800_0000)
+            .arg(&programs)
+            .arg("/grant")
+            .arg("*S-1-5-32-545:(OI)(CI)M")
+            .output()
+            .unwrap();
+        assert!(st.status.success(), "icacls failed");
+    }
+    let home = temp(&format!("{name}-home"));
+    let mut reg = Registry::open(&home, true).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
+    (
+        Fx {
+            home,
+            root,
+            venv,
+            folder,
+            reg,
+        },
+        programs,
+    )
+}
+
+#[test]
+fn the_real_arete_shape_with_a_closed_install_folder_keeps_the_junction_path() {
+    let (mut f, programs) = fx_real("real-closed", false);
+    allow(&mut f, "dialog").unwrap();
+    let bound = f.bound().exe_path;
+    assert!(
+        same_path(
+            &bound,
+            &f.venv
+                .join("Scripts")
+                .join("arete.exe")
+                .display()
+                .to_string()
+        ),
+        "{bound}"
+    );
+    drop(f);
+    let _ = std::fs::remove_dir_all(programs);
+}
+
+#[test]
+fn the_real_arete_shape_with_an_inherited_other_account_entry_says_who() {
+    let (mut f, programs) = fx_real("real-inherited", true);
+    let who = hideout_registry::dev_folder::folder_other_writers(&f.root.display().to_string());
+    assert!(who.iter().any(|s| s == "S-1-5-32-545"), "{who:?}");
+    allow(&mut f, "dialog").unwrap();
+    // Refused as designed: another account can change the folder, so the resolved file is named.
+    assert!(f.bound().exe_path.to_lowercase().contains("versions"));
+    drop(f);
+    let _ = std::fs::remove_dir_all(programs);
+}
