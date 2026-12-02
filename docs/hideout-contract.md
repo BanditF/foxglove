@@ -938,7 +938,9 @@ name = "Next art"
   write `vulpes`. `C:\AI` stays Vulpes's home.
 - Thicket's adopted module id is `thicket`; its family, `api` key and method names stay `vulpes`.
   The earlier id `vulpes` is still accepted, and readers MUST NOT rewrite `thicket`. Adding
-  `thicket` moves an adopted `vulpes` record (permissions, on state, settings) to it.
+  `thicket` moves an adopted `vulpes` record (permissions, on state, settings) to it. Nothing moves
+  while `vulpes` runs; saved secrets are not carried; and if the program path changed (`arete.exe`
+  to `thicket.exe`) the Allow is void and is asked again.
 - A `private` module's id MUST NOT start with a reserved first label (§13.2).
 
 ### 4.4 `requires`
@@ -1308,7 +1310,7 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   must run there also answers the `ui.event` of a click it meant to refuse.
 - **`live` (#1142)** on `value`: `true` makes the value a status line for a screen reader: a
   focusable node with the polite live role, announced when its words change (use it for the one
-  line that says what just happened, such as "Resumed. Thicket can pause them again."). When it has a `name`,
+  line that says what just happened, such as "Resumed. <name> can pause them again."). When it has a `name`,
   that name is what is announced. Anything but `true` is a plain value (the hub does not
   validate it). Optional; a hub that doesn't know
   it draws a plain value.
@@ -3584,6 +3586,8 @@ Hideout root key (offline, minisign; public key pinned in hideout.exe)
 ```
 
 - A scope entry is an exact id or a prefix ending in `.*`. `*` alone is refused.
+- The example's `vulpes` scope does not list `thicket`. The adopted module is not affected; a root
+  that is to cover a one-label `thicket` module has to list it as an exact id (§4.3).
 - Third-party public modules are listed in a first-party family's catalog under a scope the root
   grants that family.
 - Scopes MUST NOT overlap between families (`trust.scope-overlap`). A key appears in one family

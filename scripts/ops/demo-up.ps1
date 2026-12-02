@@ -83,7 +83,7 @@ function Get-ManifestId([string]$Text) {
     if ($m.Success) { $m.Groups[1].Value } else { $null }
 }
 
-# Arete's manifest with run[0] replaced by a real exe; the rest is kept as given.
+# Thicket's manifest with run[0] replaced by a real exe; the rest is kept as given.
 function Set-AreteRun([string]$Text, [string]$Exe) {
     $q = $Exe.Replace('\', '/')
     [regex]::Replace($Text, '(?m)^(\s*run\s*=\s*\[\s*)"[^"]*"', { param($m) $m.Groups[1].Value + '"' + $q + '"' })
@@ -195,7 +195,7 @@ function Invoke-DemoUp {
     # --- inputs ---
     $areteText = $null
     $aiId = 'thicket'   # the AI app's id, as its manifest gives it: thicket, or the old vulpes
-    if (-not $AreteModuleDir) { $problems.Add("-AreteModuleDir is required (the folder with Arete's module.toml)") }
+    if (-not $AreteModuleDir) { $problems.Add("-AreteModuleDir is required (the folder with Thicket's module.toml)") }
     elseif (-not (Test-Path (Join-Path $AreteModuleDir 'module.toml'))) { $problems.Add("no module.toml in $AreteModuleDir") }
     else {
         $areteText = Get-Content -Raw -Encoding UTF8 (Join-Path $AreteModuleDir 'module.toml')
@@ -204,11 +204,11 @@ function Invoke-DemoUp {
         }
         $id = Get-ManifestId $areteText
         if ($id -cin 'thicket', 'vulpes') { $aiId = $id }
-        else { $problems.Add("Arete module.toml has id '$id': expected thicket (or the old vulpes)") }
+        else { $problems.Add("Thicket module.toml has id '$id': expected thicket (or the old vulpes)") }
         $run = Get-RunExe $areteText
-        if (-not $run) { $problems.Add('Arete module.toml has no run = [...]') }
-        elseif ($run -match 'PLACEHOLDER') { $problems.Add("Arete run[0] is still the placeholder ($run): pass -AreteExe <arete.exe>") }
-        elseif (-not (Test-Path $run)) { $problems.Add("Arete run[0] does not exist: $run") }
+        if (-not $run) { $problems.Add('Thicket module.toml has no run = [...]') }
+        elseif ($run -match 'PLACEHOLDER') { $problems.Add("Thicket run[0] is still the placeholder ($run): pass -AreteExe <thicket.exe>") }
+        elseif (-not (Test-Path $run)) { $problems.Add("Thicket run[0] does not exist: $run") }
         else { Write-Host ('{0,-9}: {1}  run[0] = {2}' -f $aiId, (Get-ManifestVersion $areteText), $run) }
     }
     $tmplPath = Join-Path $script:Root 'app\src\foxglove\hub_link\module.toml'
