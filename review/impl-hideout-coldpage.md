@@ -91,7 +91,7 @@ All in `crates/hideout-panels/tests/cold_page.rs` unless named.
 
 ## Revert proofs
 
-Run with `worktrees/_tools/cold-proofs.py <n>` (1 to 10) and `cold-proofs2.py <n>` (4, 11 to 19): it breaks the guard, runs the one test, restores
+Run with `worktrees/_tools/cold-proofs.py <n>` (1 to 10) and `cold-proofs2.py <n>` (4, 11 to 24): it breaks the guard, runs the one test, restores
 the file. Each failed as required (exit 101, the named test FAILED).
 
 | # | Guard broken | Test that fails |
@@ -114,6 +114,11 @@ the file. Each failed as required (exit 101, the named test FAILED).
 | 16 | `launch_pressed` no longer refuses a greyed button | `model::launch_tests::a_greyed_launch_button_queues_nothing` |
 | 18 | the 32-character label cap widened | `every_vector_matches_the_index` |
 | 19 | the cold line not a Status node | `the_cold_line_and_button_are_named_as_drawn_for_a_screen_reader` |
+| 20 | safe mode (`module.<id>.held`) does not grey the cold Start | `cold_page::safe_mode_greys_the_cold_start_and_releases_it` |
+| 21 | the `held` fact does not re-sync the cold page | same |
+| 22 | the launcher does not refuse a held app | `app_launch::safe_mode_refuses_a_held_app` |
+| 23 | crash-stopped, restarting, couldn't-start, updating stay enabled | `each_state_has_its_line_and_its_button` |
+| 24 | an off app's cold tab looks live | shell `an_off_apps_cold_tab_looks_off` |
 
 The greyed-button guards are layered (disabled prop to hover-only sense, render `!off`, model refusal,
 and egui's own ignoring of clicks in a disabled ui), so no single one of the first three can fail
@@ -134,14 +139,15 @@ Window-free, from the real renderer (`panel_ui`), name "Example Art", light and 
 2. starting: "Starting Example Art..." + enabled button
 3. off: "Example Art is off. Turn it on in the Apps page." + greyed button
 4. install-failed with `failed=ok`: "Example Art needs your OK. Review it in the Apps page." + greyed
-5. install-failed otherwise: "Example Art couldn't start. Try again in the Apps page." + enabled
-6. crash-stopped / crash-looped: "Example Art stopped after 5 crashes. See the Apps page." + enabled
-7. restarting: "Example Art is restarting." + enabled
+5. install-failed otherwise: "Example Art couldn't start. Try again in the Apps page." + greyed (the card's own button is the one way)
+6. crash-stopped / crash-looped: "Example Art stopped after 5 crashes. See the Apps page." + greyed
+7. restarting: "Example Art is restarting." + greyed
 8. revoked: "This version was withdrawn. Update the app." + greyed
 9. needs-hub: "Example Art needs a newer Hideout. Update Hideout." + greyed
 10. waiting: "Example Art is waiting for another app." + enabled
 11. quarantined: the existing banner (no cold body)
-    (running: "Starting <name>..."; updating, update-busy, update-waiting: the idle line)
+    (running: "Starting <name>..."; update-busy, update-waiting: the idle line, enabled; updating: the idle line, greyed)
+    safe mode (`module.<id>.held`): whatever the line, the button is greyed; the launcher also refuses a press with "Safe mode is on. Press Start normally in the Apps page."
 12. after a start: the line plus "Started in the background."; after a refusal the error notice
 13. a label (32 characters at most): [Open the web console] in place of [Start Example Art]
 14. a 200-character name: cut at 20 characters with an ellipsis, line within 64 bytes
@@ -155,4 +161,8 @@ button flags are asserted by tests 1 to 3 above, and the rows 1 to 14 can be ras
 - The shell's own cards (`stopped_card_ui` and the others) still draw first for the states they
   own; the cold line is quiet under them. This is the only place the plan's "one line" has two
   sources, and it is never both.
+- UX review fix: (1) safe mode greys the cold Start and the launcher refuses a held app. (2) the cold Start is
+  greyed under the hub's own cards (stopped after crashes, restarting, couldn't start, updating). (3) an off
+  app's tab now looks off (`Shell::panel_look`; small). (4) wording: install-failed is greyed, so the "Try again"
+  line stays as is; the "5" in the crash line is tied to `CRASH_LIMIT` by a test.
 - Not pushed; no PR.

@@ -7347,3 +7347,23 @@ fn a_cold_page_is_not_counted_in_what_needs_you_and_hands_over_to_the_real_one()
     assert_eq!(hub.home_needs().len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An off app's cold tab reads off like a greyed page's (UX review of #1218), and goes back to
+/// live when the app is on.
+#[test]
+fn an_off_apps_cold_tab_looks_off() {
+    const COLD: &str = "foxglove.cold-art";
+    let dir = temp_dir("cold-off-tab");
+    let mut hub = hub_in(&dir, None);
+    hub.panels.set_manifest(cold_manifest());
+    let key = hideout_panels::PanelKey::new(COLD, "page");
+    let state = format!("module.{COLD}.state");
+    hub.panels.set_fact(&state, serde_json::json!("off"));
+    let cold = hub.panels.panel(&key).expect("the cold page");
+    assert!(cold.cold);
+    assert!(matches!(hub.panel_look(cold, false).state, TabState::Off));
+    hub.panels.set_fact(&state, serde_json::json!("idle"));
+    let cold = hub.panels.panel(&key).unwrap();
+    assert!(matches!(hub.panel_look(cold, false).state, TabState::Live));
+    let _ = std::fs::remove_dir_all(&dir);
+}

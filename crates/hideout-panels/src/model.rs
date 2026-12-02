@@ -107,23 +107,33 @@ fn cold_fit((pre, post): (&str, &str), name: &str) -> String {
 }
 
 /// The cold page's line and whether its buttons are disabled, for the module's state (§7.8)
-/// and `failed` facts. `None` for a quarantined module (the existing banner speaks).
-fn cold_words(state: Option<&str>, failed: Option<&str>, name: &str) -> Option<(String, bool)> {
-    Some(match state {
+/// and `failed` facts. `None` for a quarantined module (the existing banner speaks). `safe`:
+/// safe mode holds the app (`module.<id>.held`, #1517), so nothing may start it, and the
+/// shell's own line says why. A state whose card has its own button (the stopped, crashed,
+/// restarting, couldn't-start and updating cards) greys these too: one way to start at a time.
+fn cold_words(
+    state: Option<&str>,
+    failed: Option<&str>,
+    name: &str,
+    safe: bool,
+) -> Option<(String, bool)> {
+    let (line, off) = match state {
         Some("quarantined") => return None,
         // `running` with no page yet: the app is up and its page is coming. An update state
         // is not starting: the app is not running, the idle line fits.
         Some("starting" | "running") => (cold_fit(COLD_STARTING, name), false),
         Some("off" | "stopped") => (cold_fit(COLD_OFF, name), true),
         Some("install-failed") if failed == Some("ok") => (cold_fit(COLD_NEEDS_OK, name), true),
-        Some("install-failed") => (cold_fit(COLD_FAILED, name), false),
-        Some("crash-stopped" | "crash-looped") => (cold_fit(COLD_CRASHED, name), false),
-        Some("restarting") => (cold_fit(COLD_RESTARTING, name), false),
+        Some("install-failed") => (cold_fit(COLD_FAILED, name), true),
+        Some("crash-stopped" | "crash-looped") => (cold_fit(COLD_CRASHED, name), true),
+        Some("restarting") => (cold_fit(COLD_RESTARTING, name), true),
         Some("revoked") => (COLD_REVOKED.to_string(), true),
         Some("needs-hub") => (cold_fit(COLD_NEEDS_HUB, name), true),
         Some("waiting") => (cold_fit(COLD_WAITING, name), false),
+        Some("updating") => (cold_fit(COLD_IDLE, name), true),
         _ => (cold_fit(COLD_IDLE, name), false),
-    })
+    };
+    Some((line, off || safe))
 }
 
 /// The words a person reads for a module state id (section 7.8). Unknown ids read "Not running".
@@ -633,7 +643,12 @@ impl PanelHost {
             .and_then(Value::as_str)
             .map(String::from);
         let held = self.quarantined.contains(module) || state.as_deref() == Some("quarantined");
-        let words = cold_words(state.as_deref(), failed.as_deref(), &name);
+        let safe = self
+            .facts
+            .get(&format!("module.{module}.held"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        let words = cold_words(state.as_deref(), failed.as_deref(), &name, safe);
         for (id, title, icon) in wanted {
             let key = PanelKey::new(module, &id);
             if self.panels.iter().any(|p| p.key == key && !p.cold) {
@@ -1574,8 +1589,9 @@ impl PanelHost {
                 self.sync_cold(m);
                 true
             }
-            // Why an install failed: "ok" is the app waiting for the user's OK (v1.30).
-            Some((m, "failed")) => {
+            // Why an install failed: "ok" is the app waiting for the user's OK (v1.30). `held`:
+            // safe mode holds the app, so the cold page's Start is greyed (#1517).
+            Some((m, "failed" | "held")) => {
                 self.sync_cold(m);
                 true
             }

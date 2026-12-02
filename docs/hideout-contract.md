@@ -621,7 +621,11 @@ The hub MUST NOT contain:
   replace it. A press on a Start button of the cold page tells the app nothing, not even the
   outcome (`ui.event`); the page shows it. The cold page never counts as something that needs
   attention. A button is drawn but does nothing while the app is off, withdrawn, waiting for the
-  user's OK or for a newer hub.
+  user's OK or for a newer hub, and while a card of the hub's own holds the way to start it: the
+  app stopped after crashes, is restarting, could not be started, or is updating. It does
+  nothing either while safe mode holds the app (`module.<id>.held`, #1517); the hub then refuses
+  a `launch` press with "Safe mode is on. Press Start normally in the Apps page." and starts
+  nothing, whatever page the press came from.
 - **Optimistic input:** toggles, choices and sliders change at once in the hub and send
   `ui.event`. If the module refuses, the hub restores the old value and shows the reason inline.
   A node with `confirm: true` opts out (for example Flash).

@@ -435,8 +435,10 @@ pub fn start(
     // A `launch` button on an app's page (v1.29): only the panel host's press reaches this.
     {
         let sup = sup.clone();
+        let held_by = sup.clone();
         side.set_launcher(crate::app_launch::launcher(
             paths.clone(),
+            std::sync::Arc::new(move |app| held_by.held(app)),
             std::sync::Arc::new(move |app, launch| sup.launch_declared(app, launch)),
         ));
     }

@@ -85,6 +85,41 @@ fn words((pre, post): (&str, &str)) -> String {
     format!("{pre}{NAME}{post}")
 }
 
+/// Safe mode (#1517): while `module.<id>.held` is true the cold Start is greyed in every state
+/// that would offer it, whichever fact came last, and comes back when it clears. The shell's own
+/// held line is the reason.
+#[test]
+fn safe_mode_greys_the_cold_start_and_releases_it() {
+    let held = format!("module.{M}.held");
+    for state in [None, Some("starting"), Some("waiting"), Some("updating")] {
+        let mut host = host_with(state, None);
+        let was = cold_button_disabled(&host);
+        host.set_fact(&held, json!(true));
+        assert!(cold_button_disabled(&host), "{state:?} held");
+        host.set_fact(&held, json!(false));
+        assert_eq!(cold_button_disabled(&host), was, "{state:?} released");
+        host.set_fact(&held, json!(true));
+        host.set_fact(&held, Value::Null);
+        assert_eq!(cold_button_disabled(&host), was, "{state:?} cleared");
+    }
+    // The fact arriving first, the manifest after: the page is born greyed.
+    let mut host = PanelHost::default();
+    host.set_fact(&held, json!(true));
+    host.set_manifest(manifest(NAME, None, ""));
+    assert!(cold_button_disabled(&host));
+    assert_eq!(line(&host), words(COLD_IDLE), "the shell's line says why");
+}
+
+/// The crash count in the line is the supervisor's limit, not a second copy of it.
+#[test]
+fn the_crash_line_names_the_crash_limit() {
+    let limit = hideout_contract::messages::CRASH_LIMIT;
+    assert!(
+        COLD_CRASHED.1.contains(&format!("{limit} crashes")),
+        "{COLD_CRASHED:?}"
+    );
+}
+
 /// Rows 1 to 10 of the plan: the state, the line, and whether the button is greyed.
 #[test]
 fn each_state_has_its_line_and_its_button() {
@@ -100,22 +135,22 @@ fn each_state_has_its_line_and_its_button() {
             words(COLD_NEEDS_OK),
             true,
         ),
-        (Some("install-failed"), None, words(COLD_FAILED), false),
+        (Some("install-failed"), None, words(COLD_FAILED), true),
         (
             Some("install-failed"),
             Some("hash"),
             words(COLD_FAILED),
-            false,
+            true,
         ),
-        (Some("crash-stopped"), None, words(COLD_CRASHED), false),
-        (Some("crash-looped"), None, words(COLD_CRASHED), false),
-        (Some("restarting"), None, words(COLD_RESTARTING), false),
+        (Some("crash-stopped"), None, words(COLD_CRASHED), true),
+        (Some("crash-looped"), None, words(COLD_CRASHED), true),
+        (Some("restarting"), None, words(COLD_RESTARTING), true),
         (Some("revoked"), None, COLD_REVOKED.to_string(), true),
         (Some("needs-hub"), None, words(COLD_NEEDS_HUB), true),
         (Some("waiting"), None, words(COLD_WAITING), false),
         // The app is up, its page is coming; an update state is not "starting": the idle line.
         (Some("running"), None, words(COLD_STARTING), false),
-        (Some("updating"), None, words(COLD_IDLE), false),
+        (Some("updating"), None, words(COLD_IDLE), true),
         (Some("update-busy"), None, words(COLD_IDLE), false),
         (Some("update-waiting"), None, words(COLD_IDLE), false),
     ];
@@ -137,7 +172,10 @@ fn each_state_has_its_line_and_its_button() {
 fn the_line_follows_the_state_and_the_failed_fact() {
     let mut host = host_with(Some("install-failed"), None);
     assert_eq!(line(&host), words(COLD_FAILED));
-    assert!(!cold_button_disabled(&host));
+    assert!(
+        cold_button_disabled(&host),
+        "the couldn't-start card starts it again"
+    );
     host.set_fact(&format!("module.{M}.failed"), json!("ok"));
     assert_eq!(line(&host), words(COLD_NEEDS_OK));
     assert!(cold_button_disabled(&host));
