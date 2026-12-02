@@ -6,7 +6,7 @@
 //!
 //! [`channel`] is an in-process pair for tests and for a router that runs on its own thread.
 
-use crate::model::{HubCall, Outgoing, PanelHost};
+use crate::model::{HubCall, Outgoing, PanelHost, PanelKey};
 use hideout_contract::capability::SecretsAccess;
 use hideout_contract::error::Error;
 use hideout_contract::messages::{UiAssetPut, UiBadge, UiPatch, UiVisibility};
@@ -43,6 +43,14 @@ pub enum Inbound {
         call: u64,
         module: String,
         asset: UiAssetPut,
+    },
+    /// What came of a press of a `launch` button on `module`'s page `panel` (v1.30): `None` when
+    /// the press was taken (the last result line clears), then `Some` with how the start ended
+    /// (`Err` carries the refusal's own words). Only a hub-made cold page shows it.
+    LaunchOutcome {
+        module: String,
+        panel: String,
+        result: Option<Result<(), String>>,
     },
     /// The module's answer to `ui.event` `seq`: `Err(data.reason)` when refused.
     EventResult {
@@ -203,6 +211,14 @@ impl PanelHost {
                 }
                 Inbound::EventResult { seq, result } => {
                     self.event_result(seq, result);
+                    changed = true;
+                }
+                Inbound::LaunchOutcome {
+                    module,
+                    panel,
+                    result,
+                } => {
+                    self.launch_outcome(&PanelKey::new(module, panel), result);
                     changed = true;
                 }
                 Inbound::Fact { name, value } => changed |= self.set_fact(&name, value),

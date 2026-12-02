@@ -51,12 +51,13 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// `file` setting kind and its `filter` key); 1.2 since spec v1.10 (`[limits]`); 1.3 since spec
 /// v1.12 (the host services' messages, §8.10, §8.11).
 /// 1.4 since spec v1.19 (`hub.show`, section 8.8); 1.5 since spec v1.20 (`facts.demand`);
-/// 1.6 since spec v1.29 (`[[launch]]` and the button prop `launch`, section 4.11).
-pub const HUB_VERSION: Version = Version { major: 1, minor: 6 };
+/// 1.6 since spec v1.29 (`[[launch]]` and the button prop `launch`, section 4.11);
+/// 1.7 since spec v1.30 (`label` on `[[launch]]`, the hub-made cold page, section 2.4).
+pub const HUB_VERSION: Version = Version { major: 1, minor: 7 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.29";
+pub const SPEC_VERSION: &str = "1.30";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -360,7 +361,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.6"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.7"), Some(HUB_VERSION));
+        assert!(Version::parse("1.6").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.5").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.4").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.3").unwrap().served_by(HUB_VERSION));

@@ -1,5 +1,5 @@
 {
-  "hub": "1.6",
+  "hub": "1.7",
   "icons": [
     "module",
     "battery",
@@ -59,7 +59,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.29",
+  "spec": "1.30",
   "streams": {
     "nodes": [
       "canvas",
@@ -1416,6 +1416,13 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "label": {
+          "description": "The words on the button that starts it (spec v1.30, `hub = \"1.7\"`): plain text, at most\n[`LAUNCH_LABEL_MAX_BYTES`] bytes, untrusted. Absent: \"Start <app name>\".",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "run": {
           "description": "The program, then its fixed arguments.",

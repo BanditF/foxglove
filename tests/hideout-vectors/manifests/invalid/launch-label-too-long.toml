@@ -1,0 +1,12 @@
+id = "foxglove.example-art"
+name = "Example Art"
+version = "0.4.0"
+kind = "adopted"
+family = "foxglove"
+hub = "1.7"
+run = ["C:/Apps/Example/example.exe"]
+
+[[launch]]
+id = "web-ui"
+label = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+run = ["C:/Apps/Example/example.exe", "--web"]

@@ -167,7 +167,14 @@ fn start_pressed(
         entry,
         started: false,
     };
+    // The press was taken: the cold page's last result line goes (v1.30).
+    shared.push(Inbound::LaunchOutcome {
+        module: module.clone(),
+        panel: panel.clone(),
+        result: None,
+    });
     let launcher = shared.launcher.lock().unwrap().clone();
+    let outcome_to = shared.clone();
     let (hub_for_failure, names) = (hub.clone(), (module.clone(), panel.clone(), node.clone()));
     let spawned = std::thread::Builder::new()
         .name("app-launch".into())
@@ -187,12 +194,22 @@ fn start_pressed(
             if let Err(why) = &started {
                 log::info!("panels: {module}: launch {launch}: {why}");
             }
+            outcome_to.push(Inbound::LaunchOutcome {
+                module: module.clone(),
+                panel: panel.clone(),
+                result: Some(started.clone()),
+            });
             tell_outcome(&hub, (&module, &panel, &node), tag, &started);
         });
     if let Err(e) = spawned {
         // The closure, and with it the mark, is gone: the next press is taken.
         log::warn!("panels: a launch was not started: {e}");
         let (module, panel, node) = &names;
+        shared.push(Inbound::LaunchOutcome {
+            module: module.clone(),
+            panel: panel.clone(),
+            result: Some(Err(START_FAILED.into())),
+        });
         tell_outcome(
             &hub_for_failure,
             (module, panel, node),
@@ -1008,7 +1025,7 @@ mod tests {
             to_hub,
             "{}",
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "id": APP, "token": "tok-start", "instance": "i1", "version": "0.1.0", "hub": "1.6",
+            "id": APP, "token": "tok-start", "instance": "i1", "version": "0.1.0", "hub": "1.7",
             "api": {}, "client": {"name": "example-start", "version": "0.1.0"}}})
         )
         .unwrap();
@@ -1045,6 +1062,20 @@ mod tests {
         assert_eq!(
             *asked.lock().unwrap(),
             ["web-ui", "other", "other"].map(|l| format!("{APP} {l}"))
+        );
+        // The cold page hears each taken press (clear) then its outcome (v1.30); the refused
+        // double press says nothing.
+        let told: Vec<Option<Result<(), String>>> = PanelFeed::drain(&mut feed)
+            .into_iter()
+            .filter_map(|i| match i {
+                Inbound::LaunchOutcome { result, .. } => Some(result),
+                _ => None,
+            })
+            .collect();
+        let no = || Err("It didn't start. Try again.".to_string());
+        assert_eq!(
+            told,
+            [None, Some(Ok(())), None, Some(no()), None, Some(no())]
         );
     }
 

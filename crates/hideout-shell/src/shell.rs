@@ -2517,6 +2517,9 @@ impl Hub {
         self.panels
             .in_slot(Slot::Page)
             .filter(|p| !self.search_off.contains_key(&p.key.module))
+            // The hub's own page for an app that hasn't drawn (v1.30) needs nothing more than the
+            // app did before it had one: never counted here.
+            .filter(|p| !p.cold)
             .filter_map(|p| {
                 let look = self.panel_look(p, false);
                 let needs =
