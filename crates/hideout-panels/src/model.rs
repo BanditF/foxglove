@@ -98,7 +98,14 @@ const COLD_LABEL_CHARS: usize = 32;
 fn cold_fit((pre, post): (&str, &str), name: &str) -> String {
     let mut keep = COLD_NAME_CHARS;
     loop {
-        let line = format!("{pre}{}{post}", crate::render::ellipsize(name, keep));
+        let name = crate::render::ellipsize(name, keep);
+        // A name already cut with an ellipsis stands in for the line's own: one shows.
+        let post = if name.ends_with('\u{2026}') {
+            post.strip_prefix('\u{2026}').unwrap_or(post)
+        } else {
+            post
+        };
+        let line = format!("{pre}{name}{post}");
         if line.len() <= COLD_LINE_MAX || keep <= 1 {
             return line;
         }
