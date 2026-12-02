@@ -32,11 +32,10 @@ Run from the checkout in PowerShell. `$exe` values are your paths.
 2. **Register only.** Same command plus `-Adopt`. Runs `hideout.exe --adopt` for each module that
    is not yet in `<demo>\hub\inventory.json`, with `HIDEOUT_CONFIG_DIR=<demo>\hub` and
    `FOXGLOVE_CONFIG_DIR=<demo>\foxglove-data`. Opens no window and starts nothing.
-3. **Check the registration.** The script prints `inventory has vulpes: True` and `foxglove: True`
-   (the parse of `inventory.json`). The script still uses the old names: the `-Arete*` switches,
-   and the id `vulpes` in this check, so with Thicket's manifest (id `thicket`) it reports
-   `vulpes: False` even after a good registration; look for `thicket` in `inventory.json`. The
-   hub still accepts a manifest with the old id `vulpes`. A refused manifest prints the hub's
+3. **Check the registration.** The script prints `inventory has thicket: True` and `foxglove: True`
+   (the parse of `inventory.json`). The id comes from the manifest: `thicket`, or the old `vulpes`,
+   which is still accepted; any other id is a `PROBLEM:`. The switches keep their old `-Arete*`
+   names. A refused manifest prints the hub's
    sentence (for example "not registered: ...") and exits 1.
 4. **Start the demo hub (UNVERIFIED).** Same command plus `-Launch` (implies `-Adopt`). Starts
    `hideout.exe` with the demo environment and records its pid in `<demo>\hub.pid`. This is the

@@ -145,6 +145,29 @@ try {
     $o = Invoke-Ps @common
     Check 'no -SensorsExe: sensors is not planned' ($o -notmatch 'sensors')
 
+    # the AI app's id comes from its manifest: thicket (new) as well as vulpes (old, used above)
+    $tdir = Join-Path $tmp 'thicket-mod'; New-Item -ItemType Directory $tdir | Out-Null
+    Set-Content (Join-Path $tdir 'module.toml') "id = `"thicket`"`nversion = `"0.1.0`"`nkind = `"adopted`"`nrun = [`"$aretePath`", `"hub`"]`n[[launch]]`nid = `"web-ui`"`n"
+    $home5 = Join-Path $tmp 'demo5'
+    $withT = @('-NoProfile', '-File', $script_, '-AreteModuleDir', $tdir, '-HideoutExe', $mock, '-FoxgloveExe', $fox, '-DemoHome', $home5)
+    Remove-Item $log -ErrorAction SilentlyContinue
+    $o = Invoke-Ps @withT -Adopt
+    $l = @(Get-Content $log)
+    Check 'thicket manifest: adopted under thicket, checked by that id' ($LASTEXITCODE -eq 0 -and $l.Count -eq 2 -and ((Get-Content -Raw (Join-Path $home5 'adopt\thicket\module.toml')) -match 'id = "thicket"') -and $o -match 'inventory has thicket:')
+    New-Item -ItemType Directory -Force (Join-Path $home5 'hub') | Out-Null
+    Set-Content (Join-Path $home5 'hub\inventory.json') '{"modules":{"thicket":{"version":"0.1.0"}}}'
+    $o = Invoke-Ps @withT
+    Check 'registered thicket: skipped' ($o -match 'plan\s+: thicket\s+already registered')
+    $o = Invoke-Ps -NoProfile -File $script_ -AreteModuleDir $mdir -HideoutExe $mock -FoxgloveExe $fox -DemoHome $home5
+    Check 'old-id manifest over a registered thicket: no second app' ($o -match 'plan\s+: vulpes\s+already registered')
+    Set-Content (Join-Path $home5 'hub\inventory.json') '{"modules":{"vulpes":{"version":"0.1.0"}}}'
+    $o = Invoke-Ps @withT
+    Check 'thicket manifest over a registered vulpes: adopted (the hub moves the record)' ($o -match 'plan\s+: thicket\s+register')
+    $odir = Join-Path $tmp 'other-mod'; New-Item -ItemType Directory $odir | Out-Null
+    Set-Content (Join-Path $odir 'module.toml') "id = `"other`"`nversion = `"0.1.0`"`nrun = [`"$aretePath`", `"hub`"]`n"
+    $o = Invoke-Ps -NoProfile -File $script_ -AreteModuleDir $odir -HideoutExe $mock -FoxgloveExe $fox -DemoHome $home5
+    Check 'another id is a PROBLEM' ($LASTEXITCODE -eq 1 -and $o -match "PROBLEM.*id 'other'")
+
     # -Down -Clean: pid is not a hideout process, so nothing is stopped; folder deleted
     $o = Invoke-Ps -NoProfile -File $script_ -DemoHome $home2 -Down -Clean
     Check '-Down: stops only a hideout process; -Clean deletes the demo folder' ($LASTEXITCODE -eq 0 -and $o -match 'nothing stopped' -and -not (Test-Path $home2))

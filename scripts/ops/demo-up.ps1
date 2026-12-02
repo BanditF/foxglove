@@ -1,4 +1,4 @@
-# MIT. Hideout demo: adopt Vulpes (Arete's module) and Foxglove into an ISOLATED hub folder, then
+# MIT. Hideout demo: adopt Thicket (formerly Arete; id thicket, or the old vulpes) and Foxglove into an ISOLATED hub folder, then
 # optionally start that hub. Runbook: docs/hideout-demo.md.
 #
 #   powershell -File scripts\ops\demo-up.ps1 -AreteModuleDir <folder> -HideoutExe <hideout.exe> -FoxgloveExe <foxglove.exe>
@@ -26,8 +26,8 @@
 # folders under -DemoHome for the child processes only; the user's real Hideout/Foxglove folders are
 # refused as -DemoHome and never read or written.
 param(
-    [string]$AreteModuleDir,            # folder holding Arete's module.toml (run[0] = this PC's arete.exe)
-    [string]$AreteExe,                  # optional: arete.exe; the demo copy of module.toml gets it as run[0]
+    [string]$AreteModuleDir,            # folder holding Thicket's module.toml (run[0] = this PC's thicket.exe)
+    [string]$AreteExe,                  # optional: thicket.exe; the demo copy of module.toml gets it as run[0]
     [string]$HideoutExe,
     [string]$FoxgloveExe,               # a foxglove.exe of THIS build (its version goes into the manifest)
     [string]$FoxgloveVersion,           # default: app/Cargo.toml's version
@@ -74,6 +74,13 @@ function Get-ManifestVersion([string]$Text) {
 # Foxglove's manifest for this PC: the repo's template with @VERSION@ and @EXE@ filled (as hub_link::manifest does).
 function New-FoxgloveManifest([string]$Template, [string]$Version, [string]$Exe) {
     $Template.Replace('@VERSION@', $Version).Replace('@EXE@', $Exe.Replace('\', '\\'))
+}
+
+# The top-level `id` of a manifest's text (the first `id = "..."` before any table), or $null.
+function Get-ManifestId([string]$Text) {
+    $top = [regex]::Split($Text, '(?m)^\s*\[')[0]
+    $m = [regex]::Match($top, '(?m)^\s*id\s*=\s*"([^"]+)"')
+    if ($m.Success) { $m.Groups[1].Value } else { $null }
 }
 
 # Arete's manifest with run[0] replaced by a real exe; the rest is kept as given.
@@ -187,6 +194,7 @@ function Invoke-DemoUp {
 
     # --- inputs ---
     $areteText = $null
+    $aiId = 'thicket'   # the AI app's id, as its manifest gives it: thicket, or the old vulpes
     if (-not $AreteModuleDir) { $problems.Add("-AreteModuleDir is required (the folder with Arete's module.toml)") }
     elseif (-not (Test-Path (Join-Path $AreteModuleDir 'module.toml'))) { $problems.Add("no module.toml in $AreteModuleDir") }
     else {
@@ -194,11 +202,14 @@ function Invoke-DemoUp {
         if ($AreteExe) {
             if (-not (Test-Path $AreteExe)) { $problems.Add("-AreteExe not found: $AreteExe") } else { $areteText = Set-AreteRun $areteText $AreteExe }
         }
+        $id = Get-ManifestId $areteText
+        if ($id -cin 'thicket', 'vulpes') { $aiId = $id }
+        else { $problems.Add("Arete module.toml has id '$id': expected thicket (or the old vulpes)") }
         $run = Get-RunExe $areteText
         if (-not $run) { $problems.Add('Arete module.toml has no run = [...]') }
         elseif ($run -match 'PLACEHOLDER') { $problems.Add("Arete run[0] is still the placeholder ($run): pass -AreteExe <arete.exe>") }
         elseif (-not (Test-Path $run)) { $problems.Add("Arete run[0] does not exist: $run") }
-        else { Write-Host "vulpes   : $(Get-ManifestVersion $areteText)  run[0] = $run" }
+        else { Write-Host ('{0,-9}: {1}  run[0] = {2}' -f $aiId, (Get-ManifestVersion $areteText), $run) }
     }
     $tmplPath = Join-Path $script:Root 'app\src\foxglove\hub_link\module.toml'
     $fgVer = $FoxgloveVersion
@@ -227,13 +238,16 @@ function Invoke-DemoUp {
 
     # --- plan ---
     $already = @{}
-    foreach ($id in 'vulpes', 'foxglove') { $already[$id] = Test-Registered $hubHome $id }
+    foreach ($id in $aiId, 'foxglove') { $already[$id] = Test-Registered $hubHome $id }
+    # An old-id manifest never adds a second AI app beside a registered thicket. (A thicket manifest over a
+    # registered vulpes is adopted: the hub moves the record.)
+    if ($aiId -eq 'vulpes' -and (Test-Registered $hubHome 'thicket')) { $already[$aiId] = $true }
     # Foxglove registered at another path than the fixed folder: the hub would keep (or fail on) the old path.
     $fgRegistered = if ($already['foxglove']) { Get-RegisteredExe $hubHome 'foxglove' } else { $null }
     $fgMoved = $already['foxglove'] -and -not (Test-SamePath $fgRegistered $fixedExe)
     $hubUp = Test-HubRunning $pidFile
     Write-Host "isolation: HIDEOUT_CONFIG_DIR=$hubHome  FOXGLOVE_CONFIG_DIR=$fgData (child processes only)"
-    foreach ($id in 'vulpes', 'foxglove') {
+    foreach ($id in $aiId, 'foxglove') {
         $what = if ($already[$id] -and -not ($id -eq 'foxglove' -and $fgMoved)) { 'already registered: skip' } else { 'register with hideout.exe --adopt' }
         Write-Host ('plan     : {0,-9} {1}' -f $id, $what)
     }
@@ -264,10 +278,10 @@ function Invoke-DemoUp {
     $windowsBefore = $env:FOXGLOVE_LAB_REAL_WINDOWS
     try {
         $utf8 = New-Object Text.UTF8Encoding $false
-        if (-not $already['vulpes']) {
-            $d = Join-Path $adoptDir 'vulpes'; New-Item -ItemType Directory -Force $d | Out-Null
+        if (-not $already[$aiId]) {
+            $d = Join-Path $adoptDir $aiId; New-Item -ItemType Directory -Force $d | Out-Null
             [IO.File]::WriteAllText((Join-Path $d 'module.toml'), $areteText, $utf8)
-            $r = & $HideoutExe --adopt $d 2>&1; Write-Host "adopt vulpes: $r"; if ($LASTEXITCODE) { return 1 }
+            $r = & $HideoutExe --adopt $d 2>&1; Write-Host "adopt ${aiId}: $r"; if ($LASTEXITCODE) { return 1 }
         }
         if (-not $already['foxglove'] -or $fgMoved) {
             $d = Join-Path $adoptDir 'foxglove'; New-Item -ItemType Directory -Force $d | Out-Null
@@ -275,7 +289,8 @@ function Invoke-DemoUp {
             [IO.File]::WriteAllText((Join-Path $d 'module.toml'), $fgText, $utf8)
             $r = & $HideoutExe --adopt $d 2>&1; Write-Host "adopt foxglove: $r"; if ($LASTEXITCODE) { return 1 }
         }
-        foreach ($id in 'vulpes', 'foxglove') { Write-Host ('check    : inventory has {0}: {1}' -f $id, (Test-Registered $hubHome $id)) }
+        if ($aiId -eq 'vulpes' -and -not (Test-Registered $hubHome 'vulpes') -and (Test-Registered $hubHome 'thicket')) { $aiId = 'thicket' }
+        foreach ($id in $aiId, 'foxglove') { Write-Host ('check    : inventory has {0}: {1}' -f $id, (Test-Registered $hubHome $id)) }
         if ($Launch) {
             # The demo is there to be looked at: its Foxglove may put windows on the desktop (#1528).
             $env:FOXGLOVE_LAB_REAL_WINDOWS = '1'
