@@ -160,6 +160,13 @@ pub use {egui, egui::emath, egui::epaint};
 /// 23b354fa did, for the atom-table crash the vendored accesskit_windows now avoids) fails the gate.
 pub const ACCESSKIT_ADAPTER: bool = cfg!(feature = "accesskit");
 
+/// FOXGLOVE PATCH (BanditF/foxglove#1655): while true, the root viewport's UI pass (`App::ui`)
+/// runs even when the root window is hidden and has no visible child, so an app can keep its
+/// root hidden and still open immediate-viewport popups from it. False (upstream behaviour)
+/// until the app sets it. A test in the app asserts the patch is carried.
+pub static RUN_ROOT_UI_WHILE_HIDDEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(feature = "glow")]
 pub use {egui_glow, glow};
 

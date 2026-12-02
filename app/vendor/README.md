@@ -15,6 +15,12 @@ accesskit_windows: MIT OR Apache-2.0), the same as upstream; see LICENSING.md.
 - `eframe` 0.36.1, `src/native/glow_integration.rs`: upstream calls `init_accesskit` for the root
   viewport only, so a second window (the Settings window is an immediate viewport) had an empty
   tree. `initialize_window` now starts the adapter for every non-root viewport as well.
+- `eframe` 0.36.1, `src/native/glow_integration.rs` and `src/lib.rs` (BanditF/foxglove#1655): the
+  root viewport's UI pass is skipped while the root window is hidden and has no visible child
+  (`show_ui`), so a hidden root could never open an immediate-viewport popup. The new
+  `eframe::RUN_ROOT_UI_WHILE_HIDDEN` flag (default false = upstream behaviour) keeps the root's
+  pass running; painting stays skipped for a hidden window. The app's popup kit
+  (`app/src/foxglove/popup_window.rs`) carries a test that this patch is present.
 
 Drop each copy when an upstream release carries the same fix (upstream issues/PRs are to be filed
 at emilk/egui and AccessKit/accesskit; add the links here when they exist). When bumping eframe

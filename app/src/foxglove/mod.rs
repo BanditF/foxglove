@@ -153,6 +153,7 @@ pub mod plugin_runner;
 pub mod plugin_settings;
 pub mod plugin_trust;
 pub mod plugins_ui;
+pub mod popup_window;
 pub mod profiles_ui;
 pub mod program_name;
 pub mod quit;
