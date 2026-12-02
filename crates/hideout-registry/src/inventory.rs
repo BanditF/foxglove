@@ -190,6 +190,17 @@ pub struct Bound {
     /// [`Registry::approve_listed`]: crate::Registry::approve_listed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<FollowFolder>,
+    /// The Allow is keyed to the app's identity, not to one file hash (Hub rule, gap 3): the
+    /// adopted app's id, the canonical path and file name of its program, and its `run[1..]`.
+    /// A new hash of that same file carries the whole Allow, the keyboard record included, and
+    /// is recorded in `attested` with `by: "identity"`. Set by an Allow from the hub's dialog
+    /// only ([`Registry::approve_listed`]), for an adopted app on a local fixed drive that a
+    /// cloud service does not keep in step; every Allow states it again. The carry never grants
+    /// anything: what a newer build asks for stays pending. None = the hash binds as before.
+    ///
+    /// [`Registry::approve_listed`]: crate::Registry::approve_listed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyed: Option<FollowFolder>,
 }
 
 /// The OK of one run (#1452): what the user allowed and for which program and arguments, held
@@ -251,6 +262,7 @@ impl RunOk {
             void: !self.live(),
             attested: Vec::new(),
             follow: None,
+            keyed: None,
         }
     }
 }

@@ -69,6 +69,8 @@ fn allow(reg: &mut Registry, by: &str) {
     let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
     reg.approve_listed(ID, list.code(), &all, &[], NOW, by, false)
         .unwrap();
+    // These tests are about the dev-folder carry: the identity key (own tests) is cleared.
+    reg.stop_keeping(ID).unwrap();
 }
 
 fn rebuild(exe: &Path, bytes: &[u8]) {

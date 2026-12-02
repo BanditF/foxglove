@@ -95,6 +95,11 @@ fn allow(f: &mut Fx, by: &str, follow: bool) -> Result<(), Failure> {
     let all: Vec<String> = list.items.iter().map(|i| i.raw.clone()).collect();
     f.reg
         .approve_listed(ID, list.code(), &all, &[], NOW, by, follow)?;
+    // These tests are about the follow box and the old per-build void; the app key from a
+    // dialog Allow has its own tests (allow_identity.rs).
+    if !follow {
+        f.reg.stop_keeping(ID)?;
+    }
     f.reg.set_enabled(ID, true)?;
     Ok(())
 }
@@ -798,6 +803,9 @@ fn allow_at(f: &mut Fx, by: &str, follow: bool, at: &str) {
     f.reg
         .approve_listed(ID, list.code(), &all, &[], at, by, follow)
         .unwrap();
+    if !follow {
+        f.reg.stop_keeping(ID).unwrap();
+    }
     f.reg.set_enabled(ID, true).unwrap();
 }
 

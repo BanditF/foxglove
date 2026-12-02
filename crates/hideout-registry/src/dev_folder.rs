@@ -294,6 +294,18 @@ fn exe_open_to_others(folder: &str, exe: &str) -> bool {
     tree_open_to_others(folder, &me)
 }
 
+/// Whether the program file or the folder it sits in can be changed by another account. Fails
+/// closed on anything that can't be read. The identity key's check (the folder tree is not read).
+pub(crate) fn program_open_to_others(exe: &str) -> bool {
+    let Ok(me) = current_sid() else {
+        return true;
+    };
+    let p = std::path::Path::new(exe);
+    writable_by_others(p, FOLDER_WRITE, Where::Folder, &me)
+        || p.parent()
+            .is_none_or(|d| writable_by_others(d, FOLDER_WRITE, Where::Folder, &me))
+}
+
 /// Deepest level of folders read inside the dev folder (the folder's own children are level 1)
 /// and the most entries looked at.
 const TREE_DEPTH: usize = 8;

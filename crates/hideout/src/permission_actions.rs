@@ -580,7 +580,9 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
                     if a.by == hideout_registry::permission::FOLLOW_ATTESTED_BY {
                         return keep_history(&time_words(&a.at), grew);
                     }
-                    if a.by == hideout_registry::dev_folder::DEV_ATTESTED_BY {
+                    if a.by == hideout_registry::dev_folder::DEV_ATTESTED_BY
+                        || a.by == hideout_registry::permission::IDENTITY_ATTESTED_BY
+                    {
                         use hideout_supervisor::words::{new_build_line, NewBuild};
                         // TODO(S2): with the diff, `AsksMore(new_only)` when the build grew.
                         let what = if grew > 0 {
@@ -2272,6 +2274,18 @@ mod tests {
         }
     }
 
+    /// A program change that voids the OK is what many tests below are about; the identity key
+    /// (keeps it across rebuilds) has its own tests, so it is cleared before the file changes.
+    fn unkey(f: &Fx) {
+        let path = f.home.join("inventory.json");
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if let Some(b) = v["modules"][ID]["bound"].as_object_mut() {
+            b.remove("keyed");
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    }
+
     fn view(f: &Fx) -> View {
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -2614,6 +2628,7 @@ mod tests {
         f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
         assert!(view(&f).granted.iter().any(|g| g.raw == "net"));
         // A rebuilt file at the same place, then the same app moved to a new place.
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -2706,6 +2721,7 @@ mod tests {
         f.ui.answer(PermAnswer::Allow(a)).unwrap();
         assert_eq!(view(&f).granted.len(), 1);
         // The program file changes: the next launch voids the grant.
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -2760,6 +2776,7 @@ mod tests {
         let a = f.ui.dialog.as_ref().unwrap().allowed();
         assert_eq!(a.chosen.len(), 3);
         f.ui.answer(PermAnswer::Allow(a)).unwrap();
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -2875,6 +2892,7 @@ mod tests {
     }
 
     fn rebuilt_dialog(f: &mut Fx) -> PermDialog {
+        unkey(f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -4023,6 +4041,7 @@ appcontainer = true
     fn updated_with_more(tag: &str, more: &[&str]) -> Fx {
         let mut f = fx(tag, &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         let mut perms = vec!["hub.notify", "screens.write"];
         perms.extend_from_slice(more);
@@ -4215,6 +4234,7 @@ appcontainer = true
             "Updated to 1.1.0 on 13 Nov 2026. Your OK stayed; 1 new thing waits for it."
         );
         // The program then changes without a signed update: Changed wins over More.
+        unkey(&f);
         std::fs::write(&f.exe, b"another program").unwrap();
         Registry::open_from_env(&f.home)
             .unwrap()
@@ -4227,6 +4247,7 @@ appcontainer = true
     fn a_smaller_update_drops_only_the_item_no_longer_asked_and_shows_no_header() {
         let mut f = fx("less", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         std::fs::write(
             f.folder.join("module.toml"),
@@ -4526,6 +4547,7 @@ appcontainer = true
         k.understood = true;
         assert!(f.ui.answer(PermAnswer::Allow(d.allowed())).is_some());
         assert_eq!(view(&f).granted.len(), 2);
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
         assert!(reg.keep_followed(ID, NOW).unwrap());
@@ -4595,6 +4617,7 @@ appcontainer = true
         let mut f = fx("keep-history", &["hub.notify", "screens.write"]);
         allow_all(&mut f, Opener::TurnOn).unwrap();
         allow_keeping(&mut f, Opener::Change, true);
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2").unwrap();
         let mut reg = Registry::open(&f.home, false).unwrap();
         assert!(reg.keep_followed(ID, NOW).unwrap());
@@ -4694,6 +4717,7 @@ appcontainer = true
         allow_all(&mut f, Opener::TurnOn).unwrap();
         let before = view(&f).bound.unwrap();
         // A new build lands while the choice is off: Turn on refuses and says Allow first.
+        unkey(&f);
         std::fs::write(&f.exe, b"program v2 never checked").unwrap();
         f.ui.open_keep_confirm(ID);
         assert!(f.ui.keep_confirm.is_none());
@@ -4714,6 +4738,7 @@ appcontainer = true
         let before = view(&g).bound.unwrap();
         g.ui.open_keep_confirm(ID);
         assert!(g.ui.keep_confirm.is_some());
+        unkey(&g);
         std::fs::write(&g.exe, b"program v2 never checked").unwrap();
         g.ui.answer_keep(KeepAnswer::Keep);
         assert!(follow_of(&g).is_none());
@@ -5937,6 +5962,7 @@ appcontainer = true
         ] {
             let mut f = fx(tag, first);
             allow_all(&mut f, Opener::TurnOn).unwrap();
+            unkey(&f);
             std::fs::write(&f.exe, b"program v2").unwrap();
             Registry::open_from_env(&f.home)
                 .unwrap()

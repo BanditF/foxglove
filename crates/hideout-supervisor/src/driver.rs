@@ -3582,7 +3582,7 @@ impl Supervisor {
                     .modules
                     .get(id)
                     .and_then(|m| m.bound.as_ref())
-                    .is_some_and(|b| b.follow.is_some())
+                    .is_some_and(|b| b.follow.is_some() || b.keyed.is_some())
             {
                 // The pin is dropped on return; the caller runs the keep step again.
                 return Err(RETRY_KEPT.to_string());
