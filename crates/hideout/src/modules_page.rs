@@ -4084,59 +4084,152 @@ mod tests {
         assert_eq!(page.focus_row, None);
     }
 
-    /// At the narrowest window (360 px) every button of the Found card and the app row stays
-    /// inside the window, also with a 60-character name.
+    /// In a narrow window nothing of the page runs off the right edge, no button covers text,
+    /// and no text is squeezed into a sliver: the Found card's and the row's buttons, Keep my
+    /// OK's Turn off, and the long lines and paths. 360 is the popped-out page's minimum width
+    /// and 560 the main window's; 360 with the sidebar beside it is narrower than either can be
+    /// made. Also with a 60-character name.
     #[test]
-    fn the_found_card_and_the_row_keep_their_buttons_on_screen_at_360_px() {
+    fn the_apps_page_stays_readable_at_360_and_560_px() {
+        use crate::discover::tests::{GADGET, NOW};
         use hideout_shell::egui;
         use hideout_shell::Page;
         let long = "Long Application Name ".repeat(3).trim().to_string();
+        // The crate ships no fonts: without one the text has no width and nothing can
+        // overflow. A machine with no system font skips the check.
+        let Some(fonts) = hideout_shell::hideout_panels::render::test_fonts() else {
+            return;
+        };
         for (name, running, app_name) in [
             ("narrow-off", false, "Gadget".to_string()),
             ("narrow-running", true, "Gadget".to_string()),
             ("narrow-long", false, long),
         ] {
-            let (mut page, _log) = changed_page(name, running, false);
-            page.installed[0].name = app_name.clone();
-            page.discover.as_mut().unwrap().state.found[0].name = app_name;
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
-            // The crate ships no fonts: without one the text has no width and nothing can
-            // overflow. A machine with no system font skips the check.
-            let Some(fonts) = hideout_shell::hideout_panels::render::test_fonts() else {
-                return;
-            };
-            ctx.set_fonts(fonts);
-            let t = hideout_shell::theme::tokens(false);
-            let mut out = None;
-            for _ in 0..3 {
-                out = Some(ctx.run(
-                    egui::RawInput {
+            let bar = hideout_shell::kit::RAIL;
+            for (width, rail) in [(360.0, 0.0), (360.0, bar), (560.0, 0.0), (560.0, bar)] {
+                let name = format!("{name}-{width}-{rail}");
+                let (mut page, _log) = changed_page(&name, running, true);
+                page.installed[0].name = app_name.clone();
+                page.discover.as_mut().unwrap().state.found[0].name = app_name.clone();
+                // Keep my OK is on, so its row has the Turn off button.
+                let home = page.discover.as_ref().unwrap().home.clone();
+                let mut reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+                let list = reg.permission_list(GADGET).unwrap();
+                reg.keep_keyed(GADGET, list.code(), NOW, "dialog").unwrap();
+                drop(reg);
+                page.perm.as_mut().unwrap().refresh();
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                ctx.set_fonts(fonts.clone());
+                let t = hideout_shell::theme::tokens(false);
+                let mut frame = |events: Vec<egui::Event>| {
+                    let raw = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
-                            egui::vec2(360.0, 800.0),
+                            egui::vec2(width, 800.0),
                         )),
+                        events,
                         ..Default::default()
+                    };
+                    ctx.run(raw, |ctx| {
+                        if rail > 0.0 {
+                            egui::SidePanel::left("rail")
+                                .resizable(false)
+                                .exact_width(rail)
+                                .show(ctx, |_| {});
+                        }
+                        // The shell's page frame, in the window and in a pop-out.
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::new().inner_margin(egui::Margin::same(24)))
+                            .show(ctx, |ui| page.ui(ui, &t));
+                    })
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                };
+                frame(Vec::new());
+                let mut nodes = frame(Vec::new());
+                // Open the permission list too: its rows have a Turn off each.
+                let show = nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some("Show each permission"))
+                    .map(|(id, _)| *id)
+                    .expect("the list's header");
+                frame(vec![egui::Event::AccessKitActionRequest(
+                    egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::Click,
+                        target: show,
+                        data: None,
                     },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| page.ui(ui, &t));
-                    },
-                ));
-            }
-            let out = out.unwrap();
-            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-            let buttons: Vec<_> = nodes
-                .iter()
-                .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
-                .collect();
-            assert!(buttons.len() >= 3, "{name}: {} buttons", buttons.len());
-            for (_, n) in buttons {
-                let b = n.bounds().expect("a button has bounds");
-                assert!(
-                    b.x1 <= 360.0 && b.x0 >= 0.0,
-                    "{name}: {:?} runs off the window: {b:?}",
-                    n.label()
-                );
+                )]);
+                for _ in 0..30 {
+                    nodes = frame(Vec::new());
+                }
+                let said = |text: &str| {
+                    nodes
+                        .iter()
+                        .any(|(_, n)| n.label().or(n.value()).is_some_and(|l| l.contains(text)))
+                };
+                assert!(said("keep my OK for new builds"), "{name}: no Keep row");
+                assert!(said("Turn off: "), "{name}: the permission list is shut");
+                // The whole path is there for a screen reader, however it wraps.
+                let folder = page.discover.as_ref().unwrap().state.found[0].folder();
+                assert!(said(&folder), "{name}: no full path {folder}");
+                for (_, n) in &nodes {
+                    let Some(b) = n.bounds() else { continue };
+                    assert!(
+                        b.x0 >= 0.0 && b.x1 <= f64::from(width) - 24.0 + 1.0,
+                        "{name}: {:?} {:?} runs off the window: {b:?}",
+                        n.role(),
+                        n.label().or(n.value())
+                    );
+                }
+                use egui::accesskit::Role;
+                let drawn = |buttons: bool| {
+                    nodes.iter().filter_map(move |(_, n)| {
+                        let is = match n.role() {
+                            Role::Button => buttons,
+                            Role::Label | Role::Status => !buttons,
+                            _ => false,
+                        };
+                        let said = n.label().or(n.value()).unwrap_or_default();
+                        n.bounds().filter(|_| is).map(|b| (said.to_string(), b))
+                    })
+                };
+                // The buttons this is about are all there: Keep my OK's, the card's, the row's.
+                for want in ["keep my OK", "More actions for "] {
+                    assert!(
+                        drawn(true).any(|(s, _)| s.contains(want)),
+                        "{name}: no {want:?} button"
+                    );
+                }
+                let main = drawn(true)
+                    .filter(|(s, _)| s == "Turn off" || s == "Update in Hideout")
+                    .count();
+                assert!(main >= 2, "{name}: {main} card and row buttons");
+                for (said, b) in drawn(true) {
+                    for (text, l) in drawn(false) {
+                        let x = b.x1.min(l.x1) - b.x0.max(l.x0);
+                        let y = b.y1.min(l.y1) - b.y0.max(l.y0);
+                        assert!(x <= 0.5 || y <= 0.5, "{name}: {said:?} covers {text:?}");
+                    }
+                }
+                // The Keep line, the row's version and name, the card's line and the paths.
+                let mut seen = 0;
+                for (text, l) in drawn(false) {
+                    let long = text.starts_with("version ")
+                        || text.starts_with("Keep my OK")
+                        || text.contains(" you have ")
+                        || text.contains('\\')
+                        // A cut name still shows a part worth reading.
+                        || (app_name.len() > 20 && text.starts_with(&format!("{app_name}, ")));
+                    if long {
+                        seen += 1;
+                        assert!(l.x1 - l.x0 >= 90.0, "{name}: {text:?} is a sliver: {l:?}");
+                    }
+                }
+                assert!(seen >= 4, "{name}: only {seen} lines checked");
             }
         }
     }

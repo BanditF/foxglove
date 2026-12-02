@@ -1341,71 +1341,74 @@ mod ui {
                         let view = f.card(&gate(&f.id));
                         ui.push_id(("hub.found", &f.id), |ui| {
                             // The button column is laid out first and keeps its width; the
-                            // text takes what is left and wraps, so a narrow window or a long
-                            // name never pushes the button off the edge.
-                            egui::containers::Sides::new().shrink_left().wrap().show(
-                                ui,
-                                |ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(RichText::new(f.line()).color(c(t.text)));
-                                        if let Some(l2) = &view.line2 {
-                                            // One node: Status, polite, the label is the text.
-                                            let n = ui.label(RichText::new(l2).color(c(t.text)));
-                                            ui.ctx().accesskit_node_builder(n.id, |x| {
-                                                x.set_role(egui::accesskit::Role::Status);
-                                                x.set_live(egui::accesskit::Live::Polite);
-                                                x.set_label(l2.as_str());
-                                            });
-                                        }
-                                        ui.label(
-                                            RichText::new(f.folder())
-                                                .small()
-                                                .color(c(t.text_muted)),
-                                        );
-                                    });
-                                },
-                                |ui| {
-                                    {
-                                        let Some(bv) = &view.button else { return };
-                                        // The slot keeps its id whatever the label says, so
-                                        // focus stays when Turn off becomes Update in Hideout.
-                                        ui.push_id("primary", |ui| {
-                                            // Never egui-disabled: a disabled widget drops the
-                                            // keyboard focus, and the slot keeps it through
-                                            // Turn off, Turning off and Update. While it
-                                            // waits it is dimmed, announced as disabled, and
-                                            // its click is ignored.
-                                            let (fg, bg) = if bv.enabled {
-                                                (t.on_accent, t.accent)
-                                            } else {
-                                                (t.text_muted, t.surface)
-                                            };
-                                            let mut b = ui.add(
-                                                egui::Button::new(
-                                                    RichText::new(&bv.label).color(c(fg)),
-                                                )
-                                                .fill(c(bg)),
-                                            );
-                                            if bv.enabled {
-                                                if !bv.turn_off {
-                                                    b = b.on_hover_text(f.hover());
-                                                }
-                                            } else {
-                                                ui.ctx().accesskit_node_builder(b.id, |n| {
-                                                    n.set_disabled()
-                                                });
-                                            }
-                                            if bv.enabled && b.clicked() {
-                                                click = Some(if bv.turn_off {
-                                                    Click::TurnOff(f.id.clone())
-                                                } else {
-                                                    Click::Add(f.id.clone())
-                                                });
-                                            }
+                            // text takes what is left and wraps. Where that leaves the text too
+                            // little (a long name in a narrow window), the button goes under it.
+                            let text = |ui: &mut egui::Ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(f.line()).color(c(t.text)));
+                                    if let Some(l2) = &view.line2 {
+                                        // One node: Status, polite, the label is the text.
+                                        let n = ui.label(RichText::new(l2).color(c(t.text)));
+                                        ui.ctx().accesskit_node_builder(n.id, |x| {
+                                            x.set_role(egui::accesskit::Role::Status);
+                                            x.set_live(egui::accesskit::Live::Polite);
+                                            x.set_label(l2.as_str());
                                         });
                                     }
-                                },
-                            );
+                                    ui.label(
+                                        RichText::new(f.folder()).small().color(c(t.text_muted)),
+                                    );
+                                });
+                            };
+                            let button = |ui: &mut egui::Ui| {
+                                {
+                                    let Some(bv) = &view.button else { return };
+                                    // The slot keeps its id whatever the label says, so
+                                    // focus stays when Turn off becomes Update in Hideout.
+                                    ui.push_id("primary", |ui| {
+                                        // Never egui-disabled: a disabled widget drops the
+                                        // keyboard focus, and the slot keeps it through
+                                        // Turn off, Turning off and Update. While it
+                                        // waits it is dimmed, announced as disabled, and
+                                        // its click is ignored.
+                                        let (fg, bg) = if bv.enabled {
+                                            (t.on_accent, t.accent)
+                                        } else {
+                                            (t.text_muted, t.surface)
+                                        };
+                                        let mut b = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(&bv.label).color(c(fg)),
+                                            )
+                                            .fill(c(bg)),
+                                        );
+                                        if bv.enabled {
+                                            if !bv.turn_off {
+                                                b = b.on_hover_text(f.hover());
+                                            }
+                                        } else {
+                                            ui.ctx()
+                                                .accesskit_node_builder(b.id, |n| n.set_disabled());
+                                        }
+                                        if bv.enabled && b.clicked() {
+                                            click = Some(if bv.turn_off {
+                                                Click::TurnOff(f.id.clone())
+                                            } else {
+                                                Click::Add(f.id.clone())
+                                            });
+                                        }
+                                    });
+                                }
+                            };
+                            if ui.available_width() < CARD_STACK_BELOW {
+                                text(ui);
+                                ui.horizontal(button);
+                            } else {
+                                egui::containers::Sides::new()
+                                    .shrink_left()
+                                    .wrap()
+                                    .show(ui, text, button);
+                            }
                         });
                     }
                     if !self.state.adding {
@@ -1457,6 +1460,10 @@ mod ui {
             click.and_then(|k| self.act(k, installed))
         }
     }
+
+    /// A Found card narrower than this has its button under the text. The width alone decides,
+    /// so the button keeps its id, and the focus, when its label changes.
+    const CARD_STACK_BELOW: f32 = 320.0;
 
     /// A note: a refusal in the problem colour, information in the plain one. Announced politely.
     fn note_label(ui: &mut egui::Ui, t: &Tokens, note: &Note) {

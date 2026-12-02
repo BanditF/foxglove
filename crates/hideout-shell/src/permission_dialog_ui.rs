@@ -966,11 +966,17 @@ pub fn section_ui(
                                 .color(group_colour(t, g)),
                         );
                         // Fixed columns: the line, the state word, the Turn off button.
-                        // The floor keeps the three columns inside a 360 px window (96 + 120 + 80 + 16).
-                        let line_w = (ui.available_width() - STATE_W - BUTTON_W - 16.0).max(96.0);
+                        // Where the three columns don't fit even with the narrowest line
+                        // (a 360 px window), the button moves below.
+                        let line_w = ui.available_width() - STATE_W - BUTTON_W - 16.0;
+                        let narrow = line_w < 96.0;
+                        let line_w = line_w.max(96.0);
                         for i in items {
                             let mark = s.row_line(i);
-                            ui.horizontal_top(|ui| {
+                            let row = egui::Layout::left_to_right(egui::Align::Min)
+                                .with_main_wrap(narrow);
+                            let size = egui::vec2(ui.available_width(), 24.0);
+                            ui.allocate_ui_with_layout(size, row, |ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 let l = line_cell(ui, t, line_w, &i.line, mark.as_deref());
                                 cell(ui, STATE_W, |ui| {
@@ -1024,11 +1030,14 @@ pub fn section_ui(
             if let Some(k) = &s.keep {
                 ui.add_space(6.0);
                 let row_said = k.said();
-                ui.horizontal(|ui| {
+                // As the app row: the button stays whole, and moves below where the window is
+                // too narrow for it; the label wraps in its column.
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let keep_w = (ui.available_width() - 60.0 - 100.0 - 16.0).clamp(120.0, 360.0);
                     let l = cell(ui, keep_w, |ui| {
-                        ui.label(egui::RichText::new(KEEP_LABEL).color(c(t.text)))
+                        let text = egui::RichText::new(KEEP_LABEL).color(c(t.text));
+                        ui.add(egui::Label::new(text).wrap())
                     })
                     .inner;
                     ui.ctx()
@@ -1042,7 +1051,8 @@ pub fn section_ui(
                         }))
                     });
                     if let (Some(text), Some(said)) = (k.button(), k.button_said()) {
-                        let b = ui.button(text);
+                        let b =
+                            ui.add(egui::Button::new(text).wrap_mode(egui::TextWrapMode::Extend));
                         ui.ctx().accesskit_node_builder(b.id, |n| n.set_label(said));
                         if b.clicked() {
                             let ask = if on {
