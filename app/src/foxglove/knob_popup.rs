@@ -133,6 +133,8 @@ pub const RESET_DONE: Duration = Duration::from_millis(3000);
 struct Shown {
     card: Card,
     until: Instant,
+    /// The time [`show`] was asked for, until the log has said what became of it.
+    owed: Option<Duration>,
 }
 
 /// The card on screen and its deadline.
@@ -146,7 +148,34 @@ impl Slot {
             Some(s) if s.card == card => s.until.max(until),
             _ => until,
         };
-        self.0 = Some(Shown { card, until });
+        self.0 = Some(Shown {
+            card,
+            until,
+            owed: None,
+        });
+    }
+
+    /// The card just put up still has to be reported, as shown for `time` or as failed.
+    fn owe(&mut self, time: Duration) {
+        if let Some(s) = &mut self.0 {
+            s.owed = Some(time);
+        }
+    }
+
+    /// What became of `card`, once per [`show`]: the log's line. `None` when nothing is owed
+    /// (or another card has taken its place).
+    fn report(&mut self, card: &Card, on_screen: bool) -> Option<String> {
+        let s = self.0.as_mut().filter(|s| s.card == *card)?;
+        let time = s.owed.take()?;
+        let words = card.words();
+        Some(if on_screen {
+            format!(
+                "Foxglove: knob popup shown: {words} ({:.1} s)",
+                time.as_secs_f32()
+            )
+        } else {
+            format!("Foxglove: knob popup failed, nothing on screen: {words}")
+        })
     }
 
     /// The card showing at `now`, if any (it goes once its time is up).
@@ -192,29 +221,21 @@ fn offer(
 }
 
 /// Shows `card` for `time` from now (a later deadline of the same card is kept: turning keeps
-/// it up). Any thread; draws a frame. Notes it in the health view and the log. Dropped, not
-/// queued, while the PC is away, Foxglove is paused or an exclusive full-screen game runs.
+/// it up). Any thread; draws a frame. The log and the health view say it was shown only once it
+/// is on screen ([`draw`]). Dropped, not queued, while the PC is away, Foxglove is paused or an
+/// exclusive full-screen game runs.
 pub fn show(card: Card, time: Duration) {
     let until = Instant::now() + time;
     let words = card.words();
-    let offered = offer(
-        &mut SHOWN.lock().unwrap_or_else(|e| e.into_inner()),
-        card,
-        until,
-        gate_now(),
-    );
+    let gate = gate_now();
+    let offered = {
+        let mut slot = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        offer(&mut slot, card, until, gate).map(|()| slot.owe(time))
+    };
     if let Err(why) = offered {
         eprintln!("Foxglove: knob popup not shown ({why:?}): {words}");
         return;
     }
-    eprintln!(
-        "Foxglove: knob popup shown: {words} ({:.1} s)",
-        time.as_secs_f32()
-    );
-    super::knob_health::note(|h| {
-        h.popups += 1;
-        h.last_popup = Some(words);
-    });
     if let Some(w) = WAKE.get() {
         w.request_repaint();
     }
@@ -591,22 +612,45 @@ pub fn draw(ctx: &egui::Context, monitor_id: &str) {
     };
     let monitors = crate::monitors::list();
     let monitor = crate::monitors::find(&monitors, monitor_id);
-    match monitor {
+    let became = match monitor {
         // A host with native windows and displays it knows: the card's own window.
         Some(m) if !ctx.embed_viewports() => {
-            frame(&mut live, ctx, Some((card, until)), &m, now, &Native)
+            let shown = Some((card.clone(), until));
+            frame(&mut live, ctx, shown, &m, now, &Native)
         }
         // Wayland's one surface (or no display list): on the overlay, as before.
         other => {
             *live = None;
-            if card != Card::MasterTab || other.is_none_or(|m| m.primary) {
+            let here = card != Card::MasterTab || other.is_none_or(|m| m.primary);
+            if here {
                 draw_on_overlay(ctx, &card, until, now);
             }
+            here.then_some(true)
         }
+    };
+    if let Some(on_screen) = became {
+        announce(&card, on_screen);
     }
 }
 
-/// One frame of the root: shows, moves or drops the card's window.
+/// Logs what became of a card asked for, and counts it in the health view only if it showed.
+fn announce(card: &Card, on_screen: bool) {
+    let line = SHOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .report(card, on_screen);
+    let Some(line) = line else { return };
+    eprintln!("{line}");
+    if on_screen {
+        super::knob_health::note(|h| {
+            h.popups += 1;
+            h.last_popup = Some(card.words());
+        });
+    }
+}
+
+/// One frame of the root: shows, moves or drops the card's window. `Some(true)` once the card is
+/// on screen, `Some(false)` when its window failed, `None` while it starts or none is wanted.
 fn frame(
     live: &mut Option<Live>,
     ctx: &egui::Context,
@@ -614,14 +658,14 @@ fn frame(
     monitor: &Monitor,
     now: Instant,
     b: &dyn Backend,
-) {
+) -> Option<bool> {
     let Some((card, until)) = shown else {
         *live = None;
-        return;
+        return None;
     };
     if card == Card::MasterTab && !monitor.primary {
         *live = None;
-        return;
+        return None;
     }
     let spec = spec_for(&card, monitor);
     let l = live.get_or_insert_with(|| Live {
@@ -651,6 +695,10 @@ fn frame(
     });
     // Its one deadline: the frame that takes it down.
     ctx.request_repaint_after(until.saturating_duration_since(now));
+    match l.popup.phase() {
+        popup_window::Phase::Failed => Some(false),
+        phase => phase.on_screen().then_some(true),
+    }
 }
 
 /// The old way, for a host whose viewports are all drawn inside its one surface.
@@ -800,6 +848,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         calls: RefCell<Vec<String>>,
+        undrawable: bool,
     }
 
     impl Fake {
@@ -817,8 +866,12 @@ mod tests {
             self.calls.borrow_mut().push(format!("find {title}"));
             Some(9)
         }
-        fn prepare(&self, h: isize, _spec: &Spec) {
+        fn prepare(&self, h: isize, _spec: &Spec) -> bool {
             self.calls.borrow_mut().push(format!("prepare {h}"));
+            true
+        }
+        fn drawable(&self, _h: isize) -> bool {
+            !self.undrawable
         }
         fn show_no_activate(&self, h: isize) {
             self.calls
@@ -914,7 +967,7 @@ mod tests {
             Default::default(),
         );
         let mut out = ctx.run_ui(input, |ui| {
-            frame(live, ui.ctx(), shown.clone(), monitor, Instant::now(), b)
+            frame(live, ui.ctx(), shown.clone(), monitor, Instant::now(), b);
         });
         out.textures_delta.clear();
         out.viewport_output
@@ -1021,6 +1074,51 @@ mod tests {
         });
         assert_eq!(fake.count("find"), 1);
         assert_eq!(fake.count("place 9"), 1, "{:?}", fake.calls.borrow());
+    }
+
+    #[test]
+    fn a_card_is_reported_shown_only_once_it_is_on_screen() {
+        for undrawable in [false, true] {
+            let became = headless(move |ctx| {
+                let mut live = None;
+                let fake = Fake {
+                    undrawable,
+                    ..Default::default()
+                };
+                let until = Instant::now() + TURN;
+                let m = display(true, 96);
+                let mut became = Vec::new();
+                for _ in 0..5 {
+                    let mut input = egui::RawInput::default();
+                    input.viewports.insert(
+                        crate::foxglove::overlay_viewport::overlay_viewport_id(),
+                        Default::default(),
+                    );
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let card = Some((master(), until));
+                        let now = Instant::now();
+                        became.push(frame(&mut live, ui.ctx(), card, &m, now, &fake));
+                    });
+                    out.textures_delta.clear();
+                }
+                became
+            });
+            assert_eq!(became[0], None, "not before it is on screen: {became:?}");
+            assert_eq!(became.last(), Some(&Some(!undrawable)), "{became:?}");
+            assert!(!undrawable || !became.contains(&Some(true)), "{became:?}");
+        }
+        let mut slot = Slot::default();
+        slot.put(master(), Instant::now() + TURN);
+        slot.owe(TURN);
+        assert_eq!(slot.report(&app(1), true), None, "another card's frame");
+        let line = slot.report(&master(), false).unwrap();
+        assert!(!line.contains("knob popup shown"), "{line}");
+        assert_eq!(slot.report(&master(), true), None, "once per show");
+        slot.owe(TURN);
+        assert_eq!(
+            slot.report(&master(), true).unwrap(),
+            "Foxglove: knob popup shown: Master volume 40 % (1.5 s)"
+        );
     }
 
     #[test]

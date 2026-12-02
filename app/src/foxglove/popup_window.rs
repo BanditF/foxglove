@@ -10,6 +10,10 @@
 //!   display with other scaling takes the right size), cloaked, shown with `SW_SHOWNOACTIVATE`,
 //!   and uncloaked only once its first frame has been presented, so nobody sees an unpainted
 //!   window ([`Phase`]);
+//! - a layered window (a click-through one) is given its layer alpha (opaque; the per-pixel
+//!   alpha is DWM's), without which Windows draws nothing of it; again whenever winit puts the
+//!   layered bit back. A window that can't be given it fails: never uncloaked, never counted as
+//!   painted;
 //! - it NEVER takes focus by itself. The only calls here that show or place a window are the
 //!   no-activate ones, and `scripts/check_popup_focus.py` (in the gate) fails when any popup
 //!   code shows a window with an activating call. A surface that must take focus (the tray
@@ -332,6 +336,8 @@ pub enum Event {
     Prepared,
     /// The lookup found no window yet.
     NotFound,
+    /// Windows would draw nothing of the window (a layered window without its alpha).
+    NotDrawable,
     /// Shown without activating it.
     Shown,
     /// One frame of the viewport's pass began.
@@ -369,6 +375,7 @@ impl Phase {
             (Gone | Failed, _) => None,
             (_, Event::Closed) => Some(Gone),
             (Requested { .. }, Event::Prepared) => Some(Prepared),
+            (Requested { .. } | ShownCloaked { .. }, Event::NotDrawable) => Some(Failed),
             (Requested { tries }, Event::NotFound) => Some(if tries + 1 >= FIND_ATTEMPTS {
                 Failed
             } else {
@@ -394,13 +401,6 @@ impl Phase {
     }
 
     /// Something is on screen.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
-        )
-    )]
     pub fn on_screen(self) -> bool {
         matches!(self, Phase::Visible | Phase::Fading)
     }
@@ -492,8 +492,11 @@ pub fn run_root_ui_while_hidden(on: bool) {
 pub trait Backend {
     /// The window made from [`builder`], found by its lookup title.
     fn find(&self, title: &str) -> Option<isize>;
-    /// Styles, hooks, renames, cloaks and places it (still hidden).
-    fn prepare(&self, h: isize, spec: &Spec);
+    /// Styles, hooks, renames, cloaks and places it (still hidden). `false`: Windows would draw
+    /// nothing of it (said in the log), so it is not shown.
+    fn prepare(&self, h: isize, spec: &Spec) -> bool;
+    /// Read before the uncloak: Windows would draw the window.
+    fn drawable(&self, h: isize) -> bool;
     /// Shows it without activating it (and cloaked).
     fn show_no_activate(&self, h: isize);
     fn uncloak(&self, h: isize);
@@ -509,8 +512,11 @@ impl Backend for Native {
     fn find(&self, title: &str) -> Option<isize> {
         imp::find(title)
     }
-    fn prepare(&self, h: isize, spec: &Spec) {
+    fn prepare(&self, h: isize, spec: &Spec) -> bool {
         imp::prepare(h, spec)
+    }
+    fn drawable(&self, h: isize) -> bool {
+        imp::drawable(h)
     }
     fn show_no_activate(&self, h: isize) {
         imp::show_no_activate(h)
@@ -545,13 +551,6 @@ impl Popup {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by the layer HUD, tray panel and fade PRs (3-5); the tests use it"
-        )
-    )]
     pub fn phase(&self) -> Phase {
         self.phase
     }
@@ -595,8 +594,11 @@ impl Popup {
             Phase::Requested { .. } => match b.find(self.spec.kind.lookup_title()) {
                 Some(h) => {
                     self.hwnd = h;
-                    b.prepare(h, &self.spec);
-                    self.step(Event::Prepared);
+                    if b.prepare(h, &self.spec) {
+                        self.step(Event::Prepared);
+                    } else {
+                        self.not_drawable();
+                    }
                 }
                 None => {
                     if self.step(Event::NotFound) == Some(Phase::Failed) {
@@ -616,6 +618,10 @@ impl Popup {
             }
             Phase::ShownCloaked { .. } => {
                 let uncloak = self.phase.uncloaks(Event::Frame);
+                if uncloak && !b.drawable(self.hwnd) {
+                    self.not_drawable();
+                    return None;
+                }
                 self.step(Event::Frame);
                 if uncloak {
                     b.uncloak(self.hwnd);
@@ -627,6 +633,18 @@ impl Popup {
             _ => {}
         }
         None
+    }
+
+    /// Gives the window up: it stays hidden or cloaked until the caller drops it.
+    fn not_drawable(&mut self) {
+        self.step(Event::NotDrawable);
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!(
+                "Foxglove: popup {} can't be drawn; dropped until the next event\n",
+                self.spec.kind.slug()
+            ),
+        );
     }
 
     /// Starts the fade (the caller draws it with egui opacity).
@@ -681,7 +699,12 @@ mod imp_other {
     pub fn find(_title: &str) -> Option<isize> {
         Some(0)
     }
-    pub fn prepare(_h: isize, _spec: &Spec) {}
+    pub fn prepare(_h: isize, _spec: &Spec) -> bool {
+        true
+    }
+    pub fn drawable(_h: isize) -> bool {
+        true
+    }
     pub fn show_no_activate(_h: isize) {}
     pub fn uncloak(_h: isize) {}
     pub fn place(_h: isize, _rect: [i32; 4]) {}
@@ -691,7 +714,7 @@ mod imp_other {
 #[cfg(target_os = "windows")]
 mod imp_win {
     use windows::core::{BOOL, HSTRING};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMWA_CLOAK,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
@@ -699,10 +722,11 @@ mod imp_win {
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HGDIOBJ};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-        GWL_EXSTYLE, GWL_STYLE, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCDESTROY,
-        WM_STYLECHANGING,
+        GetLayeredWindowAttributes, GetWindowLongPtrW, SetLayeredWindowAttributes,
+        SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+        LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCDESTROY,
+        WM_STYLECHANGED, WM_STYLECHANGING,
     };
 
     /// Our subclass of a popup window ("FoxP").
@@ -723,9 +747,108 @@ mod imp_win {
         crate::foxglove::settings_window::find_window(title)
     }
 
+    /// The extended style and layer alpha of a window. [`Win`] is the real one; the test's fake
+    /// keeps Windows' rule that a window newly made layered has no alpha and is not drawn.
+    pub(super) trait Layer {
+        fn ex_style(&self, h: isize) -> u32;
+        fn set_ex_style(&self, h: isize, ex: u32);
+        fn set_alpha(&self, h: isize, alpha: u8) -> Result<(), String>;
+        /// The window's layer alpha; `None` while none was ever set.
+        fn alpha(&self, h: isize) -> Option<u8>;
+    }
+
+    struct Win;
+
+    impl Layer for Win {
+        fn ex_style(&self, h: isize) -> u32 {
+            // SAFETY: a read on a window handle; a stale one gives 0.
+            unsafe { GetWindowLongPtrW(hwnd(h), GWL_EXSTYLE) as u32 }
+        }
+        fn set_ex_style(&self, h: isize, ex: u32) {
+            // SAFETY: a style change on a window of this thread; a stale handle just fails.
+            unsafe {
+                let _ = SetWindowLongPtrW(hwnd(h), GWL_EXSTYLE, ex as isize);
+            }
+        }
+        fn set_alpha(&self, h: isize, alpha: u8) -> Result<(), String> {
+            // SAFETY: a layer attribute on a window of this process; a stale handle just fails.
+            unsafe { SetLayeredWindowAttributes(hwnd(h), COLORREF(0), alpha, LWA_ALPHA) }
+                .map_err(|e| e.to_string())
+        }
+        fn alpha(&self, h: isize) -> Option<u8> {
+            let mut alpha = 0u8;
+            let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            // SAFETY: both out values live across the call.
+            unsafe {
+                GetLayeredWindowAttributes(hwnd(h), None, Some(&mut alpha), Some(&mut flags))
+            }
+            .ok()?;
+            (flags.0 & LWA_ALPHA.0 != 0).then_some(alpha)
+        }
+    }
+
+    /// The alpha of the whole layer: opaque. What shows through is the per-pixel alpha (DWM).
+    const OPAQUE: u8 = 255;
+
+    /// Gives a layered window its alpha and reads it back.
+    fn set_opaque(w: &dyn Layer, h: isize) -> Result<(), String> {
+        w.set_alpha(h, OPAQUE)?;
+        match w.alpha(h) {
+            Some(a) if a > 0 => Ok(()),
+            other => Err(format!("layer alpha reads back as {other:?}")),
+        }
+    }
+
+    /// Writes the popup's extended style and, when that makes or keeps it layered, gives it the
+    /// alpha without which Windows draws nothing of it.
+    pub(super) fn apply_ex_style(
+        w: &dyn Layer,
+        h: isize,
+        always_click_through: bool,
+        never_activates: bool,
+    ) -> Result<(), String> {
+        let ex = super::popup_ex_style(w.ex_style(h), always_click_through, never_activates);
+        w.set_ex_style(h, ex);
+        if ex & super::WS_EX_LAYERED != 0 {
+            set_opaque(w, h)?;
+        }
+        Ok(())
+    }
+
+    /// After a style change: a window that has just been made layered again (winit turning
+    /// click-through back on) has lost its alpha and gets it back.
+    pub(super) fn after_style_change(
+        w: &dyn Layer,
+        h: isize,
+        which: i32,
+        old: u32,
+        new: u32,
+    ) -> Result<(), String> {
+        if which == super::GWL_EXSTYLE && new & !old & super::WS_EX_LAYERED != 0 {
+            set_opaque(w, h)?;
+        }
+        Ok(())
+    }
+
+    /// Windows draws the window: it is not layered, or its layer has an alpha above zero.
+    pub(super) fn can_draw(w: &dyn Layer, h: isize) -> bool {
+        w.ex_style(h) & super::WS_EX_LAYERED == 0 || w.alpha(h).is_some_and(|a| a > 0)
+    }
+
+    pub fn drawable(h: isize) -> bool {
+        can_draw(&Win, h)
+    }
+
+    fn log_alpha_failure(why: &str) {
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("Foxglove: can't set a popup window's layer alpha: {why}\n"),
+        );
+    }
+
     /// Styles, hooks, renames, cloaks and places the new (still hidden) window: nothing here
-    /// shows, activates or focuses it.
-    pub fn prepare(h: isize, spec: &super::Spec) {
+    /// shows, activates or focuses it. `false`: Windows would draw nothing of it.
+    pub fn prepare(h: isize, spec: &super::Spec) -> bool {
         let always = spec.kind.always_click_through();
         let never_activates = spec.kind.never_activates();
         // SAFETY: calls on a window of this (the UI) thread; a stale handle just fails. Values
@@ -740,12 +863,10 @@ mod imp_win {
                     format_args!("Foxglove: can't hook a popup window (no-activate style)\n"),
                 );
             }
-            let ex = GetWindowLongPtrW(hwnd(h), GWL_EXSTYLE) as u32;
-            let _ = SetWindowLongPtrW(
-                hwnd(h),
-                GWL_EXSTYLE,
-                super::popup_ex_style(ex, always, never_activates) as isize,
-            );
+            if let Err(why) = apply_ex_style(&Win, h, always, never_activates) {
+                log_alpha_failure(&why);
+                return false;
+            }
             let style = GetWindowLongPtrW(hwnd(h), GWL_STYLE) as u32;
             let _ = SetWindowLongPtrW(hwnd(h), GWL_STYLE, super::popup_style(style) as isize);
             let pref: i32 = crate::foxglove::overlay_restore::CORNER_DO_NOT_ROUND;
@@ -778,6 +899,7 @@ mod imp_win {
         }
         rename(h, spec.kind.name());
         place(h, super::physical_rect(spec));
+        true
     }
 
     fn set_cloak(h: isize, on: bool) {
@@ -861,6 +983,17 @@ mod imp_win {
                 let s = &mut *(lparam.0 as *mut STYLESTRUCT);
                 s.styleNew =
                     super::restyle(wparam.0 as i32, s.styleNew, flags & 1 != 0, flags & 2 != 0);
+                return result;
+            }
+            if message == WM_STYLECHANGED {
+                let result = DefSubclassProc(window, message, wparam, lparam);
+                let s = &*(lparam.0 as *const STYLESTRUCT);
+                let h = window.0 as isize;
+                if let Err(why) =
+                    after_style_change(&Win, h, wparam.0 as i32, s.styleOld, s.styleNew)
+                {
+                    log_alpha_failure(&why);
+                }
                 return result;
             }
             if message == WM_NCDESTROY {
@@ -1074,6 +1207,115 @@ mod tests {
         );
     }
 
+    /// One window's layer state, with Windows' rule: newly layered means no alpha yet.
+    #[cfg(target_os = "windows")]
+    #[derive(Default)]
+    struct FakeLayer {
+        ex: std::cell::Cell<u32>,
+        alpha: std::cell::Cell<Option<u8>>,
+        refuses: bool,
+    }
+
+    #[cfg(target_os = "windows")]
+    impl imp_win::Layer for FakeLayer {
+        fn ex_style(&self, _h: isize) -> u32 {
+            self.ex.get()
+        }
+        fn set_ex_style(&self, _h: isize, ex: u32) {
+            if ex & !self.ex.get() & WS_EX_LAYERED != 0 {
+                self.alpha.set(None);
+            }
+            self.ex.set(ex);
+        }
+        fn set_alpha(&self, _h: isize, alpha: u8) -> Result<(), String> {
+            if self.refuses || self.ex.get() & WS_EX_LAYERED == 0 {
+                return Err("refused".into());
+            }
+            self.alpha.set(Some(alpha));
+            Ok(())
+        }
+        fn alpha(&self, _h: isize) -> Option<u8> {
+            self.alpha.get()
+        }
+    }
+
+    /// A layered window with no attributes is not drawn at all (the card was invisible).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_layered_popup_is_given_its_alpha_so_windows_draws_it() {
+        // Fresh, and as winit made it (click-through, so layered already, without alpha).
+        for ex in [0, WS_EX_LAYERED | WS_EX_TRANSPARENT] {
+            let w = FakeLayer::default();
+            w.ex.set(ex);
+            assert_eq!(imp_win::apply_ex_style(&w, 1, true, true), Ok(()));
+            assert!(imp_win::can_draw(&w, 1), "{ex:#x}");
+            assert_eq!(w.alpha.get(), Some(255), "opaque: DWM's per-pixel alpha");
+        }
+        // A kind that is not layered needs none.
+        let w = FakeLayer::default();
+        assert_eq!(imp_win::apply_ex_style(&w, 1, false, false), Ok(()));
+        assert!(imp_win::can_draw(&w, 1));
+        assert_eq!(w.alpha.get(), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_alpha_comes_back_when_a_popup_is_made_layered_again() {
+        use imp_win::Layer;
+        let w = FakeLayer::default();
+        let (off, on) = (WS_EX_NOACTIVATE, WS_EX_NOACTIVATE | WS_EX_LAYERED);
+        w.set_ex_style(1, on);
+        assert!(!imp_win::can_draw(&w, 1));
+        assert_eq!(
+            imp_win::after_style_change(&w, 1, GWL_EXSTYLE, off, on),
+            Ok(())
+        );
+        assert!(imp_win::can_draw(&w, 1));
+        w.alpha.set(None);
+        for (which, old, new) in [(GWL_EXSTYLE, on, on), (GWL_STYLE, off, on)] {
+            assert_eq!(imp_win::after_style_change(&w, 1, which, old, new), Ok(()));
+            assert_eq!(w.alpha.get(), None, "nothing newly layered");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_window_that_refuses_the_alpha_is_not_drawable() {
+        let w = FakeLayer {
+            refuses: true,
+            ..Default::default()
+        };
+        assert!(imp_win::apply_ex_style(&w, 1, true, true).is_err());
+        assert!(!imp_win::can_draw(&w, 1));
+        // The real calls on no window at all: prepare says so.
+        let none = spec(96, [10.0, 10.0], 0.0, [0.0, 0.0]);
+        assert!(!imp_win::prepare(0, &none));
+    }
+
+    #[test]
+    fn a_popup_that_cannot_be_drawn_is_never_uncloaked_or_counted() {
+        for (prepares, draws) in [(false, true), (true, false)] {
+            let fake = Fake {
+                found: true,
+                refuses_prepare: !prepares,
+                undrawable: !draws,
+                ..Default::default()
+            };
+            let mut p = Popup::new(spec(96, [100.0, 50.0], 0.0, [0.0, 0.0]));
+            for _ in 0..6 {
+                assert_eq!(p.on_frame_with(&fake), None, "no first paint");
+            }
+            assert_eq!(p.phase(), Phase::Failed);
+            assert!(!p.phase().on_screen());
+            let calls = fake.calls.borrow();
+            assert!(!calls.iter().any(|c| c.starts_with("uncloak")), "{calls:?}");
+            assert_eq!(
+                calls.iter().any(|c| c.starts_with("show_no_activate")),
+                prepares
+            );
+        }
+    }
+
     #[test]
     fn style_has_no_chrome() {
         let s = popup_style(u32::MAX);
@@ -1195,6 +1437,8 @@ mod tests {
     struct Fake {
         calls: RefCell<Vec<String>>,
         found: bool,
+        refuses_prepare: bool,
+        undrawable: bool,
     }
 
     impl Backend for Fake {
@@ -1202,8 +1446,12 @@ mod tests {
             self.calls.borrow_mut().push(format!("find {title}"));
             self.found.then_some(7)
         }
-        fn prepare(&self, h: isize, _spec: &Spec) {
+        fn prepare(&self, h: isize, _spec: &Spec) -> bool {
             self.calls.borrow_mut().push(format!("prepare {h}"));
+            !self.refuses_prepare
+        }
+        fn drawable(&self, _h: isize) -> bool {
+            !self.undrawable
         }
         fn show_no_activate(&self, h: isize) {
             self.calls
