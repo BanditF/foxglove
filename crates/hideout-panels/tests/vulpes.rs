@@ -327,11 +327,11 @@ fn press_in_tile(host: &mut PanelHost, id: &str) -> hideout_panels::tray::TileRe
 }
 
 #[test]
-fn aretes_manifest_is_an_on_demand_adopted_module_for_hub_1_1() {
+fn aretes_manifest_is_an_on_demand_adopted_module_for_hub_1_6() {
     let m = manifest();
     assert_eq!(m.id, M);
     assert_eq!(m.kind, hideout_contract::module::Kind::Adopted);
-    assert_eq!(m.hub, "1.1");
+    assert_eq!(m.hub, "1.6");
     assert_eq!(m.activation_on, ["open", "call"]);
     let panels: Vec<&str> = m.panels.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(
@@ -352,7 +352,7 @@ fn every_vulpes_state_registers_and_its_tile_draws_tone_meter_and_button() {
     }
     let v = vector();
     let states = v["states"].as_array().unwrap();
-    assert_eq!(states.len(), 15);
+    assert_eq!(states.len(), 24);
     for s in states {
         let name = s["state"].as_str().unwrap();
         let tree = &panel(s, "tile")["tree"];
@@ -495,35 +495,39 @@ fn press_in_page(host: &mut PanelHost, id: &str) -> usize {
     host.take_events().len()
 }
 
-/// While the web UI is stopped Open in browser is drawn but disabled, with its hint beside it: a
-/// press sends nothing. Running, the same node sends its click. The chat profile card is on the
-/// page only, never on a tile, and carries its label (the choice's name is the renderer's test).
+/// While the web UI is stopped the page offers Start web UI, a `launch` button: a press asks the hub
+/// to start the declared program (`HubCall::Launch`) and sends no `ui.event` itself. Running, the same
+/// node is Open in browser and sends its click. The chat profile card is on the page only, never on
+/// a tile, and carries its label (the choice's name is the renderer's test).
 #[test]
-fn open_in_browser_is_disabled_while_the_web_ui_is_stopped_and_the_chat_card_is_page_only() {
+fn the_web_button_launches_while_stopped_and_clicks_while_running_and_the_chat_card_is_page_only() {
     if !has_fonts() {
         return;
     }
     let stopped = state_named("idle");
     let tree = &panel(&stopped, "page")["tree"];
-    let open = nodes(tree)
+    let go = nodes(tree)
         .into_iter()
-        .find(|n| n["id"] == "web-open")
+        .find(|n| n["id"] == "web-go")
         .unwrap();
-    assert_eq!(open["props"]["disabled"], true);
-    let hint = nodes(tree)
-        .into_iter()
-        .find(|n| n["id"] == "web-hint")
-        .unwrap();
-    assert_eq!(hint["props"]["text"], "Start the web UI from Arete first.");
+    assert_eq!(go["props"]["label"], "Start web UI");
+    assert_eq!(go["props"]["launch"], "web-ui");
     let mut host = host_in(&stopped);
+    host.take_hub_calls();
     assert_eq!(
-        press_in_page(&mut host, "web-open"),
+        press_in_page(&mut host, "web-go"),
         0,
-        "a disabled button sends nothing"
+        "a launch press sends no ui.event"
     );
+    let launches = host
+        .take_hub_calls()
+        .into_iter()
+        .filter(|c| matches!(c, HubCall::Launch { launch, .. } if launch == "web-ui"))
+        .count();
+    assert_eq!(launches, 1);
 
     let mut host = host_in(&state_named("idle-web-running"));
-    let sent = press_in_page(&mut host, "web-open");
+    let sent = press_in_page(&mut host, "web-go");
     assert_eq!(sent, 1);
 
     for s in state_named_all() {
@@ -531,7 +535,7 @@ fn open_in_browser_is_disabled_while_the_web_ui_is_stopped_and_the_chat_card_is_
         for n in nodes(tile) {
             let id = n["id"].as_str().unwrap();
             assert!(
-                !["chat-profile", "chat-help", "web-open", "web-hint"].contains(&id),
+                !["chat-profile", "chat-help", "web-go", "web-state"].contains(&id),
                 "no profile or web control on a tile"
             );
         }
