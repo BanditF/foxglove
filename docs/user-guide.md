@@ -96,8 +96,11 @@ The full map, including the reset and bootloader keys, is in [layers.md](layers.
 
 ### Changing a key
 
-Click a key on the layer overlay to open **Edit key**. On a ZMK keyboard each change is on the
-keyboard at once, but only until it restarts:
+Click a key on the layer overlay to open **Edit key**. It is a window of its own, like any other:
+it opens beside the layer overlay (or where you left it), stays in front of Settings, and nothing
+on the screen is dimmed. Click another key on the layer overlay to edit that one instead; **Esc**
+or the close button closes it and takes you back to Settings. On a ZMK keyboard each change is on
+the keyboard at once, but only until it restarts:
 - **Save** (Ctrl+S) keeps your changes; **Discard** goes back to what you last saved. While
   something isn't saved, the window says **Unsaved changes**.
 - **Undo** and **Redo** (Ctrl+Z, Ctrl+Y) step through this session's changes.

@@ -86,6 +86,9 @@ pub struct UiState {
     pub overlay_armed: bool,
     /// Foxglove (#1655): the layer HUD's window while it shows (`foxglove::hud_popup`).
     pub hud: crate::foxglove::hud_popup::Hud,
+    /// Foxglove (#1655): the HUD is drawn on the overlay itself (no native windows, or no
+    /// display list), not in its own window: the overlay then takes the mouse for the editor.
+    pub hud_on_overlay: bool,
 }
 
 pub struct SettingsState {

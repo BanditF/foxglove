@@ -1070,6 +1070,35 @@ mod imp_win {
         }
     }
 
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    /// Bit 2 of the subclass' data: the pointer left and has not moved in the window since.
+    const POINTER_LEFT: usize = 4;
+
+    /// The pointer's return to a popup: the subclass' data after `message`, and a position to
+    /// hand winit before it. winit 0.30.13 reports a move only when the position differs from
+    /// the last one it saw in the window, and keeps that one when the pointer leaves, while
+    /// egui forgets the pointer then and drops a click until a move is reported. So a pointer
+    /// put back on the very pixel it left from would click into nothing: winit is first told of
+    /// the pixel beside it.
+    pub(super) fn pointer_back(
+        message: u32,
+        lparam: isize,
+        flags: usize,
+    ) -> (usize, Option<isize>) {
+        match message {
+            WM_MOUSELEAVE => (flags | POINTER_LEFT, None),
+            WM_MOUSEMOVE if flags & POINTER_LEFT != 0 => {
+                // The client position: x in the low word, y in the next, both signed.
+                let x = lparam as u16 as i16;
+                let aside = if x > 0 { x - 1 } else { x + 1 };
+                let aside = (lparam & !0xFFFF) | aside as u16 as isize;
+                (flags & !POINTER_LEFT, Some(aside))
+            }
+            _ => (flags, None),
+        }
+    }
+
     /// `WM_WINDOWPOSCHANGING`: takes the hide out of a placement ([`super::keep_shown`]) before
     /// winit or Windows acts on it. `lparam` is the message's `WINDOWPOS` (null: nothing done).
     ///
@@ -1087,7 +1116,8 @@ mod imp_win {
     /// a card, click-through) extended style, the borderless style and the window's visibility
     /// through winit's rewrites (any flag change of winit's would otherwise hide the window:
     /// [`super::keep_shown`]), answers a click with "do not activate" and gives the client area
-    /// the whole window ([`answer_before_winit`]).
+    /// the whole window ([`answer_before_winit`]). A pointer that comes back is always reported
+    /// ([`pointer_back`]).
     pub(super) unsafe extern "system" fn proc(
         window: HWND,
         message: u32,
@@ -1102,6 +1132,14 @@ mod imp_win {
         unsafe {
             if let Some(answer) = answer_before_winit(message, flags) {
                 return LRESULT(answer);
+            }
+            let (data, aside) = pointer_back(message, lparam.0, flags);
+            if data != flags {
+                // The same hook again only changes its data.
+                let _ = SetWindowSubclass(window, Some(proc), HOOK, data);
+            }
+            if let Some(aside) = aside {
+                DefSubclassProc(window, message, wparam, LPARAM(aside));
             }
             if message == WM_STYLECHANGING {
                 let result = DefSubclassProc(window, message, wparam, lparam);
@@ -1427,6 +1465,77 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// winit's and egui's memory of the pointer over one window: winit reports a move only for a
+    /// new position and keeps the last one through a leave; egui forgets the pointer on a leave
+    /// and takes a click only while it knows where the pointer is.
+    #[cfg(target_os = "windows")]
+    #[derive(Default)]
+    struct PointerMemory {
+        flags: usize,
+        winit_last: Option<isize>,
+        egui_at: Option<isize>,
+    }
+
+    #[cfg(target_os = "windows")]
+    impl PointerMemory {
+        fn winit(&mut self, message: u32, lparam: isize) {
+            match message {
+                0x02A3 => self.egui_at = None,
+                0x0200 if self.winit_last != Some(lparam) => {
+                    self.winit_last = Some(lparam);
+                    self.egui_at = Some(lparam);
+                }
+                _ => {}
+            }
+        }
+
+        /// A message through the subclass' rule, then to winit, in the subclass' order.
+        fn message(&mut self, message: u32, lparam: isize) {
+            let (flags, aside) = imp_win::pointer_back(message, lparam, self.flags);
+            self.flags = flags;
+            if let Some(aside) = aside {
+                self.winit(message, aside);
+            }
+            self.winit(message, lparam);
+        }
+    }
+
+    /// The pointer leaves a HUD key (for the editor's close button, say) and is put back on the
+    /// same pixel: the next click there still counts.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_pointer_back_on_the_pixel_it_left_from_can_click_again() {
+        let (moved, left) = (0x0200, 0x02A3);
+        // y 40 and x 120; x 0, the window's first column.
+        for at in [(40_isize << 16) | 120, 40_isize << 16] {
+            let mut without = PointerMemory::default();
+            without.winit(moved, at);
+            without.winit(left, 0);
+            without.winit(moved, at);
+            assert_eq!(without.egui_at, None, "what goes wrong without the rule");
+
+            let mut popup = PointerMemory {
+                flags: imp_win::flags(false, true),
+                ..Default::default()
+            };
+            for _ in 0..3 {
+                popup.message(moved, at);
+                assert_eq!(popup.egui_at, Some(at));
+                popup.message(left, 0);
+                assert_eq!(popup.egui_at, None);
+            }
+            popup.message(moved, at);
+            assert_eq!(popup.egui_at, Some(at));
+            assert_eq!(
+                popup.flags,
+                imp_win::flags(false, true),
+                "its kind's bits stay"
+            );
+        }
+        // A move with no leave before it is passed on alone.
+        assert_eq!(imp_win::pointer_back(moved, 5, 2), (2, None));
     }
 
     /// One window's layer state, with Windows' rule: newly layered means no alpha yet.

@@ -120,7 +120,7 @@ pub fn to_physical(place: [f32; 4], monitor: &Monitor) -> [i32; 4] {
 }
 
 /// The size of the overlap of two rectangles: width, height (0 when apart).
-fn overlap(a: [i32; 4], b: [i32; 4]) -> [i32; 2] {
+pub(crate) fn overlap(a: [i32; 4], b: [i32; 4]) -> [i32; 2] {
     [
         (a[2].min(b[2]) - a[0].max(b[0])).max(0),
         (a[3].min(b[3]) - a[1].max(b[1])).max(0),
@@ -128,7 +128,7 @@ fn overlap(a: [i32; 4], b: [i32; 4]) -> [i32; 2] {
 }
 
 /// `size` centred in `area`, shrunk to fit it.
-fn centred(size: [i32; 2], area: [i32; 4]) -> [i32; 4] {
+pub(crate) fn centred(size: [i32; 2], area: [i32; 4]) -> [i32; 4] {
     let w = size[0].min(area[2] - area[0]).max(1);
     let h = size[1].min(area[3] - area[1]).max(1);
     let left = area[0] + (area[2] - area[0] - w) / 2;
@@ -137,7 +137,7 @@ fn centred(size: [i32; 2], area: [i32; 4]) -> [i32; 4] {
 }
 
 /// Enough of the title bar is on a display for it to be grabbed.
-fn reachable(r: [i32; 4], monitors: &[Monitor]) -> bool {
+pub(crate) fn reachable(r: [i32; 4], monitors: &[Monitor]) -> bool {
     let grip = [r[0], r[1], r[2], r[1] + GRIP[1].min(r[3] - r[1])];
     let need = [GRIP[0].min(r[2] - r[0]), GRIP[1].min(r[3] - r[1])];
     monitors.iter().any(|m| {

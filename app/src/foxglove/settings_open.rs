@@ -118,7 +118,7 @@ pub fn window_shown() -> bool {
     published().is_some()
 }
 
-fn published() -> Option<isize> {
+pub fn published() -> Option<isize> {
     match HWND.load(Ordering::Acquire) {
         0 => None,
         h => Some(h),

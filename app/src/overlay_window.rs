@@ -19,6 +19,16 @@ mod ui_settings;
 use state::{
     AppConnectionState, ConnectDraftState, ConnectionDraft, SessionState, SettingsState, UiState,
 };
+#[cfg(test)]
+pub(crate) use ui_overlay::hud_anchor;
+
+/// Whether the overlay's window takes the mouse over the whole display for the editor or
+/// Settings: only where they are drawn inside it (`embedded`: no native windows) or the HUD
+/// they are clicked from is (`hud_on_overlay`). Otherwise both are windows of their own and
+/// the HUD's own window takes the clicks on its keys.
+fn root_takes_mouse(embedded: bool, hud_on_overlay: bool, editor: bool, settings: bool) -> bool {
+    (editor && (embedded || hud_on_overlay)) || (settings && embedded)
+}
 
 pub struct OverlayApp {
     _tray: crate::tray::Tray,
@@ -68,6 +78,7 @@ impl OverlayApp {
                 overlay_grab: None,
                 overlay_armed: false,
                 hud: Default::default(),
+                hud_on_overlay: false,
             },
             settings: SettingsState {
                 active: base_settings.clone(),
@@ -117,8 +128,15 @@ impl OverlayApp {
         // (`foxglove::overlay_grab`).
         // A host without native windows (Wayland) draws Settings inside the overlay: the whole
         // overlay takes the mouse then, as the editor does.
-        let editor =
-            self.editor.target.is_some() || (self.ui.settings_visible && ctx.embed_viewports());
+        // Foxglove (#1655): the editor is a window of its own on a native host, with the HUD
+        // in its own window too: the overlay takes no mouse for it. Drawn on the overlay (the
+        // HUD or the editor), it does.
+        let editor = root_takes_mouse(
+            ctx.embed_viewports(),
+            self.ui.hud_on_overlay,
+            self.editor.target.is_some(),
+            self.ui.settings_visible,
+        );
         let tray = crate::foxglove::tray_panel::is_open();
         let settings = self.ui.settings_visible && self.ui.overlay_armed;
         // A drag (of the overlay) takes the whole display, so the overlay never draws clipped.
@@ -221,15 +239,11 @@ impl OverlayApp {
 }
 
 impl OverlayApp {
-    /// Backdrop color the host clears to before egui paints: dimmed while the keymap editor is
-    /// open, otherwise transparent so only the overlay is visible. Foxglove: the Settings window
-    /// is a window of its own and dims nothing.
+    /// Backdrop color the host clears to before egui paints: always transparent, so only the
+    /// overlay is visible. Foxglove: Settings and the keymap editor are windows of their own
+    /// and dim nothing (#1655).
     pub fn clear_color(&self) -> egui::Rgba {
-        if self.editor.target.is_some() {
-            egui::Rgba::from_black_alpha(0.65)
-        } else {
-            egui::Rgba::TRANSPARENT
-        }
+        egui::Rgba::TRANSPARENT
     }
 
     /// A [`KeyPaintStyle`] tuned for the given unit size (pixels per key-unit):
@@ -326,5 +340,50 @@ impl OverlayApp {
         }
 
         self.schedule_overlay_repaint(ctx, now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::root_takes_mouse;
+
+    #[test]
+    fn the_editor_in_its_own_window_leaves_the_overlay_click_through() {
+        // #1655: native host, HUD in its own window: nothing of the editor or Settings goes
+        // through the overlay's window, so the HUD (above both) takes the clicks on its keys.
+        assert!(!root_takes_mouse(false, false, true, true));
+        assert!(!root_takes_mouse(false, false, false, true));
+        assert!(!root_takes_mouse(false, false, true, false));
+    }
+
+    #[test]
+    fn drawn_on_the_overlay_it_still_takes_the_mouse() {
+        // Wayland: the editor and Settings are drawn inside the overlay.
+        assert!(root_takes_mouse(true, false, true, false));
+        assert!(root_takes_mouse(true, false, false, true));
+        // Native, but the HUD fell back to the overlay (no display list): its keys must click.
+        assert!(root_takes_mouse(false, true, true, false));
+        // Nothing open: click-through everywhere.
+        assert!(!root_takes_mouse(true, true, false, false));
+    }
+
+    /// The overlay is never dimmed behind the editor (pick D1a): its backdrop is transparent
+    /// whatever is open.
+    #[test]
+    fn the_overlay_is_never_dimmed() {
+        // A Windows checkout may end lines with CR LF.
+        let source = include_str!("overlay_window.rs").replace('\r', "");
+        let from = source.find("pub fn clear_color").unwrap();
+        let body = &source[from..source[from..]
+            .find(
+                "
+    }
+",
+            )
+            .unwrap()
+            + from];
+        assert!(body.contains("TRANSPARENT"));
+        assert!(!body.contains(&["from_black_", "alpha"].concat()), "{body}");
+        assert!(!body.contains("editor"), "{body}");
     }
 }
