@@ -512,6 +512,13 @@ impl Keyboard {
         (0, active_layer_above)
     }
 
+    /// Foxglove (#1655): the active and default layers, so a change of them can be told.
+    pub fn layer_bits(&self) -> u64 {
+        let active = *self.layer_state.lock().unwrap();
+        let default = *self.default_layer_state.lock().unwrap();
+        u64::from(active) << 32 | u64::from(default)
+    }
+
     pub fn get_effective_key_layer(&self, row: usize, col: usize) -> (u8, bool) {
         let layer_state = *self.layer_state.lock().unwrap();
         let default_layer_state = *self.default_layer_state.lock().unwrap();

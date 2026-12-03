@@ -72,6 +72,7 @@ impl OverlayApp {
                 || (self.ui.settings_visible && self.ui.overlay_armed),
             now: Instant::now(),
             anim: hud_popup::fade_length(ctx, crate::foxglove::screen_glow::animations_on()),
+            layers: keyboard.layer_bits(),
         };
         // The window is the HUD's; the keys are drawn from this app's state.
         let mut hud = std::mem::take(&mut self.ui.hud);

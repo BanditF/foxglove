@@ -594,6 +594,8 @@ struct Live {
     builder: egui::ViewportBuilder,
     /// The card its window is named for.
     named: Option<Card>,
+    /// The show it was last drawn for (the card and its deadline).
+    asked: (Card, Instant),
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -667,12 +669,28 @@ fn frame(
         *live = None;
         return None;
     }
+    let asked = (card.clone(), until);
+    if let Some(l) = live.as_ref() {
+        if l.popup.phase() == popup_window::Phase::Failed {
+            // Not showing its viewport closes the window. The same show is not retried; the
+            // next one (another card, a later deadline) gets a new window on the next pass.
+            if l.asked == asked {
+                ctx.request_repaint_after(until.saturating_duration_since(now));
+                return Some(false);
+            }
+            *live = None;
+            ctx.request_repaint();
+            return None;
+        }
+    }
     let spec = spec_for(&card, monitor);
     let l = live.get_or_insert_with(|| Live {
         builder: popup_window::builder(&spec),
         popup: Popup::new(spec.clone()),
         named: None,
+        asked: asked.clone(),
     });
+    l.asked = asked;
     if l.popup.spec != spec {
         // Another card (or display) before this one ended: the same window, moved and sized.
         l.popup.re_place_with(spec.clone(), b);
@@ -687,8 +705,9 @@ fn frame(
             l.popup.rename_with(&words, b);
             l.named = Some(card.clone());
         }
-        if l.popup.is_starting() {
+        if l.popup.is_starting() || l.popup.phase() == popup_window::Phase::Failed {
             // Shown cloaked, then uncloaked a frame after its first paint: each asks for the next.
+            // A failed one asks for the pass that closes it.
             ui.ctx().request_repaint();
         }
         paint(ui.painter(), work, &card);
@@ -971,6 +990,35 @@ mod tests {
         });
         out.textures_delta.clear();
         out.viewport_output
+    }
+
+    #[test]
+    fn a_failed_window_is_closed_and_the_next_show_gets_a_new_one() {
+        let (same, fake) = headless(|ctx| {
+            let fake = Fake {
+                undrawable: true,
+                ..Default::default()
+            };
+            let (mut live, m) = (None, display(true, 96));
+            let id = Kind::KnobCard.viewport_id();
+            let first = Instant::now() + TURN;
+            for _ in 0..4 {
+                pass(ctx, &mut live, Some((app(40), first)), &m, &fake);
+            }
+            let same = pass(ctx, &mut live, Some((app(40), first)), &m, &fake).contains_key(&id);
+            assert_eq!(fake.count("find"), 1, "the same show is not retried");
+            // The knob turns on: a later deadline, before the first one passed.
+            let next = first + Duration::from_millis(100);
+            for _ in 0..3 {
+                pass(ctx, &mut live, Some((app(41), next)), &m, &fake);
+            }
+            (same, fake)
+        });
+        assert!(
+            !same,
+            "a failed window's viewport is not shown, so it closes"
+        );
+        assert_eq!(fake.count("find"), 2, "{:?}", fake.calls.borrow());
     }
 
     #[test]

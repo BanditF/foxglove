@@ -14,6 +14,9 @@
 //!   game runs (D4a): read once per show event; the event is dropped, not queued.
 //! - Where the host has no native windows (Wayland) or knows no display, the HUD is drawn on the
 //!   overlay as before (`overlay_window/ui_overlay.rs`).
+//! - A window Windows stops drawing is closed and made again, once. One that fails again, or never
+//!   got on screen, waits for the next event: another layer, another place or size, or the HUD
+//!   wanted anew.
 //!
 //! Polling: none. Start: the overlay becoming visible (a layer change, Settings' preview). Stop:
 //! the frames of its own fade, then one `request_repaint_after` for a lingering window's end.
@@ -24,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use egui::{pos2, Align2, Pos2, Rect, Vec2, ViewportCommand};
 
-use super::popup_window::{self, Backend, Gate, Kind, Popup, Refusal, Spec};
+use super::popup_window::{self, Backend, Gate, Kind, Phase, Popup, Refusal, Spec};
 use crate::monitors::Monitor;
 
 /// The transparent band around the keys while the HUD takes the mouse, in points: room for a key's
@@ -253,7 +256,15 @@ struct Live {
     builder: egui::ViewportBuilder,
     /// The window passes the mouse through (the builder's start).
     passthrough: bool,
+    /// It has been on screen.
+    shown: bool,
+    /// What it was last drawn for.
+    asked: Asked,
 }
+
+/// A change of this is a new event for a window that failed: the window's description and the
+/// keyboard's layers.
+type Asked = (Spec, u64);
 
 /// What the overlay wants of the HUD this frame.
 pub struct Want {
@@ -266,6 +277,8 @@ pub struct Want {
     pub now: Instant,
     /// The fade's length ([`fade_length`]).
     pub anim: Duration,
+    /// The keyboard's layers (`Keyboard::layer_bits`).
+    pub layers: u64,
 }
 
 /// The HUD: its life and its window.
@@ -273,6 +286,8 @@ pub struct Want {
 pub struct Hud {
     life: Life,
     live: Option<Live>,
+    /// What a window lost on screen has already been made again for.
+    remade: Option<Asked>,
 }
 
 /// The fade's length: egui's animation time, none while animations are off.
@@ -324,15 +339,41 @@ impl Hud {
                 l.popup.close();
             }
             self.live = None;
+            self.remade = None;
             return None;
         };
         let clickable = want.clickable && out.interactive;
         let spec = spec_for(monitor, want.content, want.corner, margin(clickable));
+        let asked = (spec.clone(), want.layers);
+        if let Some(l) = self.live.as_ref() {
+            if l.popup.phase() == Phase::Failed {
+                // Not showing its viewport this pass closes the window.
+                if !want.visible {
+                    // Nothing to fade: the next time it is wanted is a new show.
+                    *self = Hud::default();
+                    return None;
+                }
+                let lost = l.shown && self.remade.as_ref() != Some(&asked);
+                if lost || l.asked != asked {
+                    if lost {
+                        self.remade = Some(asked);
+                    }
+                    self.live = None;
+                    ctx.request_repaint();
+                } else if let Some(d) = out.wake {
+                    ctx.request_repaint_after(d);
+                }
+                return None;
+            }
+        }
         let l = self.live.get_or_insert_with(|| Live {
             builder: popup_window::builder(&spec),
             popup: Popup::new(spec.clone()),
             passthrough: true,
+            shown: false,
+            asked: asked.clone(),
         });
+        l.asked = asked;
         if out.fading {
             l.popup.start_fade();
         }
@@ -347,15 +388,18 @@ impl Hud {
         let mut paint = Some(paint);
         let drawn = ctx.show_viewport_immediate(Kind::LayerHud.viewport_id(), builder, |ui, _| {
             l.popup.on_frame_with(b);
-            if l.popup.is_starting() {
+            l.shown |= l.popup.phase().on_screen();
+            if l.popup.is_starting() || l.popup.phase() == Phase::Failed {
                 // Shown cloaked, then uncloaked a frame after its first paint: each asks for the
-                // next.
+                // next. A failed one asks for the pass that closes it.
                 ui.ctx().request_repaint();
             }
             if l.passthrough == clickable {
                 l.passthrough = !clickable;
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::MousePassthrough(!clickable));
+                // One more pass after the style change: it checks the window is still drawn.
+                ui.ctx().request_repaint();
             }
             let paint = paint.take()?;
             Some(
@@ -586,6 +630,8 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         calls: RefCell<Vec<String>>,
+        /// Windows draws nothing of the window, and setting its alpha does not help.
+        undrawn: Cell<bool>,
     }
 
     impl Fake {
@@ -608,7 +654,7 @@ mod tests {
             true
         }
         fn drawable(&self, _h: isize) -> bool {
-            true
+            !self.undrawn.get()
         }
         fn show_no_activate(&self, h: isize) {
             self.calls
@@ -673,7 +719,62 @@ mod tests {
             clickable,
             now,
             anim: ANIM,
+            layers: 1,
         }
+    }
+
+    /// `n` passes of a wanted HUD showing `layers`; whether the last one showed its viewport.
+    fn passes(ctx: &egui::Context, hud: &mut Hud, layers: u64, n: u32, b: &Fake) -> bool {
+        let mut w = want(true, false, Instant::now());
+        w.anim = Duration::ZERO;
+        w.layers = layers;
+        let mut shown = false;
+        for _ in 0..n {
+            shown = pass(ctx, hud, &w, &display(96), b)
+                .0
+                .contains_key(&Kind::LayerHud.viewport_id());
+        }
+        shown
+    }
+
+    #[test]
+    fn a_window_lost_on_screen_is_made_again_once() {
+        headless(|ctx| {
+            let (mut hud, fake) = (Hud::default(), Fake::default());
+            passes(ctx, &mut hud, 1, 4, &fake);
+            assert_eq!(fake.count("uncloak"), 1);
+            fake.undrawn.set(true);
+            passes(ctx, &mut hud, 1, 1, &fake);
+            assert!(!passes(ctx, &mut hud, 1, 1, &fake), "closed");
+            passes(ctx, &mut hud, 1, 1, &fake);
+            assert_eq!(fake.count("find"), 2, "a new window, with no new event");
+            // The new one never gets on screen: no more tries for the same event.
+            assert!(!passes(ctx, &mut hud, 1, 8, &fake));
+            assert_eq!(fake.count("find"), 2, "{:?}", fake.calls.borrow());
+            // It works again: the next layer change brings it back.
+            fake.undrawn.set(false);
+            assert!(passes(ctx, &mut hud, 3, 5, &fake));
+            assert_eq!((fake.count("find"), fake.count("uncloak")), (3, 2));
+        });
+    }
+
+    #[test]
+    fn a_window_that_never_got_on_screen_waits_for_the_next_event() {
+        headless(|ctx| {
+            let (mut hud, fake) = (Hud::default(), Fake::default());
+            fake.undrawn.set(true);
+            assert!(!passes(ctx, &mut hud, 1, 10, &fake));
+            assert_eq!(fake.count("find"), 1);
+            // Each layer change tries once more.
+            passes(ctx, &mut hud, 3, 6, &fake);
+            assert_eq!(fake.count("find"), 2);
+            // No longer wanted, then wanted: a new show.
+            let gone = want(false, false, Instant::now());
+            pass(ctx, &mut hud, &gone, &display(96), &fake);
+            passes(ctx, &mut hud, 3, 6, &fake);
+            assert_eq!(fake.count("find"), 3);
+            assert_eq!(fake.count("uncloak"), 0);
+        });
     }
 
     /// One root pass; the viewports it showed, and what the paint closure was given.

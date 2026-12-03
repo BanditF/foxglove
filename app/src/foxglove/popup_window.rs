@@ -321,7 +321,8 @@ pub enum Phase {
     Fading,
     /// Dropped by the caller; the window goes with the viewport.
     Gone,
-    /// Never got a window (counted).
+    /// Never got a window, or has one Windows no longer draws. The caller stops showing its
+    /// viewport (which closes it) and makes a new popup at its next event.
     Failed,
 }
 
@@ -356,7 +357,9 @@ impl Phase {
             (Gone | Failed, _) => None,
             (_, Event::Closed) => Some(Gone),
             (Requested { .. }, Event::Prepared) => Some(Prepared),
-            (Requested { .. } | ShownCloaked { .. }, Event::NotDrawable) => Some(Failed),
+            (Requested { .. } | ShownCloaked { .. } | Visible | Fading, Event::NotDrawable) => {
+                Some(Failed)
+            }
             (Requested { tries }, Event::NotFound) => Some(if tries + 1 >= FIND_ATTEMPTS {
                 Failed
             } else {
@@ -469,8 +472,13 @@ pub trait Backend {
     /// Styles, hooks, renames, cloaks and places it (still hidden). `false`: Windows would draw
     /// nothing of it (said in the log), so it is not shown.
     fn prepare(&self, h: isize, spec: &Spec) -> bool;
-    /// Read before the uncloak: Windows would draw the window.
+    /// Read before the uncloak and on each pass after it: the window exists and Windows would
+    /// draw it.
     fn drawable(&self, h: isize) -> bool;
+    /// One try at making an on-screen window drawable again. `false`: it stays undrawn.
+    fn recover(&self, _h: isize) -> bool {
+        false
+    }
     /// Shows it without activating it (and cloaked).
     fn show_no_activate(&self, h: isize);
     fn uncloak(&self, h: isize);
@@ -491,6 +499,9 @@ impl Backend for Native {
     }
     fn drawable(&self, h: isize) -> bool {
         imp::drawable(h)
+    }
+    fn recover(&self, h: isize) -> bool {
+        imp::recover(h)
     }
     fn show_no_activate(&self, h: isize) {
         imp::show_no_activate(h)
@@ -604,6 +615,11 @@ impl Popup {
                     return Some(took);
                 }
             }
+            // On screen: a window that lost its alpha since (a later style change) must not
+            // go on counting as visible.
+            Phase::Visible | Phase::Fading if !b.drawable(self.hwnd) && !b.recover(self.hwnd) => {
+                self.not_drawable();
+            }
             _ => {}
         }
         None
@@ -671,6 +687,9 @@ mod imp_other {
     pub fn drawable(_h: isize) -> bool {
         true
     }
+    pub fn recover(_h: isize) -> bool {
+        true
+    }
     pub fn show_no_activate(_h: isize) {}
     pub fn uncloak(_h: isize) {}
     pub fn place(_h: isize, _rect: [i32; 4]) {}
@@ -685,10 +704,10 @@ mod imp_win {
         DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMWA_CLOAK,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
     };
-    use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HGDIOBJ};
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, InvalidateRect, HGDIOBJ};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetLayeredWindowAttributes, GetWindowLongPtrW, SetLayeredWindowAttributes,
+        GetLayeredWindowAttributes, GetWindowLongPtrW, IsWindow, SetLayeredWindowAttributes,
         SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
         LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCCALCSIZE,
@@ -716,6 +735,8 @@ mod imp_win {
     /// The extended style and layer alpha of a window. [`Win`] is the real one; the test's fake
     /// keeps Windows' rule that a window newly made layered has no alpha and is not drawn.
     pub(super) trait Layer {
+        /// The handle still names a window (a stale one reads as style 0, "not layered").
+        fn exists(&self, h: isize) -> bool;
         fn ex_style(&self, h: isize) -> u32;
         fn set_ex_style(&self, h: isize, ex: u32);
         fn set_alpha(&self, h: isize, alpha: u8) -> Result<(), String>;
@@ -726,6 +747,10 @@ mod imp_win {
     struct Win;
 
     impl Layer for Win {
+        fn exists(&self, h: isize) -> bool {
+            // SAFETY: a read; any value may be passed.
+            unsafe { IsWindow(Some(hwnd(h))).as_bool() }
+        }
         fn ex_style(&self, h: isize) -> u32 {
             // SAFETY: a read on a window handle; a stale one gives 0.
             unsafe { GetWindowLongPtrW(hwnd(h), GWL_EXSTYLE) as u32 }
@@ -796,9 +821,29 @@ mod imp_win {
         Ok(())
     }
 
-    /// Windows draws the window: it is not layered, or its layer has an alpha above zero.
+    /// Windows draws the window: it exists, and is not layered or its layer has an alpha above
+    /// zero.
     pub(super) fn can_draw(w: &dyn Layer, h: isize) -> bool {
-        w.ex_style(h) & super::WS_EX_LAYERED == 0 || w.alpha(h).is_some_and(|a| a > 0)
+        w.exists(h)
+            && (w.ex_style(h) & super::WS_EX_LAYERED == 0 || w.alpha(h).is_some_and(|a| a > 0))
+    }
+
+    /// Gives an undrawn layered window its alpha again.
+    pub(super) fn restore(w: &dyn Layer, h: isize) -> Result<(), String> {
+        if w.exists(h) && w.ex_style(h) & super::WS_EX_LAYERED != 0 {
+            set_opaque(w, h)?;
+        }
+        if can_draw(w, h) {
+            Ok(())
+        } else {
+            Err("the window can't be drawn".into())
+        }
+    }
+
+    pub fn recover(h: isize) -> bool {
+        restore(&Win, h)
+            .map_err(|why| log_alpha_failure(&why))
+            .is_ok()
     }
 
     pub fn drawable(h: isize) -> bool {
@@ -977,6 +1022,9 @@ mod imp_win {
                     after_style_change(&Win, h, wparam.0 as i32, s.styleOld, s.styleNew)
                 {
                     log_alpha_failure(&why);
+                    // Ask for a paint, so a pass runs: [`super::Popup::on_frame_with`] then
+                    // retries or gives up.
+                    let _ = InvalidateRect(Some(window), None, false);
                 }
                 return result;
             }
@@ -1252,10 +1300,14 @@ mod tests {
         ex: std::cell::Cell<u32>,
         alpha: std::cell::Cell<Option<u8>>,
         refuses: bool,
+        gone: bool,
     }
 
     #[cfg(target_os = "windows")]
     impl imp_win::Layer for FakeLayer {
+        fn exists(&self, _h: isize) -> bool {
+            !self.gone
+        }
         fn ex_style(&self, _h: isize) -> u32 {
             self.ex.get()
         }
@@ -1328,6 +1380,58 @@ mod tests {
         // The real calls on no window at all: prepare says so.
         let none = spec(96, [10.0, 10.0], 0.0, [0.0, 0.0]);
         assert!(!imp_win::prepare(0, &none));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_stale_handle_is_not_drawable() {
+        let w = FakeLayer {
+            gone: true,
+            ..Default::default()
+        };
+        assert!(!imp_win::can_draw(&w, 1));
+        assert!(imp_win::restore(&w, 1).is_err());
+        // The real read on no window at all.
+        assert!(!imp_win::drawable(0));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_lost_alpha_is_set_again() {
+        let w = FakeLayer::default();
+        w.ex.set(WS_EX_LAYERED);
+        assert_eq!(imp_win::restore(&w, 1), Ok(()));
+        assert_eq!(w.alpha.get(), Some(255));
+        let w = FakeLayer {
+            refuses: true,
+            ..Default::default()
+        };
+        w.ex.set(WS_EX_LAYERED);
+        assert!(imp_win::restore(&w, 1).is_err());
+    }
+
+    #[test]
+    fn a_visible_popup_that_stops_being_drawn_recovers_or_fails() {
+        for recovers in [true, false] {
+            let fake = Fake {
+                found: true,
+                recovers,
+                ..Default::default()
+            };
+            let mut p = Popup::new(spec(96, [100.0, 50.0], 0.0, [0.0, 0.0]));
+            for _ in 0..4 {
+                p.on_frame_with(&fake);
+            }
+            assert_eq!(p.phase(), Phase::Visible);
+            fake.lost.set(true);
+            p.on_frame_with(&fake);
+            let want = if recovers {
+                Phase::Visible
+            } else {
+                Phase::Failed
+            };
+            assert_eq!(p.phase(), want);
+        }
     }
 
     #[test]
@@ -1477,6 +1581,8 @@ mod tests {
         found: bool,
         refuses_prepare: bool,
         undrawable: bool,
+        lost: std::cell::Cell<bool>,
+        recovers: bool,
     }
 
     impl Backend for Fake {
@@ -1489,7 +1595,13 @@ mod tests {
             !self.refuses_prepare
         }
         fn drawable(&self, _h: isize) -> bool {
-            !self.undrawable
+            !self.undrawable && !self.lost.get()
+        }
+        fn recover(&self, _h: isize) -> bool {
+            if self.recovers {
+                self.lost.set(false);
+            }
+            self.recovers
         }
         fn show_no_activate(&self, h: isize) {
             self.calls
