@@ -656,7 +656,7 @@ mod tests {
         assert_eq!(m.take_on_its_own_change(), None);
         // Whether it runs makes no difference: only the saved setting.
         m.fact("module.foxglove.state", &json!("crash-stopped"));
-        assert_eq!(m.on_its_own_items(), [item.clone()]);
+        assert_eq!(m.on_its_own_items(), std::slice::from_ref(&item));
         m.set_on_its_own("foxglove", false);
         assert_eq!(m.take_on_its_own_change(), Some(Vec::new()));
         m.set_on_its_own("foxglove", true);

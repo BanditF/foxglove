@@ -291,8 +291,12 @@ struct ServedState {
     /// The accept thread and each live connection: whoever has an instance of the name.
     holders: usize,
     /// How to cut each live connection.
-    closers: Vec<(std::sync::Weak<Hold>, Box<dyn Fn() + Send>)>,
+    closers: Vec<(std::sync::Weak<Hold>, Cut)>,
 }
+
+/// Cuts one connection.
+#[cfg(windows)]
+type Cut = Box<dyn Fn() + Send>;
 
 /// Counts one holder of a served name until dropped.
 #[cfg(windows)]
@@ -679,7 +683,7 @@ impl Hub {
                                     return;
                                 }
                                 state.closers.retain(|(h, _)| h.strong_count() > 0);
-                                let cut = Box::new(conn.closer());
+                                let cut: Cut = Box::new(conn.closer());
                                 state.closers.push((Arc::downgrade(&counted), cut));
                             }
                             let reader = Held {
