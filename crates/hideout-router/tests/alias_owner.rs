@@ -88,6 +88,29 @@ fn a_server_with_the_wrong_identity_is_ignored_and_nothing_claimed() {
     }
 }
 
+/// §8.6: the alias is let go for a standalone app about to start, with a client still on it.
+#[test]
+fn a_released_name_is_free_for_another_server_and_can_be_served_again() {
+    let n = name("release");
+    let h = hub();
+    assert!(matches!(
+        h.serve_alias_checked(&n, own(), TIMEOUT),
+        AliasOutcome::Served
+    ));
+    let client = foxglove_plugin::hideout::open_pipe(&n).expect("a client of the alias");
+    assert!(ServerPipe::create(&n, true).is_err(), "the hub holds it");
+    assert!(h.release_pipe(&n, Duration::from_secs(10)));
+    let other = ServerPipe::create(&n, true).expect("the name is free");
+    drop(other);
+    drop(client);
+    // Not served any more: nothing to let go.
+    assert!(h.release_pipe(&n, Duration::from_secs(10)));
+    assert!(matches!(
+        h.serve_alias_checked(&n, own(), TIMEOUT),
+        AliasOutcome::Served
+    ));
+}
+
 #[test]
 fn the_app_first_then_the_hub_and_the_hub_first_then_a_second_claim() {
     // App first: covered above. Hub first: a second claimer finds a verified hub on the name

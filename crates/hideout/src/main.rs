@@ -41,6 +41,8 @@ mod keyboard_actions;
 mod lab_verbs;
 mod modules_page;
 #[cfg(windows)]
+mod on_its_own;
+#[cfg(windows)]
 mod panel_feed;
 #[cfg(windows)]
 mod permission_actions;
@@ -78,6 +80,8 @@ struct Started {
     actions: Option<Box<dyn modules_page::Actions>>,
     /// The tray menu's Start normally (the supervisor).
     start_normally: Option<hideout_shell::StartNormally>,
+    /// The tray's "Run … on its own" (#1705).
+    run_on_its_own: Option<hideout_shell::RunOnItsOwn>,
     panels: Option<Box<dyn hideout_shell::hideout_panels::PanelFeed>>,
     /// This hub runs the folder's supervisor: its clean end is marked in `run\hub-run.json`.
     owner: bool,
@@ -282,6 +286,7 @@ fn start(
                 facts: None,
                 actions: None,
                 start_normally: None,
+                run_on_its_own: None,
                 panels: None,
                 owner: false,
                 safe_by_closes: false,
@@ -329,6 +334,9 @@ fn start(
     ) {
         log::warn!("control pipe not served: {e}");
     }
+    let run_on_its_own = copies
+        .clone()
+        .map(|c| on_its_own::on_press(supervisor.clone(), c));
     let hub = router.clone();
     let facts: modules_page::Facts = Box::new(move |k| hub.read(|r| r.fact(k).cloned()));
     let sup = supervisor.clone();
@@ -340,6 +348,7 @@ fn start(
         facts: Some(facts),
         actions: Some(Box::new(supervisor.clone())),
         start_normally: Some(start_normally),
+        run_on_its_own,
         _router: Some(router),
         hooks: Some(Box::new(router_start::Hooks(supervisor))),
         panels: Some(Box::new(feed)),
@@ -544,6 +553,8 @@ fn main() {
         start_in_tray,
         // Safe mode's Start normally in the tray menu (§7.10).
         start_normally: started.start_normally.take(),
+        // The way back for an app that can run on its own (#1705).
+        run_on_its_own: started.run_on_its_own.take(),
         // Finding the module that breaks Hideout: the bar and the tray's items (#1033).
         finder: started
             .finder

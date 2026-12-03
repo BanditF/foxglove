@@ -230,6 +230,46 @@ pub fn held_tray_line(app: &str) -> String {
     format!("{app} stopped \u{b7} Safe mode is on")
 }
 
+/// The tray item that gives an app back to run on its own (#1705).
+pub fn on_its_own_label(app: &str) -> String {
+    format!("Run {app} on its own")
+}
+
+/// The notification once the app runs on its own again.
+pub fn on_its_own_done(app: &str) -> String {
+    format!("{app} now runs on its own. To bring it back into Hideout, turn it on in Apps.")
+}
+
+/// A copy was open on its own already: the app is turned off in Hideout and nothing started.
+pub fn on_its_own_already(app: &str) -> String {
+    format!(
+        "{app} already runs on its own. Hideout won't start it again until you turn it on in Apps."
+    )
+}
+
+/// The off couldn't be saved, so nothing was stopped.
+pub fn on_its_own_not_saved(app: &str) -> String {
+    format!(
+        "{app} is still running inside Hideout. Its setting couldn't be saved. Try again in a \
+         moment."
+    )
+}
+
+/// The app inside Hideout didn't close in time, so no copy was started beside it.
+pub fn on_its_own_not_closed(app: &str) -> String {
+    format!(
+        "{app} didn't close inside Hideout. Quit Hideout from its tray, then start {app} from \
+         the Start menu."
+    )
+}
+
+/// The app is off in Hideout, but its program didn't start.
+pub fn on_its_own_not_started(app: &str) -> String {
+    format!(
+        "{app} is off in Hideout but couldn't start on its own. Start {app} from the Start menu."
+    )
+}
+
 /// The tray tile's two lines for a held app.
 pub const TILE_HELD: (&str, &str) = ("Not running", "Safe mode is on");
 

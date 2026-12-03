@@ -34,6 +34,8 @@ SYSTEM = {'SystemRoot', 'WINDIR', 'USERNAME', 'USERPROFILE', 'COMPUTERNAME'}
 
 # (file, function): why this ungated read is safe in the installed build.
 OPEN = {
+    ('crates/hideout/src/handover.rs', 'start_copy'):
+        'passes variable names to standalone_command, which only removes the HIDEOUT_ ones',
     ('crates/hideout-registry/src/lab.rs', 'log_ignored_switches'):
         'names the ignored switches in the log; never their values, never acts on them',
     ('crates/hideout-registry/src/dev_folder.rs', 'env_path'):

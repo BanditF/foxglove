@@ -508,7 +508,9 @@ pub fn start(
             }
         })
         .expect("router events thread");
-    watch_inventory(home, gone, hub.clone(), sup.clone(), fresh, apps);
+    // The apps that can also run on their own: the tray offers that while they are on (#1705).
+    let own = copies.as_ref().map(|c| c.apps()).unwrap_or_default();
+    watch_inventory(home, gone, hub.clone(), sup.clone(), fresh, apps, own);
     (hub, sup, feed)
 }
 
@@ -581,6 +583,7 @@ fn watch_inventory(
     sup: Supervisor,
     fresh: crate::modules_page::Fresh,
     apps: hideout_appwatch::Control,
+    own: Vec<String>,
 ) {
     let at = home.to_path_buf();
     // Added ids the registry didn't hold yet (a lab folder copied before its manifest): while
@@ -600,6 +603,7 @@ fn watch_inventory(
     if let Ok(reg) = hideout_registry::Registry::open_from_env(&at) {
         rebuilds.sync(&reg, &sup);
         additions = additions_of(&reg);
+        note_on_its_own(&reg, &own);
     }
     let watched = crate::inventory_watch::start(
         home,
@@ -705,6 +709,7 @@ fn watch_inventory(
             // on, a change of the app list tries to save its Off once more (#1553, #1561).
             sup.reread_off();
             note_needs_hub_names(&reg);
+            note_on_its_own(&reg, &own);
             rebuilds.sync(&reg, &sup);
             // Added but not in the registry yet (a lab folder whose manifest isn't written):
             // kept, so a change of only files inside it is read again.
@@ -743,6 +748,15 @@ fn ask_again(
         .filter(|(id, addition)| unread || marker || before.get(*id) != Some(*addition))
         .map(|(id, _)| id.clone())
         .collect()
+}
+
+/// Tells the tray which of `own`, the apps that can also run on their own, are saved on in
+/// Hideout: running or not, it offers each of those a way back (#1705).
+fn note_on_its_own(reg: &hideout_registry::Registry, own: &[String]) {
+    for id in own {
+        let on = reg.inventory.modules.contains_key(id) && reg.hub.enabled(id);
+        hideout_shell::marks::note_on_its_own(id, on);
+    }
 }
 
 /// The tray names a module whose manifest asks for a newer hub by its head's name (#1096): the
@@ -941,7 +955,15 @@ mod tests {
         });
         let sup = Supervisor::start(&home, hub.clone());
         let fresh = crate::modules_page::Fresh::default();
-        watch_inventory(&home, side, hub.clone(), sup, fresh.clone(), no_apps(&home));
+        watch_inventory(
+            &home,
+            side,
+            hub.clone(),
+            sup,
+            fresh.clone(),
+            no_apps(&home),
+            Vec::new(),
+        );
         hub.act(|r| r.set_secret(VAULT, "token", Some("one".into()), 1));
 
         let mut host = PanelHost::default();
@@ -1100,7 +1122,15 @@ mod tests {
         let fresh = crate::modules_page::Fresh::default();
         let marker = home.join(crate::adopt::RECHECK_MARKER);
         std::fs::write(&marker, b"").unwrap();
-        watch_inventory(&home, side, hub.clone(), sup, fresh, no_apps(&home));
+        watch_inventory(
+            &home,
+            side,
+            hub.clone(),
+            sup,
+            fresh,
+            no_apps(&home),
+            Vec::new(),
+        );
         assert!(!marker.exists(), "the marker found at the start stayed");
         hub.act(|r| r.set_secret(VAULT, "token", Some("one".into()), 1));
         let mut host = PanelHost::default();
@@ -1177,6 +1207,7 @@ mod tests {
             sup,
             Default::default(),
             no_apps(&home),
+            Vec::new(),
         );
         let mut seen = Vec::new();
         let mut until_seen = |want: Inbound, seen: &mut Vec<Inbound>| {
@@ -1251,7 +1282,15 @@ mod tests {
         }));
         let sup = Supervisor::start(&home, hub.clone());
         let fresh = crate::modules_page::Fresh::default();
-        watch_inventory(&home, side, hub.clone(), sup, fresh.clone(), no_apps(&home));
+        watch_inventory(
+            &home,
+            side,
+            hub.clone(),
+            sup,
+            fresh.clone(),
+            no_apps(&home),
+            Vec::new(),
+        );
         let mut ids_after = |want: &[&str]| -> Vec<Inbound> {
             let mut seen = Vec::new();
             loop {
@@ -1342,7 +1381,15 @@ mod tests {
         }));
         let sup = Supervisor::start(&home, hub.clone());
         let fresh = crate::modules_page::Fresh::default();
-        watch_inventory(&home, side, hub.clone(), sup, fresh, no_apps(&home));
+        watch_inventory(
+            &home,
+            side,
+            hub.clone(),
+            sup,
+            fresh,
+            no_apps(&home),
+            Vec::new(),
+        );
 
         // The app, connected in this process: it writes what it declares.
         let mut conn = None;
@@ -1467,6 +1514,7 @@ mod tests {
             sup.clone(),
             fresh.clone(),
             no_apps(&home),
+            Vec::new(),
         );
         let late = "example.side.beat";
         assert!(!sup.knows(late) && !hub.read(|r| r.knows_module(late)));
@@ -1634,6 +1682,7 @@ permissions = [\"apps.watch:{label}.exe\"]
             sup.clone(),
             crate::modules_page::Fresh::default(),
             apps,
+            Vec::new(),
         );
         let key = format!("apps.running.{label}");
         let next = |what: &str| -> Vec<(String, serde_json::Value)> {

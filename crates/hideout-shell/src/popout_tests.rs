@@ -787,6 +787,7 @@ fn form_hub(dir: &std::path::Path) -> Hub {
         flyout_click: Mutex::new(None),
         flyout_dismiss: AtomicBool::new(false),
         start_normally: None,
+        run_on_its_own: None,
         quit: QuitAsk::default(),
     });
     let pages: Vec<Box<dyn Page>> = vec![

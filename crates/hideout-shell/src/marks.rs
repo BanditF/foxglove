@@ -111,6 +111,10 @@ pub struct Marks {
     failed: BTreeMap<String, String>,
     /// The modules safe mode holds (`module.<id>.held` is true, #1517).
     held_apps: BTreeSet<String>,
+    /// The apps that are on in Hideout and can run on their own (#1705).
+    on_its_own: BTreeSet<String>,
+    /// The "Run … on its own" items the menu has now (the last `take_on_its_own_change`).
+    shown_on_its_own: Vec<(String, String)>,
     /// This hub runs on a folder of its own: "Hideout (lab)".
     lab: bool,
 }
@@ -129,6 +133,7 @@ impl Marks {
         self.failed.remove(id);
         self.held_apps.remove(id);
         self.holders.remove(id);
+        self.on_its_own.remove(id);
         self.needs.retain(|(n, _)| n != id);
     }
 
@@ -362,6 +367,40 @@ impl Marks {
             .collect()
     }
 
+    /// Whether app `id`, which can run on its own, is saved on in Hideout (#1705).
+    pub fn set_on_its_own(&mut self, id: &str, saved_on: bool) {
+        if saved_on {
+            self.on_its_own.insert(id.into());
+        } else {
+            self.on_its_own.remove(id);
+        }
+    }
+
+    /// The menu's "Run … on its own" items (#1705): the app and its words. An app without a
+    /// name yet has none.
+    pub fn on_its_own_items(&self) -> Vec<(String, String)> {
+        self.on_its_own
+            .iter()
+            .filter_map(|id| {
+                let name = self.module_name(id)?;
+                Some((
+                    id.clone(),
+                    hideout_supervisor::words::on_its_own_label(&name),
+                ))
+            })
+            .collect()
+    }
+
+    /// Those items, when they differ from what the menu has.
+    pub fn take_on_its_own_change(&mut self) -> Option<Vec<(String, String)>> {
+        let now = self.on_its_own_items();
+        if self.shown_on_its_own == now {
+            return None;
+        }
+        self.shown_on_its_own = now.clone();
+        Some(now)
+    }
+
     /// The Resume item, when it differs from what the menu has.
     pub fn take_resume_change(&mut self) -> Option<Option<String>> {
         let now = self.resume_item();
@@ -466,6 +505,7 @@ impl Marks {
             || self.shown_safe != Some(self.safe_item())
             || self.shown_search.clone().unwrap_or(None) != self.search
             || self.shown_resume.clone().unwrap_or(None) != self.resume_item()
+            || self.shown_on_its_own != self.on_its_own_items()
     }
 }
 
@@ -505,6 +545,13 @@ pub fn note_name(id: &str, name: &str) {
 /// A module left the inventory (the hub calls it on a removal).
 pub fn note_removed(id: &str) {
     with(|m| m.forget(id));
+    wake_if_changed();
+}
+
+/// Whether app `id`, which can run on its own, is saved on in Hideout: the tray offers to run
+/// it on its own while it is (#1705). The hub calls it at start and when its settings change.
+pub fn note_on_its_own(id: &str, saved_on: bool) {
+    with(|m| m.set_on_its_own(id, saved_on));
     wake_if_changed();
 }
 
@@ -561,6 +608,11 @@ pub(crate) fn take_resume_change() -> Option<Option<String>> {
     with(|m| m.take_resume_change())
 }
 
+/// The "Run … on its own" items, when they changed.
+pub(crate) fn take_on_its_own_change() -> Option<Vec<(String, String)>> {
+    with(|m| m.take_on_its_own_change())
+}
+
 /// How the UI thread gets woken for a change.
 pub(crate) fn set_waker(w: Box<dyn Fn() + Send>) {
     *WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
@@ -585,6 +637,32 @@ pub(crate) fn take_search_change() -> Option<Option<hideout_supervisor::bisect::
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The tray's way back (#1705) is there exactly while the app is saved on.
+    #[test]
+    fn run_on_its_own_is_offered_while_the_app_is_saved_on() {
+        let mut m = Marks::default();
+        m.take_change();
+        m.take_safe_change();
+        m.set_on_its_own("foxglove", true);
+        assert_eq!(m.take_on_its_own_change(), None, "no name, no item");
+        m.name("foxglove", "Foxglove");
+        let item = (
+            "foxglove".to_string(),
+            "Run Foxglove on its own".to_string(),
+        );
+        assert!(m.changed());
+        assert_eq!(m.take_on_its_own_change(), Some(vec![item.clone()]));
+        assert_eq!(m.take_on_its_own_change(), None);
+        // Whether it runs makes no difference: only the saved setting.
+        m.fact("module.foxglove.state", &json!("crash-stopped"));
+        assert_eq!(m.on_its_own_items(), std::slice::from_ref(&item));
+        m.set_on_its_own("foxglove", false);
+        assert_eq!(m.take_on_its_own_change(), Some(Vec::new()));
+        m.set_on_its_own("foxglove", true);
+        m.forget("foxglove");
+        assert!(m.on_its_own_items().is_empty());
+    }
 
     #[test]
     fn only_stopped_needs_hub_and_safe_mode_touch_the_tray() {

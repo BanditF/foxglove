@@ -95,8 +95,8 @@ pub fn pick_folder() -> Option<std::path::PathBuf> {
 #[cfg(windows)]
 pub use shell::{
     hub_on_screen, open_logs_folder, open_module, open_module_log, open_update_page,
-    open_update_page_at, run, show_hub, Finder, FinderHost, Page, ShellOptions, StartNormally,
-    TabHooks,
+    open_update_page_at, run, show_hub, Finder, FinderHost, Page, RunOnItsOwn, ShellOptions,
+    StartNormally, TabHooks,
 };
 
 /// The hub's AppUserModelID: the hub window, its pop-outs and module windows group under it

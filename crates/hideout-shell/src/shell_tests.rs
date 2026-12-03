@@ -83,6 +83,7 @@ fn hub_raw(
         flyout_click: Mutex::new(None),
         flyout_dismiss: AtomicBool::new(false),
         start_normally: None,
+        run_on_its_own: None,
         quit: QuitAsk::default(),
     });
     Hub::new(shared, pages, feed, None)
@@ -1301,6 +1302,7 @@ fn the_tile_layout_is_saved_in_hideout_toml() {
         flyout_click: Mutex::new(None),
         flyout_dismiss: AtomicBool::new(false),
         start_normally: None,
+        run_on_its_own: None,
         quit: QuitAsk::default(),
     });
     let again = Hub::new(shared, Vec::new(), None, None);
@@ -2824,6 +2826,7 @@ fn renders_the_modules_page_for_review() {
         flyout_click: Mutex::new(None),
         flyout_dismiss: AtomicBool::new(false),
         start_normally: None,
+        run_on_its_own: None,
         quit: QuitAsk::default(),
     });
     let pages: Vec<Box<dyn Page>> = vec![Box::new(ModulesPage(rows, false))];

@@ -731,6 +731,11 @@ turned on in Hideout; the next time Hideout starts it tries again. Hideout can't
 you while Hideout runs as administrator and the copy doesn't. Foxglove's own settings and its
 Start with Windows shortcut are not changed.
 
+To go back, choose **Run Foxglove on its own** in Hideout's tray menu (there while Foxglove is
+on in Hideout). Hideout turns Foxglove off, waits for it to close and then starts it on its own;
+a notification says how it went. The Apps row reads **Runs on its own**. To bring it back into
+Hideout, open **Apps** and press **Turn on** for Foxglove.
+
 ## Hideout: after it restarts
 
 Hideout takes back the apps it left running, or ends them and starts them again. It ends only

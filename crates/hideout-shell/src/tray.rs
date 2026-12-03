@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Open,
     /// A left click on the icon: open or close the tray flyout above the icon (its rectangle,
@@ -37,7 +37,12 @@ pub enum Command {
     QuickAction(u32),
     /// **Resume wallpapers** (while somebody holds a pause, #1142): the hub ends those leases.
     Resume,
+    /// **Run Foxglove on its own** (while it is on in Hideout, #1705): the app's id.
+    RunOnItsOwn(String),
 }
+
+/// The menu id of an app's "Run … on its own": `hideout.on-its-own.<id>`.
+const ON_ITS_OWN_PREFIX: &str = "hideout.on-its-own.";
 
 /// A quick action's menu id: `hideout.qa.<n>`.
 const QUICK_PREFIX: &str = "hideout.qa.";
@@ -79,6 +84,8 @@ struct Tray {
     /// **Resume wallpapers (paused by …)** (#1142) and whether it is in the menu now.
     resume: MenuItem,
     resume_shown: bool,
+    /// The "Run … on its own" items in the menu now (#1705), right above Quit Hideout.
+    on_its_own: Vec<MenuItem>,
 }
 
 thread_local! {
@@ -99,7 +106,11 @@ fn command_for(id: &str, pause_now: impl Fn() -> bool) -> Option<Command> {
         START_ROUND => Command::StartRound,
         STOP_FINDING => Command::StopFinding,
         RESUME => Command::Resume,
-        other => Command::QuickAction(quick_number(other)?),
+        other => match other.strip_prefix(ON_ITS_OWN_PREFIX) {
+            Some("") => return None,
+            Some(app) => Command::RunOnItsOwn(app.to_string()),
+            None => Command::QuickAction(quick_number(other)?),
+        },
     })
 }
 
@@ -278,6 +289,7 @@ fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result
             quick_sep_shown: false,
             resume,
             resume_shown: false,
+            on_its_own: Vec::new(),
         })
     });
 
@@ -573,6 +585,35 @@ pub fn set_resume(label: Option<&str>) {
     refresh_model();
 }
 
+/// The "Run … on its own" items (#1705), right above Quit Hideout: the app and its words, one
+/// each; none takes them out. A no-op off the UI thread or before `install`.
+pub fn set_on_its_own(items: &[(String, String)]) {
+    TRAY.with(|t| {
+        let mut g = t.borrow_mut();
+        let Some(t) = g.as_mut() else { return };
+        for m in std::mem::take(&mut t.on_its_own) {
+            if let Err(e) = t.menu.remove(&m) {
+                log::warn!("tray: on its own item: {e}");
+            }
+        }
+        for (app, label) in items {
+            let m = MenuItem::with_id(
+                format!("{ON_ITS_OWN_PREFIX}{app}"),
+                label.replace('&', "&&"),
+                true,
+                None,
+            );
+            // Quit Hideout is the menu's last item.
+            let at = t.menu.items().len().saturating_sub(1);
+            match t.menu.insert(&m, at) {
+                Ok(()) => t.on_its_own.push(m),
+                Err(e) => log::warn!("tray: on its own item: {e}"),
+            }
+        }
+    });
+    refresh_model();
+}
+
 /// Removes the icon now (before a quick exit, so no ghost icon stays in the tray).
 pub fn remove() {
     MESSAGE_WINDOW.store(0, std::sync::atomic::Ordering::Release);
@@ -592,6 +633,11 @@ mod tests {
             Some(Command::Pause(true))
         ));
         assert!(matches!(command_for(QUIT, || false), Some(Command::Quit)));
+        assert_eq!(
+            command_for("hideout.on-its-own.foxglove", || false),
+            Some(Command::RunOnItsOwn("foxglove".into()))
+        );
+        assert!(command_for("hideout.on-its-own.", || false).is_none());
         assert!(command_for("nope", || false).is_none());
     }
 

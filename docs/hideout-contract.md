@@ -3255,8 +3255,16 @@ Rules:
   (the row of a module-mode Foxglove that is up); any other value, a refusal, a timeout or an
   unverified server starts the app as before. A start by hand (no `--tray`) then sends
   `hub.show {id: "foxglove"}` before it exits 0; a `--tray` start exits quietly. The opt-in is
-  module mode itself: with it off the hub's row is not `running`, so nothing defers. "Go back to
-  Foxglove" in the tray restores Foxglove's Run value and Start entry.
+  module mode itself: with it off the hub's row is not `running`, so nothing defers.
+  (#1705) The way back: while an app that can run on its own is on in Hideout, the tray offers
+  **Run Foxglove on its own**. One press saves the row off first (if that fails nothing else
+  happens), stops the app inside the hub, and only once its process has exited starts the same
+  installed program with `--tray` and no `HIDEOUT_` environment values. Before that start the hub
+  lets go of the `foxglove-<user>` alias if it serves it, so the copy can take the name, and a hub
+  that was not started at sign-in sets its sign-in event, so the copy does not wait for it. A copy
+  that is open already is left as it is, with the row off. An app that doesn't close, or a start
+  that fails, is said in a notification with the next step. Neither Startup entry is read or
+  written.
   (#1703) The hub's side, when it starts while an app that is on has a standalone copy open: the
   app is not started beside it. The row is saved on and held, then a verified copy is asked to
   quit over that verified connection (`app.hand_over`), and the app starts once the copy has gone.

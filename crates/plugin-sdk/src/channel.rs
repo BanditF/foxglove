@@ -744,6 +744,21 @@ impl PipeConn {
         Ok(pid)
     }
 
+    /// A way to cut this connection from another thread: reads and writes on it fail from then
+    /// on. It holds no handle: once every clone is dropped it does nothing.
+    pub fn closer(&self) -> impl Fn() + Send + 'static {
+        let pipe = std::sync::Arc::downgrade(&self.0);
+        move || {
+            if let Some(h) = pipe.upgrade() {
+                // SAFETY: the pipe handle stays open while `h` is held.
+                unsafe {
+                    DisconnectNamedPipe(h.0);
+                    CancelIoEx(h.0, std::ptr::null());
+                }
+            }
+        }
+    }
+
     /// One read that gives up at `deadline` (an error of kind `TimedOut` or similar), so a
     /// client that connects and says nothing can't hold the server.
     pub fn read_before(&self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
