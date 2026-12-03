@@ -6,11 +6,7 @@
 //! and a state that shows other controls registers the page again. A reading that is missing is
 //! never drawn as a value. All the words are in [`words`].
 //!
-//! Until the page's writes are wired, the app registers it from the facts alone
-//! ([`LightingView::facts`]): it says the lights aren't changed from here and opens Settings.
-
-// The rest of the view is filled by the wiring that sends the writes (slice 4, PR 4 and 5).
-#![cfg_attr(not(test), allow(dead_code))]
+//! The view is filled and the controls are answered by [`super::hub_lights`].
 
 use foxglove_link::protocol::{RgbHalf, RgbState};
 use foxglove_plugin::ui;
@@ -66,6 +62,8 @@ pub mod words {
         "A Foxglove scene is drawing the lights. Your change shows when it stops.";
     pub const STOP_SCENE: &str = "Stop scene";
     pub const OTHER_APP: &str = "Another app has the lights";
+    pub const OTHER_APP_LINE: &str =
+        "Another app in Hideout changes the keyboard's lights now. Change them in that app.";
     pub const PAUSED: &str = "Foxglove is paused, so it isn't changing the lights.";
     pub const RESUME: &str = "Resume Foxglove";
     pub const RESUME_TRAY: &str = "Resume Foxglove from its tray menu.";
@@ -96,6 +94,15 @@ pub mod words {
     pub const SWEEP_HELP: &str = "Shows while a scene runs.";
     /// A missing reading, as a hub before 1.8 is told it in a control's place.
     pub const MISSING: &str = "not reported yet";
+    /// A change refused as it was asked: what the page's notice says.
+    pub const REFUSED_AWAY: &str = "The keyboard isn't connected. Turn it on or plug it in.";
+    pub const REFUSED_PAUSED: &str = "Foxglove is paused. Resume it, then try again.";
+    pub const NOT_REPORTED_YET: &str = "The keyboard hasn't reported yet. Try again in a moment.";
+    pub const NO_COLOUR: &str =
+        "The keyboard hasn't reported its colour yet. Try again once it has.";
+    pub const BUSY: &str = "Foxglove is still sending another change. Try again in a moment.";
+    pub const UNKNOWN_CONTROL: &str = "That choice isn't on this page now. Pick again.";
+    pub const NOTHING_TO_RETRY: &str = "There is nothing to try again. Make the change again.";
 
     pub fn own_colours(effect: &str) -> String {
         format!("{effect} makes its own colours. Brightness and speed still apply.")
@@ -115,8 +122,8 @@ pub mod words {
         };
         format!("{NOT_KEPT} It shows {shows} again.")
     }
-    pub fn other_app(app: &str) -> String {
-        format!("{app} changes the keyboard's lights now.")
+    pub fn send_failed(reason: &str) -> String {
+        format!("{} Try again.", failed(reason))
     }
 }
 
@@ -150,6 +157,8 @@ pub enum Failure {
 }
 
 /// The layers' colours, as the overlay and the sweep use them.
+// Filled by the Layers section's wiring (#1696, slice 4 PR 5).
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layers {
     pub colours: [[u8; 3]; LAYERS],
@@ -179,7 +188,7 @@ pub struct LightingView {
     pub resumable: bool,
     /// Hideout hasn't let Foxglove use the keyboard, and it can't be opened.
     pub declined: bool,
-    /// The app that drives the keyboard's lights in Foxglove's place.
+    /// The id of the app that drives the keyboard's lights in Foxglove's place. Never drawn.
     pub other_app: Option<String>,
     pub windows: Option<Windows>,
     /// A scene is drawing the lights.
@@ -225,23 +234,25 @@ fn only(value: &str, tone: &'static str, line: &str, next: Option<Value>) -> Bod
 
 fn body(v: &LightingView) -> Body<'_> {
     use words as w;
-    if v.declined {
-        // An older hub refuses the panel for `opens: "apps"`; the line names the step anyway.
-        let apps = v.hub_1_8.then(|| {
+    // An older hub refuses the panel for `opens: "apps"`; the line names the step anyway.
+    let apps = || {
+        v.hub_1_8.then(|| {
             ui::button(
                 "lt-apps",
                 &ui::Button::new(w::OPEN_APPS, ui::Press::Opens("apps")),
             )
-        });
-        return only(w::NOT_ALLOWED, "attention", w::NOT_ALLOWED_LINE, apps);
+        })
+    };
+    if v.declined {
+        return only(w::NOT_ALLOWED, "attention", w::NOT_ALLOWED_LINE, apps());
     }
     match v.connected {
         None => return only(w::WAITING, "neutral", w::WAITING_LINE, None),
         Some(false) => return only(w::NOT_CONNECTED, "off", w::TURN_ON, None),
         Some(true) => {}
     }
-    if let Some(app) = &v.other_app {
-        return only(w::OTHER_APP, "neutral", &w::other_app(app), None);
+    if v.other_app.is_some() {
+        return only(w::OTHER_APP, "neutral", w::OTHER_APP_LINE, apps());
     }
     let shown_only = || {
         let open = ui::event_button(OPEN_LIGHTS, super::hub_panels::OPEN);

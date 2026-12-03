@@ -8,6 +8,8 @@ use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
 
 use super::*;
 
+mod lighting;
+
 const TOKEN: &str = "tok-secret-7";
 
 fn launch() -> Launch {

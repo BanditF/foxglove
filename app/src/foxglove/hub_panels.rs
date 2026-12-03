@@ -31,6 +31,10 @@ pub const PAGE: &str = "page";
 
 /// The button's words, on every tile and section.
 pub const OPEN: &str = "Open Foxglove settings";
+/// The button that opens the Lighting page (#1696).
+pub const CHANGE_LIGHTING: &str = "Change lighting";
+/// Where it goes, for a hub that takes it ([`hub_lighting::hub_takes_1_8`]).
+const TO_LIGHTING: &str = "panel:lighting";
 /// The page's one line of introduction.
 pub const INTRO: &str = "Your keyboard, its lights and its art, as the Foxglove app sees them.";
 /// The intro while the page has the wallpaper section (#1142); the wallpaper app's own name
@@ -373,6 +377,10 @@ pub struct View {
     pub stopped: Stopped,
     /// Wallpaper Engine (#1142); `None` while it isn't installed.
     pub wallpaper: Option<Wallpaper>,
+    /// The hub is 1.8 or newer, so a button may open another panel.
+    pub hub_1_8: bool,
+    /// The Lighting page as its wiring sees it (#1696); `None` draws it from the facts alone.
+    pub lighting: Option<LightingView>,
 }
 
 impl View {
@@ -434,6 +442,8 @@ impl View {
             art: text("keyboard.art.name").zip(text("keyboard.art.from")),
             stopped,
             wallpaper: None,
+            hub_1_8: false,
+            lighting: None,
         }
     }
 
@@ -591,7 +601,19 @@ fn tile(part: Part, v: &View) -> Value {
         ui::label("sub", &g.sub)
     };
     let mut kids = vec![ui::value("glance", &g.value, g.tone), line];
-    kids.push(ui::button("go", &open_button("go")));
+    // A tile has one button. The lights' goes to the Lighting page; a hub before 1.8 can't open
+    // it, so the module opens Settings at Lights.
+    kids.push(match part {
+        Part::Lights => {
+            let press = if v.hub_1_8 {
+                Press::Opens(TO_LIGHTING)
+            } else {
+                Press::Event("go")
+            };
+            ui::button("go", &Button::new(CHANGE_LIGHTING, press))
+        }
+        _ => ui::button("go", &open_button("go")),
+    });
     ui::panel(
         part.tile_id(),
         "tile",
@@ -718,6 +740,10 @@ fn section(part: Part, v: &View) -> Value {
     let mut kids = rows(part, v);
     if v.stopped.of(part) {
         kids.push(stopped_label(&format!("{}-stopped", part.tile_id())));
+    }
+    if part == Part::Lights && v.hub_1_8 {
+        let change = Button::new(CHANGE_LIGHTING, Press::Opens(TO_LIGHTING));
+        kids.push(ui::button("go-lighting", &change));
     }
     kids.push(ui::button("", &open_button(part.button_node())));
     ui::section(part.tile_id(), part.title(), kids)
@@ -856,11 +882,11 @@ pub fn panels(v: &View) -> Vec<Value> {
         "keyboard",
         ui::column("page", page),
     ));
-    // The facts alone until the Lighting page's writes are wired (#1696).
-    out.push(hub_lighting::panel(&LightingView::facts(
-        v.connected,
-        v.name.clone(),
-    )));
+    let lighting = v.lighting.clone().unwrap_or_else(|| LightingView {
+        hub_1_8: v.hub_1_8,
+        ..LightingView::facts(v.connected, v.name.clone())
+    });
+    out.push(hub_lighting::panel(&lighting));
     out
 }
 

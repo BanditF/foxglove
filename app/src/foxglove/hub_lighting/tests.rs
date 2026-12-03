@@ -222,7 +222,7 @@ pub fn states() -> Vec<(&'static str, LightingView)> {
         (
             "another app",
             LightingView {
-                other_app: Some("Bandit HUD".into()),
+                other_app: Some("bandit-hud".into()),
                 ..on()
             },
         ),
@@ -683,14 +683,23 @@ fn a_running_scene_can_be_stopped() {
 }
 
 #[test]
-fn another_app_with_the_lights_is_named() {
+fn another_app_with_the_lights_points_at_apps_and_shows_no_id() {
+    let line = "Another app in Hideout changes the keyboard's lights now. Change them in that app.";
+    let mut v = named_state("another app");
     only_says(
-        &named_state("another app"),
+        &v,
         "Another app has the lights",
         "neutral",
-        "Bandit HUD changes the keyboard's lights now.",
-        &[],
+        line,
+        &["lt-apps"],
     );
+    let t = tree(&v);
+    assert_eq!(find(&t, "lt-apps").unwrap()["props"]["opens"], "apps");
+    assert!(!t.to_string().contains("bandit-hud"), "{t}");
+    // An older hub refuses the whole panel for `opens: "apps"`.
+    v.hub_1_8 = false;
+    only_says(&v, "Another app has the lights", "neutral", line, &[]);
+    assert!(!tree(&v).to_string().contains("bandit-hud"));
 }
 
 #[test]

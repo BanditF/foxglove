@@ -87,6 +87,15 @@ fn tile_texts(all: &[Value], id: &str) -> Vec<String> {
     texts(&panel(all, id)["tree"])
 }
 
+/// The label of a tile's one button.
+fn tile_button(id: &str) -> &'static str {
+    if id == TILE_LIGHTS {
+        CHANGE_LIGHTING
+    } else {
+        OPEN
+    }
+}
+
 /// What the hub accepts: every panel passes the contract's own checks, with the tile caps.
 fn assert_valid(all: &[Value]) {
     let (ok, rejected) = register(
@@ -111,7 +120,7 @@ fn the_connected_tiles_say_what_the_plan_words() {
     );
     assert_eq!(
         tile_texts(&all, TILE_LIGHTS),
-        ["Solid · 80 %", "Orange", OPEN]
+        ["Solid · 80 %", "Orange", CHANGE_LIGHTING]
     );
     assert_eq!(
         tile_texts(&all, TILE_ART),
@@ -183,7 +192,7 @@ fn waiting_for_the_first_facts() {
     ] {
         assert_eq!(
             tile_texts(&all, id),
-            ["Waiting for the keyboard", line, OPEN],
+            ["Waiting for the keyboard", line, tile_button(id)],
             "{id}"
         );
     }
@@ -203,7 +212,11 @@ fn not_connected_says_so_on_all_three_and_the_page_loses_its_rows() {
     for id in [TILE_KEYBOARD, TILE_LIGHTS, TILE_ART] {
         assert_eq!(
             tile_texts(&all, id),
-            ["Not connected", "Turn it on or plug it in.", OPEN],
+            [
+                "Not connected",
+                "Turn it on or plug it in.",
+                tile_button(id)
+            ],
             "{id}"
         );
         assert_eq!(
@@ -232,7 +245,7 @@ fn lights_off_and_lights_held_by_windows_or_a_scene() {
     let all = panels(&view(&off));
     assert_eq!(
         tile_texts(&all, TILE_LIGHTS),
-        ["Off", "The keyboard's lights are off.", OPEN]
+        ["Off", "The keyboard's lights are off.", CHANGE_LIGHTING]
     );
     assert!(texts(&panel(&all, PAGE)["tree"]).contains(&"Lights: Off".to_string()));
 
@@ -243,7 +256,7 @@ fn lights_off_and_lights_held_by_windows_or_a_scene() {
         [
             "Solid · 80 %",
             "Windows Dynamic Lighting is drawing them",
-            OPEN
+            CHANGE_LIGHTING
         ]
     );
     // The same line on the page, under the colour.
@@ -269,7 +282,7 @@ fn lights_off_and_lights_held_by_windows_or_a_scene() {
         [
             "Bandit scanline · 80 %",
             "A Foxglove scene is drawing them",
-            OPEN
+            CHANGE_LIGHTING
         ]
     );
 }
@@ -286,7 +299,7 @@ fn rainbow_effects_make_their_own_colours() {
     let all = panels(&view(&f));
     assert_eq!(
         tile_texts(&all, TILE_LIGHTS),
-        ["Spectrum · 80 %", "Makes its own colours", OPEN]
+        ["Spectrum · 80 %", "Makes its own colours", CHANGE_LIGHTING]
     );
 }
 
@@ -303,7 +316,7 @@ fn a_stopped_foxglove_page_puts_one_notice_on_its_own_tile_and_section() {
     assert_valid(&all);
     assert_eq!(
         tile_texts(&all, TILE_LIGHTS),
-        ["Solid · 80 %", STOPPED, OPEN]
+        ["Solid · 80 %", STOPPED, CHANGE_LIGHTING]
     );
     // The values stay; the others are untouched.
     assert_eq!(tile_texts(&all, TILE_KEYBOARD).len(), 3);
@@ -383,6 +396,36 @@ fn the_reading_order_is_the_plans() {
             .map(|n| n["type"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(kinds, ["value", "label", "button"], "{id}");
+    }
+}
+
+/// A hub from 1.8 opens the Lighting page itself, from the lights' tile and from their section
+/// of the Foxglove page; an older one sends a click, and the module opens Settings at Lights.
+#[test]
+fn change_lighting_opens_the_lighting_page_where_the_hub_can() {
+    let mut v = view(&connected());
+    let old = panels(&v);
+    let button = &panel(&old, TILE_LIGHTS)["tree"]["children"][2];
+    assert_eq!(button["props"]["label"], CHANGE_LIGHTING);
+    assert!(button["props"].get("opens").is_none());
+    assert_eq!(button["id"], "go");
+    assert!(!texts(&panel(&old, PAGE)["tree"]).contains(&CHANGE_LIGHTING.to_string()));
+
+    v.hub_1_8 = true;
+    let new = panels(&v);
+    assert_valid(&new);
+    let button = &panel(&new, TILE_LIGHTS)["tree"]["children"][2];
+    assert_eq!(button["props"]["opens"], "panel:lighting");
+    let kids = panel(&new, PAGE)["tree"]["children"][2]["children"]
+        .as_array()
+        .unwrap();
+    let change = &kids[kids.len() - 2];
+    assert_eq!(change["props"]["label"], CHANGE_LIGHTING);
+    assert_eq!(change["props"]["opens"], "panel:lighting");
+    assert_eq!(kids[kids.len() - 1]["props"]["label"], OPEN);
+    // The other tiles and sections are as they were.
+    for id in [TILE_KEYBOARD, TILE_ART] {
+        assert_eq!(panel(&new, id), panel(&old, id));
     }
 }
 
@@ -504,6 +547,13 @@ fn the_panels_match_the_hub_vectors() {
     let mut states: Vec<(&str, Vec<Value>)> = vec![
         ("Waiting for the keyboard", panels(&view(&[]))),
         ("Connected", panels(&view(&connected()))),
+        (
+            "Connected, a hub that opens the Lighting page",
+            panels(&View {
+                hub_1_8: true,
+                ..view(&connected())
+            }),
+        ),
         (
             "Connected over USB, no battery yet",
             panels(&view(&with(
