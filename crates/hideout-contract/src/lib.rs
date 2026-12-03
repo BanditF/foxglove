@@ -54,7 +54,7 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// 1.6 since spec v1.29 (`[[launch]]` and the button prop `launch`, section 4.11);
 /// 1.7 since spec v1.30 (`label` on `[[launch]]`, the hub-made cold page, section 2.4);
 /// 1.8 since spec v1.31 (the button targets `apps` and `panel:<id>`, which an older hub refuses;
-/// the new `slider` and `color` props, section 5.2).
+/// the new `slider` and `color` props and `secret` on `text_input`, section 5.2).
 pub const HUB_VERSION: Version = Version { major: 1, minor: 8 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test

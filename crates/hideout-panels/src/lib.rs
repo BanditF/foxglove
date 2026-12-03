@@ -26,6 +26,7 @@ pub mod feed;
 pub mod keys;
 pub mod model;
 pub mod render;
+mod secret;
 pub mod sections;
 #[cfg(windows)]
 pub mod stream_io;

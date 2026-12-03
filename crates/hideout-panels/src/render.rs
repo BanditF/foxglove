@@ -6,6 +6,7 @@
 
 use crate::assets::Assets;
 use crate::model::{binding, HostedPanel, Interaction, PanelHost, PanelKey, PanelState};
+use crate::secret::{is_secret, SecretText};
 use crate::stream_view::{self, StreamDraw};
 use crate::streams::{StreamAct, StreamKey, Streams};
 use crate::view::ViewState;
@@ -172,7 +173,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     let swap_grace = host
         .last_seen(&key.module, std::time::Instant::now())
         .is_some_and(|d| d < crate::streams::BACK_GRACE);
-    if let Some((panel, view, facts, assets, keys, streams)) = host.parts(key) {
+    if let Some((panel, view, facts, assets, keys, streams, secrets)) = host.parts(key) {
         let running = panel.state == PanelState::Live
             || (swap_grace && panel.state == PanelState::Greyed("updating".into()));
         if view.refocus.is_some()
@@ -205,6 +206,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             sub: &mut report.sub,
             press: body.press,
             streams,
+            secrets,
             stream_acts: &mut acts,
             running,
             now: std::time::Instant::now(),
@@ -366,6 +368,8 @@ struct Draw<'a> {
     /// Press the first enabled button drawn (Space on a focused tile).
     press: bool,
     streams: &'a Streams,
+    /// What is typed in `secret` fields; it never enters `view`.
+    secrets: &'a mut SecretText,
     stream_acts: &'a mut Vec<StreamAct>,
     running: bool,
     now: std::time::Instant,
@@ -808,6 +812,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             });
         }
         "color" => color(ui, n, &p, &label, d),
+        "text_input" if is_secret(n) => secret_input(ui, n, &p, &label, d),
         "text_input" => text_input(ui, n, &p, d),
         "list" => {
             let items: Vec<String> = p
@@ -1186,6 +1191,60 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
     }
     ui.separator();
     node(ui, &n.children[pick], d);
+}
+
+/// Width of a `secret` field, as the settings form's secret rows draw theirs.
+const SECRET_WIDTH: f32 = 240.0;
+
+/// A `text_input` with `secret` (§5.2, v1.31), after the settings form's secret row: a masked
+/// field and the hub's own **Save**. What is typed is held by the host only, and Enter or Save
+/// sends it once.
+fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Draw) {
+    // Text typed while the field was plain is not carried over.
+    d.view.text.remove(&n.id);
+    let id = d.salt(n).with("secret");
+    let mut text = d.secrets.get(d.key, &n.id);
+    let named = (!label.is_empty()).then(|| ui.label(label).id);
+    let (r, save) = ui
+        .horizontal(|ui| {
+            let mut edit = egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .password(true)
+                .desired_width(SECRET_WIDTH);
+            if let Some(h) = s(p, "hint") {
+                edit = edit.hint_text(h);
+            }
+            let mut r = ui.add(edit);
+            if let Some(name) = named {
+                r = r.labelled_by(name);
+            }
+            let save = ui.add_enabled(!text.is_empty(), egui::Button::new("Save"));
+            (r, save)
+        })
+        .inner;
+    // egui's undo history would hold copies of the text: a secret field has none.
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+        state.clear_undoer();
+        state.store(ui.ctx(), r.id);
+    }
+    if let Some(words) = s(p, "description") {
+        ui.ctx()
+            .accesskit_node_builder(r.id, |a| a.set_description(words));
+    }
+    d.rects.insert(format!("{}#field", n.id), r.rect);
+    d.rects.insert(format!("{}#save", n.id), save.rect);
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if (save.clicked() || enter) && !text.is_empty() {
+        // Only a keyboard send moves the focus, as with a button's `focus_after`.
+        if let Some(to) = s(p, "focus_after").filter(|_| enter || save.has_focus()) {
+            d.view.refocus = Some(to.to_string());
+            d.view.refocus_frame = ui.ctx().cumulative_frame_nr();
+        }
+        d.secrets.set(d.key, &n.id, String::new());
+        d.emit(&n.id, "submit", Value::String(text), false);
+    } else {
+        d.secrets.set(d.key, &n.id, text);
+    }
 }
 
 fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Draw) {

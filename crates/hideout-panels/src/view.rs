@@ -15,7 +15,7 @@ pub struct ViewState {
     pub tab: HashMap<String, String>,
     /// Whether a `section` is open.
     pub open: HashMap<String, bool>,
-    /// Text being typed in a `text_input`.
+    /// Text being typed in a `text_input`. A `secret` field's text never enters it (v1.31).
     pub text: HashMap<String, String>,
     /// Values the user set that wait for the module's answer to their `ui.event` (§5.3). Drawn
     /// in place of the tree's value; a refusal drops them.
@@ -50,7 +50,9 @@ impl ViewState {
         self.scroll.retain(|k, _| ids.contains(k.as_str()));
         self.tab.retain(|k, _| ids.contains(k.as_str()));
         self.open.retain(|k, _| ids.contains(k.as_str()));
-        self.text.retain(|k, _| ids.contains(k.as_str()));
+        let secret = crate::secret::secret_ids(tree);
+        self.text
+            .retain(|k, _| ids.contains(k.as_str()) && !secret.contains(k.as_str()));
         self.held.retain(|k, _| ids.contains(k.as_str()));
         self.optimistic.clear();
         self.restore = true;

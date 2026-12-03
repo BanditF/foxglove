@@ -127,13 +127,32 @@ pub struct UiPatch {
 }
 
 /// `ui.event` (H → M).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UiEvent {
     pub panel: String,
     pub node: String,
     pub kind: String,
     #[serde(default)]
     pub value: serde_json::Value,
+}
+
+/// A `submit` value is what a person typed, and from a `secret` field it is a password or key
+/// (§5.2, v1.31): it is never printed.
+impl std::fmt::Debug for UiEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hidden = serde_json::Value::from("<not shown>");
+        let value = if self.kind == "submit" {
+            &hidden
+        } else {
+            &self.value
+        };
+        f.debug_struct("UiEvent")
+            .field("panel", &self.panel)
+            .field("node", &self.node)
+            .field("kind", &self.kind)
+            .field("value", value)
+            .finish()
+    }
 }
 
 /// `ui.asset.put` (M → H): base64 `data`, at most 256 KiB decoded.
