@@ -1431,17 +1431,24 @@ impl PanelHost {
 
     /// A button's `opens` (v1.4) or a tile click: the module's first `page` panel to open, with
     /// the node to bring into view (`page#<node>`; `settings` is the generated Settings
-    /// section). `None` when the module has no page.
+    /// section). `panel:<id>` (v1.31) is that `page` panel of the same module instead of the
+    /// first. `None` when there is no such page, and for `apps`, which is the hub's own page
+    /// and the window's to open.
     pub fn navigate(&mut self, module: &str, target: &str) -> Option<PanelKey> {
+        if target == "apps" {
+            return None;
+        }
+        let wanted = target.strip_prefix("panel:");
+        let is = |id: &str| wanted.is_none_or(|w| w == id);
         let page = self
             .manifests
             .get(module)
-            .and_then(|m| m.panels.iter().find(|p| p.slot == Slot::Page))
+            .and_then(|m| m.panels.iter().find(|p| p.slot == Slot::Page && is(&p.id)))
             .map(|p| PanelKey::new(module, &p.id))
             .or_else(|| {
                 self.panels
                     .iter()
-                    .find(|p| p.key.module == module && p.slot == Slot::Page)
+                    .find(|p| p.key.module == module && p.slot == Slot::Page && is(&p.key.panel))
                     .map(|p| p.key.clone())
             })?;
         let focus = match target {

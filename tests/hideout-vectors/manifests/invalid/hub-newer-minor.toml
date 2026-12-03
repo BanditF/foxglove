@@ -3,5 +3,5 @@ name = "Example Art"
 version = "0.4.0"
 kind = "service"
 family = "foxglove"
-hub = "1.8"
+hub = "1.9"
 run = ["example-art.exe"]

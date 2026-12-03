@@ -296,8 +296,8 @@ impl TileAnnouncer {
 /// What the user asked of the tray panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayAction {
-    /// Open the module's page (`target` as a button's `opens`: `page`, `page#<node>`,
-    /// `settings`).
+    /// Open what a button's `opens` names about the module (`target`: `page`, `page#<node>`,
+    /// `settings`, `apps`, `panel:<id>`).
     Open { module: String, target: String },
     /// Open Hideout (the main window).
     OpenHub,

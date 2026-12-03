@@ -16,8 +16,9 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// What one draw saw: the screen rect of each node (tab buttons as `<tabs>#<child>`, canvas
-/// shapes as `<canvas>/<shape>`), for hit tests and window-free tests.
+/// What one draw saw: the screen rect of each node (tab buttons as `<tabs>#<child>`, colour
+/// swatches as `<color>#<index>` and its picker as `<color>#picker`, canvas shapes as
+/// `<canvas>/<shape>`), for hit tests and window-free tests.
 #[derive(Debug, Default)]
 pub struct DrawReport {
     pub rects: HashMap<String, Rect>,
@@ -49,7 +50,8 @@ pub struct Glance {
 /// A button that the hub handles itself (§5.2, v1.4): no `ui.event` is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Go {
-    /// `opens`: `"page"`, `"page#<node id>"` or `"settings"`, in the panel's own module.
+    /// `opens`: `"page"`, `"page#<node id>"`, `"settings"`, `"apps"` or `"panel:<id>"`, about
+    /// the panel's own module.
     Open { module: String, target: String },
     /// `action`: one of the module's `[[actions]]`.
     Action { module: String, action: String },
@@ -763,15 +765,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 d.emit(&n.id, "change", Value::Bool(on), true);
             }
         }
-        "slider" => {
-            let (lo, hi) = (f(&p, "min").unwrap_or(0.0), f(&p, "max").unwrap_or(1.0));
-            let mut v = f(&p, "value").unwrap_or(lo);
-            let r = ui.add(egui::Slider::new(&mut v, lo..=hi.max(lo)).text(&label));
-            if r.changed() {
-                let value = serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number);
-                d.emit(&n.id, "change", value, true);
-            }
-        }
+        "slider" => slider(ui, n, &p, &label, d),
         "choice" => {
             let options: Vec<String> = p
                 .get("options")
@@ -813,14 +807,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 });
             });
         }
-        "color" => {
-            let hex = s(&p, "value").unwrap_or("#000000");
-            let mut c = Color32::from_hex(hex).unwrap_or(Color32::BLACK);
-            if ui.color_edit_button_srgba(&mut c).changed() {
-                let v = format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
-                d.emit(&n.id, "change", Value::String(v), true);
-            }
-        }
+        "color" => color(ui, n, &p, &label, d),
         "text_input" => text_input(ui, n, &p, d),
         "list" => {
             let items: Vec<String> = p
@@ -968,6 +955,197 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             ui.label(RichText::new("Needs a newer Hideout").color(ui.visuals().warn_fg_color));
         }
     }
+}
+
+/// What stands in a slider's place when there is no reading (v1.31).
+const NOT_REPORTED: &str = "not reported yet";
+
+/// How many `step`s Page Up and Page Down move a focused slider.
+const PAGE_STEPS: f64 = 5.0;
+
+/// A `slider` (§5.2). With no value (absent, `null` or not a number) it draws its words and
+/// [`NOT_REPORTED`] where the slider would be: no handle, no event, never the minimum. With
+/// `commit: "release"` a drag or press sends once, when the button comes up; a key step, an
+/// assistive step or a typed value sends at once.
+fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Draw) {
+    let name = s(p, "name");
+    let Some(reported) = f(p, "value") else {
+        d.view.held.remove(&n.id);
+        let line = if label.is_empty() {
+            let mut line = NOT_REPORTED.to_string();
+            line[..1].make_ascii_uppercase();
+            line
+        } else {
+            format!("{label}: {NOT_REPORTED}")
+        };
+        d.texts.push(line.clone());
+        // At the slider's height, so the page doesn't move when the reading arrives.
+        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(
+            size,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| ui.label(RichText::new(line).weak()),
+        );
+        return;
+    };
+    let lo = f(p, "min").unwrap_or(0.0);
+    let hi = f(p, "max").unwrap_or(1.0).max(lo);
+    let step = f(p, "step").filter(|s| *s > 0.0);
+    let release = s(p, "commit") == Some("release");
+    let now = ui.ctx().cumulative_frame_nr();
+    // A hold that stopped being drawn (the page went away mid-drag) is not sent later.
+    if d.view
+        .held
+        .get(&n.id)
+        .is_some_and(|(_, seen)| now > seen.saturating_add(2))
+    {
+        d.view.held.remove(&n.id);
+    }
+    let held = d.view.held.get(&n.id).map(|(v, _)| *v);
+    let mut v = held.unwrap_or(reported);
+    // `Edits`: a reported value off the step or outside the range is shown as it is, and only
+    // the user's own change is a change.
+    let mut widget = egui::Slider::new(&mut v, lo..=hi).clamping(egui::SliderClamping::Edits);
+    // egui names a slider after its words and ties it to them. A `name` of its own needs the
+    // words drawn apart, or a screen reader would still read the words.
+    if name.is_none() {
+        widget = widget.text(label);
+    }
+    if let Some(step) = step {
+        widget = widget.step_by(step);
+    }
+    if let Some(suffix) = s(p, "suffix") {
+        widget = widget.suffix(suffix);
+    }
+    if release {
+        // A typed value counts when it is entered, not at each keystroke.
+        widget = widget.update_while_editing(false);
+    }
+    let r = if name.is_none() || label.is_empty() {
+        ui.add(widget)
+    } else {
+        ui.horizontal(|ui| {
+            let r = ui.add(widget);
+            ui.label(label);
+            r
+        })
+        .inner
+    };
+    let mut changed = r.changed();
+    // Page Up and Page Down: five steps.
+    if let (Some(step), true) = (step, r.has_focus()) {
+        let pages = ui.input_mut(|i| {
+            let none = egui::Modifiers::NONE;
+            i.count_and_consume_key(none, egui::Key::PageUp) as f64
+                - i.count_and_consume_key(none, egui::Key::PageDown) as f64
+        });
+        let to = (v + pages * PAGE_STEPS * step).clamp(lo, hi);
+        if pages != 0.0 && to != v {
+            v = to;
+            changed = true;
+        }
+    }
+    if let Some(name) = name {
+        let (enabled, name) = (ui.is_enabled(), name.to_string());
+        r.widget_info(|| egui::WidgetInfo::slider(enabled, v, &name));
+    }
+    if release && r.is_pointer_button_down_on() {
+        if changed || held.is_some() {
+            d.view.held.insert(n.id.clone(), (v, now));
+        }
+        return;
+    }
+    if d.view.held.remove(&n.id).is_some() || changed {
+        let value = serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number);
+        d.emit(&n.id, "change", value, true);
+    }
+}
+
+/// A named swatch of a `color` node: `{name, value}`.
+fn swatches(p: &Map<String, Value>) -> Vec<(&str, &str, Color32)> {
+    p.get("swatches")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let name = s.get("name")?.as_str()?;
+            let value = s.get("value")?.as_str()?;
+            Some((name, value, Color32::from_hex(value).ok()?))
+        })
+        .collect()
+}
+
+/// A `color` (§5.2): its words, its named swatches (a press sends that value) and, unless
+/// `picker` is false, the picker button. The swatch of the current value wears a ring and says
+/// "selected"; with no value, none does.
+fn color(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Draw) {
+    let current = s(p, "value").and_then(|v| Color32::from_hex(v).ok());
+    let picker = p.get("picker").and_then(Value::as_bool).unwrap_or(true);
+    let name = s(p, "name").unwrap_or(label);
+    ui.horizontal_wrapped(|ui| {
+        if !label.is_empty() {
+            d.texts.push(label.to_string());
+            ui.label(label);
+        }
+        for (i, (swatch, value, fill)) in swatches(p).into_iter().enumerate() {
+            let selected = current == Some(fill);
+            let side = ui.spacing().interact_size.y.max(24.0);
+            let (rect, r) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+            let v = ui.visuals();
+            let inner = rect.shrink(4.0);
+            ui.painter().rect_filled(inner, 3.0, fill);
+            // An edge in the text colour, so a swatch near the page's own fill still shows.
+            ui.painter().rect_stroke(
+                inner,
+                3.0,
+                Stroke::new(1.0_f32, v.weak_text_color()),
+                egui::StrokeKind::Inside,
+            );
+            if selected {
+                ui.painter().rect_stroke(
+                    rect.shrink(1.0),
+                    5.0,
+                    Stroke::new(2.0_f32, v.strong_text_color()),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if r.has_focus() || r.hovered() {
+                ui.painter().rect_stroke(
+                    rect.expand(1.0),
+                    6.0,
+                    v.selection.stroke,
+                    egui::StrokeKind::Outside,
+                );
+            }
+            let said = if selected {
+                format!("{swatch}, selected")
+            } else {
+                swatch.to_string()
+            };
+            let r = r.on_hover_text(swatch);
+            let enabled = ui.is_enabled();
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &said));
+            d.rects.insert(format!("{}#{i}", n.id), r.rect);
+            if r.clicked() {
+                d.emit(&n.id, "change", Value::String(value.to_string()), true);
+            }
+        }
+        if picker {
+            let mut c = current.unwrap_or(Color32::BLACK);
+            let r = ui.color_edit_button_srgba(&mut c);
+            if !name.is_empty() {
+                let enabled = ui.is_enabled();
+                r.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::ColorButton, enabled, name)
+                });
+            }
+            d.rects.insert(format!("{}#picker", n.id), r.rect);
+            if r.changed() {
+                let v = format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+                d.emit(&n.id, "change", Value::String(v), true);
+            }
+        }
+    });
 }
 
 fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {

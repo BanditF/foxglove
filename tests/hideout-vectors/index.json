@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.30",
+  "contract": "1.31",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -574,7 +574,7 @@
       ],
       "result": "invalid",
       "id": "manifest.hub",
-      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8.)"
+      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8; v1.31: it serves 1.8, so the vector says 1.9.)"
     },
     "manifests/invalid/hub-newer-minor-new-key.toml": {
       "spec": [
@@ -4258,6 +4258,40 @@
       "result": "invalid",
       "id": "ui.prop",
       "note": "page#<node id> (v1.4) needs a node id."
+    },
+    "panels/valid/controls.json": {
+      "spec": [
+        "5.2"
+      ],
+      "result": "valid",
+      "note": "v1.31: slider name, suffix, step, commit and a missing value; colour label, swatches and picker; opens apps and panel:<id>."
+    },
+    "panels/invalid/button-opens-empty-panel.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "panel:<id> (v1.31) needs a panel id."
+    },
+    "panels/invalid/slider-step-zero.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "slider step (v1.31) is a number above 0."
+    },
+    "panels/invalid/color-swatch-not-hex.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "a colour swatch value (v1.31) is #rrggbb."
     },
     "panels/invalid/button-opens-and-action.json": {
       "spec": [

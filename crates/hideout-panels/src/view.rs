@@ -20,6 +20,9 @@ pub struct ViewState {
     /// Values the user set that wait for the module's answer to their `ui.event` (§5.3). Drawn
     /// in place of the tree's value; a refusal drops them.
     pub optimistic: HashMap<String, Value>,
+    /// A `commit: "release"` slider held by the pointer: the value under it and the frame it was
+    /// last seen held. Sent when the button comes up (v1.31).
+    pub held: HashMap<String, (f64, u64)>,
     /// A node to bring into view on the next draw (a button's `opens = "page#<node>"`, v1.4);
     /// a `section` there opens. Cleared once drawn.
     pub focus: Option<String>,
@@ -48,6 +51,7 @@ impl ViewState {
         self.tab.retain(|k, _| ids.contains(k.as_str()));
         self.open.retain(|k, _| ids.contains(k.as_str()));
         self.text.retain(|k, _| ids.contains(k.as_str()));
+        self.held.retain(|k, _| ids.contains(k.as_str()));
         self.optimistic.clear();
         self.restore = true;
     }

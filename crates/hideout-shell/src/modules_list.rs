@@ -208,6 +208,12 @@ pub fn turn_on_failed(name: Option<&str>, why: &str) -> String {
 pub const TRY_AGAIN: &str = "Try again";
 pub const CLOSE: &str = "Close";
 
+/// The temporary egui data that asks the list to give one app's row the keyboard focus and
+/// bring it into view (a `String`, the app's id).
+pub fn focus_row_id() -> egui::Id {
+    egui::Id::new("hub.modules.focus_row")
+}
+
 /// Where a Remove from Hideout stands for one row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removal {
@@ -1555,11 +1561,12 @@ pub fn page_ui_with_head(
                             // Asked by the page (after an update): a row with no main button
                             // yet (the app is starting) takes it on Open, the stable widget.
                             if r.primary.is_none() {
-                                let want = egui::Id::new("hub.modules.focus_row");
+                                let want = focus_row_id();
                                 if ui.data(|d| d.get_temp::<String>(want)).as_deref()
                                     == Some(r.id.as_str())
                                 {
                                     b.request_focus();
+                                    b.scroll_to_me(None);
                                     ui.data_mut(|d| d.remove::<String>(want));
                                 }
                             }
@@ -1578,11 +1585,12 @@ pub fn page_ui_with_head(
                                 let waits = r.saving || (r.checking && p.does == Does::TryAgain);
                                 let resp = ui.add_enabled(!r.checking || waits, b);
                                 // Asked by the page (after an update): once, for this row.
-                                let want = egui::Id::new("hub.modules.focus_row");
+                                let want = focus_row_id();
                                 if ui.data(|d| d.get_temp::<String>(want)).as_deref()
                                     == Some(r.id.as_str())
                                 {
                                     resp.request_focus();
+                                    resp.scroll_to_me(None);
                                     ui.data_mut(|d| d.remove::<String>(want));
                                 }
                                 if waits {
