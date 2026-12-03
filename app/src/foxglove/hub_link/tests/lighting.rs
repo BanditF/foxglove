@@ -171,6 +171,12 @@ fn lighting(rig: &Rig) -> String {
 #[test]
 fn each_control_asks_the_keyboard_for_what_it_says() {
     let desk = Fake::new();
+    // A palette with effects of its own, so its pills are on the card.
+    let harmony = palette_file::bundled()
+        .iter()
+        .find(|p| !pal::effects(p).is_empty())
+        .expect("a palette with effects");
+    desk.with(|s| s.view.palette.chosen = harmony.name.clone());
     let mut rig = page(&desk, &granted(), &board());
     assert!(
         lighting(&rig).contains("lt-brightness"),
@@ -183,8 +189,7 @@ fn each_control_asks_the_keyboard_for_what_it_says() {
         sat,
         brightness,
     };
-    let chosen = desk.with(|s| s.view.palette.chosen.clone());
-    let look = pal::effects(pal::of(&chosen))[0];
+    let look = pal::effects(harmony)[0];
     let other = &palette_file::bundled()[1];
     let red = crate::foxglove::accent::hue_sat(255, 0, 0);
     for (node, kind, value, want) in [
@@ -231,6 +236,9 @@ fn each_control_asks_the_keyboard_for_what_it_says() {
         assert_eq!(used(&mut rig, node, kind, value), Ok(()), "{node}");
         assert_eq!(desk.acted(), [want], "{node}");
     }
+    // On again, as the page draws a change on its way.
+    assert_eq!(used(&mut rig, "lt-turn-on", "click", Value::Null), Ok(()));
+    desk.acted();
     // The page's own control asks the keyboard for nothing.
     assert_eq!(used(&mut rig, "lt-custom", "change", json!(true)), Ok(()));
     redraw(&mut rig, &board());

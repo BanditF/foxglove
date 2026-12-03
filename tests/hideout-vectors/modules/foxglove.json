@@ -71,7 +71,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -294,7 +294,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -531,6 +531,300 @@
                 "id": "glance",
                 "props": {
                   "tone": "ok",
+                  "value": "Connected over Bluetooth"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Left 77 % · Right 91 %"
+                },
+                "type": "label"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lights",
+          "slot": "tile",
+          "title": "Keyboard lights",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "active",
+                  "value": "Solid · 80 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Orange"
+                },
+                "type": "label"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "label": "Change lighting",
+                  "opens": "panel:lighting"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "image",
+          "id": "art",
+          "slot": "tile",
+          "title": "Keyboard art",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "ok",
+                  "value": "Fox walk"
+                },
+                "type": "value"
+              },
+              {
+                "id": "sub",
+                "props": {
+                  "text": "Built-in set"
+                },
+                "type": "label"
+              },
+              {
+                "id": "go",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "tile",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "keyboard",
+          "id": "page",
+          "slot": "page",
+          "title": "Foxglove",
+          "tree": {
+            "children": [
+              {
+                "id": "intro",
+                "props": {
+                  "text": "Your keyboard, its lights and its art, as the Foxglove app sees them."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "keyboard-name",
+                    "props": {
+                      "text": "Eyelash Corne"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "keyboard-link",
+                    "props": {
+                      "text": "Connected over Bluetooth, profile 2"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "keyboard-layer",
+                    "props": {
+                      "text": "Layer GAME"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "keyboard-meter-left",
+                    "props": {
+                      "label": "Left battery 77 %",
+                      "max": 100,
+                      "value": 77
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "keyboard-meter-right",
+                    "props": {
+                      "label": "Right battery 91 %",
+                      "max": 100,
+                      "value": 91
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "go-keyboard",
+                    "props": {
+                      "label": "Open Foxglove settings"
+                    },
+                    "type": "button"
+                  }
+                ],
+                "id": "keyboard",
+                "props": {
+                  "title": "Keyboard"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lights-effect",
+                    "props": {
+                      "text": "Effect: Solid"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "lights-meter-brightness",
+                    "props": {
+                      "label": "Brightness: 80 %",
+                      "max": 100,
+                      "value": 80
+                    },
+                    "type": "meter"
+                  },
+                  {
+                    "id": "lights-colour",
+                    "props": {
+                      "text": "Colour: Orange"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "go-lighting",
+                    "props": {
+                      "label": "Change lighting",
+                      "opens": "panel:lighting"
+                    },
+                    "type": "button"
+                  },
+                  {
+                    "id": "go-lights",
+                    "props": {
+                      "label": "Open Foxglove settings"
+                    },
+                    "type": "button"
+                  }
+                ],
+                "id": "lights",
+                "props": {
+                  "title": "Keyboard lights"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "art-name",
+                    "props": {
+                      "text": "Fox walk"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "art-from",
+                    "props": {
+                      "text": "Built-in set"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "go-art",
+                    "props": {
+                      "label": "Open Foxglove settings"
+                    },
+                    "type": "button"
+                  }
+                ],
+                "id": "art",
+                "props": {
+                  "title": "Keyboard art"
+                },
+                "type": "section"
+              }
+            ],
+            "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Connected, a hub that opens the Lighting page"
+    },
+    {
+      "panels": [
+        {
+          "icon": "keyboard",
+          "id": "keyboard",
+          "slot": "tile",
+          "title": "Keyboard",
+          "tree": {
+            "children": [
+              {
+                "id": "glance",
+                "props": {
+                  "tone": "ok",
                   "value": "Connected over USB"
                 },
                 "type": "value"
@@ -579,7 +873,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -853,7 +1147,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -1076,7 +1370,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -1345,7 +1639,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -1637,7 +1931,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -1929,7 +2223,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -2214,7 +2508,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -2500,7 +2794,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -2793,7 +3087,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -3078,7 +3372,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -3377,7 +3671,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -3669,7 +3963,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -3972,7 +4266,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -4291,7 +4585,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -4610,7 +4904,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -4929,7 +5223,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -5239,7 +5533,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -5549,7 +5843,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -5852,7 +6146,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -6163,7 +6457,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -6474,7 +6768,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -6784,7 +7078,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -7103,7 +7397,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -7561,7 +7855,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -8027,7 +8321,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -8486,7 +8780,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -8944,7 +9238,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -9371,7 +9665,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -9681,7 +9975,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -10132,7 +10426,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -10597,7 +10891,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -11055,7 +11349,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -11513,7 +11807,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -11971,7 +12265,7 @@
               {
                 "id": "go",
                 "props": {
-                  "label": "Open Foxglove settings"
+                  "label": "Change lighting"
                 },
                 "type": "button"
               }
@@ -15122,7 +15416,7 @@
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Bandit HUD changes the keyboard's lights now."
+                  "text": "Bandit HUD changes the keyboard's lights now. Change them there."
                 },
                 "type": "label"
               }

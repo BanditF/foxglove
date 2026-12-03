@@ -262,6 +262,31 @@ mod tests {
         device
     }
 
+    /// A keymap with one RGB key, learned: the page offers changes only through `&rgb_ug`.
+    fn learn_rgb_key() {
+        use zmk_studio_api::proto::zmk::keymap::{BehaviorBinding, Keymap, Layer};
+        use zmk_studio_api::{Behavior, ResolvedLayer, UnderglowCommand};
+
+        let resolved = [ResolvedLayer {
+            id: 0,
+            name: "Base".into(),
+            bindings: vec![Behavior::Underglow(UnderglowCommand::On)],
+        }];
+        let raw = Keymap {
+            layers: vec![Layer {
+                id: 0,
+                name: String::new(),
+                bindings: vec![BehaviorBinding {
+                    behavior_id: i32::from(UNDERGLOW),
+                    param1: 1,
+                    param2: 0,
+                }],
+            }],
+            ..Default::default()
+        };
+        crate::foxglove::keyboard_actions::learn(&resolved, &raw, None);
+    }
+
     fn view() -> View {
         crate::foxglove::lights_page::live_view(None)
     }
@@ -279,6 +304,7 @@ mod tests {
         let (arrived, first) = channel();
         *board.arrived.lock().unwrap() = Some(arrived);
         let _pinned = devices::pin_fake(keyboard(board.clone()));
+        learn_rgb_key();
         let (told, changes) = channel();
         let _listening = ks::on_lights_changed(move || {
             let _ = told.send(());
@@ -304,6 +330,7 @@ mod tests {
         }
         // `&rgb_ug` 1 switches the lights on.
         assert_eq!(*board.commands.lock().unwrap(), [(1, 0)]);
+        crate::foxglove::keyboard_actions::forget();
     }
 
     #[test]
