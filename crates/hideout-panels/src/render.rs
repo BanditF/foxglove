@@ -68,28 +68,82 @@ pub fn panel_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawReport
     panel_body(host, ui, key, Body::PAGE)
 }
 
-/// [`panel_ui`] without the state line: the hub drew the crash bar or the stopped card above it
-/// (docs/hideout-supervisor-ux.md), which already say the state.
-pub fn panel_ui_quiet(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawReport {
-    panel_body(
-        host,
-        ui,
-        key,
-        Body {
-            banner: false,
-            ..Body::PAGE
-        },
-    )
+/// A module's page as the hub shows it: its state and notice lines, which stay in sight, then
+/// its tree and the hub's Keys and Settings (§4.7) in one scroll area. With the sections after the tree's own area, a page taller than the window
+/// left them below its bottom edge, where nothing could scroll to them (#1117). `quiet` leaves
+/// out the state line: the hub drew the crash bar or the stopped card above the page
+/// (docs/hideout-supervisor-ux.md), which already say the state. The offset is kept in the view
+/// state under the tree's root, as the tree's own area keeps it (§5.6).
+pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> DrawReport {
+    let Some(root) = host.panel(key).map(|p| p.tree.id.clone()) else {
+        return DrawReport::default();
+    };
+    // Above the scroll area: why a press was refused, or why the controls are greyed, shows
+    // wherever the page is scrolled to.
+    let header_panicked = panel_header(host, ui, key, !quiet);
+    // A stopped panel draws no tree: the short page neither takes the kept place nor writes
+    // over it.
+    let stopped = |host: &PanelHost| {
+        host.panel(key)
+            .is_some_and(|p| matches!(p.state, PanelState::Broken | PanelState::Quarantined))
+    };
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(node_salt(key, &root))
+        .auto_shrink([false, true]);
+    let kept = host
+        .view(key)
+        .filter(|v| v.restore && !stopped(host))
+        .and_then(|v| v.scroll.get(&root));
+    if let Some([x, y]) = kept {
+        area = area.scroll_offset(Vec2::new(*x, *y));
+    }
+    let body = Body {
+        header: false,
+        banner: false,
+        scroll: false,
+        press: false,
+    };
+    let output = area.show(ui, |ui| {
+        let report = panel_body(host, ui, key, body);
+        crate::sections::page_sections_ui(host, ui, key);
+        report
+    });
+    if !stopped(host) {
+        let o = output.state.offset;
+        host.view_mut(key).scroll.insert(root, [o.x, o.y]);
+    }
+    let mut report = output.inner;
+    report.panicked |= header_panicked;
+    report
+}
+
+/// [`draw_header`] for [`page_ui`], covered as [`panel_body`] covers a body: whether it
+/// panicked.
+fn panel_header(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, banner: bool) -> bool {
+    let mut panicked = false;
+    host.breadcrumb = Some(key.clone());
+    if let Some((panel, ..)) = host.parts(key) {
+        if catch_unwind(AssertUnwindSafe(|| draw_header(ui, panel, banner))).is_err() {
+            log::error!("{}/{}: drawing the panel panicked", key.module, key.panel);
+            panel.state = PanelState::Broken;
+            panicked = true;
+        }
+    }
+    host.breadcrumb = None;
+    panicked
 }
 
 /// How a panel body draws.
 #[derive(Clone, Copy)]
 struct Body {
+    /// The lines above the tree ([`draw_header`]); [`page_ui`] draws them itself.
+    header: bool,
     /// The state line above a panel that isn't live.
     banner: bool,
-    /// In a scroll area (pages). A tile has a small fixed body (the tile caps, §5.5) and never
-    /// scrolls: in the tray grid a scroll area clipped it at its minimum height, which cut off
-    /// a fourth row (the Focus timer's Pause under its meter, #991).
+    /// In a scroll area of its own ([`page_ui`] brings one). A tile has a small fixed body (the
+    /// tile caps, §5.5) and never scrolls: in the tray grid a scroll area clipped it at its
+    /// minimum height, which cut off a fourth row (the Focus timer's Pause under its meter,
+    /// #991).
     scroll: bool,
     /// Press the body's button this draw (Space on a focused tile).
     press: bool,
@@ -97,6 +151,7 @@ struct Body {
 
 impl Body {
     const PAGE: Body = Body {
+        header: true,
         banner: true,
         scroll: true,
         press: false,
@@ -286,6 +341,10 @@ pub fn ellipsize(text: &str, max: usize) -> String {
     out
 }
 
+fn node_salt(key: &PanelKey, node: &str) -> egui::Id {
+    egui::Id::new(("hideout.panel", &key.module, &key.panel, node))
+}
+
 struct Draw<'a> {
     key: &'a PanelKey,
     /// The panel is the module's `page`: the only place a `launch` button works.
@@ -342,7 +401,7 @@ impl Draw<'_> {
     }
 
     fn salt(&self, n: &Node) -> egui::Id {
-        egui::Id::new(("hideout.panel", &self.key.module, &self.key.panel, &n.id))
+        node_salt(self.key, &n.id)
     }
 
     /// A scroll area keyed by node id whose offset lives in the view state (§5.6).
@@ -399,15 +458,17 @@ fn cold_line(ui: &mut Ui, text: &str, color: Option<egui::Color32>) {
     });
 }
 
-fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
-    if let (PanelState::Cold { line }, true) = (&panel.state, body.banner) {
+/// What the hub says above a panel's tree: the state line (with `banner`), a cold page's note
+/// and why the last press was refused.
+fn draw_header(ui: &mut Ui, panel: &HostedPanel, banner: bool) {
+    if let (PanelState::Cold { line }, true) = (&panel.state, banner) {
         // The hub's own page: its line in the text colour (nothing is wrong with the page), the
         // outcome of the last press under it.
         cold_line(ui, line, None);
     } else if let Some(b) = panel
         .state
         .banner(&panel.module_name)
-        .filter(|_| body.banner && !matches!(panel.state, PanelState::Cold { .. }))
+        .filter(|_| banner && !matches!(panel.state, PanelState::Cold { .. }))
     {
         let label = ui.label(RichText::new(b).color(ui.visuals().warn_fg_color));
         // The state or error id lives in the tooltip, not in the line a person reads.
@@ -427,6 +488,12 @@ fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
             a.set_live(egui::accesskit::Live::Polite);
             a.set_label(n.as_str());
         });
+    }
+}
+
+fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
+    if body.header {
+        draw_header(ui, panel, body.banner);
     }
     // Broken and quarantined panels draw nothing more: drawing is what failed.
     if matches!(panel.state, PanelState::Broken | PanelState::Quarantined) {
@@ -814,7 +881,11 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 );
                 return;
             }
-            let r = ui.add_visible(value.is_some(), bar);
+            let r = if value.is_some() && !label.is_empty() {
+                meter_with_text(ui, bar, v, &label)
+            } else {
+                ui.add_visible(value.is_some(), bar)
+            };
             // With no words to draw, `name` is the meter's screen-reader-only name: the value
             // beside it already says the number. An undrawn bar has no name either.
             if let (true, true, Some(name)) = (value.is_some(), label.is_empty(), s(&p, "name")) {
@@ -977,6 +1048,48 @@ fn markdown(ui: &mut Ui, text: &str) {
     }
 }
 
+/// A progress bar with readable text. egui writes the text in one colour across the whole bar
+/// (`selection.stroke`, here the colour for text on the accent), so past the fill it was dark on
+/// the dark track (#1117). egui's own copy is left unpainted (it still names the node for screen
+/// readers) and the text is painted twice, cut at the fill's edge: the on-accent colour over the
+/// fill, the text colour over the track. The corners are the widgets', not egui's pill, so the
+/// fill's edge is straight where the text crosses it.
+fn meter_with_text(
+    ui: &mut Ui,
+    bar: egui::ProgressBar,
+    progress: f32,
+    text: &str,
+) -> egui::Response {
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let before = ui.visuals().override_text_color;
+    ui.visuals_mut().override_text_color = Some(Color32::TRANSPARENT);
+    let r = ui.add(bar.corner_radius(radius));
+    ui.visuals_mut().override_text_color = before;
+    if !ui.is_rect_visible(r.rect) {
+        return r;
+    }
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    // The fill and the text's place as egui's `ProgressBar` has them.
+    let round = f32::from(radius.sw.max(radius.nw)).min(r.rect.height() / 2.0);
+    let edge = r.rect.left() + (r.rect.width() * progress).max(2.0 * round);
+    let at = r.rect.left_center() + Vec2::new(ui.spacing().item_spacing.x, -galley.size().y / 2.0);
+    let (mut fill, mut track) = (r.rect, r.rect);
+    fill.max.x = edge.min(r.rect.right());
+    track.min.x = fill.max.x;
+    let v = ui.visuals();
+    for (part, colour) in [(fill, v.selection.stroke.color), (track, v.text_color())] {
+        ui.painter()
+            .with_clip_rect(part.intersect(ui.clip_rect()))
+            .galley_with_override_text_color(at, galley.clone(), colour);
+    }
+    r
+}
+
 /// A retained set of shapes (§5.2): drawn from their props, a click returns the shape id. A
 /// streamed canvas takes each shape's colour from the stream's last frame (in declared order)
 /// and scales uniformly to the node's width (§5.2 v1.5, UX sizing).
@@ -1098,6 +1211,7 @@ pub(crate) fn tile_body(
         ui,
         key,
         Body {
+            header: true,
             banner: false,
             scroll: false,
             press,

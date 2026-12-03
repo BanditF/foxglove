@@ -3198,13 +3198,9 @@ impl Hub {
                 }
                 if let Some(starting) = greyed {
                     // Held while starting: the panel's own "Starting." line would be wrong.
-                    let report = if own || (starting && held.is_some()) {
-                        hideout_panels::panel_ui_quiet(&mut self.panels, ui, &key)
-                    } else {
-                        hideout_panels::panel_ui(&mut self.panels, ui, &key)
-                    };
-                    // Keys and Settings, drawn by the hub after the module's tree (4.7).
-                    hideout_panels::page_sections_ui(&mut self.panels, ui, &key);
+                    let quiet = own || (starting && held.is_some());
+                    // The module's tree, then the hub's Keys and Settings (4.7), scrolling as one.
+                    let report = hideout_panels::page_ui(&mut self.panels, ui, &key, quiet);
                     self.go(report.go);
                 }
             }
