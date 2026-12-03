@@ -9,8 +9,7 @@ use super::lights_page::{card_pick, Draft, Intent, View};
 #[derive(Debug, PartialEq)]
 pub enum Acted {
     /// A change to the keyboard's lights, and what became of it as it was asked.
-    // The hub's Lighting page reads it (#1696, the next PR).
-    Sent(#[cfg_attr(not(test), allow(dead_code))] ks::Sending),
+    Sent(ks::Sending),
     /// Anything else, carried out.
     Done,
     /// It opens or belongs to something of a page's own: the caller's to do.
@@ -265,6 +264,46 @@ mod tests {
 
     fn view() -> View {
         crate::foxglove::lights_page::live_view(None)
+    }
+
+    #[test]
+    fn a_change_made_on_hideouts_lighting_page_reaches_the_keyboard() {
+        use crate::foxglove::hub_lights::{App, Lights};
+        use crate::foxglove::hub_panels::Source;
+
+        let _state = devices::STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::foxglove::store::test_config_dir();
+        let board = Arc::new(Board::default());
+        let (arrived, first) = channel();
+        *board.arrived.lock().unwrap() = Some(arrived);
+        let _pinned = devices::pin_fake(keyboard(board.clone()));
+        let (told, changes) = channel();
+        let _listening = ks::on_lights_changed(move || {
+            let _ = told.send(());
+        });
+        let mut page = Lights::default();
+        page.set_desk(Box::new(App));
+        let (woke, reads) = channel();
+        page.set_wake(Arc::new(move || {
+            let _ = woke.send(());
+        }));
+        page.page(Some(true), None, Some(Source::Keyboard));
+        reads.recv_timeout(WAIT).expect("the page reads the lights");
+        page.read_done();
+
+        assert_eq!(
+            page.event("lt-on", "change", &serde_json::json!(true)),
+            Ok(())
+        );
+        first.recv_timeout(WAIT).expect("the change goes out");
+        board.answer_the_held_one();
+        while ks::invoking() {
+            changes.recv_timeout(WAIT).expect("the change ends");
+        }
+        // `&rgb_ug` 1 switches the lights on.
+        assert_eq!(*board.commands.lock().unwrap(), [(1, 0)]);
     }
 
     #[test]

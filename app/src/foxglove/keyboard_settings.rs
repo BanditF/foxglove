@@ -162,8 +162,6 @@ pub fn last_action() -> Option<(String, String)> {
 
 /// How lighting changes last ended, with the label: of those sent in one line the first that
 /// failed, else the newest.
-// The hub's Lighting page words failures from this (#1696, the next PR).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn lights_result() -> Option<(String, Outcome)> {
     super::services::lock_or_reset(&LIGHTS_RESULT).clone()
 }
@@ -294,7 +292,8 @@ impl Tie {
     }
 }
 
-fn paused() -> bool {
+/// Foxglove is paused, as keyboard commands see it.
+pub fn paused() -> bool {
     #[cfg(test)]
     if *super::services::lock_or_reset(&PAUSED_FOR) == Some(super::devices::test_thread()) {
         return true;
@@ -398,8 +397,6 @@ static LIGHTS_LISTENERS: Mutex<Vec<LightsListener>> = Mutex::new(Vec::new());
 static NEXT_LISTENER: AtomicU64 = AtomicU64::new(0);
 
 /// Keeps a listener of [`on_lights_changed`]; dropping it removes the listener.
-// Held by the hub link (#1696, the next PR).
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct LightsSubscription(u64);
 
 impl Drop for LightsSubscription {
@@ -412,8 +409,6 @@ impl Drop for LightsSubscription {
 /// been sent (however it ended) and when the right half's sync setting has been answered, until
 /// the subscription is dropped. It runs on whichever thread noticed, with the listener list
 /// locked: only enqueue work there.
-// The hub link wakes on this (#1696, the next PR).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn on_lights_changed(notify: impl Fn() + Send + 'static) -> LightsSubscription {
     let id = NEXT_LISTENER.fetch_add(1, Ordering::Relaxed);
     super::services::lock_or_reset(&LIGHTS_LISTENERS).push((id, Box::new(notify)));
@@ -532,12 +527,13 @@ pub fn rgb_state(ctx: &egui::Context) -> Option<RgbState> {
             ctx.request_repaint();
         });
     }
-    let elapsed = RGB_READ_AT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .map_or(0, |at| at.elapsed().as_secs());
-    let state = *RGB_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    state.map(|s| shown(s, elapsed, RIGHT_LIVE.load(Ordering::Relaxed)))
+    shown_rgb_state()
+}
+
+/// Both halves' lights as last read and as the UI shows them now, without asking the keyboard.
+pub fn shown_rgb_state() -> Option<RgbState> {
+    let elapsed = last_read().map_or(0, |at| at.elapsed().as_secs());
+    cached_rgb_state().map(|s| shown(s, elapsed, RIGHT_LIVE.load(Ordering::Relaxed)))
 }
 
 /// `s` as the UI shows it. With right-half events (HELLO bit 20) a change would have come as

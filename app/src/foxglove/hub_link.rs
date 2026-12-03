@@ -96,6 +96,8 @@ const GRANT_REGISTRY: &str = "facts.read:module.*";
 /// the look that lights something (and it ends with it); the hub counts the subscription as a
 /// listener, so the sensors app samples only meanwhile.
 const GRANT_SENSORS: &str = "facts.read:sensor.*";
+/// The grant that lets the module use the keyboard.
+const GRANT_KEYBOARD: &str = "device.hid:keyboard";
 /// The Foxglove API this module serves: the plugin API's own version, so a client built for it
 /// (the CLI, the SDK) is not refused with code 7. A test keeps it, `module.toml` and the crate
 /// constant equal.
@@ -365,6 +367,8 @@ struct Hub {
     we_keys: Vec<String>,
     /// Told the hub's `starts_at_sign_in` fact (a change, or its first sight); `None` ignores it.
     signin: Option<Box<dyn Fn(bool) + Send>>,
+    /// The Lighting page's wiring (#1696).
+    lights: super::hub_lights::Lights,
 }
 
 /// The hub fact saying Hideout starts at sign-in (read-only).
@@ -428,6 +432,14 @@ impl Handler for Hub {
             }
             return;
         }
+        if method == "ui.visibility" {
+            if params["panel"].as_str() == Some(super::hub_lighting::PANEL) {
+                if let Some(state) = params["state"].as_str() {
+                    self.lights.visibility(state);
+                }
+            }
+            return;
+        }
         if method != "facts.changed" {
             return;
         }
@@ -479,8 +491,15 @@ impl Handler for Hub {
             self.resumed = true;
             return Ok(json!({}));
         }
+        let part = super::hub_panels::Part::of_event(&event.panel, &event.node);
+        if event.panel == super::hub_lighting::PANEL && part.is_none() {
+            return match self.lights.event(&event.node, &event.kind, &event.value) {
+                Ok(()) => Ok(json!({})),
+                Err(why) => Err(RpcError::new(code::INVALID_PARAMS, &why)),
+            };
+        }
         if event.kind == "click" {
-            if let Some(part) = super::hub_panels::Part::of_event(&event.panel, &event.node) {
+            if let Some(part) = part {
                 let page = part.settings_page();
                 match &self.opener {
                     Some(open) => open(page),
@@ -924,9 +943,47 @@ impl<W: Write> Link<W> {
         self.after.take_deadline()
     }
 
-    /// The hub's holder names changed since the panels last looked (#1142).
+    /// The panels should be drawn again: the hub's holder names changed (#1142), or the
+    /// Lighting page did (#1696).
     pub fn take_panels_stale(&mut self) -> bool {
-        std::mem::take(&mut self.hub.holders_changed)
+        std::mem::take(&mut self.hub.holders_changed) | self.hub.lights.take_stale()
+    }
+
+    /// Gives the Lighting page a keyboard of the test's own.
+    #[cfg(test)]
+    pub fn with_lights(mut self, desk: Box<dyn super::hub_lights::Desk>) -> Self {
+        self.hub.lights.set_desk(desk);
+        self
+    }
+
+    /// Wakes the link thread once the Lighting page's read has ended.
+    pub fn with_lights_wake(mut self, wake: super::hub_lights::Wake) -> Self {
+        self.hub.lights.set_wake(wake);
+        self
+    }
+
+    /// The app says the lights changed (#1696).
+    pub fn lights_changed(&mut self) {
+        self.hub.lights.lights_changed();
+    }
+
+    /// The Lighting page's read ended.
+    pub fn lights_read(&mut self) {
+        self.hub.lights.read_done();
+    }
+
+    /// The app that provides the lights' methods while they are off here.
+    fn lights_owner(&self) -> Option<String> {
+        if !self.off.contains(&"foxglove.lights") {
+            return None;
+        }
+        self.provided
+            .iter()
+            .find(|(id, methods)| {
+                let one = [((*id).clone(), (*methods).clone())].into();
+                super::features::plan(ID, &one).contains(&"foxglove.lights")
+            })
+            .map(|(id, _)| id.clone())
     }
 
     /// The features that are off in this module because another module provides their methods.
@@ -1007,6 +1064,8 @@ impl<W: Write> Link<W> {
             ));
         }
         self.off = want;
+        let owner = self.lights_owner();
+        self.hub.lights.set_other_app(owner);
         self.send_register()?;
         Ok(true)
     }
@@ -1048,7 +1107,12 @@ impl<W: Write> Link<W> {
             .and_then(|w| w.allow.as_ref())
             .map(|i| super::we_panel::view(i).keys)
             .unwrap_or_default();
-        let view = super::hub_panels::View::of(facts, stopped).with_wallpaper(wallpaper);
+        let mut view = super::hub_panels::View::of(facts, stopped).with_wallpaper(wallpaper);
+        view.hub_1_8 = self.hub.lights.hub_1_8;
+        view.lighting = self
+            .hub
+            .lights
+            .page(view.connected, view.name.clone(), view.lights.source);
         let panels = super::hub_panels::panels(&view);
         if self.shown.as_ref() == Some(&panels) {
             return Ok(());
@@ -1297,6 +1361,12 @@ impl<W: Write> Link<W> {
                 Ok(Step::Nothing)
             }
             ("initialize", Ok(result)) => {
+                self.hub.lights.hub_1_8 = result["hub"]
+                    .as_str()
+                    .is_some_and(super::hub_lighting::hub_takes_1_8);
+                self.hub.lights.allowed = result["granted"]
+                    .as_array()
+                    .is_some_and(|g| g.iter().any(|p| p.as_str() == Some(GRANT_KEYBOARD)));
                 self.sensors.feed.link(
                     true,
                     result["granted"]
@@ -1377,6 +1447,8 @@ impl<W: Write> Link<W> {
                     )),
                 }
                 self.off = super::features::plan(ID, &self.provided);
+                let owner = self.lights_owner();
+                self.hub.lights.set_other_app(owner);
                 self.send_register()?;
                 self.phase = Phase::Registering;
                 Ok(Step::Nothing)
@@ -1818,6 +1890,10 @@ mod runner {
         WorkerLost(u64),
         /// The scene's wish to read the sensors changed ([`temperature_feed::want`]).
         Sensors,
+        /// The app says the lights changed, or a change to them ended (#1696).
+        LightsChanged,
+        /// The Lighting page's read of connection `.0` ended.
+        LightsRead(u64),
     }
 
     /// Why a connection ended.
@@ -1903,6 +1979,10 @@ mod runner {
         let stx = tx.clone();
         crate::foxglove::temperature_feed::on_want_change(move || {
             let _ = stx.send(Msg::Sensors);
+        });
+        let ltx = tx.clone();
+        let _lights = crate::foxglove::keyboard_settings::on_lights_changed(move || {
+            let _ = ltx.send(Msg::LightsChanged);
         });
         // Recorded while the hub's process is alive: a restarted hub must run this exact image.
         let mut hub = HubId {
@@ -2121,10 +2201,14 @@ mod runner {
         let devices: Arc<dyn foxglove_plugin_host::Devices> =
             Arc::new(crate::foxglove::api::AppDevices);
         let hub_pid = launch.hub_pid;
+        let read_tx = tx.clone();
         let mut link = Link::new(conn, launch.clone())
             .with_devices(devices.clone())
             .with_signin(Box::new(move |on| {
                 crate::foxglove::signin_flag::on_fact(on, owner::image_of(hub_pid));
+            }))
+            .with_lights_wake(Arc::new(move || {
+                let _ = read_tx.send(Msg::LightsRead(generation));
             }));
         // Routed calls run on one worker of this connection (it ends when the link drops and
         // closes the queue), never on the link thread.
@@ -2173,18 +2257,7 @@ mod runner {
             };
             let step = match msg {
                 Msg::Line(g, line) if g == generation => match link.line(&line) {
-                    Ok(step) => {
-                        // The hub's holder names changed (#1142): the page says who now.
-                        if link.take_panels_stale() {
-                            if let Err(e) = link.refresh_panels(
-                                &facts.list(FACTS),
-                                crate::foxglove::hub_panels::Stopped::now(),
-                            ) {
-                                return lost(e, live);
-                            }
-                        }
-                        step
-                    }
+                    Ok(step) => step,
                     Err(e) => return lost(e, live),
                 },
                 Msg::Closed(g) if g == generation => {
@@ -2220,8 +2293,25 @@ mod runner {
                     }
                     Step::Nothing
                 }
+                Msg::LightsChanged => {
+                    link.lights_changed();
+                    Step::Nothing
+                }
+                Msg::LightsRead(g) if g == generation => {
+                    link.lights_read();
+                    Step::Nothing
+                }
                 _ => Step::Nothing, // a line of an older connection
             };
+            // A line or a read changed a page (#1142, #1696): drawn again after any answer.
+            if link.take_panels_stale() {
+                if let Err(e) = link.refresh_panels(
+                    &facts.list(FACTS),
+                    crate::foxglove::hub_panels::Stopped::now(),
+                ) {
+                    return lost(e, live);
+                }
+            }
             // Temperature's wish and the reading, after every message: subscribes or ends the
             // subscription on a change of the wish, and publishes the reading when it changed.
             let group = crate::foxglove::temperature_feed::source();

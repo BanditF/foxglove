@@ -56,6 +56,8 @@ pub fn set(paused: bool) {
     super::knob::pause_changed();
     // The tray icon, the tray panel and the layer overlay.
     super::tray_panel::wake();
+    // Foxglove's pages in Hideout.
+    super::hub_panels::guard_changed();
 }
 
 /// Sets `flag`; true when that changed it.

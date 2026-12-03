@@ -141,19 +141,29 @@ impl Page {
         self.nodes.iter().map(|n| (n.role(), n.label())).collect()
     }
 
-    /// How wide the page's one slider is; 100 where there is none to ask.
-    fn rail_width(&self) -> f32 {
-        self.nodes
+    /// Where each slider's rail starts and ends, in the page's order.
+    fn rails(&self) -> Vec<(f32, f32)> {
+        let mut rails: Vec<_> = self
+            .nodes
             .iter()
-            .find(|n| n.role() == Role::Slider)
-            .and_then(|n| n.bounds())
-            .map_or(100.0, |b| b.width() as f32)
+            .filter(|n| n.role() == Role::Slider)
+            .filter_map(|n| n.bounds())
+            .collect();
+        rails.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        rails.iter().map(|b| (b.x0 as f32, b.x1 as f32)).collect()
     }
 
-    /// A point on the rail of a slider (at the left of its row).
+    /// How wide the page's first slider is; 100 where there is none to ask.
+    fn rail_width(&self) -> f32 {
+        self.rails().first().map_or(100.0, |(from, to)| to - from)
+    }
+
+    /// A point on the rail of the page's one slider, at `node`'s height; from the row's left
+    /// where there is no rail.
     fn rail(&self, node: &str, along: f32) -> egui::Pos2 {
         let r = self.rects[node];
-        egui::pos2(r.left() + self.rail_width() * along, r.center().y)
+        let left = self.rails().first().map_or(r.left(), |(from, _)| *from);
+        egui::pos2(left + self.rail_width() * along, r.center().y)
     }
 }
 
@@ -201,6 +211,43 @@ fn a_slider_takes_the_width_of_its_column_and_shares_a_row() {
     };
     let shared = page.rail_width();
     assert!(shared < 150.0, "{shared}");
+}
+
+#[test]
+fn sliders_in_a_column_have_their_words_on_the_left_and_rails_that_line_up() {
+    let one = |id: &str, label: &str, extra: Value| {
+        let mut s = slider(extra)[0].clone();
+        s["id"] = json!(id);
+        s["props"]["label"] = json!(label);
+        s
+    };
+    let nodes = json!([
+        one("a", "Brightness", json!({"suffix": " %"})),
+        one("b", "Speed", json!({"max": 5, "value": 3})),
+        {"type": "column", "id": "more", "children": [one("c", "Hue", json!({"max": 359}))]},
+    ]);
+    let Some(page) = Page::new(nodes) else {
+        return;
+    };
+    let rails = page.rails();
+    assert_eq!(rails.len(), 3);
+    for (from, to) in &rails {
+        assert!(
+            (from - rails[0].0).abs() < 1.0 && (to - rails[0].1).abs() < 1.0,
+            "{rails:?}"
+        );
+    }
+    let left = page.rects["a"].left();
+    assert!(rails[0].0 > left + 40.0, "the words come first: {rails:?}");
+
+    // Words too long for their column wrap, and leave the rail most of the line.
+    let long = "A slider whose words go on and on, far past what one line of a column can take";
+    let Some(page) = Page::new(json!([one("a", long, json!({}))])) else {
+        return;
+    };
+    assert!(page.rail_width() > 200.0, "{}", page.rail_width());
+    assert!(page.rects["a"].right() <= 600.0);
+    assert!(page.named(Role::Slider, long), "{:?}", page.labels());
 }
 
 #[test]

@@ -213,6 +213,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             running,
             now: std::time::Instant::now(),
             beside: false,
+            sliders: SliderColumns::default(),
         };
         let result = catch_unwind(AssertUnwindSafe(|| draw_panel(ui, panel, &mut d, body)));
         if result.is_err() {
@@ -378,6 +379,8 @@ struct Draw<'a> {
     now: std::time::Instant,
     /// Inside a `row` or a `grid`, however deep: what is drawn shares its line.
     beside: bool,
+    /// The widths this panel's sliders in columns share.
+    sliders: SliderColumns,
 }
 
 impl Draw<'_> {
@@ -517,6 +520,9 @@ fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
     if !matches!(panel.state, PanelState::Cold { .. }) {
         d.view.reveal_focus(tree);
     }
+    let mut columns = SliderColumns::default();
+    slider_columns(ui, tree, d, &mut columns);
+    d.sliders = columns;
     // A cold page's buttons carry their own `disabled`: the page itself is enabled.
     let live = panel.state == PanelState::Live || matches!(panel.state, PanelState::Cold { .. });
     ui.add_enabled_ui(live, |ui| {
@@ -981,7 +987,69 @@ const NOT_REPORTED: &str = "not reported yet";
 /// How many `step`s Page Up and Page Down move a focused slider.
 const PAGE_STEPS: f64 = 5.0;
 
-/// A `slider` (§5.2). With no value (absent, `null` or not a number) it draws its words and
+/// The widest words and the widest value among a panel's sliders that have a column to
+/// themselves: sharing them lines the rails up.
+#[derive(Clone, Copy, Debug, Default)]
+struct SliderColumns {
+    words: f32,
+    value: f32,
+}
+
+/// The most of a line a slider's words take; longer ones wrap.
+const WORDS_SHARE: f32 = 0.4;
+
+/// Adds the widths of the sliders under `n`; those in a `row` or `grid` keep their own.
+fn slider_columns(ui: &Ui, n: &Node, d: &Draw, into: &mut SliderColumns) {
+    match n.kind.as_str() {
+        "row" | "grid" => return,
+        "slider" => {
+            let p = d.props(n);
+            if let Some(reported) = f(&p, "value") {
+                let words = words_width(ui, s(&p, "label").unwrap_or_default());
+                into.words = into.words.max(words);
+                into.value = into.value.max(value_width(ui, &p, reported));
+            }
+        }
+        _ => {}
+    }
+    for c in &n.children {
+        slider_columns(ui, c, d, into);
+    }
+}
+
+/// How wide `text` is on one line, with a point to spare against rounding; 0 for none.
+fn words_width(ui: &Ui, text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let colour = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, colour);
+    galley.size().x.ceil() + 1.0
+}
+
+/// A slider's ends and step.
+fn range(p: &Map<String, Value>) -> (f64, f64, Option<f64>) {
+    let lo = f(p, "min").unwrap_or(0.0);
+    let hi = f(p, "max").unwrap_or(1.0).max(lo);
+    (lo, hi, f(p, "step").filter(|s| *s > 0.0))
+}
+
+/// The room the widest value a slider can show takes. A drag doesn't change it.
+fn value_width(ui: &Ui, p: &Map<String, Value>, reported: f64) -> f32 {
+    let (lo, hi, step) = range(p);
+    let mut widest = vec![lo, hi, reported];
+    // Off whole steps a drag shows up to three decimals, wider than the ends.
+    if step.is_none_or(|s| s.fract() != 0.0) || lo.fract() != 0.0 {
+        widest.extend([lo, hi].map(|v| v.trunc() + 0.888_f64.copysign(v)));
+    }
+    widest
+        .iter()
+        .map(|&v| words_width(ui, &value_text(v, s(p, "suffix"))))
+        .fold(0.0, f32::max)
+}
+
+/// A `slider` (§5.2): its words, the rail, then the value. With no value (absent, `null` or not a number) it draws its words and
 /// [`NOT_REPORTED`] where the slider would be: no handle, no event, never the minimum. With
 /// `commit: "release"` a drag or press sends once, when the button comes up; a key step or an
 /// assistive step sends at once. The value is drawn as plain text: egui's number box keeps a
@@ -1010,9 +1078,7 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
         );
         return;
     };
-    let lo = f(p, "min").unwrap_or(0.0);
-    let hi = f(p, "max").unwrap_or(1.0).max(lo);
-    let step = f(p, "step").filter(|s| *s > 0.0);
+    let (lo, hi, step) = range(p);
     let release = s(p, "commit") == Some("release");
     let now = ui.ctx().cumulative_frame_nr();
     // A hold that stopped being drawn (the page went away mid-drag) is not sent later.
@@ -1025,20 +1091,33 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
     }
     let held = d.view.held.get(&n.id).map(|(v, _)| *v);
     let mut v = held.unwrap_or(reported);
-    // In a column the rail takes the width. With a `row` or `grid` anywhere around it, it keeps
-    // its own: a column there would otherwise push its neighbours off the page.
-    let rail = (!d.beside && !ui.layout().is_horizontal()).then(|| {
-        let mut widest = vec![lo, hi, reported];
-        // Off whole steps a drag shows up to three decimals, wider than the ends.
-        if step.is_none_or(|s| s.fract() != 0.0) || lo.fract() != 0.0 {
-            widest.extend([lo, hi].map(|v| v.trunc() + 0.888_f64.copysign(v)));
-        }
-        rail_width(ui, &widest, s(p, "suffix"), label)
+    // In a column the words and the value have the same room on every slider of the panel and
+    // the rail takes the rest. With a `row` or `grid` anywhere around it, it keeps its own
+    // width: a column there would otherwise push its neighbours off the page.
+    let column = (!d.beside && !ui.layout().is_horizontal()).then(|| {
+        let most = (ui.available_width() * WORDS_SHARE).floor();
+        let words = d.sliders.words.max(words_width(ui, label)).min(most);
+        let value = d.sliders.value.max(value_width(ui, p, reported));
+        (words, rail_width(ui, words, value))
     });
     let r = ui
         .horizontal(|ui| {
-            if let Some(rail) = rail {
-                ui.spacing_mut().slider_width = rail;
+            match column {
+                Some((words, rail)) => {
+                    ui.spacing_mut().slider_width = rail;
+                    if words > 0.0 {
+                        let size = egui::vec2(words, ui.spacing().interact_size.y);
+                        let layout = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(size, layout, |ui| {
+                            ui.set_width(words);
+                            ui.add(egui::Label::new(label).wrap());
+                        });
+                    }
+                }
+                None if !label.is_empty() => {
+                    ui.label(label);
+                }
+                None => {}
             }
             // `Edits`: a reported value off the step or outside the range is shown as it is,
             // and only the user's own change is a change.
@@ -1049,12 +1128,8 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
                 widget = widget.step_by(step);
             }
             let r = ui.add(widget);
-            // The value and the words come after the rail. A page key's step (below) is drawn
-            // at the next frame.
+            // A page key's step (below) is drawn at the next frame.
             ui.label(value_text(v, s(p, "suffix")));
-            if !label.is_empty() {
-                ui.label(label);
-            }
             r
         })
         .inner;
@@ -1092,28 +1167,12 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
     }
 }
 
-/// What is left of the line for a slider's rail once the widest of `values` and the words have
-/// their place after it; never narrower than a rail is anyway. A drag doesn't change it.
-fn rail_width(ui: &Ui, values: &[f64], suffix: Option<&str>, label: &str) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let wide = |text: String| {
-        let colour = ui.visuals().text_color();
-        ui.painter()
-            .layout_no_wrap(text, font.clone(), colour)
-            .size()
-            .x
-    };
+/// What is left of the line for a slider's rail beside its `words` and its `value`; never
+/// narrower than a rail is anyway.
+fn rail_width(ui: &Ui, words: f32, value: f32) -> f32 {
     let gap = ui.spacing().item_spacing.x;
-    let mut after = gap
-        + values
-            .iter()
-            .map(|&v| wide(value_text(v, suffix)))
-            .fold(0.0, f32::max);
-    if !label.is_empty() {
-        after += gap + wide(label.to_string());
-    }
-    // A point to spare, so rounding never pushes the words past the edge.
-    (ui.available_width() - after - 1.0)
+    let words = if words > 0.0 { words + gap } else { 0.0 };
+    (ui.available_width() - words - gap - value - 1.0)
         .floor()
         .max(ui.spacing().slider_width)
 }

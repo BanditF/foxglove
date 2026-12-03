@@ -688,7 +688,7 @@ fn another_app_with_the_lights_is_named() {
         &named_state("another app"),
         "Another app has the lights",
         "neutral",
-        "Bandit HUD changes the keyboard's lights now.",
+        "Bandit HUD changes the keyboard's lights now. Change them there.",
         &[],
     );
 }
