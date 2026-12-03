@@ -364,18 +364,27 @@ fn show_pointer_tooltip(ui: &egui::Ui, id: egui::Id, text: &str) {
     });
 }
 
-/// The HUD's window rectangle in physical desktop pixels: `corner` and `content` are in points
-/// of `monitor`, from its work area's corner.
-pub(super) fn hud_anchor(
+/// Where the HUD is in physical desktop pixels, while it takes the mouse: its window (the keys
+/// and the tooltip band around them, kept on the display) and the keys. `corner` and `content`
+/// are the keys', in points of `monitor` from its work area's corner.
+pub(crate) fn hud_anchor(
     monitor: &crate::monitors::Monitor,
     corner: egui::Pos2,
     content: egui::Vec2,
 ) -> crate::foxglove::editor_window::Anchor {
-    let s = monitor.scale();
+    use crate::foxglove::{hud_popup, popup_window};
+    let window = popup_window::physical_rect(&hud_popup::spec_for(
+        monitor,
+        content,
+        corner,
+        hud_popup::margin(true),
+    ));
+    let s = popup_window::scale(monitor);
     let left = monitor.work_area[0] + (corner.x * s).round() as i32;
     let top = monitor.work_area[1] + (corner.y * s).round() as i32;
     crate::foxglove::editor_window::Anchor {
-        hud: [
+        window,
+        keys: [
             left,
             top,
             left + (content.x * s).round() as i32,
@@ -424,10 +433,12 @@ mod tests {
         let at = egui::pos2(100.0, 200.0);
         let size = egui::vec2(300.0, 120.0);
         let anchor = hud_anchor(&monitor(96), at, size);
-        assert_eq!(anchor.hud, [2020, 200, 2320, 320]);
+        assert_eq!(anchor.keys, [2020, 200, 2320, 320]);
+        assert_eq!(anchor.window, [1964, 144, 2376, 376]);
         assert_eq!(anchor.monitor, "B");
         // 150 %: points are 1.5 pixels, from the work area's corner.
         let anchor = hud_anchor(&monitor(144), at, size);
-        assert_eq!(anchor.hud, [2070, 300, 2520, 480]);
+        assert_eq!(anchor.keys, [2070, 300, 2520, 480]);
+        assert_eq!(anchor.window, [1986, 216, 2604, 564]);
     }
 }

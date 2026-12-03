@@ -19,6 +19,8 @@ mod ui_settings;
 use state::{
     AppConnectionState, ConnectDraftState, ConnectionDraft, SessionState, SettingsState, UiState,
 };
+#[cfg(test)]
+pub(crate) use ui_overlay::hud_anchor;
 
 /// Whether the overlay's window takes the mouse over the whole display for the editor or
 /// Settings: only where they are drawn inside it (`embedded`: no native windows) or the HUD

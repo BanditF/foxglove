@@ -82,6 +82,7 @@ pub static FEATURES: &[Feature] = &[
         &["tile:profile"],
         &[
             "autostart",
+            "editor_window",
             "gpu_resets",
             "outside_apps",
             "settings_window",
@@ -577,6 +578,95 @@ mod tests {
         // The two the old main gated itself are table gates.
         assert!(STEPS.iter().any(|s| s.gate == Some("screens")));
         assert!(STEPS.iter().any(|s| s.gate == Some("art")));
+    }
+
+    /// Every settings section the app's source opens is listed for the feature that opens it. An
+    /// unlisted one is refused at run time, so what it saves is lost.
+    #[test]
+    fn every_store_section_in_the_code_has_its_owner_in_the_table() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut dirs = vec![root];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let code: Vec<_> = text
+                        .lines()
+                        .filter(|l| !l.trim_start().starts_with("//"))
+                        .collect();
+                    let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+                    files.push((p, stem, code.join("\n")));
+                }
+            }
+        }
+        let pat = ["store::", "section("].concat();
+        let mut calls = 0;
+        let mut wrong = Vec::new();
+        for (path, _, text) in &files {
+            // The store's own tests open sections under wrong owners, to see them refused.
+            if path.ends_with("foxglove/store.rs") {
+                continue;
+            }
+            for (at, _) in text.match_indices(&pat) {
+                let args = &text[at + pat.len()..];
+                let args = &args[..args.find(')').unwrap()];
+                let mut args = args.split(',').map(str::trim);
+                let owner = text_of(args.next().unwrap_or_default(), text, &files);
+                let name = text_of(args.next().unwrap_or_default(), text, &files);
+                calls += 1;
+                match (owner, name) {
+                    (Some(owner), Some(name)) if section_owner(&name) == Some(owner.as_str()) => {}
+                    other => wrong.push(format!("{}: {other:?}", path.display())),
+                }
+            }
+        }
+        assert!(calls >= 100, "scan found too little: {calls}");
+        assert!(
+            wrong.is_empty(),
+            "settings sections without their owner in the table: {wrong:#?}"
+        );
+    }
+
+    /// The text an argument stands for: a literal, or a `const` of this file or of the module its
+    /// path names (through a `use … as` alias).
+    fn text_of(
+        arg: &str,
+        here: &str,
+        files: &[(std::path::PathBuf, String, String)],
+    ) -> Option<String> {
+        if let Some(literal) = arg.strip_prefix('"') {
+            return literal.strip_suffix('"').map(str::to_string);
+        }
+        let mut path: Vec<&str> = arg.split("::").collect();
+        let ident = path.pop()?;
+        let source = match path.last() {
+            None => here,
+            Some(&module) => {
+                let module = aliased(module, here).unwrap_or(module);
+                &files.iter().find(|f| f.1 == module)?.2
+            }
+        };
+        let declared = format!("const {ident}: &");
+        let after = &source[source.find(&declared)? + declared.len()..];
+        after.split('"').nth(1).map(str::to_string)
+    }
+
+    /// The module `alias` names in `here`: `use a::module as alias;` or
+    /// `use a::module::{self as alias, …};`.
+    fn aliased<'a>(alias: &str, here: &'a str) -> Option<&'a str> {
+        let at = here
+            .find(&format!(" as {alias};"))
+            .or_else(|| here.find(&format!(" as {alias},")))?;
+        let before = &here[..at];
+        let before = match before.strip_suffix("self") {
+            Some(group) => &group[..group.rfind("::{")?],
+            None => before,
+        };
+        before.rsplit([':', ' ', '{']).next()
     }
 
     thread_local! {

@@ -7,10 +7,13 @@
 //! - Owned by the Settings window: it stays in front of Settings, has no taskbar button of its
 //!   own, and is gone with it (Settings closing closes it). With no Settings window (it was
 //!   closed with unsaved changes asking first) it is an ordinary window.
-//! - Placement: where it was last left if that is on a display and clear of the HUD; otherwise
-//!   beside the HUD (right, left, below, above: the first that fits the display's work area
-//!   without covering the HUD); otherwise centred on the HUD's display. Remembered in points of
-//!   its display, like the Settings window ([`super::settings_window`]).
+//! - Placement: where it was last left if that is on a display and clear of the HUD's window;
+//!   otherwise beside that window (right, left, below, above: the first that fits the display's
+//!   work area); with no room there, beside the keys; otherwise centred on the HUD's display. The
+//!   HUD's window is larger than its keys (the band its tooltips show in) and takes the clicks
+//!   over all of it. Remembered in points of its display, like the Settings window
+//!   ([`super::settings_window`]). A window opened elsewhere than its saved place leaves that
+//!   place saved until the user moves it.
 //! - Focus: it takes the focus once, when the user opens it by clicking a HUD key (their own
 //!   action). Nothing else gives it the focus: no save, error, reconnect or retarget. Closing it
 //!   (Esc, its close button) gives the focus back to Settings, but only if the editor had it.
@@ -83,11 +86,14 @@ pub fn builder(dirty: bool) -> egui::ViewportBuilder {
         .with_active(!cfg!(target_os = "windows"))
 }
 
-/// Where the HUD is, so the editor opens beside it: its rectangle in physical desktop pixels
-/// and the display it is on. Set by the HUD's frame.
+/// Where the HUD is, so the editor opens beside it: rectangles in physical desktop pixels and
+/// the display it is on. Set by the HUD's frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Anchor {
-    pub hud: [i32; 4],
+    /// The HUD's window while it takes the mouse: all of it takes the clicks.
+    pub window: [i32; 4],
+    /// The keys drawn in it.
+    pub keys: [i32; 4],
     pub monitor: String,
 }
 
@@ -136,9 +142,30 @@ fn beside(hud: [i32; 4], size: [i32; 2], area: [i32; 4]) -> Option<[i32; 4]> {
     })
 }
 
+/// The saved place in physical desktop pixels, while its display is there.
+fn saved_rect(saved: &Saved, monitors: &[Monitor]) -> Option<[i32; 4]> {
+    let m = monitors
+        .iter()
+        .find(|m| !saved.monitor.is_empty() && m.id == saved.monitor)?;
+    saved
+        .place
+        .map(|place| settings_window::to_physical(place, m))
+}
+
+/// The window opens at `opened` although another place is saved (that one is under the HUD or off
+/// every display): the saved place is to be kept while the window stays where it was opened.
+fn stands_in(saved: &Saved, monitors: &[Monitor], opened: [i32; 4]) -> bool {
+    saved.place.is_some() && saved_rect(saved, monitors) != Some(opened)
+}
+
+/// Whether a window now at `rect` is where the user wants it: not the spot it only stood in at.
+fn to_remember(rect: [i32; 4], standing_in: Option<[i32; 4]>) -> bool {
+    standing_in != Some(rect)
+}
+
 /// Where to open the window, in physical desktop pixels: its saved place when enough of its
-/// title bar is on a display and it is clear of the HUD; otherwise beside the HUD on the HUD's
-/// display; otherwise centred on that display (the HUD's, else the saved one, else `fallback`,
+/// title bar is on a display and it is clear of the HUD's window; otherwise beside that window
+/// (or, with no room, beside the keys) on the HUD's display; otherwise centred on that display (the HUD's, else the saved one, else `fallback`,
 /// else the main one). `None` when no display is known: leave it where Windows put it.
 pub fn choose(
     saved: &Saved,
@@ -149,9 +176,8 @@ pub fn choose(
     let home = monitors
         .iter()
         .find(|m| !saved.monitor.is_empty() && m.id == saved.monitor);
-    if let (Some(place), Some(m)) = (saved.place, home) {
-        let r = settings_window::to_physical(place, m);
-        if settings_window::reachable(r, monitors) && hud.is_none_or(|h| !touches(r, h.hud)) {
+    if let Some(r) = saved_rect(saved, monitors) {
+        if settings_window::reachable(r, monitors) && hud.is_none_or(|h| !touches(r, h.window)) {
             return Some(r);
         }
     }
@@ -173,7 +199,7 @@ pub fn choose(
     ];
     let beside_hud = hud
         .filter(|h| h.monitor == monitor.id)
-        .and_then(|h| beside(h.hud, size, area));
+        .and_then(|h| beside(h.window, size, area).or_else(|| beside(h.keys, size, area)));
     Some(beside_hud.unwrap_or_else(|| settings_window::centred(size, area)))
 }
 
@@ -235,6 +261,9 @@ pub struct EditorWindow {
     /// The owner it has now (0: none).
     #[cfg(target_os = "windows")]
     owner: isize,
+    /// Where it was opened while another place is saved ([`stands_in`]).
+    #[cfg(target_os = "windows")]
+    standing_in: Option<[i32; 4]>,
 }
 
 impl EditorWindow {
@@ -284,7 +313,7 @@ impl EditorWindow {
         #[cfg(target_os = "windows")]
         if self.focused && !focused {
             if let Some(hwnd) = self.hwnd {
-                save_place(hwnd);
+                save_place(hwnd, self.standing_in);
             }
         }
         self.focused = focused;
@@ -308,8 +337,11 @@ impl EditorWindow {
         let fallback = imp::cursor()
             .map(|p| settings_window::monitor_at(p, &monitors))
             .unwrap_or_default();
-        if let Some(rect) = choose(&load(), anchor().as_ref(), &monitors, &fallback) {
+        let saved = load();
+        if let Some(rect) = choose(&saved, anchor().as_ref(), &monitors, &fallback) {
             imp::place(hwnd, rect);
+            // As Windows has it now, which is what a later look compares with.
+            self.standing_in = imp::rect(hwnd).filter(|_| stands_in(&saved, &monitors, rect));
         }
         // Through winit, so it knows the window is visible; then shown now, with or without
         // the activation.
@@ -343,7 +375,7 @@ impl EditorWindow {
         #[cfg(target_os = "windows")]
         {
             if let Some(hwnd) = self.hwnd {
-                save_place(hwnd);
+                save_place(hwnd, self.standing_in);
             }
             if let Some(owner) = focus_returns_to(self.focused, super::settings_open::published()) {
                 super::focus::to_foreground(owner);
@@ -354,9 +386,10 @@ impl EditorWindow {
 }
 
 #[cfg(target_os = "windows")]
-fn save_place(hwnd: isize) {
+fn save_place(hwnd: isize, standing_in: Option<[i32; 4]>) {
     let monitors = crate::monitors::list();
-    if let Some(saved) = imp::rect(hwnd).and_then(|r| remember(r, imp::dpi(hwnd), &monitors)) {
+    let rect = imp::rect(hwnd).filter(|r| to_remember(*r, standing_in));
+    if let Some(saved) = rect.and_then(|r| remember(r, imp::dpi(hwnd), &monitors)) {
         save(&saved);
     }
 }
@@ -465,9 +498,11 @@ mod tests {
         vec![monitor("A", [0, 0, 1920, 1040], 96, true)]
     }
 
+    /// A HUD whose window is just its keys.
     fn hud_at(rect: [i32; 4], monitor: &str) -> Anchor {
         Anchor {
-            hud: rect,
+            window: rect,
+            keys: rect,
             monitor: monitor.into(),
         }
     }
@@ -510,8 +545,8 @@ mod tests {
         let hud = hud_at([40, 700, 640, 1000], "A");
         let r = choose(&Saved::default(), Some(&hud), &one(), "").unwrap();
         assert_eq!(size(r), [440, 525]);
-        assert!(r[0] >= hud.hud[2], "right of the HUD: {r:?}");
-        assert!(!touches(r, hud.hud));
+        assert!(r[0] >= hud.window[2], "right of the HUD: {r:?}");
+        assert!(!touches(r, hud.window));
         assert!(r[1] >= 0 && r[3] <= 1040, "on the display: {r:?}");
     }
 
@@ -544,7 +579,7 @@ mod tests {
         let hud = hud_at([2000, 100, 2600, 400], "B");
         let r = choose(&Saved::default(), Some(&hud), &monitors, "A").unwrap();
         assert!(r[0] >= 1920, "on display B: {r:?}");
-        assert!(!touches(r, hud.hud));
+        assert!(!touches(r, hud.window));
     }
 
     #[test]
@@ -564,7 +599,7 @@ mod tests {
         let under = hud_at([1000, 200, 1500, 400], "A");
         let r = choose(&saved, Some(&under), &monitors, "").unwrap();
         assert_ne!(r, [900, 100, 1340, 625]);
-        assert!(!touches(r, under.hud));
+        assert!(!touches(r, under.window));
         // Its display is gone: the HUD's display, at the remembered size.
         let gone = Saved {
             monitor: "Z".into(),
@@ -572,7 +607,7 @@ mod tests {
         };
         let r = choose(&gone, Some(&hud), &monitors, "").unwrap();
         assert_eq!(size(r), [440, 525]);
-        assert!(!touches(r, hud.hud));
+        assert!(!touches(r, hud.window));
         // Off every display (a display unplugged but the id kept): not reachable.
         let off = Saved {
             place: Some([5000.0, 100.0, 440.0, 525.0]),
@@ -580,6 +615,67 @@ mod tests {
         };
         let r = choose(&off, Some(&hud), &monitors, "").unwrap();
         assert!(r[0] < 1920 && r[2] > 0, "back on the display: {r:?}");
+    }
+
+    /// The HUD at the bottom right of a 2560x1440 display, as the real anchor reports it.
+    fn bottom_right(dpi: u32, corner: [f32; 2]) -> (Vec<Monitor>, Anchor) {
+        let monitors = vec![monitor("A", [0, 0, 2560, 1440], dpi, true)];
+        let hud = crate::overlay_window::hud_anchor(
+            &monitors[0],
+            egui::pos2(corner[0], corner[1]),
+            egui::vec2(600.0, 300.0),
+        );
+        (monitors, hud)
+    }
+
+    #[test]
+    fn it_stays_clear_of_the_huds_whole_window_not_just_its_keys() {
+        let (monitors, hud) = bottom_right(96, [1950.0, 1132.0]);
+        assert_eq!(hud.keys, [1950, 1132, 2550, 1432]);
+        assert_eq!(hud.window, [1848, 1028, 2560, 1440]);
+        assert_eq!(
+            choose(&Saved::default(), Some(&hud), &monitors, ""),
+            Some([1396, 915, 1836, 1440])
+        );
+        // 150 %.
+        let (monitors, hud) = bottom_right(144, [1096.0, 652.0]);
+        assert_eq!(hud.keys, [1644, 978, 2544, 1428]);
+        assert_eq!(hud.window, [1492, 822, 2560, 1440]);
+        let r = choose(&Saved::default(), Some(&hud), &monitors, "").unwrap();
+        assert_eq!(r, [820, 652, 1480, 1440]);
+        assert!(!touches(r, hud.window));
+    }
+
+    #[test]
+    fn with_no_room_beside_the_huds_window_it_stays_off_the_keys() {
+        let hud = Anchor {
+            window: [0, 400, 1920, 1040],
+            keys: [600, 600, 1320, 900],
+            monitor: "A".into(),
+        };
+        let r = choose(&Saved::default(), Some(&hud), &one(), "").unwrap();
+        assert!(!touches(r, hud.keys), "{r:?}");
+    }
+
+    #[test]
+    fn a_saved_place_under_the_huds_window_is_kept_until_the_user_moves_the_editor() {
+        let (monitors, hud) = bottom_right(96, [1950.0, 1132.0]);
+        // Clear of the keys, 90 px into the window's band.
+        let saved = Saved {
+            monitor: "A".into(),
+            place: Some([1498.0, 915.0, 440.0, 525.0]),
+            rect: None,
+        };
+        let opened = choose(&saved, Some(&hud), &monitors, "").unwrap();
+        assert!(!touches(opened, hud.window));
+        assert!(stands_in(&saved, &monitors, opened));
+        assert!(!to_remember(opened, Some(opened)), "closed where it opened");
+        assert!(to_remember([100, 100, 540, 625], Some(opened)), "moved");
+        // Opened at its saved place, or with none saved: remembered as usual.
+        let there = choose(&saved, None, &monitors, "").unwrap();
+        assert!(!stands_in(&saved, &monitors, there));
+        assert!(!stands_in(&Saved::default(), &monitors, opened));
+        assert!(to_remember(there, None));
     }
 
     #[test]
@@ -596,7 +692,7 @@ mod tests {
         let hud = hud_at([60, 900, 960, 1350], "A");
         let r = choose(&Saved::default(), Some(&hud), &monitors, "").unwrap();
         assert_eq!(size(r), [660, 788]);
-        assert!(!touches(r, hud.hud));
+        assert!(!touches(r, hud.window));
         assert!(r[3] <= 1400);
         // A saved place keeps its size in points too.
         let saved = Saved {
