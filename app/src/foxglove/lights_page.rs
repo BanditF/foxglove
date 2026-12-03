@@ -31,6 +31,7 @@ use foxglove_link::protocol::{RgbHalf, RgbState};
 
 use super::effect_controls::Showing;
 use super::keyboard_settings::{self as ks, RgbSync};
+use super::lights_act::Acted;
 use super::pc_lights::Tone;
 use super::settings_ui::card;
 use super::theme;
@@ -202,6 +203,12 @@ impl Draft {
         }
         let read = super::keyboard_settings::last_read();
         let now = std::time::Instant::now();
+        if let Some(sent) = &mut self.sent {
+            // A change that waited behind another went out later than it was asked.
+            if let Some(at) = super::keyboard_settings::sent_at(sent.change.kind(), now) {
+                sent.at = sent.at.max(at);
+            }
+        }
         let refused = super::lights_draft::settle(self, read, now, state)
             == super::lights_draft::Outcome::Refused;
         // Not while the keyboard is away: that is its own line.
@@ -282,7 +289,7 @@ pub fn show(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let sync = ks::rgb_sync();
     if sync == RgbSync::Unknown {
-        ks::ask_rgb_sync(None, ctx.clone());
+        ks::ask_rgb_sync(None, Some(ctx.clone()));
     }
     let view = live_view(ks::rgb_state(&ctx));
     if view.read_only().is_some() {
@@ -314,131 +321,45 @@ pub fn show(ui: &mut egui::Ui) {
     }
     let mut draft = DRAFT.lock().unwrap_or_else(|e| e.into_inner());
     draft.settle(view.state.as_ref());
-    let intents = draw(ui, &view, &mut draft);
-    // While Windows Dynamic Lighting holds the keyboard's lights, its own LampArray shows the
-    // pick (#749 b); the keyboard still gets it over its link, for when Windows lets go.
-    let through = if intents.is_empty() {
-        None
-    } else {
-        super::lights_owner::through_windows()
-    };
-    for intent in intents {
-        if !matches!(
-            intent,
-            Intent::Refresh
-                | Intent::AskFollow
-                | Intent::ForgetCheck
-                | Intent::Palette(_)
-                | Intent::PaletteEffect(_)
-                | Intent::PaletteStop
-        ) {
-            // The user acted on the lights: while Windows holds them, a running scene tries
-            // the keyboard once (#749).
-            super::lights_owner::retry("the user changed the keyboard's lights");
-        }
-        if let Some(key) = &through {
-            let left = view.state.map(|s| s.left);
-            if let Some((look, speed)) = card_pick(&intent, left.as_ref()) {
-                // The keyboard's report doesn't change meanwhile: the lighting facts (and the
-                // live feed's lights) follow the pick (#789).
-                super::keyboard_facts::card_drawn(look);
-                // Breathe, Spectrum and Swirl run on the scene engine (#768); the rest is the
-                // Lights worker's steady colour.
-                let in_colour = look
-                    .and_then(|l| {
-                        super::effect_controls::underglow_in(view.state.as_ref(), l.effect)
-                    })
-                    .is_some_and(|e| e.band);
-                let animated =
-                    super::scene_card::show(look.map(|lights| super::scene_card::CardLook {
-                        lights,
-                        speed,
-                        in_colour,
-                    }));
-                // The speed is only an effect's pace: a steady colour has none.
-                if animated || !matches!(intent, Intent::Speed(_)) {
-                    super::pc_lights::send(super::pc_lights::Msg::KeyboardLamp {
-                        key: key.clone(),
-                        look,
-                        calibration: super::devices::keyboard_key(),
-                        animated,
-                    });
-                }
-            }
-        }
-        // The drawing shows what was asked until the keyboard reports it (L3).
-        if let Some(change) = super::lights_draft::change_of(&intent) {
-            draft.refused_at = None;
-            draft.sent = Some(super::lights_draft::Sent {
-                change,
-                at: std::time::Instant::now(),
-            });
-        }
-        match intent {
-            Intent::Lights(on) => ks::set_lights(on, ctx.clone()),
-            Intent::Effect(e) => ks::set_effect(e, ctx.clone()),
-            Intent::Speed(s) => ks::set_speed(s, ctx.clone()),
-            Intent::Apply {
-                hue,
-                sat,
-                brightness,
-            } => ks::set_color(hue, sat, brightness, ctx.clone()),
-            Intent::Accent(on) => {
-                super::accent::set_enabled(on);
-                ks::refresh_rgb_state();
-            }
-            Intent::Wallpaper(on) => {
-                super::accent::set_wallpaper(on);
-                ks::refresh_rgb_state();
-            }
-            Intent::Palette(name) => {
-                super::lights_palette::set(&name);
-                ctx.request_repaint();
-            }
-            Intent::PaletteEffect(kind) => {
-                let p = super::lights_palette::chosen();
-                super::scenes_ui::start_look(super::lights_palette::look(p, kind));
-                ctx.request_repaint();
-            }
-            Intent::PaletteStop => {
-                super::scenes_ui::stop_look();
-                ctx.request_repaint();
-            }
-            Intent::Follow(on) => ks::ask_rgb_sync(Some(on), ctx.clone()),
-            Intent::AskFollow => ks::ask_rgb_sync(None, ctx.clone()),
-            Intent::Refresh => {
-                ks::refresh_rgb_state();
-                ctx.request_repaint();
-            }
-            Intent::FindLeds => {
-                super::calibrate_ui::cancel();
-                super::led_map_ui::open(&ctx);
-                ctx.request_repaint();
-            }
-            Intent::ForgetCheck => {
-                if let Some(b) = super::boards::current() {
-                    match super::led_map::forget(&b.id) {
-                        Ok(()) => eprintln!("Foxglove: Check zones: forgot the check for {}", b.id),
-                        Err(e) => {
-                            eprintln!("Foxglove: can't forget the zone check for {}: {e}", b.id)
-                        }
-                    }
-                    ctx.request_repaint();
-                }
-            }
-            Intent::Calibrate => {
-                if let Some(t) = super::calibrate_ui::keyboard_target() {
-                    super::calibrate_ui::open(t);
-                }
-            }
-            // Only a LampArray keyboard's card asks this (#825).
-            Intent::Lamp(_) => {}
+    for intent in draw(ui, &view, &mut draft) {
+        if let Acted::Window(intent) = super::lights_act::act(intent, &view, &mut draft, Some(&ctx))
+        {
+            open(&ctx, intent);
         }
     }
     drop(draft);
     // The case and other lights (#423), and the colour calibrator over the page while it's open.
     super::pc_lights_ui::show(ui);
     super::calibrate_ui::dialog(&ctx);
+}
+
+/// What a click opens, or does with the page's own dialogs ([`Acted::Window`]).
+fn open(ctx: &egui::Context, intent: Intent) {
+    match intent {
+        Intent::FindLeds => {
+            super::calibrate_ui::cancel();
+            super::led_map_ui::open(ctx);
+            ctx.request_repaint();
+        }
+        Intent::ForgetCheck => {
+            if let Some(b) = super::boards::current() {
+                match super::led_map::forget(&b.id) {
+                    Ok(()) => eprintln!("Foxglove: Check zones: forgot the check for {}", b.id),
+                    Err(e) => {
+                        eprintln!("Foxglove: can't forget the zone check for {}: {e}", b.id)
+                    }
+                }
+                ctx.request_repaint();
+            }
+        }
+        Intent::Calibrate => {
+            if let Some(t) = super::calibrate_ui::keyboard_target() {
+                super::calibrate_ui::open(t);
+            }
+        }
+        // Only a LampArray keyboard's card asks anything else of the page (#825).
+        _ => {}
+    }
 }
 
 /// A half's lights in words: "on · Solid · 80% · speed 3", "off", or "no data yet".

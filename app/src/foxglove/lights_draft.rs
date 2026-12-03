@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use foxglove_link::protocol::{RgbHalf, RgbState};
 
+use super::keyboard_settings::Kind;
 use super::lights_live::Draft as Shown;
 use super::lights_page::{Draft, Intent};
 
@@ -27,6 +28,16 @@ pub enum Change {
 }
 
 impl Change {
+    /// The kind of change it is on the line to the keyboard.
+    pub fn kind(self) -> Kind {
+        match self {
+            Change::On(_) => Kind::Lights,
+            Change::Effect(_) => Kind::Effect,
+            Change::Speed(_) => Kind::Speed,
+            Change::Colour { .. } => Kind::Colour,
+        }
+    }
+
     /// `h` with this change made.
     pub fn apply(self, mut h: RgbHalf) -> RgbHalf {
         match self {
