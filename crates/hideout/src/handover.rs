@@ -385,6 +385,9 @@ fn standalone_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // CREATE_NO_WINDOW: a program that is a console one after all gets no window.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x08000000);
     if let Some(folder) = exe.parent().filter(|p| !p.as_os_str().is_empty()) {
         c.current_dir(folder);
     }
