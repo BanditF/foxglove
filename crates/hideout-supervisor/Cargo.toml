@@ -11,6 +11,8 @@ default = ["lab-switches"]
 lab-switches = ["hideout-registry/lab-switches", "hideout-router/lab-switches"]
 
 [dependencies]
+# The layered error codes (diag) only: no HID transport.
+foxglove-link = { path = "../foxglove-link", default-features = false }
 foxglove-plugin = { path = "../plugin-sdk" }
 foxglove-update = { path = "../foxglove-update" }
 hideout-acl = { path = "../hideout-acl" }

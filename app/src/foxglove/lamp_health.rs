@@ -43,6 +43,7 @@ pub struct LampHealth {
 }
 
 // The shared row type of the Keyboard health view (#705).
+use super::health::Code;
 pub use super::health::{HealthRow, Level};
 
 /// The health view's rows now, every Dynamic Lighting device's (registered with
@@ -66,13 +67,20 @@ pub fn rows_now() -> Vec<HealthRow> {
         out.extend(hold_rows(holds, owner));
         out.push(loss_row(&super::lamp_hold::loss_counts()));
         if let Some(listed) = super::lamp_hold::listed_now() {
-            out.extend(unheld_rows(
+            let mut unheld = unheld_rows(
                 holds,
                 listed,
                 super::lamp_hold::paused(),
                 super::lamp_hold::last_open().as_deref(),
                 super::lamp_hold::refused(),
-            ));
+            );
+            // An open Windows hasn't answered is why they aren't held.
+            if foxglove_link::diag::is_active(Code::FoxLamp001) {
+                for r in &mut unheld {
+                    r.code = Some(Code::FoxLamp001);
+                }
+            }
+            out.extend(unheld);
         }
     }
     out
@@ -141,7 +149,8 @@ pub fn hold_rows(
                      Lighting, drag Foxglove to the top of Background light control, and \
                      check the keyboard's {via} device page. Foxglove never changes that setting"
                 ),
-            ),
+            )
+            .with_code(Code::OutLamp003),
             false => HealthRow::new(
                 SUBSYSTEM,
                 item,
@@ -185,7 +194,8 @@ pub fn loss_row(c: &super::lamp_loss::Counts) -> HealthRow {
             format!(
                 "{n} lost now: Windows ranks another controller first after Foxglove re-took                  the hold, so Foxglove leaves it until Windows gives it back ({counts})"
             ),
-        ),
+        )
+        .with_code(Code::OutLamp003),
     }
 }
 
@@ -213,7 +223,7 @@ pub fn unheld_rows(
     .into_iter()
     .filter(|(_, listed, held)| *listed && held.is_none())
     .map(|(via, _, _)| {
-        HealthRow::new(
+        let row = HealthRow::new(
             SUBSYSTEM,
             format!("Keyboard LampArray over {via}"),
             Level::Fail,
@@ -232,7 +242,11 @@ pub fn unheld_rows(
                      {last}"
                 )
             },
-        )
+        );
+        match refused {
+            true => row.with_code(Code::OutLamp002),
+            false => row,
+        }
     })
     .collect()
 }

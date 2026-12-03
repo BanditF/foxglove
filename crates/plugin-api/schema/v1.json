@@ -1,5 +1,5 @@
 {
-  "api": "1.18",
+  "api": "1.19",
   "methods": {
     "action.invoked": {
       "kind": "event",
@@ -1175,6 +1175,13 @@
           "HealthRow": {
             "description": "One line of the Keyboard health view: a feature, how it stands and why (API 1.11, #705).",
             "properties": {
+              "code": {
+                "description": "The row's error code, when it has one (docs/error-codes.toml, API 1.19).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "detail": {
                 "type": "string"
               },
@@ -1200,6 +1207,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "The keyboard's self-report, read now, and Foxglove's features' rows (API 1.11, #705).",
         "properties": {
+          "codes": {
+            "description": "What the active error codes say, one line each, where the trouble starts first\n(API 1.19). Absent when no code is active.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "level": {
             "$ref": "#/$defs/HealthLevel"
           },

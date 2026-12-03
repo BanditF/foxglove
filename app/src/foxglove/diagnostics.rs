@@ -338,7 +338,10 @@ pub fn collect(ctx: &egui::Context) -> Facts {
             .into_iter()
             .chain(super::page_guard::problems())
             .collect(),
-        health: super::health::diagnostics_lines(&super::health::all_rows()),
+        health: super::health::diagnostics_lines(
+            &super::health::all_rows(),
+            &foxglove_link::diag::report_lines(),
+        ),
         log: super::app_log::recent(LOG_LINES),
     }
 }

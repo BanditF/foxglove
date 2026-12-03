@@ -1148,6 +1148,44 @@ impl PermUi {
             .collect()
     }
 
+    /// Whether one of the dialogs the user answers is open.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.dialog.is_some() || self.first_run.is_some() || self.tool.is_some()
+    }
+
+    /// The apps whose permissions the page holds differently from what is saved now
+    /// (HUB-UI-001). A registry or app file that can't be read says nothing, so it is never a
+    /// difference.
+    pub(crate) fn differing(&self) -> Vec<String> {
+        fn grants(v: &View) -> (Vec<String>, &[String], &[String], bool) {
+            (granted_raws(v), &v.pending, &v.declined, v.void.is_some())
+        }
+        let Ok(reg) = Registry::open_from_env(&self.home) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for id in reg.inventory.modules.keys() {
+            let Ok(view) = reg.permission_view(id) else {
+                continue;
+            };
+            let saved =
+                (!view.granted.is_empty() || !view.listing.items.is_empty() || view.void.is_some())
+                    .then(|| grants(&view));
+            let page = self.entries.iter().find(|e| &e.id == id);
+            if page.map(|e| grants(&e.view)) != saved {
+                out.push(id.clone());
+            }
+        }
+        // An app the page still shows that is no longer saved at all.
+        out.extend(
+            self.entries
+                .iter()
+                .filter(|e| !reg.inventory.modules.contains_key(&e.id))
+                .map(|e| e.id.clone()),
+        );
+        out
+    }
+
     /// Reads every module's permissions from the registry again (on a change of the inventory
     /// and after each action; never per frame).
     pub fn refresh(&mut self) {
@@ -2392,6 +2430,25 @@ mod tests {
         // turn_on's gate is open now, and the header is gone.
         assert!(!f.ui.needs_ok(FX));
         assert_eq!(header_kind(&v, true, true), None);
+    }
+
+    /// HUB-UI-001: what the page holds is told apart from what is saved, and matches again once
+    /// read.
+    #[test]
+    fn a_page_that_missed_a_change_differs_from_what_is_saved() {
+        let mut f = fx("differs", &["hub.notify", "screens.write"]);
+        assert!(f.ui.differing().is_empty());
+        allow_all(&mut f, Opener::Change).unwrap();
+        assert!(f.ui.differing().is_empty(), "{:?}", f.ui.differing());
+        // Saved by someone else; this page was not told.
+        let router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
+        let (events, _rx) = mpsc::channel();
+        let mut other = PermUi::new(&f.home, Hub::new(router, events));
+        other.turn_all_off(ID);
+        assert!(view(&f).granted.is_empty());
+        assert_eq!(f.ui.differing(), [ID]);
+        f.ui.refresh();
+        assert!(f.ui.differing().is_empty());
     }
 
     #[test]

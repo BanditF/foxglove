@@ -681,6 +681,7 @@ fn main() -> Result<std::process::ExitCode> {
                 }) {
                     Err(e) => lab_health::Outcome {
                         rows: Vec::new(),
+                        codes: Vec::new(),
                         blocked: Some(format!("no keyboard: {e:#}")),
                     },
                     Ok((link, c)) => {

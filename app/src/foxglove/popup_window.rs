@@ -470,7 +470,33 @@ pub fn first_paint_line(kind: Kind, took: Duration) -> String {
     )
 }
 
+/// A card was held back on purpose: the note's code, for the next report.
+pub fn note_skipped(kind: Kind, why: Refusal) {
+    let input = match why {
+        Refusal::Away => "pc_away",
+        Refusal::Paused => "paused",
+        Refusal::ExclusiveFullscreen => "full_screen_game",
+    };
+    super::health::code_raise(
+        super::health::Code::PopSkip001,
+        super::health::Because::Input(input),
+        &format!("popup {}", kind.slug()),
+    );
+}
+
+/// A card was due and Windows isn't drawing it.
+fn note_undrawn(kind: Kind, input: &'static str) {
+    super::health::code_raise(
+        super::health::Code::PopDraw001,
+        super::health::Because::Input(input),
+        &format!("popup {}", kind.slug()),
+    );
+}
+
 fn record_first_paint(kind: Kind, took: Duration) {
+    // A card on screen is the recovery of both popup codes.
+    super::health::code_clear(super::health::Code::PopDraw001);
+    super::health::code_clear(super::health::Code::PopSkip001);
     PAINTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -618,6 +644,7 @@ impl Popup {
                 }
                 None => {
                     if self.step(Event::NotFound) == Some(Phase::Failed) {
+                        note_undrawn(self.spec.kind, "window_not_found");
                         let _ = std::io::Write::write_fmt(
                             &mut std::io::stderr(),
                             format_args!(
@@ -659,6 +686,7 @@ impl Popup {
     /// Gives the window up: it stays hidden or cloaked until the caller drops it.
     fn not_drawable(&mut self) {
         self.step(Event::NotDrawable);
+        note_undrawn(self.spec.kind, "window_state");
         let _ = std::io::Write::write_fmt(
             &mut std::io::stderr(),
             format_args!(

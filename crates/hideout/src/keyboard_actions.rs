@@ -158,6 +158,20 @@ impl GrantUi {
         };
     }
 
+    /// Whether the row shows something other than what is saved now (HUB-UI-001). An
+    /// unreadable registry says nothing.
+    pub(crate) fn differs(&self) -> bool {
+        // A Turn off that couldn't be saved says Off on purpose: the router closed the areas.
+        if self.situation == Situation::Revoked && self.note.is_some() {
+            return false;
+        }
+        let Ok(reg) = Registry::open_from_env(&self.home) else {
+            return false;
+        };
+        let without_act = !self.acted && reg.hub.enabled(MODULE);
+        situation(reg.keyboard_state(MODULE), without_act) != self.situation
+    }
+
     /// Re-reads the grant when the module's state fact changed (no timer).
     pub fn sync(&mut self, state: Option<serde_json::Value>) {
         if self.seen != state {

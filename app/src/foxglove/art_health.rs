@@ -75,6 +75,7 @@ pub fn restore_rows(r: &RestoreHealth) -> Vec<HealthRow> {
         level,
         detail,
         notice: None,
+        code: None,
     }]
 }
 
@@ -214,6 +215,7 @@ pub fn relay_row(version: u8) -> Option<HealthRow> {
         level,
         detail,
         notice: None,
+        code: None,
     })
 }
 
@@ -234,6 +236,7 @@ pub fn rows_of(h: &PlaylistHealth, now: Instant) -> Vec<HealthRow> {
         level,
         detail,
         notice: None,
+        code: None,
     };
     if !h.on {
         return vec![row(

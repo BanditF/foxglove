@@ -171,6 +171,9 @@ The params and results are in the schema. Notes:
   `level` `ok`, `warn` or `fail` and the reason in plain words, the keyboard's first, then the
   rows Foxglove's own features add. It needs `devices.read`. `foxglove-lab health` uses it while
   the app holds the keyboard.
+- **Error codes (API 1.19):** a `health.read` row may carry `code`, and the answer `codes`: one
+  line per active code, where the trouble starts first, each with what to do next. A code keeps
+  its meaning for good; docs/error-codes.toml lists them. Both are absent when no code applies.
 - **The focused keyboard (#799, API 1.12):** Foxglove shows one keyboard at a time, the
   focus, picked from every keyboard it found this run: the host-link keyboard (`host_link`),
   VIA/Vial keyboards (`via`, read-only) and Dynamic Lighting keyboards (`lamp_array`, lights
@@ -316,7 +319,7 @@ The params and results are in the schema. Notes:
   types change without the file. Reviewers check that a schema diff matches the version bump.
   Regenerate with `UPDATE_SCHEMA=1 cargo test -p foxglove-plugin-api`.
 - **Releases:** Foxglove 0.1.0 served API 1.1; Foxglove 0.2.0 serves API 1.10;
-  main (0.3, in progress) serves API 1.18 (`crates/plugin-api`, `API_VERSION`). The app's own version (`initialize`'s `app`) and the API
+  main (0.3, in progress) serves API 1.19 (`crates/plugin-api`, `API_VERSION`). The app's own version (`initialize`'s `app`) and the API
   version move separately.
 - **SDKs:** the Rust types *are* the Rust SDK (MIT). Python/TypeScript clients get generated from
   the schema later.

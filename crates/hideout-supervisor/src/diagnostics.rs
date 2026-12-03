@@ -56,6 +56,9 @@ pub struct Input {
     /// sequence and when this hub accepted it, or that none is accepted yet. `None` for a
     /// sideload or a lab module.
     pub catalog: Option<String>,
+    /// What the hub's active error codes say (`foxglove_link::diag`, docs/error-codes.toml),
+    /// where the trouble starts first.
+    pub codes: Vec<String>,
 }
 
 /// A name hidden as a whole word: not inside a longer word. `in_paths` (a short user name):
@@ -127,6 +130,12 @@ pub fn report(i: &Input) -> String {
     }
     if let Some(p) = i.pid {
         line(&mut head, "Pid", &p.to_string());
+    }
+    if !i.codes.is_empty() {
+        head.push_str("\nError codes (where the trouble starts first):\n");
+        for c in &i.codes {
+            head.push_str(&format!("  {c}\n"));
+        }
     }
     head.push_str("\nHistory (UTC, oldest first):\n");
     if i.history.is_empty() {
@@ -301,6 +310,7 @@ fn path_end(text: &str, quote: Option<char>) -> usize {
 /// Words after which a value is a secret: `token=…`, `"token": "…"`, `Bearer …`.
 const SECRET_WORDS: &[&str] = &[
     "token",
+    "ticket",
     "secret",
     "password",
     "passwd",
@@ -468,9 +478,45 @@ pub fn utc(t: SystemTime) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_error_codes_are_printed_and_cleaned_like_the_rest() {
+        let mut i = sample();
+        assert!(!report(&i).contains("Error codes"));
+        let mut board = foxglove_link::diag::Board::new();
+        board.raise(
+            foxglove_link::diag::Code::HubUi001,
+            foxglove_link::diag::Because::Input("dialog_close"),
+            "ticket=Zq81xyAbCdEfGhIjKlMnOp12 in C:\\Users\\Fuchs\\Documents\\x.txt",
+        );
+        i.codes = board.report_lines();
+        // And a line the board's own redaction never saw.
+        i.codes
+            .push("ticket=abc123 token=def456 C:\\Users\\Fuchs\\Documents\\y.txt".into());
+        let text = report(&i);
+        assert!(
+            text.contains("Error codes (where the trouble starts first):"),
+            "{text}"
+        );
+        assert!(text.contains("[HUB-UI-001; "), "{text}");
+        for secret in [
+            "Zq81xy",
+            "abc123",
+            "def456",
+            "Documents\\x.txt",
+            "Documents\\y.txt",
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert!(
+            !text.to_ascii_lowercase().contains("users\\fuchs"),
+            "{text}"
+        );
+    }
+
     fn sample() -> Input {
         let t0 = UNIX_EPOCH + Duration::from_secs(1_794_312_000); // 2026-11-10T12:00:00Z
         Input {
+            codes: Vec::new(),
             module: "m.art".into(),
             name: "Art".into(),
             version: Some("0.5.0".into()),

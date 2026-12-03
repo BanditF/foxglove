@@ -9,6 +9,7 @@
 //! fixture (tests/data/health-recorded.hex).
 
 use anyhow::{anyhow, Result};
+use foxglove_link::diag::{self, Because, Code};
 use foxglove_link::health::{self as kh, HealthRow, Level, Report, Thresholds};
 use foxglove_link::protocol::{self, REPORT};
 use foxglove_link::Transport;
@@ -26,6 +27,9 @@ pub const BLOCKED: u8 = 2;
 pub struct Outcome {
     pub rows: Vec<HealthRow>,
     pub blocked: Option<String>,
+    /// What the active error codes say ([`diag::Board::report_lines`]), where the trouble
+    /// starts first.
+    pub codes: Vec<String>,
 }
 
 impl Outcome {
@@ -39,11 +43,13 @@ impl Outcome {
         }
     }
 
-    /// The printed lines: one per row (PASS / WARN / FAIL, the group, the line), then the result.
+    /// The printed lines: one per row (PASS / WARN / FAIL, the group, the line), what the error
+    /// codes say, then the result.
     pub fn lines(&self) -> Vec<String> {
         let mut out: Vec<String> = self.rows.iter().map(row_line).collect();
         let fails = self.rows.iter().filter(|r| r.level == Level::Fail).count();
         let warns = self.rows.iter().filter(|r| r.level == Level::Warn).count();
+        out.extend(self.codes.iter().cloned());
         out.push(match (&self.blocked, self.code()) {
             (Some(why), _) => format!("BLOCKED: {why}"),
             (None, FAIL) => format!("FAIL: {fails} failed, {warns} warning(s)"),
@@ -52,16 +58,19 @@ impl Outcome {
         out
     }
 
-    /// The same as JSON, for scripts: {"result", "blocked", "rows": [{subsystem, item, level, detail}]}.
+    /// The same as JSON, for scripts:
+    /// {"result", "blocked", "codes", "rows": [{subsystem, item, level, detail, code}]}.
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "result": match self.code() { PASS => "pass", FAIL => "fail", _ => "blocked" },
             "blocked": self.blocked,
+            "codes": self.codes,
             "rows": self.rows.iter().map(|r| serde_json::json!({
                 "subsystem": r.subsystem,
                 "item": r.item,
                 "level": match r.level { Level::Ok => "ok", Level::Warn => "warn", Level::Fail => "fail" },
                 "detail": r.detail,
+                "code": r.code.map(Code::id),
             })).collect::<Vec<_>>(),
         })
     }
@@ -98,14 +107,33 @@ pub fn row_line(r: &HealthRow) -> String {
         Level::Warn => "WARN",
         Level::Fail => "FAIL",
     };
-    format!("{word} {:<10} {}", r.subsystem, r.line())
+    let code = r.code.map_or(String::new(), |c| format!(" [{}]", c.id()));
+    format!("{word} {:<10} {}{code}", r.subsystem, r.line())
 }
 
 /// Judges one read of both halves. A left that can't be read (or firmware without the report)
 /// blocks the test: nothing about the keyboard is known. A right that can't be read is a
 /// failure: the relay or the right half is what's broken.
 pub fn judge(report: &Report) -> Outcome {
-    let rows = kh::rows(report, &Thresholds::default());
+    let mut rows = kh::rows(report, &Thresholds::default());
+    let mut board = diag::Board::new();
+    // One read can tell that the right half gave no reading, not that timeouts are rising.
+    if let (Ok(_), Err(e)) = (&report.left, &report.right) {
+        if e.is_relay_not_ready() {
+            let detail = format!("right half: no reading ({e})");
+            board.raise(
+                Code::KbdRelay001,
+                Because::Input("right_half_read"),
+                &detail,
+            );
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|r| r.item == "Right half" && r.level != Level::Ok)
+            {
+                row.code = Some(Code::KbdRelay001);
+            }
+        }
+    }
     let blocked = match &report.left {
         Ok(_) => None,
         Err(kh::ReadError::NotBuilt) => {
@@ -113,7 +141,11 @@ pub fn judge(report: &Report) -> Outcome {
         }
         Err(e) => Some(format!("the left half's health couldn't be read: {e}")),
     };
-    Outcome { rows, blocked }
+    Outcome {
+        rows,
+        blocked,
+        codes: board.report_lines(),
+    }
 }
 
 /// Reads both halves over `t` (HELLO's `capabilities` say whether it has the report).
@@ -241,16 +273,26 @@ pub fn from_app(timeout: Duration) -> Outcome {
                         HealthLevel::Warn => Level::Warn,
                         HealthLevel::Fail => Level::Fail,
                     };
-                    HealthRow::new(r.subsystem, r.item, level, r.detail)
+                    let row = HealthRow::new(r.subsystem, r.item, level, r.detail);
+                    // A code this lab doesn't know (a newer app) is still in `codes`' words.
+                    match r.code.as_deref().and_then(Code::parse) {
+                        Some(code) => row.with_code(code),
+                        None => row,
+                    }
                 })
                 .collect();
             // The app reads the keyboard as the lab would; a firmware without the report shows
             // as its one "flash a newer build" row.
             let blocked = (rows.len() == 1 && rows[0].detail.contains("flash a newer build"))
                 .then(|| "this firmware has no self-report (no HELLO bit 28)".to_string());
-            Outcome { rows, blocked }
+            Outcome {
+                rows,
+                blocked,
+                codes: h.codes,
+            }
         }
         Err(e) => Outcome {
+            codes: Vec::new(),
             rows: Vec::new(),
             blocked: Some(format!("the app's health.read: {e:#}")),
         },
