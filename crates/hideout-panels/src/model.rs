@@ -1163,10 +1163,7 @@ impl PanelHost {
         let mut seen = HashSet::new();
         let mut accepted: Vec<Panel> = Vec::new();
         for p in ok {
-            // A `.` names a child page (v1.33): no registered panel has one.
-            let error = if p.id.contains('.') {
-                Some(ErrorId::UiUndeclared)
-            } else if !seen.insert(p.id.clone()) {
+            let error = if !seen.insert(p.id.clone()) {
                 Some(ErrorId::UiLimits)
             } else if let Some(id) = tree::duplicate_id(&p.tree) {
                 log::warn!("{module}: panel {}: node id {id} used twice", p.id);
@@ -1234,8 +1231,19 @@ impl PanelHost {
                 gate: PatchGate::default(),
             });
         }
-        // A rejected panel keeps its place (and its old tree, greyed) so the user sees why.
-        for r in rejected.iter().filter(|r| !r.panel.contains('.')) {
+        // A registered panel wins over a child page of the same id. No manifest can declare
+        // one (item ids have no `.`), so this is only a registration the hub has none for.
+        self.panels
+            .retain(|p| p.child.is_none() || !fresh.iter().any(|f| f.key == p.key));
+        // A rejected panel keeps its place (and its old tree, greyed) so the user sees why;
+        // not one that names an open child page, which keeps its own.
+        for r in &rejected {
+            let child = |p: &HostedPanel| {
+                p.child.is_some() && p.key.module == module && p.key.panel == r.panel
+            };
+            if self.panels.iter().any(child) {
+                continue;
+            }
             let prior = old.iter().find(|o| o.key.panel == r.panel);
             let raw = params
                 .panels
