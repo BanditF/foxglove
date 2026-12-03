@@ -12871,7 +12871,7 @@
                     "id": "lt-layer-0",
                     "props": {
                       "label": "Layer 0 · Base (now)",
-                      "name": "Layer 0 Base colour",
+                      "name": "Layer 0 · Base (now)",
                       "value": "#535353"
                     },
                     "type": "color"
@@ -12880,7 +12880,7 @@
                     "id": "lt-layer-1",
                     "props": {
                       "label": "Layer 1 · Nav",
-                      "name": "Layer 1 Nav colour",
+                      "name": "Layer 1 · Nav",
                       "value": "#508c73"
                     },
                     "type": "color"
@@ -12889,7 +12889,7 @@
                     "id": "lt-layer-2",
                     "props": {
                       "label": "Layer 2",
-                      "name": "Layer 2 colour",
+                      "name": "Layer 2",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -12898,7 +12898,7 @@
                     "id": "lt-layer-3",
                     "props": {
                       "label": "Layer 3",
-                      "name": "Layer 3 colour",
+                      "name": "Layer 3",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -12907,7 +12907,7 @@
                     "id": "lt-layer-4",
                     "props": {
                       "label": "Layer 4",
-                      "name": "Layer 4 colour",
+                      "name": "Layer 4",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -12916,7 +12916,7 @@
                     "id": "lt-layer-5",
                     "props": {
                       "label": "Layer 5",
-                      "name": "Layer 5 colour",
+                      "name": "Layer 5",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -12925,7 +12925,7 @@
                     "id": "lt-layer-6",
                     "props": {
                       "label": "Layer 6",
-                      "name": "Layer 6 colour",
+                      "name": "Layer 6",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -12934,7 +12934,7 @@
                     "id": "lt-layer-7",
                     "props": {
                       "label": "Layers 7 and up",
-                      "name": "Layers 7 and up colour",
+                      "name": "Layers 7 and up",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -13038,7 +13038,7 @@
                     "id": "lt-layer-0",
                     "props": {
                       "label": "Layer 0 · Base (now)",
-                      "name": "Layer 0 Base colour",
+                      "name": "Layer 0 · Base (now)",
                       "value": "#535353"
                     },
                     "type": "color"
@@ -13047,7 +13047,7 @@
                     "id": "lt-layer-1",
                     "props": {
                       "label": "Layer 1 · Nav",
-                      "name": "Layer 1 Nav colour",
+                      "name": "Layer 1 · Nav",
                       "value": "#508c73"
                     },
                     "type": "color"
@@ -13056,7 +13056,7 @@
                     "id": "lt-layer-2",
                     "props": {
                       "label": "Layer 2",
-                      "name": "Layer 2 colour",
+                      "name": "Layer 2",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -13065,7 +13065,7 @@
                     "id": "lt-layer-3",
                     "props": {
                       "label": "Layer 3",
-                      "name": "Layer 3 colour",
+                      "name": "Layer 3",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -13074,7 +13074,7 @@
                     "id": "lt-layer-4",
                     "props": {
                       "label": "Layer 4",
-                      "name": "Layer 4 colour",
+                      "name": "Layer 4",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -13083,7 +13083,7 @@
                     "id": "lt-layer-5",
                     "props": {
                       "label": "Layer 5",
-                      "name": "Layer 5 colour",
+                      "name": "Layer 5",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -13092,7 +13092,7 @@
                     "id": "lt-layer-6",
                     "props": {
                       "label": "Layer 6",
-                      "name": "Layer 6 colour",
+                      "name": "Layer 6",
                       "value": "#7f7f7f"
                     },
                     "type": "color"
@@ -13101,7 +13101,7 @@
                     "id": "lt-layer-7",
                     "props": {
                       "label": "Layers 7 and up",
-                      "name": "Layers 7 and up colour",
+                      "name": "Layers 7 and up",
                       "value": "#7f7f7f"
                     },
                     "type": "color"

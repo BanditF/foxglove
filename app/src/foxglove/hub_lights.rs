@@ -6,6 +6,10 @@
 //! control back. The lights are read when the page comes on screen, when the app says they
 //! changed ([`ks::on_lights_changed`]) and when the keyboard comes back, one read at a time and
 //! none while the page is closed. Nothing here repeats on a clock.
+//!
+//! The Layers section changes Foxglove's own settings, not the keyboard: a layer's colour goes
+//! through the overlay settings' save ([`super::overlay_profile::set_layer_colour`]), the
+//! sweep's switch into the chosen scene ([`super::scenes_ui::set_sweep`]).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,7 +17,7 @@ use std::time::Instant;
 use foxglove_link::protocol::{RgbHalf, RgbState};
 use serde_json::Value;
 
-use super::hub_lighting::{words as w, Failure, LightingView, Windows};
+use super::hub_lighting::{words as w, Failure, Layers, LightingView, Windows, LAYERS};
 use super::hub_panels::Source;
 use super::keyboard_settings as ks;
 use super::lights_act::Acted;
@@ -43,6 +47,11 @@ pub trait Desk: Send {
     fn sent_at(&self, kind: ks::Kind, now: Instant) -> Option<Instant>;
     /// Reads the lights once, off the caller's thread and not before `not_before`, then wakes.
     fn read(&self, not_before: Option<Instant>, wake: Wake);
+    /// The layers' colours, names and sweep switch as saved, with no layer held (the facts say
+    /// that); `None` while the colours can't be read.
+    fn layers(&self) -> Option<Layers>;
+    fn set_layer_colour(&self, layer: usize, colour: [u8; 3]) -> Result<(), String>;
+    fn set_sweep(&self, on: bool) -> Result<(), String>;
 }
 
 /// The running app.
@@ -93,6 +102,21 @@ impl Desk for App {
             wake();
         });
     }
+    fn layers(&self) -> Option<Layers> {
+        let colours = super::overlay_profile::layer_colours()?;
+        Some(Layers {
+            colours: colours.map(|c| [c.r, c.g, c.b]),
+            names: super::layer_names::remembered(),
+            current: None,
+            sweep: super::scene_looks::load_chosen().sweep_layers,
+        })
+    }
+    fn set_layer_colour(&self, layer: usize, colour: [u8; 3]) -> Result<(), String> {
+        super::overlay_profile::set_layer_colour(layer, colour).map_err(|e| e.to_string())
+    }
+    fn set_sweep(&self, on: bool) -> Result<(), String> {
+        super::scenes_ui::set_sweep(on)
+    }
 }
 
 /// What Hideout last said about the page (`ui.visibility`, contract §5.9). A hub that never says
@@ -119,6 +143,8 @@ pub struct Lights {
     connected: Option<bool>,
     name: Option<String>,
     source: Option<Source>,
+    /// The layer held now.
+    layer: Option<u8>,
     shown: Shown,
     draft: Draft,
     /// Changes on their way, the newest of each kind, drawn until the keyboard answers.
@@ -154,6 +180,7 @@ impl Default for Lights {
             connected: None,
             name: None,
             source: None,
+            layer: None,
             shown: Shown::default(),
             draft: Draft::default(),
             pending: Vec::new(),
@@ -192,17 +219,20 @@ impl Lights {
         }
     }
 
-    /// The page for the facts' `connected`, `name` and who draws the lights; `None` with no desk.
+    /// The page for the facts' `connected`, `name`, who draws the lights and the layer held;
+    /// `None` with no desk.
     pub fn page(
         &mut self,
         connected: Option<bool>,
         name: Option<String>,
         source: Option<Source>,
+        layer: Option<u8>,
     ) -> Option<LightingView> {
         self.desk.as_ref()?;
         let was = std::mem::replace(&mut self.connected, connected);
         self.name = name;
         self.source = source;
+        self.layer = layer;
         if connected != Some(true) {
             // Nothing on its way survives the keyboard going.
             self.forget();
@@ -251,7 +281,13 @@ impl Lights {
             scene: self.source == Some(Source::Scene),
             failed: self.failed.clone(),
             custom_open: self.custom_open,
-            layers: None,
+            layers: (self.connected == Some(true))
+                .then(|| desk.layers())
+                .flatten()
+                .map(|l| Layers {
+                    current: self.layer,
+                    ..l
+                }),
         })
     }
 
@@ -275,6 +311,10 @@ impl Lights {
         if resume {
             desk.resume();
             return Ok(());
+        }
+        // Foxglove's settings, not the keyboard's: nothing is sent, and nothing to try again.
+        if let Some(saved) = save_layers(desk.as_ref(), &page, node, kind, value) {
+            return saved;
         }
         let intent = if (node, kind) == ("lt-retry", "click") {
             self.last.clone().ok_or(w::NOTHING_TO_RETRY)?
@@ -534,6 +574,46 @@ fn effect(name: &str, card: &lp::View) -> Result<Intent, String> {
         .find(|k| pal::effect_label(*k) == name)
         .map(Intent::PaletteEffect)
         .ok_or_else(|| w::UNKNOWN_CONTROL.into())
+}
+
+/// A control of the Layers section, saved; `None` for any other control.
+fn save_layers(
+    desk: &dyn Desk,
+    page: &LightingView,
+    node: &str,
+    kind: &str,
+    value: &Value,
+) -> Option<Result<(), String>> {
+    let sweep = node == "lt-sweep";
+    let layer = node
+        .strip_prefix("lt-layer-")
+        .and_then(|n| (0..LAYERS).find(|i| i.to_string() == n));
+    if kind != "change" || (!sweep && layer.is_none()) {
+        return None;
+    }
+    let unknown = || w::UNKNOWN_CONTROL.to_string();
+    // No section on the page: nothing there to change.
+    if page.layers.is_none() {
+        return Some(Err(unknown()));
+    }
+    let (saved, words) = match layer {
+        Some(layer) => {
+            let Some(colour) = value.as_str().and_then(parse_hex) else {
+                return Some(Err(unknown()));
+            };
+            (desk.set_layer_colour(layer, colour), w::COLOUR_NOT_SAVED)
+        }
+        None => {
+            let Some(on) = value.as_bool() else {
+                return Some(Err(unknown()));
+            };
+            (desk.set_sweep(on), w::SWEEP_NOT_SAVED)
+        }
+    };
+    Some(saved.map_err(|why| {
+        eprintln!("Foxglove: Hideout's Lighting page: {why}");
+        words.into()
+    }))
 }
 
 /// `#rrggbb`.

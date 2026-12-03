@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::*;
-use crate::foxglove::hub_lighting::words as w;
+use crate::foxglove::hub_lighting::{words as w, Layers, LAYERS};
 use crate::foxglove::hub_lights::{Desk, Wake};
 use crate::foxglove::keyboard_settings as ks;
 use crate::foxglove::lights_act::Acted;
@@ -26,6 +26,9 @@ struct State {
     last_read: Option<Instant>,
     /// The `not_before` of each read asked for.
     reads: Vec<Option<Instant>>,
+    layers: Layers,
+    /// Saving the settings fails.
+    unsaved: bool,
 }
 
 #[derive(Clone)]
@@ -43,6 +46,13 @@ impl Fake {
             result: Some(("Lights".into(), ks::Outcome::Done)),
             last_read: None,
             reads: Vec::new(),
+            layers: Layers {
+                colours: [[10, 20, 30]; LAYERS],
+                names: vec![Some("Base".into()), Some("Nav".into())],
+                current: None,
+                sweep: false,
+            },
+            unsaved: false,
         })))
     }
 
@@ -107,6 +117,27 @@ impl Desk for Fake {
     }
     fn read(&self, not_before: Option<Instant>, _wake: Wake) {
         self.with(|s| s.reads.push(not_before));
+    }
+    fn layers(&self) -> Option<Layers> {
+        Some(self.with(|s| s.layers.clone()))
+    }
+    fn set_layer_colour(&self, layer: usize, colour: [u8; 3]) -> Result<(), String> {
+        self.with(|s| {
+            if s.unsaved {
+                return Err("the disk is full".into());
+            }
+            s.layers.colours[layer] = colour;
+            Ok(())
+        })
+    }
+    fn set_sweep(&self, on: bool) -> Result<(), String> {
+        self.with(|s| {
+            if s.unsaved {
+                return Err("the disk is full".into());
+            }
+            s.layers.sweep = on;
+            Ok(())
+        })
     }
 }
 
@@ -445,6 +476,54 @@ fn a_read_too_soon_after_a_change_asks_for_one_later() {
     assert_eq!(desk.reads(), asked + 1);
     redraw(&mut rig, &facts);
     assert!(!lighting(&rig).contains("lt-result"), "not judged yet");
+}
+
+#[test]
+fn the_layers_save_the_apps_settings_and_send_the_keyboard_nothing() {
+    let facts = board();
+    let desk = Fake::new();
+    let mut rig = page(&desk, &granted(), &facts);
+    let drawn = lighting(&rig);
+    assert!(drawn.contains("Layer 1 · Nav"), "{drawn}");
+    desk.acted();
+    for (node, value) in [
+        ("lt-layer-1", json!("#0a0B0c")),
+        ("lt-layer-7", json!("#ff0000")),
+        ("lt-sweep", json!(true)),
+    ] {
+        assert_eq!(used(&mut rig, node, "change", value), Ok(()), "{node}");
+    }
+    let layers = desk.with(|s| s.layers.clone());
+    assert_eq!(layers.colours[1], [10, 11, 12]);
+    assert_eq!(layers.colours[7], [255, 0, 0]);
+    assert_eq!(layers.colours[0], [10, 20, 30]);
+    assert!(layers.sweep);
+    assert!(desk.acted().is_empty());
+    redraw(&mut rig, &facts);
+    let drawn = lighting(&rig);
+    assert!(drawn.contains("#0a0b0c"), "{drawn}");
+
+    for (node, value) in [
+        ("lt-layer-8", json!("#000000")),
+        ("lt-layer-01", json!("#000000")),
+        ("lt-layer-0", json!("red")),
+        ("lt-sweep", json!("on")),
+    ] {
+        let answer = used(&mut rig, node, "change", value);
+        assert_eq!(answer, Err(w::UNKNOWN_CONTROL.into()), "{node}");
+    }
+    desk.with(|s| s.unsaved = true);
+    let answer = used(&mut rig, "lt-layer-0", "change", json!("#000000"));
+    assert_eq!(answer, Err(w::COLOUR_NOT_SAVED.into()));
+    let answer = used(&mut rig, "lt-sweep", "change", json!(false));
+    assert_eq!(answer, Err(w::SWEEP_NOT_SAVED.into()));
+    desk.with(|s| {
+        s.unsaved = false;
+        s.paused = true;
+    });
+    let answer = used(&mut rig, "lt-sweep", "change", json!(false));
+    assert_eq!(answer, Err(w::REFUSED_PAUSED.into()));
+    assert!(desk.with(|s| s.layers.sweep));
 }
 
 #[test]

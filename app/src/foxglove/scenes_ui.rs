@@ -667,6 +667,17 @@ fn restyle_on_wallpapers(running: &str, chosen_is_wallpaper_look: bool) -> bool 
     running == CUSTOM_SCENE && chosen_is_wallpaper_look
 }
 
+/// "Sweep on layer change" switched from elsewhere (Hideout's Lighting page, #1696): saved into
+/// the chosen scene, as the page's own switch would, and followed at once.
+pub fn set_sweep(on: bool) -> Result<(), String> {
+    let chosen = looks::save_sweep(on)?;
+    super::scene_triggers::set_flags(&chosen);
+    if let Some(st) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        st.reload = true;
+    }
+    Ok(())
+}
+
 /// A look started from elsewhere (the Lights page's palette effects, #871): it becomes the
 /// chosen look, as the page's own pick would, and starts; a running scene takes it instead.
 pub fn start_look(look: Look) {
@@ -1058,6 +1069,10 @@ fn apply(st: &mut State, draft: &mut Draft, intent: Intent, ctx: &egui::Context)
             }
             looks::save_chosen(&st.chosen);
             super::scene_triggers::set_flags(&st.chosen);
+            // Hideout's Lighting page shows the sweep's switch too (#1696).
+            if which == Trigger::SweepLayers {
+                super::keyboard_settings::layers_changed();
+            }
         }
         Intent::KeepOnKeyboard(on) => {
             st.keep_on_keyboard = on;

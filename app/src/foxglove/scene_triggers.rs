@@ -35,6 +35,16 @@ pub fn set_flags(c: &Chosen) {
         super::scene_looks::ripple_colour(&c.look);
 }
 
+/// Whether a layer change sweeps, as the flags stand.
+#[cfg(test)]
+pub fn sweeping() -> bool {
+    SWEEP.load(Ordering::Relaxed)
+}
+
+/// Held by the tests that set the flags or save the chosen scene: both are one per process.
+#[cfg(test)]
+pub static SCENE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// What a profile switch does to the scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileAction {
@@ -243,9 +253,11 @@ pub fn start() {
             if !SWEEP.load(Ordering::Relaxed) || super::scene_run::running().is_none() {
                 continue;
             }
-            let theme = crate::settings::Settings::load()
-                .map(|s| s.theme)
-                .unwrap_or_default();
+            // The active profile's colours, as the overlay shows them.
+            let mut theme = crate::settings::ThemeSettings::default();
+            if let Some(colours) = super::overlay_profile::layer_colours() {
+                theme.layer_colors = colours;
+            }
             let c = theme.layer_color(u8::try_from(layer).unwrap_or(u8::MAX));
             super::scene_run::layer_sweep(bright(c.r, c.g, c.b));
         }
@@ -442,6 +454,7 @@ mod tests {
 
     #[test]
     fn layer_colours_are_brightened_and_flags_follow_the_profile() {
+        let _one = SCENE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(bright(80, 140, 115), Rgb([146, 255, 209]));
         assert_eq!(bright(0, 0, 0), Rgb([255, 255, 255]));
         set_flags(&Chosen {
