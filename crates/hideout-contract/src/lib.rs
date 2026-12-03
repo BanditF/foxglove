@@ -54,12 +54,14 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// 1.6 since spec v1.29 (`[[launch]]` and the button prop `launch`, section 4.11);
 /// 1.7 since spec v1.30 (`label` on `[[launch]]`, the hub-made cold page, section 2.4);
 /// 1.8 since spec v1.31 (the button targets `apps` and `panel:<id>`, which an older hub refuses;
-/// the new `slider` and `color` props and `secret` on `text_input`, section 5.2).
-pub const HUB_VERSION: Version = Version { major: 1, minor: 8 };
+/// the new `slider` and `color` props and `secret` on `text_input`, section 5.2);
+/// 1.9 since spec v1.32 (the `send` prop of `text_input` and the button target
+/// `panel:<id>#<node id>`, section 5.2).
+pub const HUB_VERSION: Version = Version { major: 1, minor: 9 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.31";
+pub const SPEC_VERSION: &str = "1.32";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -363,7 +365,9 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.8"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.9"), Some(HUB_VERSION));
+        assert!(Version::parse("1.8").unwrap().served_by(HUB_VERSION));
+        assert!(Version::parse("1.7").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.6").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.5").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.4").unwrap().served_by(HUB_VERSION));

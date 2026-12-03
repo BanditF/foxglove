@@ -53,9 +53,10 @@ impl UiIn {
 pub enum Press {
     /// A declared `[[actions]]` id: the hub sends it like a key and shows the key chip.
     Action(&'static str),
-    /// `page`, `page#<node>`, `settings`, `apps` or `panel:<id>`: the hub opens it without a
-    /// round trip. `apps` and `panel:<id>` need `hub` 1.8; an older hub refuses the whole panel,
-    /// so send an [`Press::Event`] button there.
+    /// `page`, `page#<node>`, `settings`, `apps`, `panel:<id>` or `panel:<id>#<node>`: the hub
+    /// opens it without a round trip. `apps` and `panel:<id>` need `hub` 1.8, and
+    /// `panel:<id>#<node>` needs 1.9; an older hub refuses the whole panel, so send an
+    /// [`Press::Event`] button there.
     Opens(&'static str),
     /// A `ui.event` click on this node id.
     Event(&'static str),

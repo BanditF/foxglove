@@ -294,6 +294,38 @@ struct Pending {
     optimistic: bool,
 }
 
+/// Whether `node` is a field the hub draws a send button for (v1.32).
+pub(crate) fn has_send(node: &Node) -> bool {
+    node.kind == "text_input" && send_words(&node.props).is_some()
+}
+
+/// The words of a field's send button: `send` on a `multiline` field (v1.32).
+pub(crate) fn send_words(props: &Map<String, Value>) -> Option<&str> {
+    props
+        .get("send")
+        .and_then(Value::as_str)
+        .filter(|w| !w.trim().is_empty())
+        .filter(|_| props.get("multiline") == Some(&Value::Bool(true)))
+}
+
+/// What a field with `send` held, kept until the app answers its `submit`, so that a refusal
+/// gives it back (v1.32). Its `Debug` doesn't show the text.
+struct Draft {
+    key: PanelKey,
+    instance: String,
+    node: String,
+    text: String,
+}
+
+impl std::fmt::Debug for Draft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Draft")
+            .field("key", &self.key)
+            .field("node", &self.node)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Every panel in the hub, with its view state and the facts and assets it draws from.
 #[derive(Debug)]
 pub struct PanelHost {
@@ -308,6 +340,8 @@ pub struct PanelHost {
     pending: HashMap<u64, Pending>,
     /// The newest event per node: an older answer must not undo a newer optimistic value.
     latest: HashMap<(PanelKey, String), u64>,
+    /// By event `seq`: what each unanswered send took out of its field (v1.32).
+    drafts: HashMap<u64, Draft>,
     next_seq: u64,
     quarantined: HashSet<String>,
     /// Quarantined since the last [`PanelHost::take_quarantined`].
@@ -480,6 +514,7 @@ impl PanelHost {
             outbox: Vec::new(),
             pending: HashMap::new(),
             latest: HashMap::new(),
+            drafts: HashMap::new(),
             next_seq: 1,
             quarantined: HashSet::new(),
             quarantined_out: Vec::new(),
@@ -1234,6 +1269,9 @@ impl PanelHost {
         self.sync_cold(module);
         // Answers still owed for the old instance's events no longer apply.
         self.forget_pending(module);
+        // Another instance never answers the old one's sends: their text goes back. The same
+        // instance, registering while it handles one, still does.
+        self.give_back_where(|d| d.key.module == module && d.instance != params.instance);
         // A panel registered again starts with empty `secret` fields (v1.31).
         self.secrets_typed.drop_module(module);
         rejected
@@ -1316,6 +1354,7 @@ impl PanelHost {
     pub fn module_removed(&mut self, module: &str) {
         let name = self.module_name(module);
         self.forget_pending(module);
+        self.drafts.retain(|_, d| d.key.module != module);
         self.secrets_typed.drop_module(module);
         self.panels.retain(|p| p.key.module != module);
         self.views.retain(|k, _| k.module != module);
@@ -1387,6 +1426,8 @@ impl PanelHost {
             self.gone_at.insert(module.to_string(), now);
         }
         self.forget_pending(module);
+        // A send the app never answered keeps its text.
+        self.give_back_where(|d| d.key.module == module);
         self.secrets_typed.drop_module(module);
     }
 
@@ -1477,13 +1518,20 @@ impl PanelHost {
     /// A button's `opens` (v1.4) or a tile click: the module's first `page` panel to open, with
     /// the node to bring into view (`page#<node>`; `settings` is the generated Settings
     /// section). `panel:<id>` (v1.31) is that `page` panel of the same module instead of the
-    /// first. `None` when there is no such page, and for `apps`, which is the hub's own page
-    /// and the window's to open.
+    /// first, and `panel:<id>#<node>` (v1.32) a node in it. The next draw selects the tabs and
+    /// opens the sections that hold the node. `None` when there is no such page, and for `apps`,
+    /// which is the hub's own page and the window's to open.
     pub fn navigate(&mut self, module: &str, target: &str) -> Option<PanelKey> {
         if target == "apps" {
             return None;
         }
-        let wanted = target.strip_prefix("panel:");
+        let (wanted, node) = match target.strip_prefix("panel:") {
+            Some(t) => match t.split_once('#') {
+                Some((panel, node)) => (Some(panel), Some(node)),
+                None => (Some(t), None),
+            },
+            None => (None, target.strip_prefix("page#")),
+        };
         let is = |id: &str| wanted.is_none_or(|w| w == id);
         let page = self
             .manifests
@@ -1497,10 +1545,12 @@ impl PanelHost {
                     .map(|p| p.key.clone())
             })?;
         let focus = match target {
-            "settings" => Some(crate::sections::SETTINGS_ID.to_string()),
-            t => t.strip_prefix("page#").map(String::from),
+            "settings" => Some(crate::sections::SETTINGS_ID),
+            _ => node,
         };
-        self.view_mut(&page).focus = focus;
+        let view = self.view_mut(&page);
+        view.focus = focus.map(String::from);
+        view.reveal = focus.is_some();
         Some(page)
     }
 
@@ -1724,7 +1774,11 @@ impl PanelHost {
         if !self.panels[idx].live() {
             return;
         }
-        if self.pending.len() >= MAX_PENDING_EVENTS {
+        let send =
+            i.kind == "submit" && tree::find(&self.panels[idx].tree, &i.node).is_some_and(has_send);
+        if self.pending.len() >= MAX_PENDING_EVENTS
+            || (send && self.drafts.len() >= MAX_PENDING_EVENTS)
+        {
             log::warn!(
                 "{}: too many ui.event calls in flight; input dropped",
                 i.key.module
@@ -1742,6 +1796,26 @@ impl PanelHost {
                 .insert(i.node.clone(), i.value.clone());
         }
         self.latest.insert((i.key.clone(), i.node.clone()), seq);
+        // A `send` field empties only now that its event is on the way: input dropped above
+        // stays where it was typed (v1.32).
+        if let (true, Value::String(text)) = (send, &i.value) {
+            if let Some(typed) = self
+                .views
+                .get_mut(&i.key)
+                .and_then(|v| v.text.get_mut(&i.node))
+            {
+                typed.clear();
+            }
+            self.drafts.insert(
+                seq,
+                Draft {
+                    key: i.key.clone(),
+                    instance: self.panels[idx].instance.clone(),
+                    node: i.node.clone(),
+                    text: text.clone(),
+                },
+            );
+        }
         let kept = if i.optimistic {
             i.value.clone()
         } else {
@@ -1776,6 +1850,14 @@ impl PanelHost {
     /// The module's answer to event `seq`: `Err(reason)` means refused, and the hub reverts the
     /// optimistic value and shows the reason (§5.3).
     pub fn event_result(&mut self, seq: u64, result: Result<(), String>) {
+        if let Some(d) = self.drafts.remove(&seq) {
+            if let Err(reason) = &result {
+                if let Some(idx) = self.index(&d.key) {
+                    self.panels[idx].notice = Some(reason.clone());
+                }
+                self.give_back(d);
+            }
+        }
         let Some(p) = self.pending.remove(&seq) else {
             return;
         };
@@ -1807,6 +1889,35 @@ impl PanelHost {
                 if let Some(idx) = idx {
                     self.panels[idx].notice = Some(reason);
                 }
+            }
+        }
+    }
+
+    /// Puts what a send took back into its field, ahead of anything typed there since.
+    fn give_back(&mut self, d: Draft) {
+        let view = self.views.entry(d.key).or_default();
+        let typed = view.text.entry(d.node.clone()).or_default();
+        *typed = if typed.is_empty() {
+            d.text
+        } else {
+            format!("{}\n{typed}", d.text)
+        };
+        view.caret_end.insert(d.node);
+    }
+
+    /// [`PanelHost::give_back`] for every unanswered send `gone` accepts, oldest last so that
+    /// it ends up first.
+    fn give_back_where(&mut self, gone: impl Fn(&Draft) -> bool) {
+        let mut seqs: Vec<u64> = self
+            .drafts
+            .iter()
+            .filter(|(_, d)| gone(d))
+            .map(|(seq, _)| *seq)
+            .collect();
+        seqs.sort_unstable_by(|a, b| b.cmp(a));
+        for seq in seqs {
+            if let Some(d) = self.drafts.remove(&seq) {
+                self.give_back(d);
             }
         }
     }

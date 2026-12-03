@@ -184,14 +184,18 @@ fn longest_string(v: &serde_json::Value) -> usize {
 
 /// Whether `opens` is a button target: `page`, `page#<node id>` or `settings` (spec v1.4),
 /// `apps` (the Apps page, at the module's own row) or `panel:<id>` (one of the module's own
-/// `page` panels, spec v1.31).
+/// `page` panels, spec v1.31), with `#<node id>` for a node in it (spec v1.32).
 pub fn opens_ok(opens: &str) -> bool {
+    let node_ok = |n: &str| !n.is_empty() && n.len() <= 128 && !n.contains('#');
     if let Some(panel) = opens.strip_prefix("panel:") {
-        return crate::module::item_id_ok(panel);
+        return match panel.split_once('#') {
+            None => crate::module::item_id_ok(panel),
+            Some((id, node)) => crate::module::item_id_ok(id) && node_ok(node),
+        };
     }
     match opens.split_once('#') {
         None => matches!(opens, "page" | "settings" | "apps"),
-        Some(("page", node)) => !node.is_empty() && node.len() <= 128 && !node.contains('#'),
+        Some(("page", node)) => node_ok(node),
         Some(_) => false,
     }
 }
@@ -300,10 +304,28 @@ fn check_secret_props(node: &Node) -> Result<(), String> {
     }
 }
 
-/// Checks the v1.4, v1.5, v1.29 and v1.31 props of one node (§5.2): `tone` is a string; a button's
-/// `disabled` is a boolean; a button has at most one of `opens` (a target of its own module),
-/// `action` (an action id) and `launch` (a `[[launch]]` id, on the `page` panel only); the stream
-/// and size props of [`check_stream_props`]. `actions` and `launches` are the module's
+/// Checks the v1.32 `send` prop of a `text_input` (§5.2): the words of the hub's own button, a
+/// string with something in it, on a `multiline: true` field only.
+fn check_send_props(node: &Node) -> Result<(), String> {
+    if node.kind != "text_input" {
+        return Ok(());
+    }
+    let Some(send) = node.props.get("send") else {
+        return Ok(());
+    };
+    if !send.as_str().is_some_and(|s| !s.trim().is_empty()) {
+        Err("send is the button's words".into())
+    } else if node.props.get("multiline") != Some(&serde_json::Value::Bool(true)) {
+        Err("send is for a multiline field".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Checks the v1.4, v1.5, v1.29, v1.31 and v1.32 props of one node (§5.2): `tone` is a string; a
+/// button's `disabled` is a boolean; a button has at most one of `opens` (a target of its own
+/// module), `action` (an action id) and `launch` (a `[[launch]]` id, on the `page` panel only);
+/// the stream and size props of [`check_stream_props`]. `actions` and `launches` are the module's
 /// `[[actions]]` and `[[launch]]` ids, when known; an unknown one is `ui.action` or `ui.launch`.
 fn check_props(
     panel: &str,
@@ -321,6 +343,7 @@ fn check_props(
     check_stream_props(node)
         .and_then(|()| check_control_props(node))
         .and_then(|()| check_secret_props(node))
+        .and_then(|()| check_send_props(node))
         .or_else(bad)?;
     if node.kind != "button" {
         return Ok(());
@@ -351,7 +374,7 @@ fn check_props(
     if let Some(o) = opens {
         if !o.as_str().is_some_and(opens_ok) {
             return bad(format!(
-                "opens {o} is not page, page#<node>, settings, apps or panel:<id>"
+                "opens {o} is not page, page#<node>, settings, apps or panel:<id>[#<node>]"
             ));
         }
     }

@@ -26,6 +26,12 @@ pub struct ViewState {
     /// A node to bring into view on the next draw (a button's `opens = "page#<node>"`, v1.4);
     /// a `section` there opens. Cleared once drawn.
     pub focus: Option<String>,
+    /// `focus` is new: the next draw selects the tabs and opens the sections that hold it, once
+    /// (v1.32), so the user can leave them again.
+    pub(crate) reveal: bool,
+    /// A `text_input` whose text the hub gave back after a refused send (v1.32): its caret goes
+    /// to the end at its next draw.
+    pub(crate) caret_end: HashSet<String>,
     /// A `value` node that takes the keyboard focus at its next draw (a button's `focus_after`,
     /// pressed: the button is gone, so a screen reader lands on the line that says what happened).
     pub refocus: Option<String>,
@@ -56,6 +62,34 @@ impl ViewState {
         self.held.retain(|k, _| ids.contains(k.as_str()));
         self.optimistic.clear();
         self.restore = true;
+    }
+
+    /// Selects the tabs and opens the sections that hold the node `focus` names, so it is drawn.
+    pub(crate) fn reveal_focus(&mut self, tree: &Node) {
+        if !std::mem::take(&mut self.reveal) {
+            return;
+        }
+        let Some(path) = self
+            .focus
+            .as_deref()
+            .and_then(|id| crate::tree::path_to(tree, id))
+        else {
+            return;
+        };
+        let mut n = tree;
+        for i in path {
+            let child = &n.children[i];
+            match n.kind.as_str() {
+                "tabs" => {
+                    self.tab.insert(n.id.clone(), child.id.clone());
+                }
+                "section" => {
+                    self.open.insert(n.id.clone(), true);
+                }
+                _ => {}
+            }
+            n = child;
+        }
     }
 }
 
