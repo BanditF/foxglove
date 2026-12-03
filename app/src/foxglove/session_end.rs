@@ -10,17 +10,29 @@
 //! - `WM_QUERYENDSESSION` only asks: Windows' default answer (yes) and nothing is handed back.
 //!   Foxglove asks for no delay and sets no shutdown setting.
 //! - `WM_ENDSESSION` with FALSE: the sign-out was cancelled; Foxglove goes on as it was.
-//! - `WM_ENDSESSION` with TRUE: the session ends (Windows' Restart Manager closing the app sends
-//!   the same): the quit, from inside the answer, as Windows may end the process any time after it.
+//! - `WM_ENDSESSION` with TRUE: the quit, from inside the answer, as Windows may end the process
+//!   any time after it. When the session really ends it starts no program (no Wallpaper Engine
+//!   command). With `ENDSESSION_CLOSEAPP` (Windows' Restart Manager closing the app, the session
+//!   goes on) it is the whole quit.
 
 const END_SESSION: u32 = 0x0016; // WM_ENDSESSION
 const CLOSE: u32 = 0x0010; // WM_CLOSE
+const CLOSE_APP: isize = 0x1; // ENDSESSION_CLOSEAPP, in WM_ENDSESSION's lParam
+
+/// What is ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The Windows session: signing out, shutting down, restarting.
+    Session,
+    /// Foxglove alone (Windows' Restart Manager).
+    App,
+}
 
 /// What a message to the watcher's window asks of Foxglove.
 #[derive(Debug, PartialEq, Eq)]
 enum Heard {
-    /// The session ends now: hand back and exit.
-    Ends,
+    /// Windows ends it now: hand back and exit.
+    Ends(Ending),
     /// The end Windows asked about is off.
     Kept,
     /// A close from outside: the watcher stays (the app's other windows take the quit).
@@ -29,9 +41,10 @@ enum Heard {
     Default,
 }
 
-fn heard(message: u32, wparam: usize) -> Heard {
+fn heard(message: u32, wparam: usize, lparam: isize) -> Heard {
     match message {
-        END_SESSION if wparam != 0 => Heard::Ends,
+        END_SESSION if wparam != 0 && lparam & CLOSE_APP != 0 => Heard::Ends(Ending::App),
+        END_SESSION if wparam != 0 => Heard::Ends(Ending::Session),
         END_SESSION => Heard::Kept,
         CLOSE => Heard::Stay,
         _ => Heard::Default,
@@ -40,9 +53,9 @@ fn heard(message: u32, wparam: usize) -> Heard {
 
 /// Acts on one message, with the quit given (tests pass their own). `None`: Windows' default
 /// handling; otherwise the window's answer.
-fn answer(message: u32, wparam: usize, quit: impl FnOnce()) -> Option<isize> {
-    match heard(message, wparam) {
-        Heard::Ends => quit(),
+fn answer(message: u32, wparam: usize, lparam: isize, quit: impl FnOnce(Ending)) -> Option<isize> {
+    match heard(message, wparam, lparam) {
+        Heard::Ends(ending) => quit(ending),
         Heard::Kept => eprintln!("Foxglove: Windows kept the session; nothing handed back"),
         Heard::Stay => {}
         Heard::Default => return None,
@@ -70,7 +83,9 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        match super::answer(message, wparam.0, || super::super::quit::session_ended()) {
+        match super::answer(message, wparam.0, lparam.0, |ending| {
+            super::super::quit::session_ended(ending)
+        }) {
             Some(result) => LRESULT(result),
             // SAFETY: the default handling for this window's other messages.
             None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
@@ -131,47 +146,70 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::RefCell;
 
     const QUERY_END_SESSION: u32 = 0x0011;
 
-    /// What the window answered, and how often it quit.
-    fn told(message: u32, wparam: usize) -> (Option<isize>, u32) {
-        let quits = Cell::new(0);
-        let said = answer(message, wparam, || quits.set(quits.get() + 1));
-        (said, quits.get())
+    /// What the window answered, and what it quit for, each time it did.
+    fn told_with(message: u32, wparam: usize, lparam: isize) -> (Option<isize>, Vec<Ending>) {
+        let quits = RefCell::new(Vec::new());
+        let said = answer(message, wparam, lparam, |e| quits.borrow_mut().push(e));
+        (said, quits.into_inner())
+    }
+
+    fn told(message: u32, wparam: usize) -> (Option<isize>, Vec<Ending>) {
+        told_with(message, wparam, 0)
     }
 
     #[test]
     fn only_a_session_that_really_ends_quits() {
-        assert_eq!(told(END_SESSION, 1), (Some(0), 1));
+        assert_eq!(told(END_SESSION, 1), (Some(0), vec![Ending::Session]));
         // Any non-zero wParam is TRUE.
-        assert_eq!(told(END_SESSION, usize::MAX), (Some(0), 1));
+        assert_eq!(told(END_SESSION, usize::MAX).1, [Ending::Session]);
+    }
+
+    #[test]
+    fn only_a_restart_managers_close_leaves_the_session_running() {
+        let ending = |lparam| told_with(END_SESSION, 1, lparam).1;
+        // Shut down, sign out, forced: the session ends.
+        for lparam in [
+            0,
+            0x4000_0000,
+            0x8000_0000u32 as isize,
+            0xC000_0000u32 as isize,
+        ] {
+            assert_eq!(ending(lparam), [Ending::Session], "{lparam:#x}");
+        }
+        assert_eq!(ending(CLOSE_APP), [Ending::App]);
+        assert_eq!(ending(CLOSE_APP | 0x4000_0000), [Ending::App]);
+        // Cancelled, whatever the flags say.
+        assert!(told_with(END_SESSION, 0, CLOSE_APP).1.is_empty());
     }
 
     #[test]
     fn the_question_and_a_cancelled_sign_out_leave_foxglove_working() {
         // The question is Windows' to answer (its default is yes): no delay is asked for.
-        assert_eq!(told(QUERY_END_SESSION, 0), (None, 0));
-        assert_eq!(told(QUERY_END_SESSION, 1), (None, 0));
-        assert_eq!(told(END_SESSION, 0), (Some(0), 0), "cancelled");
+        assert_eq!(told(QUERY_END_SESSION, 0), (None, vec![]));
+        assert_eq!(told(QUERY_END_SESSION, 1), (None, vec![]));
+        assert_eq!(told(END_SESSION, 0), (Some(0), vec![]), "cancelled");
         // And the next, real end still quits.
-        assert_eq!(told(END_SESSION, 1).1, 1);
+        assert_eq!(told(END_SESSION, 1).1.len(), 1);
     }
 
     #[test]
     fn a_close_leaves_the_watcher_and_other_messages_are_windows_own() {
-        assert_eq!(told(CLOSE, 0), (Some(0), 0));
-        assert_eq!(told(0x0001, 0), (None, 0)); // WM_CREATE
-        assert_eq!(told(0x0081, 0), (None, 0)); // WM_NCCREATE: refusing it refuses the window
+        assert_eq!(told(CLOSE, 0), (Some(0), vec![]));
+        assert_eq!(told(0x0001, 0), (None, vec![])); // WM_CREATE
+        assert_eq!(told(0x0081, 0), (None, vec![])); // WM_NCCREATE: refusing it refuses the window
     }
 
     #[cfg(windows)]
     #[test]
     fn the_message_numbers_are_windows_own() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
+            ENDSESSION_CLOSEAPP, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
         };
+        assert_eq!(CLOSE_APP, ENDSESSION_CLOSEAPP as isize);
         assert_eq!(END_SESSION, WM_ENDSESSION);
         assert_eq!(CLOSE, WM_CLOSE);
         assert_eq!(QUERY_END_SESSION, WM_QUERYENDSESSION);

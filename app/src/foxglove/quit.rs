@@ -12,13 +12,15 @@
 //! update's install, a restart, and the overlay window closing, e.g. `taskkill` without /F)
 //! runs two chains at once on their own threads and waits for them at most [`BUDGET`]. Windows
 //! signing out or shutting down does the same within the shorter [`SESSION_BUDGET`]
-//! (`session_end`, #1650). The chains:
+//! (`session_end`, #1650), except that no Wallpaper Engine command is run
+//! (`wallpaper_sync::session_over`). The chains:
 //!  - the keyboard and the lights, in the order they need: the panel, a cue, the scene (while the
 //!    art service still runs to put a scene's art back), the art service, a calibrator, "Find my
 //!    LEDs";
 //!  - the live feed and the wallpapers, which don't touch the keyboard.
 //!
 //! What hasn't finished by then is left as it is, with a log line, and the process exits.
+use super::session_end::Ending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Once};
 use std::time::{Duration, Instant};
@@ -73,12 +75,20 @@ pub fn quit_app(why: &str) -> ! {
     quit_with(why, hand_back, || std::process::exit(0))
 }
 
-/// Windows is signing out or shutting down (#1650): [`quit_app`] within [`SESSION_BUDGET`]. A
-/// quit already on its way is waited for instead, and so is a hand-back already running.
-pub fn session_ended() -> ! {
+/// Windows is ending the session, or closing Foxglove for its Restart Manager (#1650):
+/// [`quit_app`] within [`SESSION_BUDGET`]. A quit already on its way is waited for instead, and
+/// so is a hand-back already running. When the session ends, no Wallpaper Engine command is run
+/// from here on, by that quit either.
+pub fn session_ended(ending: Ending) -> ! {
+    if ending == Ending::Session {
+        super::wallpaper_sync::session_over();
+    }
     leave_or_wait();
     quit_with(
-        "Windows is ending the session",
+        match ending {
+            Ending::Session => "Windows is ending the session",
+            Ending::App => "Windows is closing Foxglove",
+        },
         |why| hand_back_within(why, SESSION_BUDGET),
         || std::process::exit(0),
     )
