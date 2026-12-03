@@ -67,6 +67,7 @@ impl OverlayApp {
                 overlay_drag: None,
                 overlay_grab: None,
                 overlay_armed: false,
+                hud: Default::default(),
             },
             settings: SettingsState {
                 active: base_settings.clone(),
@@ -196,8 +197,10 @@ impl OverlayApp {
         self.ui.settings_visible = true;
     }
 
-    /// Wakes the UI up when the overlay is due to appear or disappear on its own.
-    fn schedule_overlay_repaint(&self, ctx: &egui::Context) {
+    /// Wakes the UI up when the overlay is due to appear or disappear on its own. Foxglove
+    /// (#1655): `now` is the instant the pass read the overlay's visibility at
+    /// ([`Self::overlay_visible`]), so an overlay drawn as shown always has its wake.
+    fn schedule_overlay_repaint(&self, ctx: &egui::Context, now: Instant) {
         // Foxglove (#404): paused, the overlay stays hidden, so nothing is due; and while
         // "Show layer overlay" is off.
         if self.is_any_window_open()
@@ -211,7 +214,7 @@ impl OverlayApp {
             return;
         };
 
-        if let Some(delay) = keyboard.overlay_changes_in(Instant::now()) {
+        if let Some(delay) = keyboard.overlay_changes_in(now) {
             ctx.request_repaint_after(delay);
         }
     }
@@ -236,6 +239,11 @@ impl OverlayApp {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, host: &mut dyn OverlayHost) {
+        // Foxglove (#1655): the one instant this pass reads the layer overlay's timeout at, for
+        // drawing it and for its wake alike. Read twice, a pass that began just before the
+        // timeout drew the HUD and then (after presenting the HUD's own window) found the
+        // timeout passed and asked for no wake: the HUD stayed until something else woke the UI.
+        let now = Instant::now();
         if self.settings_requested.swap(false, Ordering::Acquire) {
             // The Hub's panel buttons (#1143 P8) ask for a page; the tray's ask for none.
             if let Some(page) = crate::foxglove::settings_open::take_page() {
@@ -292,7 +300,7 @@ impl OverlayApp {
             // Clone the shared keyboard so drawing can mutate app state (the
             // editor) without holding a borrow on `self.session`.
             let keyboard = Arc::clone(keyboard);
-            self.draw_overlay_window(ctx, &keyboard, self.overlay_visible());
+            self.draw_overlay_window(ctx, &keyboard, self.overlay_visible(now));
             if self.editor.target.is_some() {
                 let style = self.paint_style(crate::keymap_editor::KEY_UNIT);
                 self.editor.draw_window(ctx, &keyboard, &style);
@@ -317,6 +325,6 @@ impl OverlayApp {
             Self::message_window(ctx, "Notice", &mut self.ui.settings_warning);
         }
 
-        self.schedule_overlay_repaint(ctx);
+        self.schedule_overlay_repaint(ctx, now);
     }
 }

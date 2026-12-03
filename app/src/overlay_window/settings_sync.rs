@@ -81,7 +81,9 @@ impl OverlayApp {
         (align, egui::vec2(dx, dy))
     }
 
-    pub(super) fn overlay_visible(&self) -> bool {
+    /// Foxglove (#1655): `now` is the pass's one reading of the clock (`ui`), shared with the
+    /// overlay's wake.
+    pub(super) fn overlay_visible(&self, now: Instant) -> bool {
         match &self.session.connection {
             AppConnectionState::Disconnected | AppConnectionState::Reconnecting { .. } => false,
             AppConnectionState::Connected { keyboard } => {
@@ -94,7 +96,7 @@ impl OverlayApp {
                     settings: self.ui.settings_visible,
                     previewing: crate::foxglove::overlay_opacity::previewing(),
                     paused: crate::foxglove::pause::paused(),
-                    layer: keyboard.overlay_is_visible(Instant::now()),
+                    layer: keyboard.overlay_is_visible(now),
                 })
             }
         }

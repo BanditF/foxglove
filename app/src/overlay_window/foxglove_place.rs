@@ -34,12 +34,40 @@ impl OverlayApp {
         )
     }
 
+    /// The same for the HUD's own window (#1655): the keys' top-left in points from `monitor`'s
+    /// work area (`work`, in points), of `content` size. Not kept inside the display while it is
+    /// dragged; the window is kept on it by the popup kit.
+    pub(super) fn overlay_position_on(
+        &self,
+        monitor: &crate::monitors::Monitor,
+        work: egui::Rect,
+        content: egui::Vec2,
+    ) -> Option<egui::Pos2> {
+        if let Some(at) = self.ui.overlay_drag {
+            return Some(at);
+        }
+        if !self.ui.overlay_place.is_dragged() {
+            return None;
+        }
+        overlay_place::position(
+            &self.ui.overlay_place,
+            &monitor.id,
+            monitor.scale(),
+            work,
+            content,
+        )
+    }
+
     /// Follows a drag of the overlay (`rect` is where it was drawn this frame, `dragging` and
     /// `stopped` egui's view of it). The overlay follows the pointer across the desktop, its
-    /// window moving to the display under the pointer; on release the place is kept.
+    /// window moving to the display under the pointer; on release the place is kept. `space`: the
+    /// HUD's own window (#1655), where `rect` is in points from its display's work area, which is
+    /// `space`'s origin in physical pixels, drawn at `space`'s scale; `None`: `rect` is in the
+    /// overlay window's points.
     pub(super) fn overlay_dragged(
         &mut self,
         ctx: &egui::Context,
+        space: Option<([i32; 2], f32)>,
         rect: egui::Rect,
         dragging: bool,
         stopped: bool,
@@ -48,8 +76,12 @@ impl OverlayApp {
             return;
         }
         let monitors = crate::monitors::list();
-        let ppp = ctx.pixels_per_point();
-        let origin = window_origin(ctx, &monitors, &self.settings.active.monitor);
+        let (origin, ppp) = space.unwrap_or_else(|| {
+            (
+                window_origin(ctx, &monitors, &self.settings.active.monitor),
+                ctx.pixels_per_point(),
+            )
+        });
         let Some(cursor) = crate::monitors::cursor().or_else(|| {
             // Without the OS's pointer (other platforms): egui's, in this window.
             let p = ctx.input(|i| i.pointer.latest_pos())?;

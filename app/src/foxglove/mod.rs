@@ -87,6 +87,7 @@ pub mod layout_files;
 pub mod hand_over;
 pub mod hideout_register;
 pub mod hub_fact;
+pub mod hud_popup;
 pub mod knob;
 pub mod knob_health;
 pub mod knob_hide;
