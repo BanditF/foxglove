@@ -141,10 +141,19 @@ impl Page {
         self.nodes.iter().map(|n| (n.role(), n.label())).collect()
     }
 
-    /// A point on the rail of a slider (100 points wide, at the left of its row).
+    /// How wide the page's one slider is; 100 where there is none to ask.
+    fn rail_width(&self) -> f32 {
+        self.nodes
+            .iter()
+            .find(|n| n.role() == Role::Slider)
+            .and_then(|n| n.bounds())
+            .map_or(100.0, |b| b.width() as f32)
+    }
+
+    /// A point on the rail of a slider (at the left of its row).
     fn rail(&self, node: &str, along: f32) -> egui::Pos2 {
         let r = self.rects[node];
-        egui::pos2(r.left() + 100.0 * along, r.center().y)
+        egui::pos2(r.left() + self.rail_width() * along, r.center().y)
     }
 }
 
@@ -175,6 +184,69 @@ fn a_slider_with_no_value_says_so_and_has_no_handle() {
         page.key(egui::Key::ArrowRight);
         assert_eq!(page.sent(), []);
     }
+}
+
+#[test]
+fn a_slider_takes_the_width_of_its_column_and_shares_a_row() {
+    let Some(page) = Page::new(slider(json!({"suffix": " %"}))) else {
+        return;
+    };
+    let column = page.rail_width();
+    assert!(column > 350.0, "{column}");
+    let right = page.rects["s"].right();
+    assert!(right <= 600.0, "the words stay on the page: {right}");
+    let row = json!([{"type": "row", "id": "r", "children": slider(json!({}))}]);
+    let Some(page) = Page::new(row) else {
+        return;
+    };
+    let shared = page.rail_width();
+    assert!(shared < 150.0, "{shared}");
+}
+
+#[test]
+fn sliders_in_columns_side_by_side_all_stay_on_the_page() {
+    let column = |c: &str, s: &str| {
+        let mut slider = slider(json!({"suffix": " %"}))[0].clone();
+        slider["id"] = json!(s);
+        json!({"type": "column", "id": c, "children": [slider]})
+    };
+    for kind in ["row", "grid"] {
+        let beside = json!([{"type": kind, "id": "r",
+            "children": [column("a", "s"), column("b", "s2")]}]);
+        let Some(page) = Page::new(beside) else {
+            return;
+        };
+        for id in ["s", "s2"] {
+            let r = page.rects[id];
+            assert!(r.right() <= 600.0, "{kind} {id}: {r:?}");
+        }
+        assert!(page.rail_width() < 150.0, "{kind}: {}", page.rail_width());
+    }
+}
+
+#[test]
+fn a_slider_with_no_step_keeps_room_for_its_decimals() {
+    let mut nodes = slider(json!({"max": 1, "value": 0, "suffix": " %", "commit": "release"}));
+    nodes[0]["props"].as_object_mut().unwrap().remove("step");
+    let Some(mut page) = Page::new(nodes) else {
+        return;
+    };
+    let (from, to) = (page.rail("s", 0.1), page.rail("s", 0.637));
+    page.press(from, true);
+    page.frame(vec![egui::Event::PointerMoved(to)]);
+    let said = page
+        .nodes
+        .iter()
+        .find(|n| n.role() == Role::Slider)
+        .and_then(|n| n.value())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        said.len() >= "0.63 %".len(),
+        "the drag shows decimals: {said}"
+    );
+    let right = page.rects["s"].right();
+    assert!(right <= 600.0 - 8.0, "{said}: {right}");
 }
 
 #[test]

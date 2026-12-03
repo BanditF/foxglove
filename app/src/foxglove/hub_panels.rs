@@ -13,12 +13,14 @@
 //! this draws only the bodies: waiting for the first facts, connected, not connected, lights off,
 //! lights held by Windows or a scene, and a Foxglove page stopped by its panic guard (#1143 P1).
 //! Everything here is pure (facts in, panels out), so each state has a window-free test and a
-//! vector for the hub's render tests.
+//! vector for the hub's render tests. The **Lighting** page is its own builder (`hub_lighting`,
+//! #1696) and is registered with these.
 
 use foxglove_devices::facts::Value as Fact;
 use foxglove_plugin::ui::{self, Button, Press};
 use serde_json::{json, Value};
 
+use super::hub_lighting::{self, LightingView};
 use super::shell::Page;
 
 /// The panel ids, as `module.toml` declares them.
@@ -263,6 +265,11 @@ impl Part {
         Part::ALL.into_iter().find(|p| match panel {
             TILE_KEYBOARD | TILE_LIGHTS | TILE_ART => p.tile_id() == panel && node == "go",
             PAGE => node == p.button_node(),
+            hub_lighting::PANEL => match node {
+                hub_lighting::OPEN_KEYBOARD => *p == Part::Keyboard,
+                hub_lighting::OPEN_LIGHTS | hub_lighting::MORE => *p == Part::Lights,
+                _ => false,
+            },
             _ => false,
         })
     }
@@ -830,7 +837,7 @@ fn wallpaper_section(w: &Wallpaper) -> Value {
     )
 }
 
-/// The three tiles and the page, for `ui.register`.
+/// The three tiles, the page and the Lighting page, for `ui.register`.
 pub fn panels(v: &View) -> Vec<Value> {
     let mut out: Vec<Value> = Part::ALL.into_iter().map(|p| tile(p, v)).collect();
     let intro = match &v.wallpaper {
@@ -849,6 +856,11 @@ pub fn panels(v: &View) -> Vec<Value> {
         "keyboard",
         ui::column("page", page),
     ));
+    // The facts alone until the Lighting page's writes are wired (#1696).
+    out.push(hub_lighting::panel(&LightingView::facts(
+        v.connected,
+        v.name.clone(),
+    )));
     out
 }
 
@@ -858,6 +870,7 @@ pub fn panels(v: &View) -> Vec<Value> {
 pub fn declared() -> Vec<String> {
     let mut ids: Vec<String> = Part::ALL.iter().map(|p| p.tile_id().to_string()).collect();
     ids.push(PAGE.into());
+    ids.push(hub_lighting::PANEL.into());
     ids
 }
 

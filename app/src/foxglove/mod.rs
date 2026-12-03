@@ -64,6 +64,7 @@ pub mod gpu_reset;
 pub mod health;
 pub mod health_notice;
 pub mod hold_lease;
+pub mod hub_lighting;
 pub mod hub_link;
 pub mod hub_panels;
 pub mod identity;

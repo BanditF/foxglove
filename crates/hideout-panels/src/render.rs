@@ -210,6 +210,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             stream_acts: &mut acts,
             running,
             now: std::time::Instant::now(),
+            beside: false,
         };
         let result = catch_unwind(AssertUnwindSafe(|| draw_panel(ui, panel, &mut d, body)));
         if result.is_err() {
@@ -373,6 +374,8 @@ struct Draw<'a> {
     stream_acts: &'a mut Vec<StreamAct>,
     running: bool,
     now: std::time::Instant,
+    /// Inside a `row` or a `grid`, however deep: what is drawn shares its line.
+    beside: bool,
 }
 
 impl Draw<'_> {
@@ -543,10 +546,13 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             ui.vertical(|ui| children(ui, n, d));
         }
         "row" => {
+            let outer = std::mem::replace(&mut d.beside, true);
             ui.horizontal_wrapped(|ui| children(ui, n, d));
+            d.beside = outer;
         }
         "grid" => {
             let cols = f(&p, "columns").unwrap_or(2.0).clamp(1.0, 64.0) as usize;
+            let outer = std::mem::replace(&mut d.beside, true);
             egui::Grid::new(d.salt(n)).show(ui, |ui| {
                 for (i, c) in n.children.iter().enumerate() {
                     node(ui, c, d);
@@ -555,6 +561,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                     }
                 }
             });
+            d.beside = outer;
         }
         "section" => {
             let title = s(&p, "title").unwrap_or(&label).to_string();
@@ -1012,8 +1019,21 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
     }
     let held = d.view.held.get(&n.id).map(|(v, _)| *v);
     let mut v = held.unwrap_or(reported);
+    // In a column the rail takes the width. With a `row` or `grid` anywhere around it, it keeps
+    // its own: a column there would otherwise push its neighbours off the page.
+    let rail = (!d.beside && !ui.layout().is_horizontal()).then(|| {
+        let mut widest = vec![lo, hi, reported];
+        // Off whole steps a drag shows up to three decimals, wider than the ends.
+        if step.is_none_or(|s| s.fract() != 0.0) || lo.fract() != 0.0 {
+            widest.extend([lo, hi].map(|v| v.trunc() + 0.888_f64.copysign(v)));
+        }
+        rail_width(ui, &widest, s(p, "suffix"), label)
+    });
     let r = ui
         .horizontal(|ui| {
+            if let Some(rail) = rail {
+                ui.spacing_mut().slider_width = rail;
+            }
             // `Edits`: a reported value off the step or outside the range is shown as it is,
             // and only the user's own change is a change.
             let mut widget = egui::Slider::new(&mut v, lo..=hi)
@@ -1064,6 +1084,32 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
         let value = serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number);
         d.emit(&n.id, "change", value, true);
     }
+}
+
+/// What is left of the line for a slider's rail once the widest of `values` and the words have
+/// their place after it; never narrower than a rail is anyway. A drag doesn't change it.
+fn rail_width(ui: &Ui, values: &[f64], suffix: Option<&str>, label: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let wide = |text: String| {
+        let colour = ui.visuals().text_color();
+        ui.painter()
+            .layout_no_wrap(text, font.clone(), colour)
+            .size()
+            .x
+    };
+    let gap = ui.spacing().item_spacing.x;
+    let mut after = gap
+        + values
+            .iter()
+            .map(|&v| wide(value_text(v, suffix)))
+            .fold(0.0, f32::max);
+    if !label.is_empty() {
+        after += gap + wide(label.to_string());
+    }
+    // A point to spare, so rounding never pushes the words past the edge.
+    (ui.available_width() - after - 1.0)
+        .floor()
+        .max(ui.spacing().slider_width)
 }
 
 /// A slider's value as drawn: up to three decimals, then the unit.
