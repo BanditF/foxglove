@@ -280,6 +280,26 @@ fn check_control_props(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the v1.31 `secret` prop of a `text_input` (§5.2): it is a boolean, and a field with
+/// `secret: true` has no `value` and is not `multiline`.
+fn check_secret_props(node: &Node) -> Result<(), String> {
+    if node.kind != "text_input" {
+        return Ok(());
+    }
+    let Some(secret) = node.props.get("secret") else {
+        return Ok(());
+    };
+    match secret.as_bool() {
+        None => Err("secret is true or false".into()),
+        Some(false) => Ok(()),
+        Some(true) if node.props.contains_key("value") => Err("a secret field has no value".into()),
+        Some(true) if node.props.get("multiline") == Some(&serde_json::Value::Bool(true)) => {
+            Err("a secret field is not multiline".into())
+        }
+        Some(true) => Ok(()),
+    }
+}
+
 /// Checks the v1.4, v1.5, v1.29 and v1.31 props of one node (§5.2): `tone` is a string; a button's
 /// `disabled` is a boolean; a button has at most one of `opens` (a target of its own module),
 /// `action` (an action id) and `launch` (a `[[launch]]` id, on the `page` panel only); the stream
@@ -300,6 +320,7 @@ fn check_props(
     }
     check_stream_props(node)
         .and_then(|()| check_control_props(node))
+        .and_then(|()| check_secret_props(node))
         .or_else(bad)?;
     if node.kind != "button" {
         return Ok(());

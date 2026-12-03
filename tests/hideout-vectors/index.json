@@ -4293,6 +4293,40 @@
       "id": "ui.prop",
       "note": "a colour swatch value (v1.31) is #rrggbb."
     },
+    "panels/valid/secret.json": {
+      "spec": [
+        "5.2"
+      ],
+      "result": "valid",
+      "note": "v1.31: a masked text_input for a password or key."
+    },
+    "panels/invalid/secret-with-value.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "a secret field (v1.31) has no value."
+    },
+    "panels/invalid/secret-multiline.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "a secret field (v1.31) is not multiline."
+    },
+    "panels/invalid/secret-not-bool.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "secret (v1.31) is true or false."
+    },
     "panels/invalid/button-opens-and-action.json": {
       "spec": [
         "5.2",

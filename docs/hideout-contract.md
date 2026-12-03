@@ -1,7 +1,7 @@
 # Hideout module contract, v1
 
 Status: spec, contract version **1.31** (v1.30 plus more props on `slider` and `color` and the button
-targets `apps` and `panel:<id>`, #1696; v1.30 was v1.29 plus the optional `label` of a `[[launch]]` entry and the
+targets `apps` and `panel:<id>`, #1696, and `secret` on `text_input`, #1693; v1.30 was v1.29 plus the optional `label` of a `[[launch]]` entry and the
 hub-made cold page of an app that has not drawn its page yet, #1218; v1.29 was v1.28 plus `[[launch]]` and the button prop `launch`,
 a program an app declares that the user starts from the app's page, #1218; v1.28 was v1.27 plus a provider event sent to one lease reaching
 its holder only while it has the event's permission, #1534; v1.27 was v1.26 plus the hub closing the network connections and listeners an app may no longer use, #1534; v1.26 was v1.25 plus asked and not allowed meaning off: a declaration in the manifest does nothing for an app that asks for the permission covering it and isn't allowed it, #1534; v1.25 was v1.24 plus the hub sending `channel.closed` also when an app may no longer open or offer a channel it handed out, #1534; v1.24 was v1.23 plus `channel.closed`, the hub telling a provider that a consumer lost a channel it was handed, so Forget ends the stream, #1470; v1.23 was v1.22 plus `owed` on `lease.holders`, a provider telling the hub it still owes a family a resume, so the tray keeps offering Resume after a failed one, #1420; v1.22 was v1.21 plus `module.grants`, the hub telling a running module that the user's Allow widened what it holds, so a denied `facts.subscribe` is sent again; v1.21 was v1.20 plus `lease.holders`, a provider naming the callers it holds leases for outside the hub, #1142; v1.20 was v1.19 plus `facts.demand`, the hub telling the module that owns a fact pattern when the first subscriber arrives and the last leaves, #1328 follow-up; v1.19 was v1.18 plus `hub.show` and the app's read of `module.foxglove.state` over the verified hub pipe, H5.5; v1.18 was v1.17 plus the hub telling a provider about the tray's Resume, #1248; v1.17 was v1.16 plus who holds a provider's leases as a hub fact
@@ -74,6 +74,8 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 - **1.31** (#1696, panel controls), hub 1.8: `name`, `suffix`, `step` and `commit` on `slider`,
   a slider with no value, `label`, `name`, `swatches` and `picker` on `color`, and the button
   targets `opens: "apps"` and `opens: "panel:<id>"` (§5.2, §5.3). No message and no error id.
+  Added before the first release of 1.31 (#1693): the `secret` prop of `text_input`, a masked
+  field for a password or key (§5.2). No message and no error id.
 - **1.29** (#1218, a start button for a program the app declares), hub 1.6: the manifest table
   `[[launch]]` (§4.11), the button prop `launch` on a `page` panel (§5.2), the `ui.event`
   kinds `launched` and `launch-failed` (§5.3), the error ids `manifest.launch` and `ui.launch`
@@ -612,7 +614,8 @@ The hub MUST NOT contain:
 
 - The hub MUST draw every page and tile before any module answers.
 - It persists each module's last panel trees and last facts under `cache\panels\<id>\`, keyed by
-  module id and version. A version change discards the cache.
+  module id and version. A version change discards the cache. (v1.31) What is typed in a `secret`
+  field is never part of it (§5.2).
 - A cold panel draws from the cache at once, with "Starting…" in its header and its controls
   disabled until `module.ready`. Then the live tree replaces it in place.
 - **The cold page (v1.30):** an app whose manifest declares a `page` panel but which has not
@@ -1352,6 +1355,19 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   its colour is the picker alone, without the `label`, and it draws a slider with no `value` **at
   `min`** and can send from there. So when a module has no reading and `hub` is below 1.8, it
   sends a `label` node in the slider's place.
+- **`secret` (v1.31)** on `text_input`: `true` draws a masked single-line field for a password or
+  key, with a **Save** button of the hub's own beside it, enabled when something is typed (the
+  module draws none). `label`, drawn above it, is its accessible name; `hint` and `description`
+  (its accessible description) are as given. The hub keeps what is typed in memory for that field
+  only: not in view state (§5.6), not in the panel cache (§2.4), not in any log or crash text, and
+  it never draws it in clear, gives it to assistive technology or lets it be copied or cut. It is
+  dropped when sent, when the panel hides or closes, and when the panel is registered again (a
+  patch that removes the node or its `secret` drops it too). Enter or **Save** sends it once as the
+  `submit` value of `ui.event`; after that the keyboard goes to the `live` value `focus_after`
+  names, if any. `secret` is read from the tree, never from `bind`. A `secret` node can't have
+  `value` or `multiline: true`, and `secret` must be a boolean: otherwise `ui.prop`. A module MUST
+  NOT send `secret` to a hub below 1.8 (an older hub ignores the prop and would draw the text in
+  clear).
 
 ### 5.3 Updates, input and assets
 
@@ -1440,7 +1456,7 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
   count and table rows each have a cap, published with the schema. (v1.4) The `tone`, `opens` and
   `action` props (§5.2) are checked the same way, on the tree after a patch too; so are (v1.5) the
   box sizes, `scaling`, `mono`, `stale_after_ms` and a streamed image's `label` (§5.2, §5.4). (v1.31)
-  So are the `slider` and `color` props (§5.2). Over a cap: that panel is
+  So are the `slider` and `color` props and `secret` (§5.2). Over a cap: that panel is
   rejected (`ui.limits`), the others register.
 - **Caps (v1.1):** per panel, at most 2,000 nodes per tree, depth 32, 16 KiB (16,384 UTF-8 bytes)
   of text per node, 8 live streams, 4 MiB per stream frame and 60 frames a second per stream. A
@@ -1494,7 +1510,8 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
 - A new registration (a new instance after a swap or restart) replaces that module's panels in one
   step.
 - The hub keeps each panel's view state by node id: scroll position, open sections, selected tab,
-  text being typed.
+  text being typed. (v1.31) What is typed in a `secret` field is not view state: it is dropped
+  (§5.2).
 - A module that goes away greys its panels with its state (§7.8). It does not remove them.
 
 ### 5.7 Pop-outs and module windows
@@ -3237,7 +3254,7 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   (v1.19 to v1.30) Spec 1.19 is `hub` 1.4 and 1.20 is `hub` 1.5 (above); spec 1.29 is `hub` 1.6
   (`[[launch]]`, the button prop `launch`, §4.11); spec 1.30 is `hub` 1.7 (the `label` of a
   `[[launch]]`, §4.11). (v1.31) Spec 1.31 is `hub` 1.8 (the button targets `apps` and
-  `panel:<id>`, the new `slider` and `color` props, §5.2).
+  `panel:<id>`, the new `slider` and `color` props and `secret`, §5.2).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -3964,8 +3981,10 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `transcripts/net/open-refused.json`, `transcripts/net/stream-refused.json` and
 `transcripts/audio/set-mute-refused.json`; v1.13: `transcripts/apps/watch.json`; v1.14:
 `transcripts/lifecycle/lease-unknown-refused.json`; v1.31: `panels/valid/controls.json`,
-`panels/invalid/button-opens-empty-panel.json`, `panels/invalid/slider-step-zero.json` and
-`panels/invalid/color-swatch-not-hex.json`). The vectors are
+`panels/invalid/button-opens-empty-panel.json`, `panels/invalid/slider-step-zero.json`,
+`panels/invalid/color-swatch-not-hex.json`, `panels/valid/secret.json`,
+`panels/invalid/secret-with-value.json`, `panels/invalid/secret-multiline.json` and
+`panels/invalid/secret-not-bool.json`). The vectors are
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).

@@ -3,6 +3,7 @@
 //! `ui.event`. Window-free: the renderer draws from it and reports input back.
 
 use crate::assets::Assets;
+use crate::secret::{secret_ids, SecretText};
 use crate::tree;
 use crate::view::ViewState;
 use hideout_contract::capability::SecretsAccess;
@@ -33,6 +34,7 @@ pub(crate) type Parts<'a> = (
     &'a Assets,
     &'a HashMap<(String, String), String>,
     &'a crate::streams::Streams,
+    &'a mut SecretText,
 );
 
 /// A panel's name in the hub: its module and its id.
@@ -254,7 +256,7 @@ pub struct Outgoing {
 }
 
 /// Input the renderer saw, before the host turns it into a `ui.event`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Interaction {
     pub key: PanelKey,
     pub node: String,
@@ -264,10 +266,30 @@ pub struct Interaction {
     pub optimistic: bool,
 }
 
+/// A `submit` value is what a person typed, perhaps a key: never printed.
+impl std::fmt::Debug for Interaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hidden = Value::from("<not shown>");
+        let value = if self.kind == "submit" {
+            &hidden
+        } else {
+            &self.value
+        };
+        f.debug_struct("Interaction")
+            .field("key", &self.key)
+            .field("node", &self.node)
+            .field("kind", &self.kind)
+            .field("value", value)
+            .field("optimistic", &self.optimistic)
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 struct Pending {
     key: PanelKey,
     node: String,
+    /// The optimistic value; `Null` otherwise, so what was typed isn't kept for the answer.
     value: Value,
     optimistic: bool,
 }
@@ -277,6 +299,8 @@ struct Pending {
 pub struct PanelHost {
     panels: Vec<HostedPanel>,
     views: HashMap<PanelKey, ViewState>,
+    /// What is typed in `secret` fields (§5.2, v1.31).
+    secrets_typed: SecretText,
     facts: HashMap<String, Value>,
     pub assets: Assets,
     limits: Limits,
@@ -485,6 +509,7 @@ impl PanelHost {
             secrets_unread: HashMap::new(),
             secrets_before: HashMap::new(),
             secrets_withheld: HashMap::new(),
+            secrets_typed: Default::default(),
             picker: None,
             streams: Default::default(),
             removed_out: Vec::new(),
@@ -1209,6 +1234,8 @@ impl PanelHost {
         self.sync_cold(module);
         // Answers still owed for the old instance's events no longer apply.
         self.forget_pending(module);
+        // A panel registered again starts with empty `secret` fields (v1.31).
+        self.secrets_typed.drop_module(module);
         rejected
     }
 
@@ -1268,10 +1295,16 @@ impl PanelHost {
     fn after_patch(&mut self, i: usize, ops: &[PatchOp]) {
         let key = self.panels[i].key.clone();
         self.streams.patch_landed(&key, ops);
+        let secret = secret_ids(&self.panels[i].tree);
+        // A field that is gone, or no longer `secret`, keeps nothing typed.
+        self.secrets_typed
+            .retain(|k, node| k != &key || secret.contains(node));
         if let Some(v) = self.views.get_mut(&key) {
             for node in tree::touched(ops) {
                 v.optimistic.remove(node);
             }
+            // Text typed in a field before it became `secret` leaves the view state.
+            v.text.retain(|node, _| !secret.contains(node.as_str()));
         }
     }
 
@@ -1283,6 +1316,7 @@ impl PanelHost {
     pub fn module_removed(&mut self, module: &str) {
         let name = self.module_name(module);
         self.forget_pending(module);
+        self.secrets_typed.drop_module(module);
         self.panels.retain(|p| p.key.module != module);
         self.views.retain(|k, _| k.module != module);
         self.sent_visibility.retain(|k, _| k.module != module);
@@ -1353,6 +1387,7 @@ impl PanelHost {
             self.gone_at.insert(module.to_string(), now);
         }
         self.forget_pending(module);
+        self.secrets_typed.drop_module(module);
     }
 
     /// `ui.badge` from `module` (5.9). A badge for a panel the module didn't register, or for a
@@ -1398,6 +1433,10 @@ impl PanelHost {
                 self.opened_out.push(k.module.clone());
             }
         }
+        // A panel that leaves the screen drops what was typed in its `secret` fields (v1.31).
+        for gone in self.shown.iter().filter(|k| !shown.contains(k)) {
+            self.secrets_typed.drop_panel(gone);
+        }
         self.shown = shown.to_vec();
         self.sync_visibility();
     }
@@ -1411,12 +1450,18 @@ impl PanelHost {
     /// The tray panel opened or closed: its tiles turn `visible` or `hidden` (5.9, v1.4).
     pub fn set_tray_open(&mut self, open: bool) {
         self.tray_open = open;
+        if !open {
+            let panels = &self.panels;
+            self.secrets_typed
+                .retain(|k, _| !panels.iter().any(|p| &p.key == k && p.slot == Slot::Tile));
+        }
         self.sync_visibility();
     }
 
     /// The user hid or showed a tile (Edit tiles). A hidden tile stays `hidden`.
     pub fn set_tile_hidden(&mut self, key: &PanelKey, hidden: bool) {
         if hidden {
+            self.secrets_typed.drop_panel(key);
             self.hidden_tiles.insert(key.clone());
         } else {
             self.hidden_tiles.remove(key);
@@ -1494,6 +1539,7 @@ impl PanelHost {
     /// The user closed the panel's tab: it reads `closed` until it is opened again.
     pub fn close_panel(&mut self, key: &PanelKey) {
         self.closed.insert(key.clone());
+        self.secrets_typed.drop_panel(key);
     }
 
     /// Opening a panel again (from the sidebar) clears `closed`.
@@ -1521,6 +1567,7 @@ impl PanelHost {
         for p in self.panels.iter_mut().filter(|p| p.key.module == module) {
             p.state = PanelState::Quarantined;
         }
+        self.secrets_typed.drop_module(module);
         self.sync_cold(module);
     }
 
@@ -1695,6 +1742,11 @@ impl PanelHost {
                 .insert(i.node.clone(), i.value.clone());
         }
         self.latest.insert((i.key.clone(), i.node.clone()), seq);
+        let kept = if i.optimistic {
+            i.value.clone()
+        } else {
+            Value::Null
+        };
         self.outbox.push(Outgoing {
             seq,
             module: i.key.module.clone(),
@@ -1702,7 +1754,7 @@ impl PanelHost {
                 panel: i.key.panel.clone(),
                 node: i.node.clone(),
                 kind: i.kind,
-                value: i.value.clone(),
+                value: i.value,
             },
         });
         self.pending.insert(
@@ -1710,7 +1762,7 @@ impl PanelHost {
             Pending {
                 key: i.key,
                 node: i.node,
-                value: i.value,
+                value: kept,
                 optimistic: i.optimistic,
             },
         );
@@ -1812,7 +1864,13 @@ impl PanelHost {
             &self.assets,
             &self.keys,
             &self.streams,
+            &mut self.secrets_typed,
         ))
+    }
+
+    /// Whether something is typed in the `secret` field `node` of a panel (never what).
+    pub fn holds_secret(&self, key: &PanelKey, node: &str) -> bool {
+        self.secrets_typed.holds(key, node)
     }
 
     /// The hub's facts (for `when` clauses).
