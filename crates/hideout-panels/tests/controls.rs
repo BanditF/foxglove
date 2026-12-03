@@ -28,6 +28,7 @@ struct Page {
     texts: Vec<String>,
     go: Vec<Go>,
     nodes: Vec<Node>,
+    shapes: Vec<egui::epaint::ClippedShape>,
     time: f64,
 }
 
@@ -50,6 +51,7 @@ impl Page {
             texts: Vec::new(),
             go: Vec::new(),
             nodes: Vec::new(),
+            shapes: Vec::new(),
             time: 0.0,
         };
         page.frame(vec![]);
@@ -77,6 +79,7 @@ impl Page {
             });
         });
         let report = report.unwrap();
+        self.shapes = out.shapes;
         self.rects = report.rects;
         self.texts = report.texts;
         self.go.extend(report.go);
@@ -222,6 +225,126 @@ fn an_off_step_reading_is_not_sent_back() {
     };
     page.frame(vec![]);
     assert_eq!(page.sent(), []);
+}
+
+/// A slider with a button after it, so Tab has somewhere to go.
+fn slider_then_button(extra: Value) -> Value {
+    let mut nodes = slider(extra);
+    nodes.as_array_mut().unwrap().push(
+        json!({"type": "button", "id": "after", "props": {"label": "After", "opens": "apps"}}),
+    );
+    nodes
+}
+
+#[test]
+fn leaving_a_release_slider_after_a_page_key_keeps_the_users_value() {
+    let Some(mut page) = Page::new(slider_then_button(
+        json!({"commit": "release", "value": 40, "step": 5}),
+    )) else {
+        return;
+    };
+    assert!(
+        !page.nodes.iter().any(|n| n.role() == Role::SpinButton),
+        "no number box: {:?}",
+        page.labels()
+    );
+    page.key(egui::Key::Tab);
+    page.key(egui::Key::PageUp);
+    assert_eq!(page.sent(), [("s".into(), json!(65.0))]);
+    page.key(egui::Key::Tab);
+    page.key(egui::Key::Tab);
+    page.frame(vec![]);
+    assert_eq!(page.sent(), []);
+}
+
+#[test]
+fn leaving_a_slider_never_overwrites_a_newer_reading() {
+    for commit in ["release", "move"] {
+        let Some(mut page) = Page::new(slider_then_button(json!({"commit": commit, "value": 40})))
+        else {
+            return;
+        };
+        page.key(egui::Key::Tab);
+        let patch = serde_json::from_value(json!({"instance": "i1", "panel": "page",
+            "ops": [{"op": "set", "node": "s", "props": {"value": 80}}]}))
+        .unwrap();
+        page.host
+            .patch(M, &patch, std::time::Instant::now())
+            .unwrap();
+        page.frame(vec![]);
+        page.key(egui::Key::Tab);
+        page.frame(vec![]);
+        assert_eq!(page.sent(), []);
+        assert!(
+            page.nodes
+                .iter()
+                .any(|n| n.role() == Role::Slider && n.numeric_value() == Some(80.0)),
+            "{:?}",
+            page.labels()
+        );
+    }
+}
+
+#[test]
+fn tabbing_through_a_reading_outside_the_range_sends_nothing() {
+    for commit in ["release", "move"] {
+        let Some(mut page) = Page::new(slider_then_button(
+            json!({"commit": commit, "value": 140, "suffix": " %"}),
+        )) else {
+            return;
+        };
+        page.key(egui::Key::Tab);
+        page.key(egui::Key::Tab);
+        page.key(egui::Key::Tab);
+        page.frame(vec![]);
+        assert_eq!(page.sent(), []);
+        assert!(
+            page.nodes
+                .iter()
+                .any(|n| n.role() == Role::Slider && n.value() == Some("140 %")),
+            "{:?}",
+            page.labels()
+        );
+    }
+}
+
+#[test]
+fn a_focused_swatch_wears_the_accent_ring_in_the_hubs_themes() {
+    // The accent and the text on it, light and dark (hideout-shell's theme).
+    for (dark, accent, on_accent) in [
+        (false, (0xb8, 0x4a, 0x00), (0xff, 0xff, 0xff)),
+        (true, (0xff, 0x8a, 0x2a), (0x1a, 0x0e, 0x04)),
+    ] {
+        let Some(mut page) = Page::new(json!([
+            {"type": "color", "id": "c", "props": {"label": "Colour", "picker": false,
+                "swatches": [{"name": "White", "value": "#ffffff"}]}}
+        ])) else {
+            return;
+        };
+        let accent = egui::Color32::from_rgb(accent.0, accent.1, accent.2);
+        let mut v = if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        v.selection.bg_fill = accent;
+        v.selection.stroke = egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgb(on_accent.0, on_accent.1, on_accent.2),
+        );
+        page.ctx.set_visuals(v);
+        let ring = |page: &Page| {
+            page.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.stroke.width == 2.0 && r.stroke.color == accent)
+            })
+        };
+        page.frame(vec![]);
+        assert!(!ring(&page), "no ring without focus");
+        page.key(egui::Key::Tab);
+        page.frame(vec![]);
+        assert!(ring(&page), "dark: {dark}");
+    }
 }
 
 #[test]

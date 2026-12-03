@@ -965,8 +965,9 @@ const PAGE_STEPS: f64 = 5.0;
 
 /// A `slider` (§5.2). With no value (absent, `null` or not a number) it draws its words and
 /// [`NOT_REPORTED`] where the slider would be: no handle, no event, never the minimum. With
-/// `commit: "release"` a drag or press sends once, when the button comes up; a key step, an
-/// assistive step or a typed value sends at once.
+/// `commit: "release"` a drag or press sends once, when the button comes up; a key step or an
+/// assistive step sends at once. The value is drawn as plain text: egui's number box keeps a
+/// text of its own and applies it when it loses the focus, which sends values nobody chose.
 fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Draw) {
     let name = s(p, "name");
     let Some(reported) = f(p, "value") else {
@@ -984,7 +985,10 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
         ui.allocate_ui_with_layout(
             size,
             egui::Layout::left_to_right(egui::Align::Center),
-            |ui| ui.label(RichText::new(line).weak()),
+            |ui| {
+                let colour = off_color(ui.visuals());
+                ui.label(RichText::new(line).color(colour))
+            },
         );
         return;
     };
@@ -1003,34 +1007,26 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
     }
     let held = d.view.held.get(&n.id).map(|(v, _)| *v);
     let mut v = held.unwrap_or(reported);
-    // `Edits`: a reported value off the step or outside the range is shown as it is, and only
-    // the user's own change is a change.
-    let mut widget = egui::Slider::new(&mut v, lo..=hi).clamping(egui::SliderClamping::Edits);
-    // egui names a slider after its words and ties it to them. A `name` of its own needs the
-    // words drawn apart, or a screen reader would still read the words.
-    if name.is_none() {
-        widget = widget.text(label);
-    }
-    if let Some(step) = step {
-        widget = widget.step_by(step);
-    }
-    if let Some(suffix) = s(p, "suffix") {
-        widget = widget.suffix(suffix);
-    }
-    if release {
-        // A typed value counts when it is entered, not at each keystroke.
-        widget = widget.update_while_editing(false);
-    }
-    let r = if name.is_none() || label.is_empty() {
-        ui.add(widget)
-    } else {
-        ui.horizontal(|ui| {
+    let r = ui
+        .horizontal(|ui| {
+            // `Edits`: a reported value off the step or outside the range is shown as it is,
+            // and only the user's own change is a change.
+            let mut widget = egui::Slider::new(&mut v, lo..=hi)
+                .clamping(egui::SliderClamping::Edits)
+                .show_value(false);
+            if let Some(step) = step {
+                widget = widget.step_by(step);
+            }
             let r = ui.add(widget);
-            ui.label(label);
+            // The value and the words come after the rail. A page key's step (below) is drawn
+            // at the next frame.
+            ui.label(value_text(v, s(p, "suffix")));
+            if !label.is_empty() {
+                ui.label(label);
+            }
             r
         })
-        .inner
-    };
+        .inner;
     let mut changed = r.changed();
     // Page Up and Page Down: five steps.
     if let (Some(step), true) = (step, r.has_focus()) {
@@ -1045,10 +1041,14 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
             changed = true;
         }
     }
-    if let Some(name) = name {
+    // The rail carries the name (`name`, otherwise the words) and the value as it is drawn.
+    let name = name.unwrap_or(label);
+    if !name.is_empty() {
         let (enabled, name) = (ui.is_enabled(), name.to_string());
         r.widget_info(|| egui::WidgetInfo::slider(enabled, v, &name));
     }
+    let said = value_text(v, s(p, "suffix"));
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_value(said));
     if release && r.is_pointer_button_down_on() {
         if changed || held.is_some() {
             d.view.held.insert(n.id.clone(), (v, now));
@@ -1059,6 +1059,12 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
         let value = serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number);
         d.emit(&n.id, "change", value, true);
     }
+}
+
+/// A slider's value as drawn: up to three decimals, then the unit.
+fn value_text(v: f64, suffix: Option<&str>) -> String {
+    let number = egui::emath::format_with_decimals_in_range(v, 0..=3);
+    format!("{number}{}", suffix.unwrap_or_default())
 }
 
 /// A named swatch of a `color` node: `{name, value}`.
@@ -1109,11 +1115,14 @@ fn color(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dra
                     egui::StrokeKind::Inside,
                 );
             }
+            // The accent (the selection fill), like the hub's other focus marks: 2 px for the
+            // keyboard, 1 px under the pointer. Outside the selected ring, so both show.
             if r.has_focus() || r.hovered() {
+                let width = if r.has_focus() { 2.0_f32 } else { 1.0 };
                 ui.painter().rect_stroke(
                     rect.expand(1.0),
                     6.0,
-                    v.selection.stroke,
+                    Stroke::new(width, v.selection.bg_fill),
                     egui::StrokeKind::Outside,
                 );
             }

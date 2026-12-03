@@ -3183,7 +3183,7 @@ fn set_key_takes_the_press_from_the_window_and_saves_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `opens = "apps"` (v1.31): the Apps page, asked to give the app's own row the focus.
+/// `opens = "apps"` (v1.31): the Apps page, asked to focus Open on the app's own row.
 #[test]
 fn an_apps_target_opens_the_apps_page_at_the_apps_row() {
     let ctx = ctx();
@@ -3195,7 +3195,7 @@ fn an_apps_target_opens_the_apps_page_at_the_apps_row() {
     };
     hub.go(&ctx, vec![go]);
     assert_eq!(hub.tabs.active_id(), Some(&TabId::page("hub.modules")));
-    let row = ctx.data(|d| d.get_temp::<String>(crate::modules_list::focus_row_id()));
+    let row = ctx.data(|d| d.get_temp::<String>(crate::modules_list::focus_open_id()));
     assert_eq!(row.as_deref(), Some(SUP));
     let _ = std::fs::remove_dir_all(&dir);
 }

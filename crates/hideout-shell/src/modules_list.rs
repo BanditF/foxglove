@@ -214,6 +214,12 @@ pub fn focus_row_id() -> egui::Id {
     egui::Id::new("hub.modules.focus_row")
 }
 
+/// Like [`focus_row_id`], for a way in that an app's own button opened: the row's **Open** takes
+/// the focus, never a button that acts, so a held or doubled Enter turns nothing off.
+pub fn focus_open_id() -> egui::Id {
+    egui::Id::new("hub.modules.focus_open")
+}
+
 /// Where a Remove from Hideout stands for one row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removal {
@@ -1557,6 +1563,14 @@ pub fn page_ui_with_head(
                             let b = ui.button(OPEN).on_hover_text(words::open_module(&r.name));
                             if b.clicked() {
                                 click = Some(Click::Open(r.id.clone()));
+                            }
+                            let asked = focus_open_id();
+                            if ui.data(|d| d.get_temp::<String>(asked)).as_deref()
+                                == Some(r.id.as_str())
+                            {
+                                b.request_focus();
+                                b.scroll_to_me(None);
+                                ui.data_mut(|d| d.remove::<String>(asked));
                             }
                             // Asked by the page (after an update): a row with no main button
                             // yet (the app is starting) takes it on Open, the stable widget.
@@ -3807,6 +3821,53 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         raw
+    }
+
+    /// An app's own button opened Apps (v1.31): the row's Open holds the focus, not Turn off,
+    /// and Enter only opens.
+    #[test]
+    fn a_way_in_from_an_app_focuses_open_and_enter_acts_on_nothing() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let t = crate::theme::tokens(false);
+        // A running app whose file changed: its main button is Turn off.
+        let rows = [
+            row_of("m.one", "One", false),
+            row_changed(&changed_app(true), &[], &|_: &str| None, None, true),
+        ];
+        assert_eq!(
+            rows[1].primary.as_ref().map(|p| p.does),
+            Some(Does::TurnOff)
+        );
+        ctx.data_mut(|d| d.insert_temp(focus_open_id(), "vulpes".to_string()));
+        let frame = |raw: egui::RawInput| {
+            let mut clicked = None;
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    clicked = page_ui_with(ui, &t, &rows, Top::default());
+                });
+            });
+            let update = out.platform_output.accesskit_update.unwrap();
+            let focused = update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, n)| n.label().map(String::from));
+            (focused, clicked)
+        };
+        frame(Default::default());
+        let (focused, clicked) = frame(Default::default());
+        assert_eq!(focused.as_deref(), Some(OPEN));
+        assert_eq!(clicked, None);
+        let mut enter = egui::RawInput::default();
+        enter.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        assert_eq!(frame(enter).1, Some(Click::Open("vulpes".into())));
     }
 
     #[test]

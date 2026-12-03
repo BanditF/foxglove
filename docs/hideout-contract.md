@@ -1335,7 +1335,8 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   isn't drawn, so a missing reading never shows as 0; a `label` is drawn as plain text there
   instead. Send `null`, never 0, for a reading you don't have.
 - **`slider` (v1.31)** takes `name` (its accessible name, when the words beside it are not
-  enough: "Left brightness"), `suffix` (a unit drawn after the value, such as `" %"`), `step`
+  enough: "Left brightness"; it should contain the visible words), `suffix` (a unit drawn after
+  the value, such as `" %"`; the value is plain text, not a box to type in), `step`
   (a number above 0; arrow keys move one step, Page Up and Page Down five) and `commit`:
   with `"release"` it sends only when a drag or press ends, or at a keyboard step (§5.3); any
   other word, and none, sends as it moves (§2.4). **With `value` absent, `null` or not a number
@@ -1347,8 +1348,10 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   `change` with that `value`, and `picker`: `false` offers the swatches only; the default is
   `true`. A `name`, `suffix`, `commit` or `label` that isn't a string, a `step` that isn't a
   number above 0, a `picker` that isn't a boolean or a malformed `swatches` is `ui.prop`. A hub of
-  contract 1.30 or older ignores these props: its slider sends as it moves and its colour is the
-  picker alone.
+  contract 1.30 or older (hub 1.7 or earlier) ignores these props: its slider sends as it moves,
+  its colour is the picker alone, without the `label`, and it draws a slider with no `value` **at
+  `min`** and can send from there. So when a module has no reading and `hub` is below 1.8, it
+  sends a `label` node in the slider's place.
 
 ### 5.3 Updates, input and assets
 
@@ -1361,7 +1364,8 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - `ui.event {panel, node, kind, value}` goes to the owning module only, checked like any call.
   An error result means "refused": the hub reverts optimistic input and shows `data.reason`.
 - (v1.31) A `slider` with `commit: "release"` sends one `change` when the pointer lets go, none
-  while it is dragged, and one for each keyboard or assistive step or entered value.
+  while it is dragged, and one for each keyboard or assistive step. Escape during a drag does not
+  cancel it: the value under the pointer is sent.
 - (v1.29) After a press of a `launch` button the hub sends the module `ui.event` with the
   button's `panel` and `node`: `kind = "launched"`, `value = null`, or
   `kind = "launch-failed"`, `value` a line of at most 64 bytes saying what to do next.

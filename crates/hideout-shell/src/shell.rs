@@ -2318,10 +2318,10 @@ impl Hub {
 
     /// The tab a button's `opens` names: the module's own page, scrolled to the node or to its
     /// Settings section, or the page `panel:<id>` names; `apps` (v1.31) is the Apps page, which
-    /// is asked to give the module's own row the keyboard focus.
+    /// is asked to give the Open button of the module's own row the keyboard focus.
     fn opens_tab(&mut self, ctx: &egui::Context, module: &str, target: &str) -> Option<TabId> {
         if target == "apps" {
-            let row = crate::modules_list::focus_row_id();
+            let row = crate::modules_list::focus_open_id();
             ctx.data_mut(|d| d.insert_temp(row, module.to_string()));
             return Some(TabId::page(states::MODULES_PAGE));
         }

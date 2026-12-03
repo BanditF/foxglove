@@ -129,7 +129,8 @@ pub fn toggle(id: &str, label: &str, on: bool) -> Value {
 }
 
 /// A `slider` node from `min` to `max`. `None` is a value nobody has reported: the hub says so
-/// in the slider's place, never the minimum (contract §5.2, v1.31). [`named`] gives it a name
+/// in the slider's place, never the minimum (contract §5.2, v1.31). A hub before 1.8 draws such
+/// a slider at `min`: send a [`label`] there instead. [`named`] gives it a name
 /// apart from `label`; [`stepped`], [`suffixed`] and [`on_release`] add the rest.
 pub fn slider(id: &str, label: &str, value: Option<f64>, min: f64, max: f64) -> Value {
     let mut node = json!({"type": "slider", "id": id,
