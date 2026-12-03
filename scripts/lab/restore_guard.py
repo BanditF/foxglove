@@ -122,17 +122,23 @@ def still_running(lab_pid):
         say(f'Not put back so far: {way}')
 
 
-def foxglove_running():
-    out = subprocess.run(['powershell', '-NoProfile', '-Command',
-                          '@(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Count'],
+def foxglove_running(paths=()):
+    """Whether a process named exactly foxglove runs; with `paths`, one from one of those files
+    (another lane's lab app is not the user's)."""
+    ask = ('(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Path' if paths
+           else '@(Get-Process -Name foxglove -ErrorAction SilentlyContinue).Count')
+    out = subprocess.run(['powershell', '-NoProfile', '-Command', ask],
                          capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout.strip()
+    if paths:
+        mine = {p.lower() for p in paths}
+        return any(line.strip().lower() in mine for line in out.splitlines())
     return out not in ('', '0')
 
 
 def users_env():
     """This process's environment without any local API name (#1528): the user's Foxglove serves
     its own name, whatever the lab run had set. (labkit.users_env; this file imports stdlib only.)"""
-    return {k: v for k, v in os.environ.items() if k.upper() != 'FOXGLOVE_PIPE'}
+    return {k: v for k, v in os.environ.items() if k.upper() not in ('FOXGLOVE_PIPE', 'FOXGLOVE_LAB_REALDESK_HELD')}
 
 
 def main(lab_pid, app_pid, paths):
@@ -160,7 +166,7 @@ def main(lab_pid, app_pid, paths):
             k.WaitForSingleObject(app, 10_000)
         k.CloseHandle(app)
         time.sleep(1)  # its HID handles go with it
-    if paths and not foxglove_running():
+    if paths and not foxglove_running(paths):
         env = users_env()
         for p in paths:
             if is_lab(p):

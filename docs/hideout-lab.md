@@ -116,7 +116,8 @@ every spelling of that folder.
 - The `hideout.exe --capture` client works the name out from `HIDEOUT_CONFIG_DIR` itself; run
   it with the same `HIDEOUT_CONFIG_DIR` as the lab hub.
 - An outside tool for the lab hub (for example `foxglove-cli` with `FOXGLOVE_PIPE`) takes the
-  name from the log line.
+  name from the log line. The hub's alias carries the hub folder's suffix; a lab Foxglove's own
+  default name carries its settings folder's ("Three lanes" below).
 - A lab hub's Foxglove hand-over probes the lab alias (`foxglove-<user><suffix>`), not the
   user's real Foxglove pipe (G2). A lab Foxglove copy serves that name when started with
   `FOXGLOVE_PIPE=\\.\pipe\foxglove-<user><suffix>`; the app takes only that suffixed form and
@@ -246,6 +247,34 @@ another path: it voids the answer). Then **Add an app…** is opened so the page
 So K3 and K4 are what a plain kept update looks like, and K6 is the same update when the Allow
 included a Sensitive item: the kept OK never carries it over. Captures: `K3-changed`,
 `K6-kept-changed`. `keep-sens` skipping K3 and K4 is expected, not a gap in the run.
+
+## Three lanes
+
+What lab work may run at the same time on one PC:
+
+| Lane | What runs | At once | What it may touch |
+|---|---|---|---|
+| A: gate | `scripts/check.ps1`, window-free tests | two (the build slots) | its own worktree and target folder |
+| B: hidden desktop | a lab app or lab hub through `quiet-launch.ps1`, on its own settings folder, nothing real | two, beside the user's own app | its own folder, pipe, port and desktop |
+| C: real desktop | anything that injects input, uses the real desktop's pixels, focus or tray, or drives the keyboard, sound or lights | one | the PC |
+
+- **Own names per settings folder.** A Foxglove on another `FOXGLOVE_CONFIG_DIR` serves
+  `\\.\pipe\foxglove-<user>.<16 hex of the folder>`, and its clients (`foxglove-cli`, the lab
+  tool, apps it starts) started with the same folder work out the same name. `FOXGLOVE_PIPE`,
+  as the lab harness sets it, still names it outright. The user's own folder, or none, keeps
+  `foxglove-<user>`. Single instance is per folder too. A lab or test run whose settings name
+  the default live-feed port (`8768`) listens on a free one and logs `live feed on 127.0.0.1:<port>`.
+- **Lane B beside the user's app:** `quiet-launch.ps1 -OwnConfig` (docs/lab-quiet-launch.md), or
+  a `labkit.App` that asks for nothing real: it stops nothing and marks itself as a lane
+  (`Local\Foxglove.Lab.Lane.<pid>`), which lane C's runs leave running.
+- **Lane C holds `Local\Foxglove.Lab.RealDesk`** while it uses the desk (`labkit.injecting`, a
+  `labkit.App` with a real switch, `desktop.py` captures and probes, `plugin_actions.py`, and
+  `foxglove-lab`'s keyboard verbs). The next one waits on the mutex, up to 30 minutes, then ends
+  BLOCKED; a holder that was killed leaves it to the next. A run that had to wait runs
+  `scripts/ops/game-check.ps1` again and refuses while a game runs. Processes the holder starts
+  work in its turn (`scripts/lab/realdesk.py`).
+- A lane C run that starts the user's kind of app (a real switch) still stops the user's
+  Foxglove for the run and gives it back after, as before.
 
 ## On-call steps
 

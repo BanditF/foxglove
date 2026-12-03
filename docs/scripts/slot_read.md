@@ -10,7 +10,7 @@ Before the write it notes the way back for the borrowed place and for the right 
 FOXGLOVE_APP_OK=1 python scripts/lab/slot_read.py --app app/target/lab/release/foxglove.exe [--lab <foxglove-lab.exe>] [--slot N] [--dry-run]
 ```
 
-**On-call only.** Outside `--dry-run` this launches Foxglove and rewrites a real flash place on the connected keyboard. Run it only with `FOXGLOVE_APP_OK=1`, which On-call sets once the Hub agrees; the session guard hook (`scripts/hooks/guard.py`) refuses the command without it, and the lab cases exit 2 (BLOCKED) when the app may not be launched. Note that `slot_read.py` itself does not read the variable. The test app runs on a temporary FOXGLOVE_CONFIG_DIR with an empty art library and the live feed enabled on port 8768.
+**On-call only.** Outside `--dry-run` this launches Foxglove and rewrites a real flash place on the connected keyboard. Run it only with `FOXGLOVE_APP_OK=1`, which On-call sets once the Hub agrees; the session guard hook (`scripts/hooks/guard.py`) refuses the command without it, and the lab cases exit 2 (BLOCKED) when the app may not be launched. Note that `slot_read.py` itself does not read the variable. The test app runs on a temporary FOXGLOVE_CONFIG_DIR with an empty art library and the live feed enabled on port 8770.
 
 ## Flags
 

@@ -98,6 +98,7 @@ class Pure(unittest.TestCase):
         text = u.launch_script(r'C:\b\foxglove.exe', r'C:\Temp\foxglove-uiastart-x\config', 'ql-uiaab12cd', 150)
         self.assertIn("FOXGLOVE_CONFIG_DIR = 'C:\\Temp\\foxglove-uiastart-x\\config'", text)
         self.assertIn("-DesktopName 'ql-uiaab12cd' -TimeoutSec 150", text)
+        self.assertIn(' -OwnConfig ', text)  # beside the user's app, never by -AllowRunning
         for banned in ('-AllowRunning', '-ArgList', '--tray', 'Stop-Process', 'taskkill'):
             self.assertNotIn(banned, text)
 

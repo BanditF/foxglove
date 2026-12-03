@@ -402,7 +402,8 @@ fn stop_text(r: &SceneStopped) -> String {
 fn run(args: &[String]) -> Result<i32, String> {
     let command = args.first().map(String::as_str).unwrap_or("status");
     // FOXGLOVE_PIPE names another pipe (the lab, the router's tests); default `foxglove-<user>`,
-    // which the Hideout hub also serves as an alias (contract §8.2).
+    // which the Hideout hub also serves as an alias (contract §8.2), or that name for the settings
+    // folder in FOXGLOVE_CONFIG_DIR (`pipe::name`).
     #[cfg(windows)]
     let pipe = match std::env::var("FOXGLOVE_PIPE")
         .ok()

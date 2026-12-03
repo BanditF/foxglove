@@ -29,6 +29,11 @@
 # -Command/-EncodedCommand with real arrays. -Run is one string through -File.
 # -AllowRunning: by default a launch is refused when a process with the same image name already runs
 # (single-instance apps hand off to the running one, on the user's desktop, bypassing the desktop).
+# -OwnConfig: lifts that refusal for one case only: a lab build of foxglove.exe on a settings folder
+# of its own (FOXGLOVE_CONFIG_DIR: its single-instance and local API names are per folder), with no
+# switch for a real device or the tray. It runs beside the user's Foxglove and other lab copies, and
+# is marked (Local\Foxglove.Lab.Lane.<pid>) so that a run which clears the desk leaves it alone. A
+# launch that is not that case is treated as one without the switch.
 #
 # Refuses: relative or missing -Exe paths, bad desktop/event names, -TimeoutSec outside 1..3600,
 # -Desktop not recorded by a live supervisor of this user. Log: %LOCALAPPDATA%\Foxglove\lab\quiet-launch.log.
@@ -46,6 +51,7 @@ param(
     [int]$RunTimeoutSec = 60,
     [switch]$Keep,
     [switch]$AllowRunning,
+    [switch]$OwnConfig,
     [string]$ArgJson = '',
     [string]$EnvJson = '',
     [string]$DesktopName = '',
@@ -77,6 +83,33 @@ function Get-ExeProblem([string]$exe) {
 function Get-TimeoutProblem([int]$t, [string]$what) {
     if ($t -lt 1 -or $t -gt 3600) { return "$what must be 1..3600 seconds, got $t" }
     return $null
+}
+
+# Why a launch with -OwnConfig may not run beside another foxglove, or $null when it may: only a lab build of foxglove.exe, on a settings
+# folder that exists and is not the user's, with no real device or tray switch. $vars is the child's environment (names without case).
+function Get-OwnConfigProblem([string]$exe, $vars, [string]$appData) {
+    if ([IO.Path]::GetFileName($exe) -ine 'foxglove.exe') { return '-OwnConfig is for foxglove.exe only' }
+    $cfg = [string]$vars['FOXGLOVE_CONFIG_DIR']
+    if ($cfg -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $cfg -PathType Container)) { return "-OwnConfig needs FOXGLOVE_CONFIG_DIR to be an existing absolute folder, got '$cfg'" }
+    if (-not $appData) { return "-OwnConfig cannot tell the user's settings folder (no APPDATA)" }
+    $dir = [IO.Path]::GetFullPath($cfg).TrimEnd('\')
+    foreach ($own in "$appData\Foxglove", "$appData\Foxglove\config") {
+        if ($dir -ieq [IO.Path]::GetFullPath($own).TrimEnd('\')) { return "-OwnConfig: '$cfg' is the user's own settings folder" }
+    }
+    foreach ($real in 'MIC', 'KEYBOARD', 'LIGHTS', 'TRAY') {
+        if ([string]$vars["FOXGLOVE_LAB_REAL_$real"] -eq '1') { return "-OwnConfig: FOXGLOVE_LAB_REAL_$real=1 uses the real PC; that run is not beside anything" }
+    }
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe))
+    if ($text.IndexOf('foxglove-build: lab=on', [StringComparison]::Ordinal) -lt 0) { return "-OwnConfig: '$exe' is not a lab build" }
+    return $null
+}
+
+# The child's environment as a table: $base with -Env on top.
+function Get-ChildVars([hashtable]$over, $base) {
+    $m = @{}
+    foreach ($k in $base.Keys) { $m[[string]$k] = [string]$base[$k] }
+    foreach ($k in $over.Keys) { $m[[string]$k] = [string]$over[$k] }
+    $m
 }
 
 # One argument quoted the way CommandLineToArgvW reads it back.
@@ -295,6 +328,22 @@ if ($SelfTest) {
     Check ($null -ne (Get-ExeProblem 'C:\definitely\not\here\app.exe')) 'missing -Exe refused'
     Check ($null -eq (Get-ExeProblem $PSCommandPath.Replace('.ps1', '.ps1'))) 'an existing absolute file passes'
     Check (($null -ne (Get-TimeoutProblem 0 't')) -and ($null -ne (Get-TimeoutProblem 3601 't')) -and ($null -eq (Get-TimeoutProblem 120 't')) -and ($null -eq (Get-TimeoutProblem 1 't'))) 'timeout bounds are 1..3600'
+    $tmpOwn = Join-Path ([IO.Path]::GetTempPath()) "ql-selftest-$PID"
+    try {
+        $roam = "$tmpOwn\Roaming"; $labCfg = "$tmpOwn\lab\config"
+        New-Item -ItemType Directory -Force -Path "$roam\Foxglove\config", $labCfg, "$tmpOwn\rel" | Out-Null
+        $labExe = "$tmpOwn\foxglove.exe"; $relExe = "$tmpOwn\rel\foxglove.exe"
+        [IO.File]::WriteAllText($labExe, 'xx foxglove-build: lab=on xx'); [IO.File]::WriteAllText($relExe, 'xx foxglove-build: lab=off xx')
+        $v = Get-ChildVars @{ FOXGLOVE_CONFIG_DIR = $labCfg } @{ foxglove_config_dir = "$roam\Foxglove\config" }
+        Check ($null -eq (Get-OwnConfigProblem $labExe $v $roam)) '-OwnConfig: a lab build on its own folder may run beside'
+        Check ($null -ne (Get-OwnConfigProblem $relExe $v $roam)) '-OwnConfig: a release build may not'
+        Check ($null -ne (Get-OwnConfigProblem "$tmpOwn\other.exe" $v $roam)) '-OwnConfig: another program may not'
+        foreach ($cfg in '', 'lab\config', "$tmpOwn\missing", "$roam\Foxglove", "$roam\FOXGLOVE\config\", "$roam\Foxglove\x\..\config") {
+            Check ($null -ne (Get-OwnConfigProblem $labExe @{ FOXGLOVE_CONFIG_DIR = $cfg } $roam)) "-OwnConfig: settings folder '$cfg' is refused"
+        }
+        Check ($null -ne (Get-OwnConfigProblem $labExe @{ FOXGLOVE_CONFIG_DIR = $labCfg; FOXGLOVE_LAB_REAL_KEYBOARD = '1' } $roam)) '-OwnConfig: a real keyboard switch is refused'
+        Check ($null -eq (Get-OwnConfigProblem $labExe @{ FOXGLOVE_CONFIG_DIR = $labCfg; FOXGLOVE_LAB_REAL_WINDOWS = '1' } $roam)) '-OwnConfig: windows on the hidden desktop are fine'
+    } finally { Remove-Item -LiteralPath $tmpOwn -Recurse -Force -ErrorAction SilentlyContinue }
     Check ((ConvertTo-QuotedArg 'abc') -eq 'abc') 'plain arg is not quoted'
     Check ((ConvertTo-QuotedArg 'a b') -eq '"a b"') 'space arg is quoted'
     Check ((ConvertTo-QuotedArg '') -eq '""') 'empty arg is ""'
@@ -458,11 +507,16 @@ $image = [IO.Path]::GetFileName($exeFull)
 Initialize-Native
 $ws = [QuietLaunch.Native]::WindowStation()
 if ($ws -ine 'WinSta0') { Refuse "this process is in window station '$ws', not the interactive WinSta0" }
-if (-not $AllowRunning) {
+$lane = $false; $notOwn = ''
+if ($OwnConfig) {
+    $problem = Get-OwnConfigProblem $exeFull (Get-ChildVars $Env ([Environment]::GetEnvironmentVariables())) $env:APPDATA
+    if ($problem) { $notOwn = " ($problem)"; Write-Log $problem } else { $lane = $true }
+}
+if (-not $AllowRunning -and -not $lane) {
     # Exact image name (no wildcard): a running instance would take a single-instance handoff on the user's desktop.
     $base = [IO.Path]::GetFileNameWithoutExtension($exeFull)
     $already = @([Diagnostics.Process]::GetProcessesByName($base) | Where-Object { $_.Id -ne $PID })
-    if ($already.Count) { Refuse "$image is already running (pid $(($already | ForEach-Object { $_.Id }) -join ', ')): a single-instance app would hand off to it on the user's desktop; stop that one yourself or pass -AllowRunning" }
+    if ($already.Count) { Refuse "$image is already running (pid $(($already | ForEach-Object { $_.Id }) -join ', ')): a single-instance app would hand off to it on the user's desktop; stop that one yourself or pass -AllowRunning$notOwn" }
 }
 $cwd = if ($WorkDir) { $WorkDir } else { [IO.Path]::GetDirectoryName($exeFull) }
 $envBlock = New-EnvBlock $Env ([Environment]::GetEnvironmentVariables())
@@ -471,11 +525,13 @@ $cmdline = ConvertTo-CommandLine $exeFull $ArgList
 $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
 $hDesk = [IntPtr]::Zero; $hJob = [IntPtr]::Zero; $hStop = [IntPtr]::Zero; $hReady = [IntPtr]::Zero
 $child = $null; $exitCode = 0; $stateFile = StatePath $name
+$hLane = [IntPtr]::Zero
 try {
     $hDesk = [QuietLaunch.Native]::NewDesktop($name)
     $hJob = [QuietLaunch.Native]::NewJob()
     $hStop = [QuietLaunch.Native]::NewEvent("Local\quiet-launch-stop-$name")
     $child = [QuietLaunch.Native]::Spawn($exeFull, $cmdline, $cwd, $envBlock, $name, $hJob, $false)
+    if ($lane) { $hLane = [QuietLaunch.Native]::NewEvent("Local\Foxglove.Lab.Lane.$($child.Pid)") }
     $me = Get-Process -Id $PID
     @{
         desktop = $name; pid = $child.Pid; image = $image; supervisorPid = $PID
@@ -520,6 +576,7 @@ finally {
     [QuietLaunch.Native]::DropDesktop($hDesk)
     [QuietLaunch.Native]::Close($hStop)
     [QuietLaunch.Native]::Close($hReady)
+    [QuietLaunch.Native]::Close($hLane)
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
     Write-Log "torn down desktop $name (exit $exitCode)"
 }

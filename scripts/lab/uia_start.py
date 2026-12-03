@@ -22,8 +22,9 @@ live region) and reports Start and Effect as BLOCKED, naming what is missing.
     (exit 0 PASS, 1 FAIL, 2 BLOCKED; the last line is RESULT PASS|FAIL|BLOCKED)
 
 Needs FOXGLOVE_APP_OK=1 (On-call). Run scripts/ops/game-check.ps1 first. It never stops the user's own
-Foxglove: quiet-launch refuses to start while a process named foxglove runs (BLOCKED, with its words), and
-only the pid this case started is ever stopped, by its desktop's name. An aborted run (Ctrl+C, a killed
+Foxglove: a lab build runs beside it (quiet-launch -OwnConfig; any other build is refused while a process
+named foxglove runs: BLOCKED, with the launcher's words), and only the pid this case started is ever
+stopped, by its desktop's name. An aborted run (Ctrl+C, a killed
 shell) is cleaned up at exit where Python can, else by the launcher's hard limit (--seconds, default 150):
 the printed `scripts/lab/quiet-launch.ps1 -Stop <desktop>` ends it at once.
 
@@ -76,7 +77,7 @@ def app_env(cfg, shell=None):
 def launch_script(exe, cfg, desktop, seconds):
     """The PowerShell text that starts Foxglove through quiet-launch.ps1: the config folder is the
     temp one, nothing else is passed (no --tray: a plain start opens Settings)."""
-    return (f"& {ps_quote(QUIET)} -Exe {ps_quote(exe)} -Env @{{ FOXGLOVE_CONFIG_DIR = {ps_quote(cfg)} }} "
+    return (f"& {ps_quote(QUIET)} -OwnConfig -Exe {ps_quote(exe)} -Env @{{ FOXGLOVE_CONFIG_DIR = {ps_quote(cfg)} }} "
             f"-DesktopName {ps_quote(desktop)} -TimeoutSec {int(seconds)}")
 
 
