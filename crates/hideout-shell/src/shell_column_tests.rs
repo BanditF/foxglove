@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: MIT
+//! Window-free tests of the list column, its marks, New, the child pages' tabs and the palette's
+//! rows (§5.10), through the real frame code with a mock feed.
+
+use super::*;
+use eframe::egui::accesskit::{Action as Ak, ActionRequest, NodeId, Role};
+use hideout_contract::messages::{ChildOpened, UiChildren};
+use hideout_panels::ChildCall;
+use serde_json::{json, Value};
+
+const M: &str = "m.example-art";
+const ENTRY: &str = "Workbench";
+const WIDE: f32 = 1100.0;
+const NARROW: f32 = 700.0;
+
+fn child(id: &str) -> TabId {
+    TabId::panel(M, &format!("chat.{id}"))
+}
+
+fn list(value: Value) -> Inbound {
+    let list: UiChildren = serde_json::from_value(value).unwrap();
+    Inbound::Children {
+        module: M.into(),
+        list,
+    }
+}
+
+fn rows() -> Value {
+    let menu = json!({"id": "c1", "title": "Weekend menu plan", "mark": "running",
+                      "said": "Writing a reply"});
+    json!({"panel": "chat", "new": "New conversation", "groups": [
+        {"id": "now", "title": "Now", "rows": [
+            menu,
+            {"id": "c2", "title": "Tax notes", "mark": "attention", "said": "New reply"}]},
+        {"id": "all", "title": "All", "note": "Newest first.", "rows": [
+            menu,
+            {"id": "c3", "title": "Old thing"}]}]})
+}
+
+fn composer(words: &str) -> Value {
+    json!({"type": "column", "id": "root", "children": [
+        {"type": "text", "id": "words", "props": {"text": words}},
+        {"type": "text_input", "id": "say", "props": {"multiline": true, "send": "Send"}}]})
+}
+
+struct Win {
+    ctx: egui::Context,
+    hub: Hub,
+    router: RouterEnd,
+    width: f32,
+    out: egui::FullOutput,
+    dir: PathBuf,
+}
+
+impl Win {
+    /// A hub with the app's page registered and nothing listed yet.
+    fn bare(name: &str) -> Self {
+        let dir = temp_dir(name);
+        Self::at(dir, true)
+    }
+
+    fn at(dir: PathBuf, registered: bool) -> Self {
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let (router, feed) = channel();
+        let hub = hub_in(&dir, Some(Box::new(feed)));
+        let mut w = Self {
+            ctx,
+            hub,
+            router,
+            width: WIDE,
+            out: Default::default(),
+            dir,
+        };
+        if registered {
+            w.router.push(register(M, "Art", "chat", ENTRY));
+        }
+        w.frames(vec![]);
+        w
+    }
+
+    /// The same, with the list sent and the entry's own page on screen.
+    fn listed(name: &str) -> Self {
+        let mut w = Self::bare(name);
+        w.router.push(list(rows()));
+        w.hub.open(TabId::panel(M, "chat"));
+        w.frames(vec![]);
+        w.router.take();
+        w
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let input = input(self.width, 640.0, events);
+        self.out = self.ctx.run(input, |c| self.hub.frame(c));
+    }
+
+    fn frames(&mut self, events: Vec<Event>) {
+        self.frame(events);
+        for _ in 0..3 {
+            self.frame(vec![]);
+        }
+    }
+
+    fn nodes(&self, role: Role) -> Vec<(NodeId, String)> {
+        let update = self.out.platform_output.accesskit_update.as_ref().unwrap();
+        update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == role)
+            .map(|(id, n)| (*id, n.label().unwrap_or_default().to_string()))
+            .collect()
+    }
+
+    fn names(&self, role: Role) -> Vec<String> {
+        self.nodes(role).into_iter().map(|(_, l)| l).collect()
+    }
+
+    fn id(&self, role: Role, label: &str) -> NodeId {
+        self.nodes(role)
+            .into_iter()
+            .find(|(_, l)| l == label)
+            .unwrap_or_else(|| panic!("no {role:?} {label:?}: {:?}", self.names(role)))
+            .0
+    }
+
+    fn has(&self, role: Role, label: &str) -> bool {
+        self.names(role).iter().any(|l| l == label)
+    }
+
+    fn said(&self, words: &str) -> bool {
+        node_labels(&self.out).iter().any(|l| l == words)
+    }
+
+    fn click(&mut self, id: NodeId) {
+        self.frames(vec![Event::AccessKitActionRequest(ActionRequest {
+            action: Ak::Click,
+            target: id,
+            data: None,
+        })]);
+    }
+
+    fn press(&mut self, role: Role, label: &str) {
+        let id = self.id(role, label);
+        self.click(id);
+    }
+
+    /// The rail icon of the app's page.
+    fn press_rail(&mut self) {
+        let id = self
+            .nodes(Role::Tab)
+            .into_iter()
+            .find(|(_, l)| l.starts_with(ENTRY))
+            .expect("a rail icon")
+            .0;
+        self.click(id);
+    }
+
+    fn hover(&mut self, role: Role, label: &str) {
+        let id = self.id(role, label);
+        let update = self.out.platform_output.accesskit_update.as_ref().unwrap();
+        let b = update
+            .nodes
+            .iter()
+            .find(|(n, _)| *n == id)
+            .and_then(|(_, n)| n.bounds())
+            .expect("bounds");
+        let at = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        self.frames(vec![Event::PointerMoved(at)]);
+    }
+
+    fn calls(&mut self) -> Vec<ChildCall> {
+        self.router
+            .take()
+            .into_iter()
+            .filter_map(|o| match o {
+                Outbound::ChildOpen(c) => Some(c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer(&mut self, seq: u64, child: Option<&str>, title: &str) {
+        self.router.push(Inbound::ChildOpened {
+            module: M.into(),
+            seq,
+            result: Ok(ChildOpened {
+                child: child.map(str::to_string),
+                title: title.into(),
+                tree: composer(&format!("{title} page.")),
+            }),
+        });
+        self.frames(vec![]);
+    }
+
+    /// Presses a row and answers the app's side of it.
+    fn open_row(&mut self, name: &str, title: &str) {
+        self.press(Role::ListItem, name);
+        let call = self.calls().pop().expect("the page is asked for");
+        self.answer(call.seq, None, title);
+    }
+
+    fn column_shown(&self) -> bool {
+        self.has(Role::List, ENTRY)
+    }
+
+    fn active(&self) -> TabId {
+        self.hub.tabs.active_id().cloned().unwrap()
+    }
+}
+
+const MENU: &str = "Weekend menu plan, Writing a reply";
+const TAX: &str = "Tax notes, New reply";
+
+#[test]
+fn a_list_shows_its_groups_and_rows_named_as_they_read() {
+    let w = Win::listed("column-rows");
+    assert!(w.column_shown());
+    assert_eq!(
+        w.names(Role::ListItem).len(),
+        4,
+        "a row in two groups is drawn in both"
+    );
+    for name in [MENU, TAX, "Old thing"] {
+        assert!(w.has(Role::ListItem, name), "{:?}", w.names(Role::ListItem));
+    }
+    let texts = drawn(&w.out);
+    for line in [
+        "Weekend menu plan",
+        "Writing a reply",
+        "Tax notes",
+        "New reply",
+        "Newest first.",
+        "+ New conversation",
+    ] {
+        assert!(texts.iter().any(|t| t == line), "{line}: {texts:?}");
+    }
+    assert!(w.has(Role::Button, "Now") && w.has(Role::Button, "All"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn the_rail_icon_counts_each_row_once() {
+    let w = Win::listed("column-summary");
+    let name = format!("{ENTRY}, 1 needs a look, 1 working");
+    assert!(w.has(Role::Tab, &name), "{:?}", w.names(Role::Tab));
+    let _ = std::fs::remove_dir_all(&w.dir);
+
+    let words = |need, working| column::Summary { need, working }.words();
+    assert_eq!(words(0, 0), "");
+    assert_eq!(words(2, 0), ", 2 need a look");
+    assert_eq!(words(0, 3), ", 3 working");
+}
+
+#[test]
+fn a_folded_group_stays_folded_and_is_kept() {
+    let mut w = Win::listed("column-fold");
+    w.press(Role::Button, "All");
+    assert!(!w.has(Role::ListItem, "Old thing"));
+    assert!(w.has(Role::ListItem, TAX));
+    let kept = w.hub.shared.prefs.lock().unwrap().column.clone();
+    assert!(kept.folded.contains(&format!("{M}/chat/all")), "{kept:?}");
+    w.press(Role::Button, "All");
+    assert!(w.has(Role::ListItem, "Old thing"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_row_opens_its_page_and_stays_selected() {
+    let mut w = Win::listed("column-open");
+    w.press(Role::ListItem, TAX);
+    assert_eq!(w.active(), child("c2"));
+    let call = w.calls().pop().expect("asked for");
+    assert_eq!(call.params.panel, "chat.c2");
+    assert_eq!(call.params.new, None);
+    w.answer(call.seq, None, "Tax notes");
+    assert!(w.said("Tax notes page."), "{:?}", node_labels(&w.out));
+    assert!(w.column_shown(), "the column stays beside a child page");
+    let update = w.out.platform_output.accesskit_update.as_ref().unwrap();
+    let selected: Vec<&str> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::ListItem && n.is_selected() == Some(true))
+        .map(|(_, n)| n.label().unwrap_or_default())
+        .collect();
+    assert_eq!(selected, [TAX]);
+    assert!(
+        update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Tab && n.is_selected() == Some(true)),
+        "the rail icon stays selected"
+    );
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn another_open_row_can_be_closed_from_the_list() {
+    let mut w = Win::listed("column-close");
+    w.open_row(TAX, "Tax notes");
+    w.open_row("Old thing", "Old thing");
+    assert!(!w.has(Role::Button, "Close Tax notes"), "only on hover");
+    w.hover(Role::ListItem, TAX);
+    w.press(Role::Button, "Close Tax notes");
+    assert!(!w.hub.tabs.is_open(&child("c2")));
+    assert_eq!(w.active(), child("c3"));
+    // Ctrl+Shift+T brings it back and asks the app again.
+    w.calls();
+    w.frames(vec![key(Key::T, Modifiers::COMMAND | Modifiers::SHIFT)]);
+    assert_eq!(w.active(), child("c2"));
+    let asked: Vec<String> = w.calls().into_iter().map(|c| c.params.panel).collect();
+    assert_eq!(asked, ["chat.c2"]);
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn ctrl_n_makes_a_page_and_starts_in_its_composer() {
+    let mut w = Win::listed("column-new");
+    w.frames(vec![key(Key::N, Modifiers::COMMAND)]);
+    let call = w.calls().pop().expect("New is asked");
+    assert_eq!(call.params.panel, "chat");
+    assert_eq!(call.params.new, Some(true));
+    w.answer(call.seq, Some("c9"), "New talk");
+    assert_eq!(w.active(), child("c9"));
+    let update = w.out.platform_output.accesskit_update.as_ref().unwrap();
+    let focus = update.nodes.iter().find(|(id, _)| *id == update.focus);
+    let role = focus.map(|(_, n)| n.role());
+    assert!(
+        matches!(role, Some(Role::TextInput | Role::MultilineTextInput)),
+        "{role:?}"
+    );
+    // The button does the same.
+    w.press(Role::Button, "+ New conversation");
+    assert_eq!(w.calls().pop().and_then(|c| c.params.new), Some(true));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn ctrl_n_does_nothing_without_a_new_button() {
+    let mut w = Win::listed("column-no-new");
+    let mut quiet = rows();
+    quiet.as_object_mut().unwrap().remove("new");
+    w.router.push(list(quiet));
+    w.frames(vec![]);
+    w.frames(vec![key(Key::N, Modifiers::COMMAND)]);
+    assert!(w.calls().is_empty());
+    assert!(!w.has(Role::Button, "+ New conversation"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn the_column_hides_and_shows_and_the_choice_is_kept() {
+    let mut w = Win::listed("column-hide");
+    w.press_rail();
+    assert!(!w.column_shown());
+    let entry = format!("{M}/chat");
+    let hidden = |w: &Win| {
+        let p = w.hub.shared.prefs.lock().unwrap();
+        p.column.hidden.contains(&entry)
+    };
+    assert!(hidden(&w));
+    w.press(Role::Button, column::SHOW_LIST);
+    assert!(w.column_shown() && !hidden(&w));
+    w.press(Role::Button, column::HIDE_LIST);
+    assert!(!w.column_shown() && hidden(&w));
+    w.press_rail();
+    assert!(w.column_shown() && !hidden(&w));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn the_rail_icon_returns_to_the_last_tab_of_its_list() {
+    let mut w = Win::listed("column-last");
+    w.open_row(TAX, "Tax notes");
+    w.hub.open(TabId::page("settings"));
+    w.frames(vec![]);
+    assert!(!w.column_shown());
+    w.press_rail();
+    assert_eq!(w.active(), child("c2"));
+    assert!(w.column_shown());
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_narrow_window_lays_the_column_over_the_page() {
+    let mut w = Win::listed("column-narrow");
+    w.width = NARROW;
+    w.frames(vec![]);
+    assert!(!w.column_shown(), "the page keeps its width");
+    w.press(Role::Button, column::SHOW_LIST);
+    assert!(w.column_shown());
+    w.frames(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!w.column_shown());
+    w.press_rail();
+    assert!(w.column_shown());
+    w.press(Role::ListItem, TAX);
+    assert_eq!(w.active(), child("c2"));
+    assert!(!w.column_shown(), "opening a row takes the list away");
+    let p = w.hub.shared.prefs.lock().unwrap().column.clone();
+    assert!(p.hidden.is_empty(), "a narrow window changes no choice");
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn the_palette_lists_each_row_once_and_asks_only_for_the_picked_page() {
+    let mut w = Win::listed("column-palette");
+    let labels: Vec<String> = w
+        .hub
+        .palette_rows()
+        .into_iter()
+        .map(|r| r.0.label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Weekend menu plan \u{2014} Workbench",
+            "Tax notes \u{2014} Workbench",
+            "Old thing \u{2014} Workbench"
+        ]
+    );
+    w.frames(vec![key(Key::K, Modifiers::COMMAND)]);
+    w.frames(vec![Event::Text("taxnotes".into())]);
+    assert!(w.calls().is_empty(), "listing and typing ask for nothing");
+    w.frames(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(w.active(), child("c2"));
+    let sent = w.router.take();
+    assert!(
+        sent.iter()
+            .all(|o| matches!(o, Outbound::ChildOpen(_) | Outbound::Visibility { .. })),
+        "nothing but the page is asked for: {sent:?}"
+    );
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_restored_child_tab_waits_and_then_fills() {
+    let mut first = Win::listed("column-restore");
+    first.open_row("Old thing", "Old thing");
+    first.open_row(TAX, "Tax notes");
+    let dir = first.dir.clone();
+    drop(first);
+
+    let mut w = Win::at(dir, false);
+    assert_eq!(w.active(), child("c2"));
+    assert!(w.hub.tabs.is_open(&child("c3")));
+    assert!(w.calls().is_empty(), "no app yet");
+    w.router.push(register(M, "Art", "chat", ENTRY));
+    w.frames(vec![]);
+    let calls = w.calls();
+    let asked: Vec<&str> = calls.iter().map(|c| c.params.panel.as_str()).collect();
+    assert_eq!(asked, ["chat.c2"], "only the tab on screen");
+    assert!(w.said(column::LIST_STARTING), "{:?}", node_labels(&w.out));
+    assert!(w.names(Role::ListItem).is_empty(), "no list from before");
+    w.answer(calls[0].seq, None, "Tax notes");
+    assert!(w.said("Tax notes page."));
+    w.router.push(list(rows()));
+    w.frames(vec![]);
+    assert!(w.has(Role::ListItem, TAX));
+    assert!(!w.said(column::LIST_STARTING));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_page_the_host_closes_loses_its_tab() {
+    let mut w = Win::listed("column-host-close");
+    w.open_row(TAX, "Tax notes");
+    w.hub.panels.close_child_tab(&PanelKey::new(M, "chat.c2"));
+    w.frames(vec![]);
+    assert!(!w.hub.tabs.is_open(&child("c2")));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_removed_apps_choices_go_with_it() {
+    let mut w = Win::listed("column-removed");
+    w.press(Role::Button, "All");
+    w.hub.module_removed(M, "Art");
+    w.hub.keep_column();
+    let p = w.hub.shared.prefs.lock().unwrap().column.clone();
+    assert!(p.folded.is_empty() && p.last.is_empty(), "{p:?}");
+    let _ = std::fs::remove_dir_all(&w.dir);
+}

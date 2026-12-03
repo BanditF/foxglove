@@ -357,7 +357,11 @@ fn child_opened(module: &str, seq: u64, result: &Result<Value, Value>) -> Inboun
             reason: field(e, "/data/reason").unwrap_or_default(),
         }),
     };
-    Inbound::ChildOpened { seq, result }
+    Inbound::ChildOpened {
+        module: module.to_string(),
+        seq,
+        result,
+    }
 }
 
 /// `data.reason` of an error result, else its message.

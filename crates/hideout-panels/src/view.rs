@@ -35,6 +35,8 @@ pub struct ViewState {
     /// A `text_input` whose text the hub gave back after a refused send (v1.32): its caret goes
     /// to the end at its next draw.
     pub(crate) caret_end: HashSet<String>,
+    /// The page is one New just made (§5.10): its next draw focuses the field that sends.
+    pub(crate) compose: bool,
     /// A `value` node that takes the keyboard focus at its next draw (a button's `focus_after`,
     /// pressed: the button is gone, so a screen reader lands on the line that says what happened).
     pub refocus: Option<String>,

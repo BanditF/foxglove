@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use hideout_contract::children::{KEPT_CLOSED, OPEN_PAGES};
 use hideout_contract::error::ErrorId;
-use hideout_contract::messages::{ChildOpened, Mark, UiBadge, UiPatch, Visibility};
+use hideout_contract::messages::{
+    ChildOpened, Mark, UiBadge, UiChildSet, UiChildren, UiPatch, Visibility,
+};
 use hideout_contract::panel::Register;
 use hideout_panels::{
     ChildError, ChildPhase, ChildTab, PanelHost, PanelKey, PanelState, CHILD_NO_ANSWER,
@@ -74,7 +76,7 @@ fn open_ready(host: &mut PanelHost, key: &PanelKey, title: &str) {
     assert!(host.open_child(key, title));
     let call = host.take_child_calls().pop().unwrap();
     assert_eq!(call.params.panel, key.panel);
-    host.child_result(call.seq, Ok(opened(title, "ready")));
+    host.child_result(M, call.seq, Ok(opened(title, "ready")));
 }
 
 fn visibility_of(host: &mut PanelHost, panel: &str) -> Vec<Visibility> {
@@ -162,11 +164,12 @@ fn replay(host: &mut PanelHost, name: &str, mut press: impl FnMut(&mut PanelHost
             }
             Some("module") if msg.get("result").is_some() => {
                 let result = serde_json::from_value(msg["result"].clone()).unwrap();
-                host.child_result(waiting.take().unwrap(), Ok(result));
+                host.child_result(M, waiting.take().unwrap(), Ok(result));
             }
             Some("module") if msg.get("error").is_some() => {
                 let data = &msg["error"]["data"];
                 host.child_result(
+                    M,
                     waiting.take().unwrap(),
                     Err(ChildError {
                         id: data["id"].as_str().map(String::from),
@@ -331,7 +334,7 @@ fn a_new_instance_is_asked_again_and_the_same_one_keeps_its_pages() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].params.panel, "art.a");
     assert_eq!(*phase(&host, &key), ChildPhase::Opening);
-    host.child_result(calls[0].seq, Ok(opened("A", "again")));
+    host.child_result(M, calls[0].seq, Ok(opened("A", "again")));
     assert_eq!(words(&host, &key), "again");
     assert!(host.panel(&key).unwrap().live());
 }
@@ -365,7 +368,7 @@ fn a_refused_page_says_why_and_tries_again() {
     let key = child("a");
     assert!(host.open_child(&key, "A"));
     let call = host.take_child_calls().pop().unwrap();
-    host.child_result(call.seq, Err(ChildError::default()));
+    host.child_result(M, call.seq, Err(ChildError::default()));
     assert_eq!(
         *phase(&host, &key),
         ChildPhase::Refused(CHILD_NO_ANSWER.into())
@@ -374,15 +377,16 @@ fn a_refused_page_says_why_and_tries_again() {
     let again = host.take_child_calls().pop().unwrap();
     assert!(again.seq > call.seq);
     // The answer to the first call no longer counts.
-    host.child_result(call.seq, Ok(opened("A", "stale")));
+    host.child_result(M, call.seq, Ok(opened("A", "stale")));
     assert_eq!(*phase(&host, &key), ChildPhase::Opening);
-    host.child_result(again.seq, Ok(opened("A", "ready")));
+    host.child_result(M, again.seq, Ok(opened("A", "ready")));
     assert_eq!(words(&host, &key), "ready");
 
     // New refused: the reason shows on the parent page and no page opens.
     host.new_child(&art());
     let new = host.take_child_calls().pop().unwrap();
     host.child_result(
+        M,
         new.seq,
         Err(ChildError {
             id: None,
@@ -394,4 +398,105 @@ fn a_refused_page_says_why_and_tries_again() {
         Some("No room left. Delete a study.")
     );
     assert!(host.take_child_tabs().is_empty());
+}
+
+/// Two apps: nothing `B` sends reaches `art`'s list or pages.
+#[test]
+fn another_app_cannot_reach_an_apps_pages() {
+    const B: &str = "foxglove.example-other";
+    let mut host = host();
+    let params: Register = serde_json::from_value(json!({"instance": "b-1", "panels": [
+        {"id": "other", "slot": "page", "title": "Other", "icon": "image",
+         "tree": {"type": "column", "id": "root"}}]}))
+    .unwrap();
+    assert!(host.register(B, "Other", None, &params).is_empty());
+    let list = |title: &str| -> UiChildren {
+        serde_json::from_value(json!({"panel": "art", "groups": [
+            {"id": "g", "title": "G", "rows": [
+                {"id": "a", "title": title, "mark": "none"}]}]}))
+        .unwrap()
+    };
+    host.set_children(M, list("Mine"));
+    let key = child("a");
+    open_ready(&mut host, &key, "A");
+    let waiting = child("b");
+    assert!(host.open_child(&waiting, "B"));
+    let call = host.take_child_calls().pop().unwrap();
+    host.new_child(&art());
+    let new = host.take_child_calls().pop().unwrap();
+    host.take_child_tabs();
+
+    host.set_children(B, list("Theirs"));
+    let set: UiChildSet = serde_json::from_value(
+        json!({"panel": "art.a", "title": "Theirs", "tree": tree("theirs")}),
+    )
+    .unwrap();
+    host.set_child(B, &set);
+    assert!(host
+        .patch(B, &set_words("art.a", "theirs"), Instant::now())
+        .is_err());
+    host.child_result(B, call.seq, Ok(opened("Theirs", "theirs")));
+    host.child_result(
+        B,
+        new.seq,
+        Ok(ChildOpened {
+            child: Some("planted".into()),
+            ..opened("Theirs", "theirs")
+        }),
+    );
+
+    assert_eq!(
+        host.children(&art()).unwrap().groups[0].rows[0].title,
+        "Mine"
+    );
+    assert_eq!(words(&host, &key), "ready");
+    assert_eq!(host.panel(&key).unwrap().title, "A");
+    assert_eq!(*phase(&host, &waiting), ChildPhase::Opening);
+    assert!(host.panel(&child("planted")).is_none());
+    assert!(host.panel(&PanelKey::new(B, "art.a")).is_none());
+    assert!(host.take_child_tabs().is_empty());
+    // The calls are still art's to answer.
+    host.child_result(M, call.seq, Ok(opened("B", "mine")));
+    assert_eq!(words(&host, &waiting), "mine");
+}
+
+#[test]
+fn a_new_page_never_takes_over_a_registered_panel() {
+    let mut host = PanelHost::default();
+    let params: Register = serde_json::from_value(json!({"instance": "inst-1", "panels": [
+        {"id": "art", "slot": "page", "title": "Art", "icon": "image",
+         "tree": {"type": "column", "id": "root"}},
+        {"id": "art.x", "slot": "page", "title": "X", "icon": "image", "tree": tree("own")}]}))
+    .unwrap();
+    // No manifest: the dotted id registers.
+    assert!(host.register(M, "Art", None, &params).is_empty());
+    host.new_child(&art());
+    let call = host.take_child_calls().pop().unwrap();
+    let answer = ChildOpened {
+        child: Some("x".into()),
+        ..opened("Taken", "taken")
+    };
+    host.child_result(M, call.seq, Ok(answer));
+    assert_eq!(words(&host, &child("x")), "own");
+    assert!(host.panel(&child("x")).unwrap().child.is_none());
+    assert!(host.take_child_tabs().is_empty());
+    assert_eq!(
+        host.panel(&art()).unwrap().notice.as_deref(),
+        Some(CHILD_NO_ANSWER)
+    );
+}
+
+#[test]
+fn a_list_goes_with_a_page_the_app_stops_registering() {
+    let mut host = host();
+    let list: UiChildren = serde_json::from_value(json!({"panel": "art", "groups": []})).unwrap();
+    host.set_children(M, list);
+    register(&mut host, "inst-1");
+    assert!(host.children(&art()).is_some());
+    let params: Register = serde_json::from_value(json!({"instance": "inst-2", "panels": [
+        {"id": "else", "slot": "page", "title": "Else", "icon": "image",
+         "tree": {"type": "column", "id": "root"}}]}))
+    .unwrap();
+    assert!(host.register(M, "Art", None, &params).is_empty());
+    assert!(host.children(&art()).is_none());
 }

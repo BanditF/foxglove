@@ -301,8 +301,23 @@ impl PanelHost {
         }
     }
 
-    /// The app's answer to the `ui.child.open` call `seq`.
-    pub fn child_result(&mut self, seq: u64, result: Result<ChildOpened, ChildError>) {
+    /// `module`'s answer to the `ui.child.open` call `seq`. An answer to another app's call is
+    /// ignored.
+    pub fn child_result(
+        &mut self,
+        module: &str,
+        seq: u64,
+        result: Result<ChildOpened, ChildError>,
+    ) {
+        let asked = self
+            .children
+            .news
+            .get(&seq)
+            .or_else(|| self.children.opens.get(&seq));
+        if asked.is_some_and(|k| k.module != module) {
+            log::warn!("{module}: ui.child.open answer ignored: not its call");
+            return;
+        }
         if let Some(parent) = self.children.news.remove(&seq) {
             self.new_result(&parent, result);
             return;
@@ -369,6 +384,16 @@ impl PanelHost {
         let key = PanelKey::new(&parent.module, children::panel_id(&parent.panel, child));
         let used = self.children.tick();
         let i = match self.index(&key) {
+            // A registered panel of that id is not a child page: its tree stays its own.
+            Some(i) if self.panels[i].child.is_none() => {
+                log::warn!(
+                    "{}: ui.child.open new named the registered panel {}",
+                    key.module,
+                    key.panel
+                );
+                self.child_notice(parent, CHILD_NO_ANSWER.into());
+                return;
+            }
             Some(i) => i,
             None => {
                 if !self.make_room(&key.module) {
@@ -385,6 +410,7 @@ impl PanelHost {
         let instance = self.children.instances.get(&key.module).cloned();
         self.panels[i].instance = instance.unwrap_or_default();
         self.fill_child(i, Some(&opened.title), &opened.tree);
+        self.view_mut(&key).compose = true;
         self.children.tabs.push(ChildTab::Open(key));
     }
 
@@ -699,6 +725,14 @@ impl PanelHost {
             self.children.unmark(module);
             self.children.news.retain(|_, k| k.module != module);
         }
+        // A list goes with a page the app no longer registers.
+        let panels = &self.panels;
+        self.children.lists.retain(|k, _| {
+            k.module != module
+                || panels
+                    .iter()
+                    .any(|p| &p.key == k && p.slot == Slot::Page && p.child.is_none())
+        });
         let name = self.module_name(module);
         for i in 0..self.panels.len() {
             let p = &mut self.panels[i];

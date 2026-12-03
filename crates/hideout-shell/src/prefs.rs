@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! `hideout.toml`, the hub's own preferences (contract §7.3). The shell owns `theme`,
-//! `[window]`, `[tray]` and `[keys]`; every other key (modules, sources, trust, privacy, safe mode, written by later
-//! parts of the hub) is kept as it was when the file is saved.
+//! `[window]`, `[tray]`, `[keys]`, `[windows]` and `[column]`; every other key (modules,
+//! sources, trust, privacy, safe mode, written by later parts of the hub) is kept as it was
+//! when the file is saved.
 
 use crate::placement::SavedRect;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -52,9 +53,36 @@ impl TrayPrefs {
     }
 }
 
+/// `[column]`: the list column beside the rail (§5.10). Entries are `<module>/<panel>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnPrefs {
+    /// Entries whose column the user hid.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden: BTreeSet<String>,
+    /// Entries whose app has sent a list: after a restart the column waits for it.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub lists: BTreeSet<String>,
+    /// Folded groups, `<module>/<panel>/<group>`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub folded: BTreeSet<String>,
+    /// The tab each entry showed last, by panel id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub last: BTreeMap<String, String>,
+}
+
+impl ColumnPrefs {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty()
+            && self.lists.is_empty()
+            && self.folded.is_empty()
+            && self.last.is_empty()
+    }
+}
+
 /// Every top-level key the shell writes: its own fields, and the table it keeps in
 /// [`Prefs::rest`] itself (`popout::store`). Every other key is another writer's.
-const SHELL_KEYS: &[&str] = &["theme", "window", "tray", "keys", "windows"];
+const SHELL_KEYS: &[&str] = &["theme", "window", "tray", "keys", "windows", "column"];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -67,6 +95,9 @@ pub struct Prefs {
     /// `[keys]`: bound keys (Set key, #991), `"<module>/<action>" = "Ctrl+Alt+M"`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<String, String>,
+    /// `[column]`: what the list column remembers.
+    #[serde(skip_serializing_if = "ColumnPrefs::is_empty")]
+    pub column: ColumnPrefs,
     /// Keys the shell doesn't own, kept verbatim.
     #[serde(flatten)]
     pub rest: toml::Table,
@@ -241,6 +272,19 @@ other = 1
         let text = p.to_toml();
         assert!(text.contains("[keys]"), "{text}");
         assert_eq!(Prefs::parse(&text).unwrap().keys, p.keys);
+    }
+
+    #[test]
+    fn the_column_choices_round_trip_and_none_writes_nothing() {
+        let mut p = Prefs::default();
+        assert!(!p.to_toml().contains("[column"));
+        p.column.hidden.insert("m.a/chat".into());
+        p.column.lists.insert("m.a/chat".into());
+        p.column.folded.insert("m.a/chat/old".into());
+        p.column.last.insert("m.a/chat".into(), "chat.c1".into());
+        let text = p.to_toml();
+        assert!(text.contains("[column"), "{text}");
+        assert_eq!(Prefs::parse(&text).unwrap().column, p.column);
     }
 
     #[test]
