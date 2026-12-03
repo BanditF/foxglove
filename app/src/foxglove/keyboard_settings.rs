@@ -4,7 +4,7 @@
 //! passes no `egui::Context`.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use foxglove_devices::{Device, Value};
@@ -160,7 +160,8 @@ pub fn last_action() -> Option<(String, String)> {
     super::services::lock_or_reset(&LAST_ACTION).clone()
 }
 
-/// The last lighting change that went to the keyboard (its label) and how it ended.
+/// How lighting changes last ended, with the label: of those sent in one line the first that
+/// failed, else the newest.
 // The hub's Lighting page words failures from this (#1696, the next PR).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn lights_result() -> Option<(String, Outcome)> {
@@ -219,7 +220,7 @@ fn run(
         + Send
         + 'static,
 ) -> Sending {
-    if super::pause::paused() {
+    if paused() {
         *super::services::lock_or_reset(&LAST_ACTION) = Some((label, Outcome::Paused.words()));
         repaint(ctx.as_ref());
         return Sending::Refused(Outcome::Paused);
@@ -242,16 +243,77 @@ fn run(
     super::services::spawn_named("keyboard-command", move || {
         #[cfg(test)]
         super::devices::act_for(test);
+        let mut line = Line::default();
         let mut next = Some(job);
         while let Some(job) = next {
-            next = send(job);
+            next = send(job, &mut line);
         }
     });
     Sending::Started
 }
 
+/// The commands one worker sends back to back.
+#[derive(Default)]
+struct Line {
+    /// The next job waited behind another.
+    waiting: bool,
+    /// The keyboard and connection a waiting job may go to: the first job's. `None` once it is
+    /// gone, or when the first job found none.
+    tied: Option<Tie>,
+    /// The first command that did not end [`Outcome::Done`], and the first lighting one.
+    failed: Option<(String, Outcome)>,
+    lights_failed: Option<(String, Outcome)>,
+}
+
+/// One keyboard on one connection.
+struct Tie {
+    device: Arc<foxglove_link::devices::FoxgloveLinkDevice>,
+    generation: u64,
+}
+
+impl Tie {
+    fn to(device: &Arc<foxglove_link::devices::FoxgloveLinkDevice>) -> Self {
+        Tie {
+            device: device.clone(),
+            generation: device.link().state().generation,
+        }
+    }
+
+    fn connected(&self) -> bool {
+        let state = self.device.link().state();
+        state.connected.is_some() && state.generation == self.generation
+    }
+
+    /// The keyboard, if it is still the one in use, on the same connection. A lost connection
+    /// answers without looking for a keyboard.
+    fn device(&self) -> Option<Arc<foxglove_link::devices::FoxgloveLinkDevice>> {
+        if !self.connected() {
+            return None;
+        }
+        device().filter(|d| Arc::ptr_eq(d, &self.device) && self.connected())
+    }
+}
+
+fn paused() -> bool {
+    #[cfg(test)]
+    if *super::services::lock_or_reset(&PAUSED_FOR) == Some(super::devices::test_thread()) {
+        return true;
+    }
+    super::pause::paused()
+}
+
+/// The test whose keyboard commands see Foxglove as paused: the real pause is the whole
+/// process's, so tests running beside it would see it too.
+#[cfg(test)]
+static PAUSED_FOR: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn pause_for_this_test(paused: bool) {
+    *super::services::lock_or_reset(&PAUSED_FOR) = paused.then(super::devices::test_thread);
+}
+
 /// Sends `job` on the caller's thread and hands back the one that waited behind it.
-fn send(job: Job) -> Option<Job> {
+fn send(job: Job, line: &mut Line) -> Option<Job> {
     let Job {
         label,
         kind,
@@ -261,23 +323,54 @@ fn send(job: Job) -> Option<Job> {
     // A panic in the command still frees the next one (#587). One that waited asks about a
     // pause again.
     let outcome = super::services::guard("keyboard-command", || {
-        if super::pause::paused() {
+        if paused() {
             return Outcome::Paused;
         }
-        match device() {
+        let found = if line.waiting {
+            line.tied.as_ref().and_then(Tie::device)
+        } else {
+            let found = device();
+            line.tied = found.as_ref().map(Tie::to);
+            found
+        };
+        match found {
             None => Outcome::NoKeyboard,
             Some(d) => match command(&d) {
                 Ok(()) => Outcome::Done,
-                Err(e) => Outcome::Failed(describe(&e)),
+                Err(e) => {
+                    // The link answers this before it counts the next connection.
+                    if matches!(e, foxglove_devices::DeviceError::Disconnected) {
+                        line.tied = None;
+                    }
+                    Outcome::Failed(describe(&e))
+                }
             },
         }
     })
     .unwrap_or(Outcome::Crashed);
+    line.waiting = true;
     *super::services::lock_or_reset(&LAST_ACTION) = Some((label.clone(), outcome.words()));
-    if kind.is_some() {
-        *super::services::lock_or_reset(&LIGHTS_RESULT) = Some((label, outcome));
+    let ended = (label, outcome);
+    if ended.1 != Outcome::Done {
+        line.failed.get_or_insert_with(|| ended.clone());
+        if kind.is_some() {
+            line.lights_failed.get_or_insert_with(|| ended.clone());
+        }
     }
-    let next = super::services::lock_or_reset(&QUEUE).next(Instant::now());
+    if kind.is_some() {
+        *super::services::lock_or_reset(&LIGHTS_RESULT) =
+            Some(line.lights_failed.clone().unwrap_or(ended));
+    }
+    let next = {
+        let mut queue = super::services::lock_or_reset(&QUEUE);
+        let next = queue.next(Instant::now());
+        // An earlier failure stays the last word of its line. Written before the queue is
+        // let go, so a command asked from now on reports after it.
+        if let (None, Some((label, outcome))) = (&next, &line.failed) {
+            *super::services::lock_or_reset(&LAST_ACTION) = Some((label.clone(), outcome.words()));
+        }
+        next
+    };
     match &next {
         Some(n) => {
             *super::services::lock_or_reset(&LAST_ACTION) = Some((n.label.clone(), SENDING.into()));

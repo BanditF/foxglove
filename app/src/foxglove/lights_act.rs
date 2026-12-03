@@ -129,9 +129,9 @@ fn draw_through_windows(intent: &Intent, view: &View, key: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::foxglove::devices;
+    use crate::foxglove::devices::{self, describe};
     use crate::foxglove::lights_draft::Change;
-    use foxglove_devices::{BackendId, DeviceId, DeviceInfo, DeviceKind, EventBus};
+    use foxglove_devices::{BackendId, DeviceError, DeviceId, DeviceInfo, DeviceKind, EventBus};
     use foxglove_link::devices::FoxgloveLinkDevice;
     use foxglove_link::link::{Bus, Connected, Link, RawHid, Report};
     use foxglove_link::protocol::{self, capabilities, Hello, REPORT};
@@ -154,7 +154,8 @@ mod tests {
         commands: Mutex<Vec<(u32, u32)>>,
         arrived: Mutex<Option<Sender<()>>>,
         held: Mutex<Option<Report>>,
-        interrupted: AtomicBool,
+        /// The held answer says no.
+        refuse_first: AtomicBool,
     }
 
     impl Board {
@@ -169,27 +170,31 @@ mod tests {
         }
     }
 
-    struct Conn(Arc<Board>);
+    /// One connection to the board.
+    struct Conn {
+        board: Arc<Board>,
+        interrupted: AtomicBool,
+    }
 
     impl RawHid for Conn {
         fn read(&self, buf: &mut Report) -> anyhow::Result<usize> {
-            let mut inbox = self.0.inbox.0.lock().unwrap();
+            let mut inbox = self.board.inbox.0.lock().unwrap();
             loop {
-                if self.0.interrupted.load(Ordering::Relaxed) {
+                if self.interrupted.load(Ordering::Relaxed) {
                     return Ok(0);
                 }
                 if let Some(r) = inbox.pop_front() {
                     *buf = r;
                     return Ok(REPORT);
                 }
-                inbox = self.0.inbox.1.wait(inbox).unwrap();
+                inbox = self.board.inbox.1.wait(inbox).unwrap();
             }
         }
 
         fn interrupt(&self) {
-            let _inbox = self.0.inbox.0.lock().unwrap();
-            self.0.interrupted.store(true, Ordering::Relaxed);
-            self.0.inbox.1.notify_all();
+            let _inbox = self.board.inbox.0.lock().unwrap();
+            self.interrupted.store(true, Ordering::Relaxed);
+            self.board.inbox.1.notify_all();
         }
 
         fn write(&self, out: &[u8]) -> anyhow::Result<()> {
@@ -198,12 +203,13 @@ mod tests {
                 (protocol::SETTINGS, protocol::settings::INVOKE) => {
                     assert_eq!(u16::from_le_bytes([out[2], out[3]]), UNDERGLOW);
                     let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap());
-                    let mut commands = self.0.commands.lock().unwrap();
+                    let mut commands = self.board.commands.lock().unwrap();
                     commands.push((word(4), word(8)));
                     r[..3].copy_from_slice(&[0xD7, 0x82, 0]);
                     if commands.len() == 1 {
-                        *self.0.held.lock().unwrap() = Some(r);
-                        if let Some(arrived) = &*self.0.arrived.lock().unwrap() {
+                        r[2] = u8::from(self.board.refuse_first.load(Ordering::Relaxed));
+                        *self.board.held.lock().unwrap() = Some(r);
+                        if let Some(arrived) = &*self.board.arrived.lock().unwrap() {
                             let _ = arrived.send(());
                         }
                         return Ok(());
@@ -215,7 +221,7 @@ mod tests {
                 }
                 _ => return Ok(()),
             }
-            self.0.reply(r);
+            self.board.reply(r);
             Ok(())
         }
     }
@@ -232,7 +238,11 @@ mod tests {
                 hello: Some(hello),
                 bus: Bus::Unknown,
             };
-            Ok((Box::new(Conn(board.clone())) as Box<dyn RawHid>, connected))
+            let conn = Conn {
+                board: board.clone(),
+                interrupted: AtomicBool::new(false),
+            };
+            Ok((Box::new(conn) as Box<dyn RawHid>, connected))
         })));
         link.wait_connected(WAIT).unwrap();
         let id = DeviceId::new(BackendId("zmk".into()), 0xF169, 6, None, "fake");
@@ -295,6 +305,119 @@ mod tests {
         // `&rgb_ug`: 13 sets the effect, 2 switches off. Effect 2 was replaced by 3.
         assert_eq!(*board.commands.lock().unwrap(), [(13, 1), (2, 0), (13, 3)]);
         assert_eq!(draft.sent.map(|s| s.change), Some(Change::Effect(3)));
+    }
+
+    /// Sends `Effect(1)`, whose answer the board holds, with `behind` waiting for it; runs
+    /// `meanwhile` and returns once the line is empty.
+    fn behind_a_held_change(
+        board: &Arc<Board>,
+        device: &Arc<FoxgloveLinkDevice>,
+        behind: Intent,
+        meanwhile: impl FnOnce(),
+    ) {
+        let (arrived, first) = channel();
+        *board.arrived.lock().unwrap() = Some(arrived);
+        let view = view();
+        let (told, changes) = channel();
+        let _listening = ks::on_lights_changed(move || {
+            let _ = told.send(());
+        });
+        let mut draft = Draft::default();
+        let mut ask = |intent| act(intent, &view, &mut draft, None);
+        assert_eq!(device.link().state().generation, 1);
+        assert_eq!(ask(Intent::Effect(1)), Acted::Sent(ks::Sending::Started));
+        first.recv_timeout(WAIT).expect("the first change goes out");
+        assert_eq!(ask(behind), Acted::Sent(ks::Sending::Waiting));
+        meanwhile();
+        while ks::invoking() {
+            changes.recv_timeout(WAIT).expect("the line empties");
+        }
+    }
+
+    #[test]
+    fn a_waiting_change_never_reaches_another_keyboard() {
+        let _state = devices::STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::foxglove::store::test_config_dir();
+        let (board, other) = (Arc::new(Board::default()), Arc::new(Board::default()));
+        let (device, second) = (keyboard(board.clone()), keyboard(other.clone()));
+        let mut pinned = Some(devices::pin_fake(device.clone()));
+        behind_a_held_change(&board, &device, Intent::Lights(false), || {
+            drop(pinned.take());
+            pinned = Some(devices::pin_fake(second.clone()));
+            board.answer_the_held_one();
+        });
+        assert_eq!(*board.commands.lock().unwrap(), [(13, 1)]);
+        assert_eq!(*other.commands.lock().unwrap(), []);
+        assert_eq!(
+            ks::lights_result(),
+            Some(("Lights off".to_string(), ks::Outcome::NoKeyboard))
+        );
+    }
+
+    #[test]
+    fn a_waiting_change_does_not_outlive_its_connection() {
+        let _state = devices::STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::foxglove::store::test_config_dir();
+        let board = Arc::new(Board::default());
+        let device = keyboard(board.clone());
+        let _pinned = devices::pin_fake(device.clone());
+        behind_a_held_change(&board, &device, Intent::Lights(false), || {
+            device.link().reconnect();
+        });
+        assert_eq!(*board.commands.lock().unwrap(), [(13, 1)]);
+        // The first failure stays, over the waiting change's "no keyboard".
+        let gone = describe(&DeviceError::Disconnected);
+        assert_eq!(
+            ks::lights_result(),
+            Some(("Set effect".to_string(), ks::Outcome::Failed(gone.clone())))
+        );
+        assert_eq!(ks::last_action(), Some(("Set effect".to_string(), gone)));
+    }
+
+    #[test]
+    fn a_failure_is_not_hidden_by_the_change_behind_it() {
+        let _state = devices::STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::foxglove::store::test_config_dir();
+        let board = Arc::new(Board::default());
+        board.refuse_first.store(true, Ordering::Relaxed);
+        let device = keyboard(board.clone());
+        let _pinned = devices::pin_fake(device.clone());
+        behind_a_held_change(&board, &device, Intent::Lights(false), || {
+            board.answer_the_held_one();
+        });
+        assert_eq!(*board.commands.lock().unwrap(), [(13, 1), (2, 0)]);
+        let Some((label, ks::Outcome::Failed(why))) = ks::lights_result() else {
+            panic!("{:?}", ks::lights_result());
+        };
+        assert_eq!(label, "Set effect");
+        assert_eq!(ks::last_action(), Some((label, why)));
+    }
+
+    #[test]
+    fn a_waiting_change_writes_nothing_under_a_pause() {
+        let _state = devices::STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::foxglove::store::test_config_dir();
+        let board = Arc::new(Board::default());
+        let device = keyboard(board.clone());
+        let _pinned = devices::pin_fake(device.clone());
+        behind_a_held_change(&board, &device, Intent::Lights(false), || {
+            ks::pause_for_this_test(true);
+            board.answer_the_held_one();
+        });
+        ks::pause_for_this_test(false);
+        assert_eq!(*board.commands.lock().unwrap(), [(13, 1)]);
+        assert_eq!(
+            ks::lights_result(),
+            Some(("Lights off".to_string(), ks::Outcome::Paused))
+        );
     }
 
     #[test]

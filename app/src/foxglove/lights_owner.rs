@@ -1092,6 +1092,8 @@ mod tests {
     #[test]
     fn busy_steps_aside_and_the_release_asks_again() {
         let mut s = State::default();
+        // Not the process's holds, which other tests write.
+        s.set_own(|_| false);
         let again = Arc::new(AtomicBool::new(false));
         assert!(!s.yield_to(&again), "nothing said yet: send");
         s.observe(&frame_report(3, false));
@@ -1340,6 +1342,8 @@ mod tests {
     #[test]
     fn the_output_holds_while_busy_and_lets_go_on_events() {
         let mut s = State::default();
+        // Not the process's holds, which other tests write.
+        s.set_own(|_| false);
         let held = Arc::new(AtomicBool::new(true));
         s.watch_hold(&held);
         assert!(!held.load(Ordering::Relaxed), "nothing said yet: stream");
@@ -1410,6 +1414,8 @@ mod tests {
     #[test]
     fn the_health_row_says_the_owner_and_the_yields() {
         let mut s = State::default();
+        // Not the process's holds, which other tests write.
+        s.set_own(|_| false);
         let row = |s: &State, w: &Who| rows(&s.now(), w).remove(0);
         let r = row(&s, &Who::Keyboard);
         assert_eq!(
