@@ -182,6 +182,8 @@ mod screens_settings;
 pub mod screens_ui;
 mod screens_watch;
 pub mod services;
+// Foxglove (#1650): Windows signing out or shutting down quits as Quit does.
+pub mod session_end;
 pub mod settings_open;
 pub mod settings_ui;
 pub mod settings_window;

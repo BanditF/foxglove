@@ -54,6 +54,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -270,6 +271,10 @@ pub trait Apply: Send {
     /// A push just carried a ticket: the one bounded wait for it to run out unused starts
     /// (`live_pairing`'s **Unused**). Nothing by default.
     fn ticket_out(&mut self) {}
+    /// Windows' session is ending ([`session_over`]): the worker does nothing more.
+    fn session_over(&self) -> bool {
+        false
+    }
 }
 
 /// One monitor showing a wallpaper that reads Foxglove's properties.
@@ -977,6 +982,24 @@ pub fn quit() {
     }
 }
 
+/// Set by [`session_over`]; never cleared, as the process is ending.
+static SESSION_OVER: AtomicBool = AtomicBool::new(false);
+
+/// What a command asked for after [`session_over`] says.
+const SESSION_ENDING: &str = "not run: Windows is ending the session";
+
+/// Windows is signing out or shutting down (#1650): from here on no Wallpaper Engine command is
+/// run, no worker starts and the pause mark stays as it is, so the next start plays a pause
+/// Foxglove holds ([`Leases::recover`]). A program started now can fail with an error box, and
+/// Wallpaper Engine is ending too.
+pub fn session_over() {
+    SESSION_OVER.store(true, Ordering::SeqCst);
+    with(|s| s.quitting = true);
+    eprintln!(
+        "Foxglove: wallpaper sync: Windows is ending the session; no wallpaper command is run"
+    );
+}
+
 /// Takes the one worker slot for `tx`: `false` when a worker has it already or Foxglove is
 /// quitting. The check and the claim are one step under the lock, so two callers at once (a
 /// wallpaper change and an API pause) never start two workers (#1120).
@@ -1100,55 +1123,60 @@ fn run(
         }
     }
     loop {
-        let (mut reason, left_full, reconnected) =
-            match next_from(rx, settle, &mut screen, carry.take()) {
-                Next::Control(ctl, run) => {
-                    carry = run;
-                    let full = screen.now();
-                    if engine_check(&mut leases, pusher.apply_mut()) {
-                        mark.set(false);
+        let next = next_from(rx, settle, &mut screen, carry.take());
+        // The session is ending (#1650): whatever came is dropped (a caller waiting on it hears
+        // that at once), and the leases and the pause mark stay as they are.
+        if pusher.apply_mut().session_over() && !matches!(next, Next::Closed) {
+            continue;
+        }
+        let (mut reason, left_full, reconnected) = match next {
+            Next::Control(ctl, run) => {
+                carry = run;
+                let full = screen.now();
+                if engine_check(&mut leases, pusher.apply_mut()) {
+                    mark.set(false);
+                }
+                took_over(&mut leases, &mut mark, plays_now());
+                if matches!(
+                    ctl,
+                    Ctl::Pause {
+                        user_paused: false,
+                        ..
                     }
-                    took_over(&mut leases, &mut mark, plays_now());
-                    if matches!(
-                        ctl,
-                        Ctl::Pause {
-                            user_paused: false,
-                            ..
-                        }
-                    ) && leases.count() == 0
-                    {
-                        // Marked before the pause goes out (only when one will: the first
-                        // lease, not over the user's pause), so a crash right after it still
-                        // leaves the mark; corrected below when the pause failed.
-                        mark.set(true);
-                    }
-                    if serve(ctl, &mut leases, pusher.apply_mut(), full) {
-                        // Wallpaper Engine resumes: a `-control` command meanwhile lands in it.
-                        carry = Some(quiet_after_play(carry.take(), settle));
-                    }
-                    mark.set(leases.paused_by_lease());
+                ) && leases.count() == 0
+                {
+                    // Marked before the pause goes out (only when one will: the first
+                    // lease, not over the user's pause), so a crash right after it still
+                    // leaves the mark; corrected below when the pause failed.
+                    mark.set(true);
+                }
+                if serve(ctl, &mut leases, pusher.apply_mut(), full) {
+                    // Wallpaper Engine resumes: a `-control` command meanwhile lands in it.
+                    carry = Some(quiet_after_play(carry.take(), settle));
+                }
+                mark.set(leases.paused_by_lease());
+                announce(&leases);
+                continue;
+            }
+            Next::Sync {
+                reason,
+                left_full,
+                reconnected,
+            } => (reason, left_full, reconnected),
+            Next::Quit(ack) => {
+                // Play first (when it is ours to play), then tell the wallpapers we've gone.
+                let full = screen.now();
+                took_over(&mut leases, &mut mark, plays_now());
+                if leases.end_all(pusher.apply_mut(), full).is_some() {
                     announce(&leases);
-                    continue;
                 }
-                Next::Sync {
-                    reason,
-                    left_full,
-                    reconnected,
-                } => (reason, left_full, reconnected),
-                Next::Quit(ack) => {
-                    // Play first (when it is ours to play), then tell the wallpapers we've gone.
-                    let full = screen.now();
-                    took_over(&mut leases, &mut mark, plays_now());
-                    if leases.end_all(pusher.apply_mut(), full).is_some() {
-                        announce(&leases);
-                    }
-                    mark.set(leases.paused_by_lease());
-                    pusher.quit();
-                    let _ = ack.send(());
-                    return;
-                }
-                Next::Closed => return,
-            };
+                mark.set(leases.paused_by_lease());
+                pusher.quit();
+                let _ = ack.send(());
+                return;
+            }
+            Next::Closed => return,
+        };
         let (state, targets, reloads) = read();
         resend |= left_full && reloads;
         if engine_check(&mut leases, pusher.apply_mut()) {
@@ -1617,7 +1645,15 @@ impl Apply for Cli {
         self.exe.is_some()
     }
 
+    fn session_over(&self) -> bool {
+        SESSION_OVER.load(Ordering::SeqCst)
+    }
+
     fn apply(&mut self, location: &str, props: &str) -> Result<(), String> {
+        // A push or a play already under way when the session began to end (#1650).
+        if self.session_over() {
+            return Err(SESSION_ENDING.into());
+        }
         // Checked again before every push: if Wallpaper Engine quit meanwhile, its command
         // line would start it.
         if !super::wallpaper_engine::running_now() {
@@ -1632,6 +1668,9 @@ impl Apply for Cli {
         // Only these two; the same running check as a push.
         if !matches!(command, "pause" | "play") {
             return Err(format!("not a control command: {command}"));
+        }
+        if self.session_over() {
+            return Err(SESSION_ENDING.into());
         }
         if !super::wallpaper_engine::running_now() {
             return Err("Wallpaper Engine isn't running".into());
@@ -2952,6 +2991,8 @@ mod tests {
         down: Flag,
         /// `play` fails (#1399).
         fail_play: Flag,
+        /// Windows is ending the session (#1650).
+        over: Flag,
     }
 
     impl Logged {
@@ -2963,6 +3004,7 @@ mod tests {
                 pushing,
                 down: Flag::default(),
                 fail_play: Flag::default(),
+                over: Flag::default(),
             };
             (one, seen)
         }
@@ -2976,6 +3018,9 @@ mod tests {
     }
 
     impl Apply for Logged {
+        fn session_over(&self) -> bool {
+            self.over.load(std::sync::atomic::Ordering::SeqCst)
+        }
         fn ready(&mut self) -> bool {
             !self.down.load(std::sync::atomic::Ordering::SeqCst)
         }
@@ -3237,6 +3282,47 @@ mod tests {
             "quit sends no play"
         );
         assert_eq!(f.log(), ["pause", "play"], "the one failed play, no more");
+    }
+
+    /// #1650: once the session is ending the worker runs no command, not even the quit's play,
+    /// and the pause mark stays; the next start plays that pause and removes the mark.
+    #[test]
+    fn a_session_end_leaves_the_pause_for_the_next_start() {
+        let wait = Duration::from_secs(5);
+        let path = mark_path("session-end");
+        let (apply, _pushing) = Logged::new(true);
+        let (state, full) = (layer_state("A"), Flag::default());
+        let (tx, worker) = spawn_marked(apply.clone(), &state, &full, Some(path.clone()));
+        let (pause, paused) = pause_ctl(1, false);
+        tx.send(pause).unwrap();
+        let lease = lease_of(paused.recv_timeout(wait).unwrap());
+        apply.over.store(true, std::sync::atomic::Ordering::SeqCst);
+        // A release, a closed connection and the quit itself: each caller hears at once.
+        let (release, released) = release_ctl(1, &lease);
+        tx.send(release).unwrap();
+        assert!(matches!(
+            released.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        tx.send(Wake::Control(Ctl::Closed(1))).unwrap();
+        let (ack, acked) = mpsc::channel();
+        tx.send(Wake::Quit(ack)).unwrap();
+        assert!(matches!(
+            acked.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        drop(tx);
+        worker.join().unwrap();
+        assert_eq!(apply.log(), ["pause"], "nothing after the pause");
+        assert!(path.is_file(), "the mark stays");
+
+        let (next, _pushing) = Logged::new(true);
+        let (tx, worker) = spawn_marked(next.clone(), &state, &full, Some(path.clone()));
+        status_of(&tx);
+        assert!(!path.exists(), "recovered: no mark");
+        quit(&tx, worker);
+        assert_eq!(next.log().first().map(String::as_str), Some("play"));
+        assert_eq!(next.log().iter().filter(|c| *c == "play").count(), 1);
     }
 
     /// #1142: a failed pause leaves no mark.
