@@ -15,8 +15,11 @@
 # that process whose name equals -Title (default "Foxglove", the Settings window; the overlay's
 # window is named "Foxglove overlay").
 #
-# -Expect items are Role:Name or Role:Name:state. Role is a UIA control type (Button, RadioButton,
-# Group, Text, ...), Name the exact accessible name, state `on` (selected or toggled on) or `off`.
+# -Expect items are [Role:Name>]Role:Name[:state][:N/M]. Role is a UIA control type (Button,
+# RadioButton, Group, Text, ...), Name the exact accessible name, state `on` (selected or toggled
+# on) or `off`, N/M the place a screen reader says ("1 of 3": PositionInSet and SizeOfSet). A
+# leading Role:Name> asks for the node inside such a node, e.g.
+# 'Group:Window theme>RadioButton:Dark:1/3'.
 #
 # -Page <name> (Keyboard, Lights, Scenes, Screens, Plugins, App) opens that page first, through
 # UI Automation only: the sidebar entry of that name is selected, invoked or (toggled buttons, only when off) toggled with its UIA pattern
@@ -31,7 +34,9 @@
 # (CUIAutomation, IUIAutomationElement::GetCurrentPropertyValue): the managed client this script
 # walks with does not know that property. The COM read lists the window's elements once, and each
 # dumped node gets its value by its UIA runtime id. liveSetting is 0, 1 or 2 when read, and null
-# when not (COM not available, or a node the COM list did not have): never a guess.
+# when not (COM not available, or a node the COM list did not have): never a guess. PositionInSet
+# (30152) and SizeOfSet (30153) are read the same way into positionInSet and sizeOfSet, null when
+# not read or when the node gives none (0).
 #
 # Exit codes: 0 all expectations met (or none given), 2 an expectation is missing, 3 refused or
 # window not found or ambiguous or the -Page entry not found, 4 timed out (a hard limit: a hung window cannot block it). Nothing is clicked, typed or focused, and the tree is only read, except that -Page selects, invokes or toggles one sidebar entry through UIA.
@@ -59,14 +64,16 @@ $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 # One dumped node as a plain object: the shape of the JSON.
 # liveSetting: UIA's LiveSetting as a number (0 off, 1 polite, 2 assertive), or $null when the
 # client cannot read that property (the tree then has no live information at all).
-function New-NodeRecord($role, $name, $autoId, $enabled, $state, $rect, $children, $live = $null) {
+# positionInSet, sizeOfSet: the "1 of 3" a screen reader says, or $null.
+function New-NodeRecord($role, $name, $autoId, $enabled, $state, $rect, $children, $live = $null, $position = $null, $size = $null) {
     [ordered]@{
         role = $role; name = $name; automationId = $autoId; enabled = $enabled
-        state = $state; rect = $rect; liveSetting = $live; children = @($children)
+        state = $state; rect = $rect; liveSetting = $live
+        positionInSet = $position; sizeOfSet = $size; children = @($children)
     }
 }
 
-# The COM read of LiveSetting. Only the methods called are named; the others hold their place,
+# The COM read of LiveSetting, PositionInSet and SizeOfSet. Only the methods called are named; the others hold their place,
 # because a COM interface is called by position: IUIAutomation is CompareElements,
 # CompareRuntimeIds, GetRootElement, ElementFromHandle, ... CreateTrueCondition (19th);
 # IUIAutomationElement is SetFocus, GetRuntimeId, FindFirst, FindAll, ... GetCurrentPropertyValue
@@ -126,6 +133,8 @@ namespace FoxgloveLab {
 
     public static class UiaLive {
         public const int LiveSettingProperty = 30135;  // UIA_LiveSettingPropertyId
+        public const int PositionInSetProperty = 30152; // UIA_PositionInSetPropertyId
+        public const int SizeOfSetProperty = 30153;     // UIA_SizeOfSetPropertyId
         const int Subtree = 7;                          // TreeScope_Subtree
 
         // A runtime id as text: what the managed and the COM client both give for one element.
@@ -137,10 +146,18 @@ namespace FoxgloveLab {
             if (hr < 0) throw new InvalidOperationException(what + " failed: 0x" + hr.ToString("X8"));
         }
 
-        static object Live(IUIAutomationElement e) {
+        static object Number(IUIAutomationElement e, int property) {
             object v;
-            if (e.GetCurrentPropertyValue(LiveSettingProperty, out v) < 0) return null;
+            if (e.GetCurrentPropertyValue(property, out v) < 0) return null;
             return v is int ? v : null;
+        }
+
+        static object Live(IUIAutomationElement e) { return Number(e, LiveSettingProperty); }
+
+        // { LiveSetting, PositionInSet, SizeOfSet }; -1 where the value did not read.
+        static int[] Values(IUIAutomationElement e) {
+            object l = Live(e), p = Number(e, PositionInSetProperty), s = Number(e, SizeOfSetProperty);
+            return new int[] { l == null ? -1 : (int)l, p == null ? -1 : (int)p, s == null ? -1 : (int)s };
         }
 
         // LiveSetting of the desktop root element (0 there): proves the COM read works on this PC.
@@ -152,9 +169,9 @@ namespace FoxgloveLab {
             return Live(root);
         }
 
-        // Runtime id -> LiveSetting for the window and everything under it (at most `max`
-        // elements, none after `deadlineTicks`, UTC). An element whose value did not read is left out.
-        public static Dictionary<string, int> Map(IntPtr hwnd, int max, long deadlineTicks) {
+        // Runtime id -> Values for the window and everything under it (at most `max`
+        // elements, none after `deadlineTicks`, UTC).
+        public static Dictionary<string, int[]> Map(IntPtr hwnd, int max, long deadlineTicks) {
             IUIAutomation uia = (IUIAutomation)new CUIAutomation();
             IUIAutomationElement window;
             Ok(uia.ElementFromHandle(hwnd, out window), "ElementFromHandle");
@@ -163,7 +180,7 @@ namespace FoxgloveLab {
             Ok(uia.CreateTrueCondition(out all), "CreateTrueCondition");
             IUIAutomationElementArray found;
             Ok(window.FindAll(Subtree, all, out found), "FindAll");
-            Dictionary<string, int> map = new Dictionary<string, int>();
+            Dictionary<string, int[]> map = new Dictionary<string, int[]>();
             if (found == null) return map;
             int n;
             Ok(found.get_Length(out n), "get_Length");
@@ -172,8 +189,7 @@ namespace FoxgloveLab {
                 int[] id;
                 if (found.GetElement(i, out e) < 0 || e == null) continue;
                 if (e.GetRuntimeId(out id) < 0 || id == null || id.Length == 0) continue;
-                object v = Live(e);
-                if (v != null) map[Key(id)] = (int)v;
+                map[Key(id)] = Values(e);
             }
             return map;
         }
@@ -181,18 +197,28 @@ namespace FoxgloveLab {
 }
 '@
 
-# "Button:Start" -> @{ Role; Name; State }. State is $null when not given.
+# "Group:Theme>RadioButton:Dark:on:1/3" -> @{ Role; Name; State; Position; Size; Inside }. State,
+# Position and Size are $null when not given; Inside is the { Role; Name } before '>', or $null.
 function ConvertTo-Expectation([string]$text) {
-    $parts = $text.Split(':')
-    if ($parts.Count -lt 2 -or $parts.Count -gt 3 -or -not $parts[0] -or -not $parts[1]) {
-        throw "bad -Expect '$text' (want Role:Name or Role:Name:on|off)"
+    $bad = "bad -Expect '$text' (want [Role:Name>]Role:Name[:on|off][:N/M])"
+    $chain = $text.Split('>')
+    if ($chain.Count -gt 2) { throw $bad }
+    $inside = $null
+    if ($chain.Count -eq 2) {
+        $outer = $chain[0].Split(':')
+        if ($outer.Count -ne 2 -or -not $outer[0] -or -not $outer[1]) { throw $bad }
+        $inside = [pscustomobject]@{ Role = $outer[0]; Name = $outer[1] }
     }
-    $state = $null
-    if ($parts.Count -eq 3) {
-        if ($parts[2] -notin 'on', 'off') { throw "bad state in -Expect '$text' (on or off)" }
-        $state = $parts[2]
+    $parts = $chain[-1].Split(':')
+    if ($parts.Count -lt 2 -or $parts.Count -gt 4 -or -not $parts[0] -or -not $parts[1]) { throw $bad }
+    $state = $null; $position = $null; $size = $null
+    for ($i = 2; $i -lt $parts.Count; $i++) {
+        if ($null -eq $state -and $null -eq $position -and $parts[$i] -cin 'on', 'off') { $state = $parts[$i] }
+        elseif ($null -eq $position -and $parts[$i] -match '^([1-9]\d{0,3})/([1-9]\d{0,3})$') {
+            $position = [int]$Matches[1]; $size = [int]$Matches[2]
+        } else { throw $bad }
     }
-    [pscustomobject]@{ Role = $parts[0]; Name = $parts[1]; State = $state }
+    [pscustomobject]@{ Role = $parts[0]; Name = $parts[1]; State = $state; Position = $position; Size = $size; Inside = $inside }
 }
 
 # The pages the sidebar lists, by name (the names the app gives them).
@@ -211,8 +237,14 @@ function Find-Missing($tree, [string[]]$expect) {
     $nodes = @(Get-AllNodes $tree)
     foreach ($e in $expect) {
         $x = ConvertTo-Expectation $e
-        $hit = $nodes | Where-Object {
-            $_.role -ceq $x.Role -and $_.name -ceq $x.Name -and ($null -eq $x.State -or $_.state -ceq $x.State)
+        $among = $nodes
+        if ($x.Inside) {
+            $among = @($nodes | Where-Object { $_.role -ceq $x.Inside.Role -and $_.name -ceq $x.Inside.Name } |
+                ForEach-Object { foreach ($c in $_.children) { Get-AllNodes $c } })
+        }
+        $hit = $among | Where-Object {
+            $_.role -ceq $x.Role -and $_.name -ceq $x.Name -and ($null -eq $x.State -or $_.state -ceq $x.State) -and
+            ($null -eq $x.Position -or ($_.positionInSet -eq $x.Position -and $_.sizeOfSet -eq $x.Size))
         } | Select-Object -First 1
         if (-not $hit) { $e }
     }
@@ -234,7 +266,18 @@ if ($SelfTest) {
     $x = ConvertTo-Expectation 'RadioButton:Temperature:on'
     Check ($x.Role -eq 'RadioButton' -and $x.Name -eq 'Temperature' -and $x.State -eq 'on') 'expectation parses'
     Check ($null -eq (ConvertTo-Expectation 'Button:Start').State) 'state is optional'
-    foreach ($bad in 'Start', 'A:B:maybe', ':x', 'A::') {
+    $radios = New-NodeRecord 'Window' 'Foxglove' '' $true $null $rect @(
+        (New-NodeRecord 'Group' 'Window theme' '' $true $null $rect @(
+            (New-NodeRecord 'RadioButton' 'Dark' '' $true 'on' $rect @() 0 1 3),
+            (New-NodeRecord 'RadioButton' 'Light' '' $true 'off' $rect @() 0 2 3))),
+        (New-NodeRecord 'RadioButton' 'System' '' $true 'off' $rect @() 0 3 3))
+    Check ((@(Find-Missing $radios @('Group:Window theme>RadioButton:Dark:on:1/3', 'Group:Window theme>RadioButton:Light:2/3', 'RadioButton:System:off:3/3'))).Count -eq 0) 'place in set and ancestor are matched'
+    $wrong = @(Find-Missing $radios @('RadioButton:Dark:2/3', 'RadioButton:Dark:1/4', 'Group:Window theme>RadioButton:System', 'Group:Effect>RadioButton:Dark'))
+    Check ($wrong.Count -eq 4) "a wrong place, size or ancestor is missing (got $($wrong.Count))"
+    Check ((@(Find-Missing $tree @('RadioButton:Temperature:1/2'))).Count -eq 1) 'a node that gives no place does not match one'
+    $x = ConvertTo-Expectation 'Group:Window theme>RadioButton:Dark:on:1/3'
+    Check ($x.Inside.Name -ceq 'Window theme' -and $x.State -ceq 'on' -and $x.Position -eq 1 -and $x.Size -eq 3) 'the long form parses'
+    foreach ($bad in 'Start', 'A:B:maybe', ':x', 'A::', 'A:B:0/3', 'A:B:1/3:on', 'A:B:on:on', 'A>B:C', 'A:B>C:D>E:F', 'A:B:1/') {
         $threw = $false
         try { ConvertTo-Expectation $bad | Out-Null } catch { $threw = $true }
         Check $threw "bad expectation '$bad' is refused"
@@ -250,6 +293,7 @@ if ($SelfTest) {
     Check ($null -eq $back.liveSetting -and $back.PSObject.Properties.Name -contains 'liveSetting') 'liveSetting is in every record, null when not read'
     Check ((New-NodeRecord 'Text' '' '' $true $null $rect @() 1).liveSetting -eq 1) 'liveSetting carries the number'
     Check ((New-NodeRecord 'Text' '' '' $true $null $rect @() 0 | ConvertTo-Json | ConvertFrom-Json).liveSetting -eq 0) 'a read 0 (off) is 0, not null'
+    Check ($back.PSObject.Properties.Name -contains 'positionInSet' -and $null -eq $back.sizeOfSet) 'the set properties are in every record, null when not given'
     # The COM read compiles here (Windows PowerShell's own C# compiler); nothing of it runs but Key.
     $compiled = $false
     try { Add-Type -TypeDefinition $LiveSource; $compiled = $true } catch { $script:fail += "the COM LiveSetting reader does not compile: $_" }
@@ -257,6 +301,7 @@ if ($SelfTest) {
         Check ([FoxgloveLab.UiaLive]::Key([int[]](42, 1234, 7)) -ceq '42.1234.7') 'a runtime id is keyed by its numbers'
         Check ([FoxgloveLab.UiaLive]::Key($null) -ceq '') 'no runtime id is no key'
         Check ([FoxgloveLab.UiaLive]::LiveSettingProperty -eq 30135) 'the property is UIA_LiveSettingPropertyId'
+        Check ([FoxgloveLab.UiaLive]::PositionInSetProperty -eq 30152 -and [FoxgloveLab.UiaLive]::SizeOfSetProperty -eq 30153) 'the set properties are UIA_PositionInSet and UIA_SizeOfSet'
     }
     # Attach only: the script text starts nothing.
     $self = Get-Content -LiteralPath $PSCommandPath -Raw
@@ -350,14 +395,22 @@ $walk = {
     # it, or for a node it does not hold, liveSetting is null, never a guess.
     $script:liveMap = $null
     $script:liveError = $null
-    function Get-Live($el) {
-        if ($null -eq $script:liveMap) { return $null }
+    # { LiveSetting, PositionInSet, SizeOfSet } of a node, each $null when not read; a position or
+    # size of 0 is "none given".
+    function Get-Values($el) {
+        $none = @($null, $null, $null)
+        if ($null -eq $script:liveMap) { return $none }
         try {
             $key = [FoxgloveLab.UiaLive]::Key([int[]]$el.GetRuntimeId())
-            $v = 0
-            if ($key -and $script:liveMap.TryGetValue($key, [ref]$v)) { return $v }
+            $v = $null
+            if ($key -and $script:liveMap.TryGetValue($key, [ref]$v)) {
+                return @(
+                    $(if ($v[0] -ge 0) { $v[0] } else { $null }),
+                    $(if ($v[1] -gt 0) { $v[1] } else { $null }),
+                    $(if ($v[2] -gt 0) { $v[2] } else { $null }))
+            }
         } catch { }
-        return $null
+        return $none
     }
 
     function Read-Node($el, [int]$depth) {
@@ -378,7 +431,8 @@ $walk = {
             }
         }
         $role = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-        New-NodeRecord $role $c.Name $c.AutomationId $c.IsEnabled (Get-State $el) $rect $kids (Get-Live $el)
+        $v = Get-Values $el
+        New-NodeRecord $role $c.Name $c.AutomationId $c.IsEnabled (Get-State $el) $rect $kids $v[0] $v[1] $v[2]
     }
 
     $cond = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ProcessIdProperty), $pid_

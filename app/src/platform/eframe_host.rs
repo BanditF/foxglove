@@ -626,6 +626,7 @@ fn run_inner(
             crate::foxglove::theme::add_fonts(&mut fonts); // Foxglove (#384)
             cc.egui_ctx.set_fonts(fonts);
             crate::foxglove::theme::apply(&cc.egui_ctx);
+            crate::foxglove::lab_scale::start(&cc.egui_ctx); // Foxglove: lab builds only
 
             let app = OverlayApp::new(tray_icon, settings_requested, ui_wake, settings, devices);
             Ok(Box::new(EframeApp {

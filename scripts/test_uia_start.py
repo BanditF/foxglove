@@ -3,12 +3,16 @@ tree and the FOXGLOVE_APP_OK gate. Window-free: nothing is launched, no UI Autom
 
     python -m unittest scripts/test_uia_start.py
 """
+import contextlib
+import io
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 LAB = Path(__file__).resolve().parent / 'lab'
 os.environ.setdefault('APPDATA', str(Path.home()))  # labkit reads it at import (CI is Linux)
@@ -38,6 +42,21 @@ def all_read(tree):
         if n['liveSetting'] is None:
             n['liveSetting'] = 0
     return tree
+
+
+def app_tree(places=(1, 2, 3), checked=('Dark',)):
+    radios = []
+    for name, place in zip(u.THEMES, places):
+        n = node('RadioButton', name, state='on' if name in checked else 'off')
+        n.update(positionInSet=place, sizeOfSet=None if place is None else 3)
+        radios.append(n)
+    return node('Window', 'Foxglove', [node('Button', 'App', state='on'), node('Group', 'Window theme', radios)]
+                + [node('Text', f'row {i}') for i in range(8)])
+
+
+def heard(*names):
+    doc = {'pressed': [{'target': 'Button:Start', 'atMs': 3000}], 'events': [{'name': n} for n in names]}
+    return {name: (ok, blocked) for name, ok, _d, blocked in u.judge_notice(0, doc)}
 
 
 def verdicts(tree, **kw):
@@ -89,6 +108,68 @@ class Pure(unittest.TestCase):
         detail = [d for name, _ok, d, _b in u.judge(scenes_tree(live=0)) if name == 'the live region'][0]
         self.assertIn('not read on', detail)
 
+    def test_the_theme_row_passes_as_a_radio_group_of_three(self):
+        v = {n: (ok, b) for n, ok, _d, b in u.judge_radios(app_tree())}
+        self.assertTrue(all(ok for ok, _b in v.values()), v)
+        self.assertEqual(len(v), 6)
+
+    def test_a_theme_row_that_counts_wrong_fails(self):
+        v = {n: (ok, b) for n, ok, _d, b in u.judge_radios(app_tree(places=(2, 3, 4)))}
+        self.assertEqual(v['each is placed n of 3'], (False, False))
+        v = {n: (ok, b) for n, ok, _d, b in u.judge_radios(app_tree(places=(None, None, None)))}
+        self.assertEqual(v['each is placed n of 3'], (False, True))  # not read: BLOCKED
+        v = {n: (ok, b) for n, ok, _d, b in u.judge_radios(app_tree(checked=()))}
+        self.assertEqual(v['exactly one is checked'], (False, False))
+        v = {n: (ok, b) for n, ok, _d, b in u.judge_radios(app_tree(checked=('Dark', 'Light')))}
+        self.assertEqual(v['exactly one is checked'], (False, False))
+
+    def test_a_theme_row_outside_a_group_fails(self):
+        tree = app_tree()
+        group = [n for n in u.nodes_of(tree) if n['name'] == 'Window theme'][0]
+        tree['children'] += group['children']
+        group['children'] = []
+        v = {n: (ok, b) for n, ok, _d, b in u.judge_radios(tree)}
+        self.assertEqual(v['its radio buttons'], (False, False))
+
+    def test_an_unreachable_app_page_blocks(self):
+        v = {n: (ok, b) for n, ok, _d, b in u.judge_radios(node('Window', 'Foxglove'), page_opened=False)}
+        for name in ('the App page is open', 'the Window theme group', 'its radio buttons', 'each is placed n of 3'):
+            self.assertEqual(v[name], (False, True), name)
+
+    def test_one_notice_once_passes(self):
+        v = heard('', 'Scene started: Temperature', 'Something else')
+        self.assertTrue(all(ok for ok, _b in v.values()), v)
+        self.assertTrue(heard('Screen glow did not start: it needs your OK first. Pick it and press Start.')
+                        ['the Start notice is announced once'][0])
+
+    def test_a_notice_twice_or_missing_fails(self):
+        v = heard('Scene started: A', '', 'Scene started: A')
+        self.assertEqual(v['the Start notice is announced once'], (False, False))
+        self.assertEqual(v['no text is announced twice'], (False, False))
+        v = heard('Something else')
+        self.assertEqual(v['the Start notice is announced once'], (False, False))
+
+    def test_no_named_event_blocks_never_passes(self):
+        v = heard('', '')
+        for name in ('a live-region event arrives', 'the Start notice is announced once', 'no text is announced twice'):
+            self.assertEqual(v[name], (False, True), name)
+
+    def test_a_refused_or_silent_listener(self):
+        self.assertEqual([(ok, b) for _n, ok, _d, b in u.judge_notice(3, None, 'refused')], [(False, True)])
+        self.assertEqual([(ok, b) for _n, ok, _d, b in u.judge_notice(4, None)], [(False, False)])
+
+    def test_events_command_presses_start_for_a_bounded_time(self):
+        cmd = u.events_command(r'C:\Temp\e.json')
+        for part in ('uia_events.ps1', '-ProcessId {pid}', '-Title Foxglove', f'-Seconds {u.LISTEN_S}',
+                     "-Invoke 'Button:Start'", "-OutFile 'C:\\Temp\\e.json'", 'exit $LASTEXITCODE'):
+            self.assertIn(part, cmd)
+        self.assertLessEqual(u.LISTEN_S, 60)
+
+    def test_the_notice_words_are_the_apps(self):
+        source = (LAB.parent.parent / 'app' / 'src' / 'foxglove' / 'scenes_ui.rs').read_text(encoding='utf-8')
+        self.assertIn('Scene started: ', source)
+        self.assertIn('Screen glow did not start', source)
+
     def test_pid_line(self):
         said = ['QUIET-LAUNCH desktop=ql-uiaab12cd pid=4242 image=foxglove.exe timeout=150\n']
         self.assertEqual(u.launched_pid(said), ('ql-uiaab12cd', 4242))
@@ -136,6 +217,21 @@ class Pure(unittest.TestCase):
                            capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('RESULT BLOCKED', r.stdout)
+
+    def test_notice_presses_only_in_a_lab_build(self):
+        """It presses Start: any other exe is BLOCKED before a config or a launcher exists."""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'foxglove.exe'
+            exe.write_bytes(b'foxglove-build: lab=off')
+            out = io.StringIO()
+            never = AssertionError('nothing is made or started')
+            with mock.patch.object(sys, 'argv', ['x', '--app', str(exe), '--case', 'notice']), \
+                    mock.patch.object(u, 'require_app_ok'), mock.patch.object(u, 'temp_config', side_effect=never), \
+                    mock.patch.object(u, 'hidden_ps', side_effect=never), \
+                    contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as done:
+                u.main()
+        self.assertEqual(done.exception.code, 2, out.getvalue())
+        self.assertIn('is not a lab build', out.getvalue())
 
     def test_the_script_never_stops_a_process_by_name(self):
         text = (LAB / 'uia_start.py').read_text(encoding='utf-8')

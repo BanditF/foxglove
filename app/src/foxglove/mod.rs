@@ -95,6 +95,7 @@ pub mod knob_lab_cards;
 pub mod knob_master;
 pub mod knob_popup;
 pub mod lab_run;
+pub mod lab_scale; // lab builds only: draw at 125 % or 150 % with no display change
 pub mod lamp_health;
 pub mod lamp_hold;
 pub mod lamp_loss;

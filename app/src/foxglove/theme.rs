@@ -497,9 +497,12 @@ pub fn pill_group<R>(
     };
     let r = add(ui, &mut g);
     let n = g.this.pills.len();
+    // Windows asks the group around a pill how many there are (accesskit_consumer).
+    ctx.accesskit_node_builder(id, |node| node.set_size_of_set(n));
     for (i, (pill, _)) in g.this.pills.iter().enumerate() {
         ctx.accesskit_node_builder(*pill, |node| {
-            node.set_position_in_set(i + 1);
+            // AccessKit counts from 0; its Windows adapter reports i + 1.
+            node.set_position_in_set(i);
             node.set_size_of_set(n);
         });
     }
@@ -2314,6 +2317,32 @@ mod pill_group_tests {
         }
     }
 
+    /// What UI Automation is told, worked out as accesskit_windows does it (with the
+    /// accesskit_consumer it uses): each pill's place, and the count of the row (#1085).
+    #[cfg(windows)]
+    #[test]
+    fn uia_is_told_each_pills_place_and_the_rows_count() {
+        use accesskit_consumer::{common_filter, Node, Tree};
+        fn radios<'a>(n: Node<'a>, out: &mut Vec<(Option<usize>, Option<usize>)>) {
+            if n.role() == Role::RadioButton {
+                out.push((
+                    n.position_in_set().map(|p| p + 1),
+                    n.size_of_set_from_container(&common_filter),
+                ));
+            }
+            for c in n.filtered_children(common_filter) {
+                radios(c, out);
+            }
+        }
+        let row = Row::new(2);
+        let tree = Tree::new(row.tree().clone(), true);
+        let mut got = Vec::new();
+        radios(tree.state().root(), &mut got);
+        let n = NAMES.len();
+        let want: Vec<_> = (1..=n).map(|i| (Some(i), Some(n))).collect();
+        assert_eq!(got, want);
+    }
+
     #[test]
     fn the_row_is_a_radio_group_named_by_its_caption() {
         let row = Row::new(2);
@@ -2341,9 +2370,12 @@ mod pill_group_tests {
                 Toggled::False
             };
             assert_eq!(p.toggled(), Some(checked), "{}", NAMES[i]);
-            assert_eq!(p.position_in_set(), Some(i + 1));
+            // 0-based here: a screen reader hears one more ("1 of 3" for the first).
+            assert_eq!(p.position_in_set(), Some(i));
             assert_eq!(p.size_of_set(), Some(NAMES.len()));
         }
+        // Windows takes the count from the group around the pill, not from the pill.
+        assert_eq!(group.size_of_set(), Some(NAMES.len()));
         // The group sits in the row, between its caption and the button beside it.
         let (_, parent) = t
             .nodes

@@ -55,6 +55,8 @@ pub mod hotkeys;
 #[cfg(windows)]
 pub mod lab_control;
 #[cfg(windows)]
+pub mod lab_scale;
+#[cfg(windows)]
 pub mod modules_list;
 #[cfg(windows)]
 pub mod notify;

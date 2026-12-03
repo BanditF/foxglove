@@ -3545,6 +3545,8 @@ impl Hub {
         for (module, name, value) in crate::lab_control::take_settings() {
             self.panels.set_setting(&module, &name, value);
         }
+        // A lab hub's forced scale (`HIDEOUT_LAB_SCALE`); nothing in any other hub.
+        crate::lab_scale::apply(&self.shared.paths, ctx);
         // Lab control's `set-theme` and `set-size` (G4), before anything is drawn.
         for v in crate::lab_control::take_views() {
             match v {

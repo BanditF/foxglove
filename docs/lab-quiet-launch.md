@@ -51,6 +51,18 @@ unchanged (it also needs `FOXGLOVE_APP_OK=1` in the environment of the caller, w
 The main child is started without SW_HIDE (the private desktop already hides it), so its windows stay
 visible to UIA; only the `-Run` powershell helper gets SW_HIDE.
 
+## 125 % or 150 % without a display change
+
+A layout fault at another scaling does not need Windows' own setting changed.
+
+- **Foxglove** (a `lab-hooks` build in a lab run only): `FOXGLOVE_LAB_SCALE='1.25'` or `'1.5'` in `-Env`.
+  The pages and the knob card's and layer HUD's windows draw and are sized at that many pixels per point.
+  Dragging the HUD or the overlay is not covered. Release builds do not read the variable
+  (`scripts/check_lab_reach.py`). A lab build may draw nothing on a hidden desktop ("Limits"), so the
+  knob card's picture at 150 % is the window-free preview: `FOXGLOVE_UI_PREVIEW_DIR=<existing folder>` with
+  `cargo test --manifest-path app/Cargo.toml knob_a_real_renders` keeps `knob-a-real.png`.
+- **Hideout** (a `lab-switches` build, lab hub only): `HIDEOUT_LAB_SCALE='1.5'`, see `hideout-lab.md`.
+
 ## Teardown and safety
 
 - The child is created suspended, put in a kill-on-close **job object**, then resumed, so its whole

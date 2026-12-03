@@ -103,6 +103,8 @@ try {
     Step 'scripts: ops tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-ops.ps1 }
     # The UIA tree dump's pure parts (#1376): JSON shape, expectation matching; never reads a window.
     Step 'scripts: uia_tree self-test' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lab/uia_tree.ps1 -SelfTest }
+    # The UIA event counter's pure parts (#1376, #1050): parsing and counting; subscribes to nothing.
+    Step 'scripts: uia_events self-test' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lab/uia_events.ps1 -SelfTest }
     Step 'scripts: stall-watch tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-stall-watch.ps1 }
 Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-demo-up.ps1 }
     Step 'scripts: dev copy-in tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-dev-copy-in.ps1 }
