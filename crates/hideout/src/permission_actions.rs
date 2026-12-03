@@ -881,6 +881,11 @@ pub struct PermUi {
     ctx: Option<egui::Context>,
     /// One note per app whose copy stayed (two apps can each have one).
     pub(crate) handover_notes: Vec<hideout_shell::handover::Note>,
+    /// The notification of a copy that stayed while the window is hidden; none in tests that
+    /// do not need it.
+    stay_toast: Option<(Hidden, Toaster)>,
+    /// Apps whose notification's Start again was pressed (put from the notification's thread).
+    toast_again: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 /// What a hand-over worker found. `started` is the app's start, done on the worker itself when
@@ -893,6 +898,17 @@ pub struct Handed {
     pub cannot_close: bool,
     pub started: Option<Result<(), String>>,
 }
+
+/// Whether the hub window is hidden now.
+pub type Hidden = Box<dyn Fn() -> bool + Send>;
+
+/// Shows a notification ([`hideout_shell::notify::toast`]'s arguments; tests record them).
+pub type Toaster = Box<
+    dyn Fn(String, String, Vec<(String, String)>, String, hideout_shell::notify::OnClick) + Send,
+>;
+
+/// The notification's argument for its **Start again** button, before the app's id.
+const TOAST_AGAIN: &str = "start-again:";
 
 /// Starts one app from any thread (the supervisor's Turn on).
 pub type Starter = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
@@ -935,6 +951,8 @@ impl PermUi {
             retry: None,
             handing: Vec::new(),
             ctx: None,
+            stay_toast: None,
+            toast_again: Default::default(),
         };
         p.refresh();
         p.reload_tools();
@@ -945,6 +963,54 @@ impl PermUi {
     pub fn with_standalone(mut self, s: std::sync::Arc<dyn crate::handover::Standalone>) -> PermUi {
         self.standalone = Some(s);
         self
+    }
+
+    /// Says a copy that stayed as a notification too, while `hidden` answers true.
+    pub fn with_stay_toast(mut self, hidden: Hidden, toast: Toaster) -> PermUi {
+        self.stay_toast = Some((hidden, toast));
+        self
+    }
+
+    /// The window's context, so a worker or a notification's press can wake a hub whose page
+    /// was never drawn (a start in the tray).
+    pub(crate) fn wake_with(&mut self, ctx: &egui::Context) {
+        if self.ctx.is_none() {
+            self.ctx = Some(ctx.clone());
+        }
+    }
+
+    /// The notification for `id`'s note, only while the window is hidden: the app's name, the
+    /// note's line and Start again, which does what the note's button does.
+    pub(crate) fn toast_stayed(&self, id: &str) {
+        let Some((hidden, toast)) = &self.stay_toast else {
+            return;
+        };
+        let Some(note) = self.handover_notes.iter().find(|n| n.id == id) else {
+            return;
+        };
+        if self.held(id) || !hidden() {
+            return;
+        }
+        let (again, ctx) = (self.toast_again.clone(), self.ctx.clone());
+        toast(
+            note.name.clone().unwrap_or_else(|| "Hideout".into()),
+            note.line(),
+            vec![(
+                hideout_shell::handover::START_AGAIN.into(),
+                format!("{TOAST_AGAIN}{id}"),
+            )],
+            "open".into(),
+            std::sync::Arc::new(move |arg: &str| match arg.strip_prefix(TOAST_AGAIN) {
+                Some(id) => {
+                    again.lock().unwrap().push(id.to_string());
+                    if let Some(c) = &ctx {
+                        hideout_shell::wake_for_background(c);
+                    }
+                }
+                None if arg == "open" => hideout_shell::open_module(crate::modules_page::ID),
+                None => {}
+            }),
+        );
     }
 
     /// Lets the dialog know which apps safe mode holds (#1517).
@@ -972,6 +1038,15 @@ impl PermUi {
         self.standalone
             .as_ref()
             .is_some_and(|s| s.seen(id) == crate::handover::Seen::Standalone)
+    }
+
+    /// Whether anything holds the app's own name now: a verified copy, or one that does not
+    /// check out. A start beside either would not run, so it goes through the hand-over, which
+    /// asks only a verified copy.
+    pub(crate) fn name_taken(&self, id: &str) -> bool {
+        self.standalone
+            .as_ref()
+            .is_some_and(|s| s.seen(id) != crate::handover::Seen::No)
     }
 
     /// See [`crate::handover::Standalone::cannot_close`]; false with no standalone support.
@@ -1104,9 +1179,19 @@ impl PermUi {
         Some((id, handed))
     }
 
-    /// The app whose Start again was pressed, once.
+    /// The app whose Start again was pressed, once: the note's, or a notification's while
+    /// its note still stands (an old notification starts nothing the user already settled).
     pub fn take_retry(&mut self) -> Option<String> {
-        self.retry.take()
+        if let Some(id) = self.retry.take() {
+            return Some(id);
+        }
+        loop {
+            let id = self.toast_again.lock().unwrap().pop()?;
+            if self.handover_notes.iter().any(|n| n.id == id) {
+                self.handover_notes.retain(|n| n.id != id);
+                return Some(id);
+            }
+        }
     }
 
     /// Uses the hub's shared CLI grant queue.

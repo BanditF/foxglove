@@ -69,7 +69,9 @@ pub fn decide(enabled: bool, launch: Launch, hub: &Coexistence, hosting: Hosting
     }
 }
 
-/// The reverse order (Foxglove started first): what the hub's supervisor does with its row.
+/// The reverse order (Foxglove started first): an earlier decision table for the hub's row, not
+/// used. The hub takes over instead (#1703): it holds the row, asks a verified standalone copy
+/// to quit and starts the module once it has gone (`crates/hideout/src/handover.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HubSide {
     /// Start `foxglove.exe --module` as usual.

@@ -96,6 +96,11 @@ pub trait Actions {
     fn starter(&self) -> Option<crate::permission_actions::Starter> {
         None
     }
+    /// The apps the startup pass held because a copy of them is open on its own (#1703): the
+    /// page hands each over. Each is listed once.
+    fn held_at_start(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// A withdrawn module's Check for updates (#1026).
     fn check_for_updates(&self, id: &str);
     /// Update ready's Force (§7.6).
@@ -284,6 +289,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn end_hand_over(&self, id: &str, went: bool) -> bool {
         hideout_supervisor::driver::Supervisor::end_hand_over(self, id, went)
     }
+    fn held_at_start(&self) -> Vec<String> {
+        hideout_supervisor::driver::Supervisor::held_at_start(self)
+    }
     fn starter(&self) -> Option<crate::permission_actions::Starter> {
         let me = self.clone();
         Some(std::sync::Arc::new(move |id: &str| {
@@ -393,6 +401,9 @@ pub struct ModulesPage {
     off_for_update: std::collections::HashSet<String>,
     /// The app whose row takes the keyboard focus on the next draw (after an update).
     focus_row: Option<String>,
+    /// Hand-overs that end without a Done card: held by the startup pass, or a plain Turn on
+    /// beside an open copy.
+    no_card: std::collections::HashSet<String>,
 }
 
 /// The announcements the page hands the shell, and what it already told.
@@ -583,6 +594,11 @@ impl ModulesPage {
     /// dialog leave the page (the module's page, the releases page).
     fn on_click(&mut self, click: hideout_shell::modules_list::Click) {
         use hideout_shell::modules_list::{Click, Does};
+        if let Click::Primary(id, Does::TurnOn | Does::StartAgainOn) = &click {
+            if self.turn_on_beside_copy(id) {
+                return;
+            }
+        }
         let id = match &click {
             Click::Open(id) | Click::Primary(id, _) => Some(id.clone()),
             Click::StartNormally
@@ -1130,6 +1146,34 @@ impl ModulesPage {
         running
     }
 
+    /// A plain Turn on while a copy of the app is open on its own: a bare start would only lose
+    /// to that copy, so it is handed over, as Start again does. False: nothing to take over (or
+    /// the dialog comes first, or it could not be saved), and the usual Turn on follows.
+    fn turn_on_beside_copy(&mut self, id: &str) -> bool {
+        let Some(a) = self.actions.as_deref() else {
+            return false;
+        };
+        if a.held(id) || a.off_pending(id) {
+            return false;
+        }
+        if !self
+            .perm
+            .as_ref()
+            .is_some_and(|p| !p.needs_ok(id) && p.name_taken(id))
+        {
+            return false;
+        }
+        let starter = a.starter();
+        self.ask.clear_turn_on_failed(id);
+        if !self.begin_hand_over(id, starter) {
+            return false;
+        }
+        if self.perm.as_ref().is_some_and(|p| p.handing_over(id)) {
+            self.no_card.insert(id.to_string());
+        }
+        true
+    }
+
     /// Starts the app now and shows the row and the Done card as on.
     fn turn_on_now(&mut self, id: &str) {
         // A follow-on start never overtakes a Turn off that waits (#1553).
@@ -1190,6 +1234,38 @@ impl ModulesPage {
             .or_else(|| self.perm.as_ref()?.name_of(id))
     }
 
+    /// The apps the startup pass found open on their own and held: each copy is asked to quit,
+    /// as Start again does, and the app starts once it has gone.
+    fn hand_over_held_at_start(&mut self) {
+        let Some(a) = self.actions.as_deref() else {
+            return;
+        };
+        let ids = a.held_at_start();
+        if ids.is_empty() {
+            return;
+        }
+        let starter = a.starter();
+        for id in ids {
+            let running = self
+                .perm
+                .as_mut()
+                .is_some_and(|p| p.start_hand_over(&id, starter.clone()));
+            if running {
+                self.no_card.insert(id);
+            } else if self
+                .actions
+                .as_deref()
+                .is_some_and(|a| a.end_hand_over(&id, true))
+            {
+                // Nothing to hand over to after all: the start that was held follows.
+                if let Some(a) = self.actions.as_deref() {
+                    let result = a.turn_on(&id);
+                    self.after_start(&id, result);
+                }
+            }
+        }
+    }
+
     /// A finished hand-over: the app starts once its copy has gone (looked at once per frame;
     /// `wait` is for tests).
     fn settle_hand_over(&mut self, wait: bool) {
@@ -1197,8 +1273,10 @@ impl ModulesPage {
         // that could start its app has done so already (whether or not this page was on screen);
         // only the row and the card are left to do here.
         while let Some((id, h)) = self.perm.as_mut().and_then(|p| p.finished_hand_over(wait)) {
-            // A late check holds nothing (its end is a no-op); a hand-over that failed is saved
-            // back as off before the note, so nothing starts beside the copy that stayed.
+            // Held at start or a plain Turn on: no Done card follows.
+            let no_card = self.no_card.remove(&id);
+            // A late check holds nothing (its end is a no-op); a failed hand-over is settled by
+            // the supervisor before the note, so nothing starts beside the copy that stayed.
             let wanted = self
                 .actions
                 .as_deref()
@@ -1220,9 +1298,12 @@ impl ModulesPage {
                 self.refresh_dialogs();
             } else if h.went {
                 match h.started {
+                    Some(r) if no_card => self.after_start(&id, r),
                     Some(r) => self.after_turn_on(&id, r),
                     None => self.turn_on_now(&id),
                 }
+            } else if let Some(p) = self.perm.as_ref() {
+                p.toast_stayed(&id);
             }
         }
     }
@@ -1856,10 +1937,20 @@ impl hideout_shell::Page for ModulesPage {
     }
 
     /// A finished hand-over settles on every hub frame, not only while this page is drawn: the
-    /// hold ends and a failed one is saved back as off even if the user left the page or closed
-    /// the window to the tray meanwhile.
+    /// hold ends, a failed one included, even if the user left the page or closed the window
+    /// to the tray meanwhile.
+    /// The first frame also carries out the hand-overs the startup pass left: a sign-in start
+    /// draws no page. A notification's Start again lands here too.
     fn background(&mut self) {
+        self.hand_over_held_at_start();
+        self.start_again_pending();
         self.settle_hand_over(false);
+    }
+
+    fn wake_with(&mut self, ctx: &hideout_shell::egui::Context) {
+        if let Some(p) = self.perm.as_mut() {
+            p.wake_with(ctx);
+        }
     }
 
     /// Home's Connected: the keyboard row with its own switch, and the programs outside
@@ -2109,6 +2200,7 @@ pub fn pages(
         told: Default::default(),
         off_for_update: Default::default(),
         focus_row: None,
+        no_card: Default::default(),
     })]
 }
 
@@ -2165,6 +2257,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
         };
         let (rows, counting) = page.rows();
         let words: Vec<_> = rows.iter().map(|r| r.state.as_str()).collect();
@@ -2207,6 +2300,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
         };
@@ -2346,6 +2440,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             discover: None,
         }
     }
@@ -2453,6 +2548,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             discover: None,
         };
         page.after_allow(done(Then::Nothing));
@@ -2493,6 +2589,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             discover: None,
         };
         page.after_allow(Done {
@@ -2540,6 +2637,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             discover: None,
         };
         page.after_allow(Done {
@@ -2591,6 +2689,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             discover: None,
         };
         page.after_allow(Done {
@@ -2650,6 +2749,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2714,6 +2814,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2778,6 +2879,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2851,6 +2953,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
         };
         assert!(page.safe_mode());
         let (rows, _) = page.rows();
@@ -2902,6 +3005,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -2973,6 +3077,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -3030,6 +3135,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -3087,6 +3193,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -3126,6 +3233,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
             grant: None,
             perm: None,
             finder: None,
@@ -3186,6 +3294,7 @@ mod tests {
                 told: Default::default(),
                 off_for_update: Default::default(),
                 focus_row: None,
+                no_card: Default::default(),
                 grant: None,
                 perm: None,
                 finder: None,
@@ -3304,6 +3413,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
         };
         assert!(!page.installed[0].enabled && page.installed[0].adopted);
         let (rows, _) = page.rows();
@@ -3535,6 +3645,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
         };
         (page, log)
     }
@@ -4531,6 +4642,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
         };
         assert_eq!(page.perm.as_ref().unwrap().tools.rows().len(), 20);
         let ctx = egui::Context::default();
@@ -4803,6 +4915,7 @@ mod tests {
                 told: Default::default(),
                 off_for_update: Default::default(),
                 focus_row: None,
+                no_card: Default::default(),
             };
             page.on_click(Click::AskRemove("m.a".into()));
             page.on_click(Click::Remove("m.a".into()));
@@ -4912,6 +5025,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
         };
         page.on_click(Click::AskRemove("m.a".into()));
         let _ = page.rows();
@@ -5037,6 +5151,7 @@ mod tests {
                 told: Default::default(),
                 off_for_update: Default::default(),
                 focus_row: None,
+                no_card: Default::default(),
             };
             page.on_click(Click::AskRemove(GADGET.into()));
             page.on_click(Click::Remove(GADGET.into()));
@@ -5145,6 +5260,7 @@ mod tests {
                 told: Default::default(),
                 off_for_update: Default::default(),
                 focus_row: None,
+                no_card: Default::default(),
             };
             page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
             let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -5263,6 +5379,7 @@ mod tests {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
         };
         (page, waiting)
     }

@@ -27,6 +27,15 @@ pub struct Reaped {
     reap: bool,
 }
 
+/// [`Supervisor::start_beside`] with the reaping guard.
+pub fn start_beside(home: &Path, hub: Hub, copy_open: &dyn Fn(&str) -> bool) -> Reaped {
+    Reaped {
+        sup: Some(Supervisor::start_beside(home, hub, Some(copy_open))),
+        home: home.to_path_buf(),
+        reap: true,
+    }
+}
+
 /// [`Supervisor::start`] with the reaping guard.
 pub fn start(home: &Path, hub: Hub) -> Reaped {
     Reaped {

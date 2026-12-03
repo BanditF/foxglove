@@ -87,6 +87,9 @@ struct Started {
     finder: Option<hideout_supervisor::finder::Finder>,
     /// The Modules page's list as the inventory watch reads it (#1054).
     fresh: Option<modules_page::Fresh>,
+    /// What this hub sees of standalone copies: the startup pass and the page's dialogs ask
+    /// the same one.
+    copies: Option<std::sync::Arc<dyn handover::Standalone>>,
 }
 
 /// How the last run ended (§7.10, #1033), in the hub that holds the supervisor lock, before the
@@ -284,6 +287,7 @@ fn start(
                 safe_by_closes: false,
                 finder: None,
                 fresh: None,
+                copies: None,
             };
         }
         Err(e) => {
@@ -293,7 +297,15 @@ fn start(
     };
     let (safe_by_closes, exit) = closes_and_exit(&paths.root, unix_ms());
     let fresh = modules_page::Fresh::default();
-    let (router, supervisor, feed) = router_start::start(paths, fresh.clone(), secrets);
+    let mut copies = None;
+    let (router, supervisor, feed) = router_start::start(paths, fresh.clone(), secrets, |hub| {
+        copies = Some(handover::foxglove(
+            &paths.root,
+            keyboard_actions::MODULE,
+            hub.clone(),
+        ));
+        copies.clone()
+    });
     // A search in progress picks up after the supervisor started nothing (safe mode, #1033).
     let finder = hideout_supervisor::finder::Finder::start(
         &paths.root,
@@ -335,6 +347,7 @@ fn start(
         safe_by_closes,
         finder: Some(finder),
         fresh: Some(fresh),
+        copies,
     }
 }
 
@@ -415,9 +428,18 @@ fn main() {
             .map(|h| keyboard_actions::GrantUi::new(&paths.root, h)),
         // The module permission dialog, header lines and sections (#1178): same condition.
         started._router.clone().map(|h| {
-            permission_actions::PermUi::new(&paths.root, h.clone())
+            let ui = permission_actions::PermUi::new(&paths.root, h)
                 .with_queue(grant_queue::shared().clone())
-                .with_standalone(handover::foxglove(&paths.root, keyboard_actions::MODULE, h))
+                // A copy that stayed is also said as a notification while the window is hidden
+                // (a sign-in start shows none).
+                .with_stay_toast(
+                    Box::new(|| !hideout_shell::hub_on_screen()),
+                    Box::new(hideout_shell::notify::toast),
+                );
+            match started.copies.take() {
+                Some(copies) => ui.with_standalone(copies),
+                None => ui,
+            }
         }),
         // The Found card and Add an app…: the same hub only (adding goes through its dialog).
         started._router.clone().map(|hub| {

@@ -189,6 +189,9 @@ impl Picker for NoPicker {
     }
 }
 
+/// What a worker's own start was asked for (it runs off the page's thread).
+type StartLog = Arc<Mutex<Vec<String>>>;
+
 /// What the page asked of the supervisor. Shared so the test reads it while the page owns it.
 #[derive(Clone, Default)]
 struct Asked(
@@ -199,6 +202,10 @@ struct Asked(
     std::rc::Rc<std::cell::Cell<bool>>,
     /// Turned off since the hand-over began (#1561): the supervisor's mark.
     std::rc::Rc<std::cell::Cell<bool>>,
+    /// What the startup pass held (#1703), listed once.
+    std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    /// The worker's own start: with `Some`, each `start_after_hand_over` is recorded here.
+    std::rc::Rc<std::cell::RefCell<Option<StartLog>>>,
 );
 
 impl Actions for Asked {
@@ -229,6 +236,16 @@ impl Actions for Asked {
     fn force_update(&self, _id: &str) {}
     fn held(&self, _id: &str) -> bool {
         self.2.get()
+    }
+    fn held_at_start(&self) -> Vec<String> {
+        std::mem::take(&mut *self.4.borrow_mut())
+    }
+    fn starter(&self) -> Option<crate::permission_actions::Starter> {
+        let started = self.5.borrow().clone()?;
+        Some(Arc::new(move |id: &str| {
+            started.lock().unwrap().push(id.to_string());
+            Ok(())
+        }))
     }
 }
 
@@ -321,6 +338,7 @@ impl Fx {
             told: Default::default(),
             off_for_update: Default::default(),
             focus_row: None,
+            no_card: Default::default(),
         };
         Fx {
             base,
@@ -1042,8 +1060,8 @@ fn a_hand_over_settles_with_no_page_draw() {
     assert_eq!(fx.asked.1.borrow().len(), 2, "the hold ends once");
 }
 
-/// The copy stays: with no page draw the hold still ends as failed (the row is saved back as
-/// off by `end_hand_over`), nothing starts, and the note is waiting for the page.
+/// The copy stays: with no page draw the hold still ends as failed (`end_hand_over`), nothing
+/// starts, and the note is waiting for the page.
 #[test]
 fn a_failed_hand_over_ends_the_hold_with_no_page_draw() {
     use hideout_shell::Page;
@@ -1113,5 +1131,205 @@ fn a_turn_off_during_a_hand_over_starts_nothing() {
         let perm = fx.page.perm.as_ref().unwrap();
         assert!(perm.handover_notes.is_empty(), "{tag}");
         assert!(turn_on(&mut fx), "{tag}: offered again");
+    }
+}
+
+// ---------------------------------------------------------------- #1703: held at start
+
+use crate::handover::Quit;
+
+/// A standalone copy with a set answer, which a test may change between steps.
+struct Answer {
+    seen: Mutex<Seen>,
+    quit: Quit,
+    admin: bool,
+    asked: Mutex<u32>,
+}
+
+impl Answer {
+    fn new(seen: Seen, quit: Quit, admin: bool) -> Arc<Answer> {
+        Arc::new(Answer {
+            seen: Mutex::new(seen),
+            quit,
+            admin,
+            asked: Mutex::new(0),
+        })
+    }
+}
+
+impl Standalone for Answer {
+    fn seen(&self, _: &str) -> Seen {
+        *self.seen.lock().unwrap()
+    }
+    fn ask_to_quit(&self, id: &str) -> bool {
+        self.ask(id) == Quit::Gone
+    }
+    fn ask(&self, _: &str) -> Quit {
+        *self.asked.lock().unwrap() += 1;
+        if self.quit == Quit::Gone {
+            *self.seen.lock().unwrap() = Seen::No;
+        }
+        self.quit
+    }
+    fn cannot_close(&self, _: &str) -> bool {
+        self.admin
+    }
+}
+
+/// The notifications raised, as their XML, and the last one's press.
+#[derive(Clone, Default)]
+struct Toasts(Arc<Mutex<Vec<(String, hideout_shell::notify::OnClick)>>>);
+
+/// An allowed Foxglove in a page whose window is `hidden`, beside the copy `c`.
+fn beside(tag: &str, c: Arc<dyn Standalone>, hidden: bool) -> (Fx, Toasts) {
+    let mut fx = Fx::new(tag, "foxglove", foxglove_manifest);
+    let mut clicks = Clicks::default();
+    fx.look();
+    fx.add(&mut clicks);
+    fx.page.perm.as_mut().unwrap().dialog = None;
+    let toasts = Toasts::default();
+    let raised = toasts.clone();
+    let p = fx.page.perm.take().unwrap();
+    fx.page.perm = Some(p.with_standalone(c).with_stay_toast(
+        Box::new(move || hidden),
+        Box::new(move |title, body, buttons, arg, press| {
+            let xml = hideout_shell::notify::toast_xml(&title, &body, &buttons, &arg);
+            raised.0.lock().unwrap().push((xml, press));
+        }),
+    ));
+    (fx, toasts)
+}
+
+/// The startup pass held the app; the page's first frame and the worker's end.
+fn first_frame(fx: &mut Fx) {
+    use hideout_shell::Page;
+    fx.asked.4.borrow_mut().push(fx.id.clone());
+    fx.page.background();
+    fx.page.settle_hand_over(true);
+}
+
+#[test]
+fn a_held_app_starts_once_its_copy_has_gone() {
+    use hideout_shell::Page;
+    let c = Answer::new(Seen::Standalone, Quit::Gone, false);
+    let (mut fx, toasts) = beside("start-gone", c.clone(), true);
+    let started = Arc::new(Mutex::new(Vec::new()));
+    *fx.asked.5.borrow_mut() = Some(started.clone());
+    first_frame(&mut fx);
+    fx.page.background();
+    assert_eq!(*c.asked.lock().unwrap(), 1);
+    assert_eq!(started.lock().unwrap().as_slice(), ["foxglove"]);
+    // The startup pass began the hold; the page only ends it.
+    assert_eq!(fx.asked.1.borrow().as_slice(), ["end foxglove true"]);
+    assert!(fx.asked.0.borrow().is_empty(), "no second start");
+    assert!(fx.page.installed.iter().any(|m| m.enabled));
+    assert_eq!(fx.page.done.module(), None, "no Done card: nobody pressed");
+    assert!(toasts.0.lock().unwrap().is_empty());
+    fx.assert_no_autostart_files();
+}
+
+#[test]
+fn a_held_app_whose_copy_stays_is_not_started_and_says_so() {
+    const LINE: &str = "Foxglove is still open on its own. Quit it from its tray icon, then press \
+                        Start again.";
+    const ADMIN: &str = "Foxglove is still open on its own. Hideout can't close it while running \
+                         as administrator. Quit it from its tray icon, then press Start again.";
+    for (tag, seen, quit, admin, asked) in [
+        ("refused", Seen::Standalone, Quit::Refused, false, 1),
+        ("late", Seen::Standalone, Quit::TimedOut, false, 1),
+        ("unsure", Seen::Unsure, Quit::Gone, false, 0),
+        ("admin", Seen::Standalone, Quit::Refused, true, 1),
+    ] {
+        let c = Answer::new(seen, quit, admin);
+        let (mut fx, toasts) = beside(&format!("start-{tag}"), c.clone(), true);
+        let started = Arc::new(Mutex::new(Vec::new()));
+        *fx.asked.5.borrow_mut() = Some(started.clone());
+        first_frame(&mut fx);
+        assert_eq!(*c.asked.lock().unwrap(), asked, "{tag}");
+        assert!(started.lock().unwrap().is_empty(), "{tag}: nothing started");
+        assert!(fx.asked.0.borrow().is_empty(), "{tag}: nothing started");
+        assert_eq!(fx.asked.1.borrow().as_slice(), ["end foxglove false"]);
+        let line = if admin { ADMIN } else { LINE };
+        let notes = &fx.page.perm.as_ref().unwrap().handover_notes;
+        assert_eq!(notes.len(), 1, "{tag}");
+        assert_eq!(notes[0].line(), line, "{tag}");
+        let raised = toasts.0.lock().unwrap().clone();
+        assert_eq!(raised.len(), 1, "{tag}");
+        let (xml, press) = &raised[0];
+        assert!(xml.contains("<text>Foxglove</text>"), "{xml}");
+        assert!(xml.contains(&line.replace('\'', "&apos;")), "{xml}");
+        assert!(xml.contains("content=\"Start again\""), "{xml}");
+        // Its button does what the note's does, once the copy has been quit by hand.
+        *c.seen.lock().unwrap() = Seen::No;
+        press("start-again:foxglove");
+        press("start-again:foxglove");
+        fx.page.start_again_pending();
+        fx.page.settle_hand_over(true);
+        fx.page.start_again_pending();
+        fx.page.settle_hand_over(true);
+        assert_eq!(started.lock().unwrap().as_slice(), ["foxglove"], "{tag}");
+        assert!(fx.page.perm.as_ref().unwrap().handover_notes.is_empty());
+        fx.assert_no_autostart_files();
+    }
+}
+
+#[test]
+fn a_shown_window_gets_the_note_and_no_notification() {
+    let c = Answer::new(Seen::Standalone, Quit::Refused, false);
+    let (mut fx, toasts) = beside("start-shown", c, false);
+    first_frame(&mut fx);
+    assert_eq!(fx.page.perm.as_ref().unwrap().handover_notes.len(), 1);
+    assert!(toasts.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_held_app_turned_off_meanwhile_starts_nothing_and_says_nothing() {
+    for (tag, quit) in [("off-gone", Quit::Gone), ("off-stays", Quit::Refused)] {
+        let c = Answer::new(Seen::Standalone, quit, false);
+        let (mut fx, toasts) = beside(&format!("start-{tag}"), c, true);
+        fx.asked.3.set(true);
+        first_frame(&mut fx);
+        assert!(fx.asked.0.borrow().is_empty(), "{tag}: nothing started");
+        assert!(!fx.page.installed.iter().any(|m| m.enabled), "{tag}");
+        assert!(fx.page.perm.as_ref().unwrap().handover_notes.is_empty());
+        assert!(toasts.0.lock().unwrap().is_empty(), "{tag}");
+    }
+}
+
+/// A plain Turn on of an allowed app beside an open copy is a hand-over, not a bare start.
+#[test]
+fn a_plain_turn_on_beside_a_copy_hands_over() {
+    use hideout_shell::modules_list::{Click, Does};
+    for (tag, seen, quit, asked, starts) in [
+        ("closed", Seen::No, Quit::Gone, 0, true),
+        ("gone", Seen::Standalone, Quit::Gone, 1, true),
+        ("stays", Seen::Standalone, Quit::Refused, 1, false),
+        ("unsure", Seen::Unsure, Quit::Gone, 0, false),
+    ] {
+        let c = Answer::new(Seen::No, quit, false);
+        let (mut fx, _) = beside(&format!("on-{tag}"), c.clone(), false);
+        let mut clicks = Clicks::default();
+        fx.page
+            .perm
+            .as_mut()
+            .unwrap()
+            .open("foxglove", crate::permission_actions::Opener::TurnOn);
+        fx.tick_sensitive(&mut clicks);
+        fx.allow(&mut clicks);
+        fx.page.set_enabled("foxglove", false);
+        fx.page.done.hide();
+        fx.asked.0.borrow_mut().clear();
+        fx.asked.1.borrow_mut().clear();
+        *c.seen.lock().unwrap() = seen;
+        fx.page
+            .on_click(Click::Primary("foxglove".into(), Does::TurnOn));
+        fx.page.settle_hand_over(true);
+        assert_eq!(*c.asked.lock().unwrap(), asked, "{tag}");
+        let began = fx.asked.1.borrow().iter().any(|l| l == "begin foxglove");
+        assert_eq!(began, seen != Seen::No, "{tag}");
+        let on = fx.asked.0.borrow().iter().any(|l| l == "turn-on foxglove");
+        assert_eq!(on, starts, "{tag}");
+        let notes = fx.page.perm.as_ref().unwrap().handover_notes.len();
+        assert_eq!(notes, usize::from(!starts), "{tag}");
     }
 }
