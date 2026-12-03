@@ -11,8 +11,8 @@
 //! Now every exit the app chooses ([`hand_back`]: the tray's Quit, Hideout's hand-over, an
 //! update's install, a restart, and the overlay window closing, e.g. `taskkill` without /F)
 //! runs two chains at once on their own threads and waits for them at most [`BUDGET`]. Windows
-//! signing out or shutting down is not known to be covered: nothing in the app handles its
-//! session-end messages. The chains:
+//! signing out or shutting down does the same within the shorter [`SESSION_BUDGET`]
+//! (`session_end`, #1650). The chains:
 //!  - the keyboard and the lights, in the order they need: the panel, a cue, the scene (while the
 //!    art service still runs to put a scene's art back), the art service, a calibrator, "Find my
 //!    LEDs";
@@ -25,6 +25,10 @@ use std::time::{Duration, Instant};
 
 /// The most a quit waits for its hand-backs: the process is gone in under 5 s.
 pub const BUDGET: Duration = Duration::from_secs(4);
+
+/// The same when Windows ends the session (#1650): Windows waits on the answer, and calls an app
+/// that takes about 5 s hung.
+pub const SESSION_BUDGET: Duration = Duration::from_millis(2500);
 
 /// The most the quit waits for dark PC lights to be written back (#1610).
 const LIGHTS_BACK: Duration = Duration::from_millis(1500);
@@ -69,9 +73,20 @@ pub fn quit_app(why: &str) -> ! {
     quit_with(why, hand_back, || std::process::exit(0))
 }
 
-/// The first way out wins. [`quit_app`], a planned exit and the GPU-reset restart ask here: the
-/// first goes on and must end the process; a later one (the tray during a hand-over's quit, a
-/// reset during an update's install) waits here for that exit (#1646).
+/// Windows is signing out or shutting down (#1650): [`quit_app`] within [`SESSION_BUDGET`]. A
+/// quit already on its way is waited for instead, and so is a hand-back already running.
+pub fn session_ended() -> ! {
+    leave_or_wait();
+    quit_with(
+        "Windows is ending the session",
+        |why| hand_back_within(why, SESSION_BUDGET),
+        || std::process::exit(0),
+    )
+}
+
+/// The first way out wins. [`quit_app`], [`session_ended`], a planned exit and the GPU-reset
+/// restart ask here: the first goes on and must end the process; a later one (the tray during a
+/// hand-over's quit, a reset during an update's install) waits here for that exit (#1646).
 pub fn leave_or_wait() {
     static LEAVING: AtomicBool = AtomicBool::new(false);
     if LEAVING.swap(true, Ordering::SeqCst) {
@@ -90,12 +105,17 @@ pub fn quit_with<T>(why: &str, hand_back: impl FnOnce(&str), exit: impl FnOnce()
 /// The app's hand-backs before it exits, within [`BUDGET`]. They run once: a later caller
 /// waits for the first run to end, so its exit can't cut that run short (#1646).
 pub fn hand_back(why: &str) {
+    hand_back_within(why, BUDGET);
+}
+
+/// [`hand_back`] with the budget given; the first caller's holds.
+fn hand_back_within(why: &str, budget: Duration) {
     static HANDED: Once = Once::new();
-    HANDED.call_once(|| hand_back_now(why));
+    HANDED.call_once(|| hand_back_now(why, budget));
 }
 
 /// [`hand_back`]'s one run. Logs how it went.
-fn hand_back_now(why: &str) {
+fn hand_back_now(why: &str, budget: Duration) {
     // A suspend from here on writes no PC light (#1610).
     super::lights_dark::quitting();
     let start = Instant::now();
@@ -127,7 +147,7 @@ fn hand_back_now(why: &str) {
             }),
         ),
     ];
-    let open = within(start + BUDGET, chains);
+    let open = within(start + budget, chains);
     let ms = start.elapsed().as_millis();
     // Written at once: the process exits right after.
     super::app_log::early(&if open.is_empty() {
@@ -241,6 +261,11 @@ mod tests {
         ("foxglove/identity.rs", "relaunch", "quit::hand_back("),
         ("foxglove/gpu_reset.rs", "restart", "quit::hand_back("),
         ("foxglove/quit.rs", "quit_app", "quit_with(why, hand_back,"),
+        (
+            "foxglove/quit.rs",
+            "session_ended",
+            "|why| hand_back_within(why, SESSION_BUDGET),",
+        ),
     ];
 
     /// The name a line declares, when it starts a function.
@@ -323,9 +348,12 @@ mod tests {
             rest[..rest.find("\n}\n").unwrap()].to_string()
         };
         let quit = include_str!("quit.rs");
-        assert!(body(quit, "\npub fn hand_back(").contains("HANDED.call_once("));
+        assert!(body(quit, "\nfn hand_back_within(").contains("HANDED.call_once("));
+        assert!(body(quit, "\npub fn hand_back(").contains("hand_back_within(why, BUDGET);"));
+        assert!(body(quit, "\nfn hand_back_now(").contains("within(start + budget, chains)"));
         for (src, head, then) in [
             (quit, "\npub fn quit_app(", "quit_with("),
+            (quit, "\npub fn session_ended(", "quit_with("),
             (
                 include_str!("hub_link.rs"),
                 "\npub fn planned_exit(",
@@ -347,5 +375,14 @@ mod tests {
     #[test]
     fn the_budget_keeps_the_exit_under_five_seconds() {
         assert!(BUDGET < Duration::from_secs(5));
+    }
+
+    /// #1650: shorter than a quit's, and long enough for the lights chain's two bounded waits
+    /// (the Info screen's 0.5 s and the PC lights' [`LIGHTS_BACK`]).
+    #[test]
+    fn the_session_end_budget_is_short_but_covers_the_bounded_waits() {
+        assert!(SESSION_BUDGET <= Duration::from_millis(2500));
+        assert!(SESSION_BUDGET < BUDGET);
+        assert!(SESSION_BUDGET > LIGHTS_BACK + Duration::from_millis(500));
     }
 }
