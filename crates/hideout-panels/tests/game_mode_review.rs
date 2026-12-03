@@ -123,11 +123,12 @@ fn rasterise_scaled(
         };
         let clip = prim.clip_rect * scale;
         for tri in mesh.indices.chunks(3) {
-            let v = [0, 1, 2].map(|i| {
+            let scaled = [0, 1, 2].map(|i| {
                 let mut v = mesh.vertices[tri[i] as usize];
                 v.pos = (v.pos.to_vec2() * scale).to_pos2();
                 v
             });
+            let v = [&scaled[0], &scaled[1], &scaled[2]];
             let xs = v.iter().map(|v| v.pos.x);
             let ys = v.iter().map(|v| v.pos.y);
             let minx = xs

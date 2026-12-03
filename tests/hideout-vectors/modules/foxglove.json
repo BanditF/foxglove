@@ -4,7 +4,8 @@
     "keyboard",
     "lights",
     "art",
-    "page"
+    "page",
+    "lighting"
   ],
   "module": "foxglove",
   "name": "Foxglove",
@@ -198,6 +199,34 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Waiting for the keyboard"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "The lights show here once the keyboard reports them."
+                },
+                "type": "label"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -450,6 +479,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Connected"
@@ -689,6 +753,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Connected over USB, no battery yet"
@@ -882,6 +981,34 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "off",
+                  "value": "Not connected"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Turn it on or plug it in."
+                },
+                "type": "label"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -1116,6 +1243,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -1375,6 +1537,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Lights held by Windows"
@@ -1632,6 +1829,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Lights held by a scene"
@@ -1882,6 +2114,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Lights make their own colours"
@@ -2130,6 +2397,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -2391,6 +2693,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "A Foxglove page stopped"
@@ -2639,6 +2976,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -2905,6 +3277,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Game mode on"
@@ -3160,6 +3567,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -3428,6 +3870,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -3714,6 +4191,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Wallpapers paused by Arete"
@@ -3996,6 +4508,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -4282,6 +4829,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Wallpapers paused with a full-screen app in front"
@@ -4555,6 +5137,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -4832,6 +5449,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Wallpaper Engine not running"
@@ -5098,6 +5750,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -5376,6 +6063,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Wallpapers: just resumed"
@@ -5652,6 +6374,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Wallpapers: the app that paused them stopped"
@@ -5925,6 +6682,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -6209,6 +7001,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -6632,6 +7459,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -7065,6 +7927,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Allow list: needs you, Reconnect"
@@ -7487,6 +8384,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -7912,6 +8844,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Allow list: connected the old way"
@@ -8304,6 +9271,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Allow list: feed off"
@@ -8577,6 +9579,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -8993,6 +10030,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -9425,6 +10497,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Allow list: held while Foxglove is paused"
@@ -9846,6 +10953,41 @@
               }
             ],
             "id": "page",
+            "type": "column"
+          }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
             "type": "column"
           }
         }
@@ -10271,6 +11413,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Allow list: another program tried to connect, one wallpaper reconnecting"
@@ -10694,6 +11871,41 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Allow list: needs an update"
@@ -11086,9 +12298,3002 @@
             "id": "page",
             "type": "column"
           }
+        },
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
         }
       ],
       "state": "Allow list: Wallpaper Engine not running, rows kept"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Waiting for the keyboard"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "The lights show here once the keyboard reports them."
+                },
+                "type": "label"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: waiting"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "off",
+                  "value": "Not connected"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Turn it on or plug it in."
+                },
+                "type": "label"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: keyboard absent"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-layers-help",
+                    "props": {
+                      "text": "Each layer's colour shows in the layer overlay and the layer sweep."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "lt-layer-0",
+                    "props": {
+                      "label": "Layer 0 · Base (now)",
+                      "name": "Layer 0 Base colour",
+                      "value": "#535353"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-1",
+                    "props": {
+                      "label": "Layer 1 · Nav",
+                      "name": "Layer 1 Nav colour",
+                      "value": "#508c73"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-2",
+                    "props": {
+                      "label": "Layer 2",
+                      "name": "Layer 2 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-3",
+                    "props": {
+                      "label": "Layer 3",
+                      "name": "Layer 3 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-4",
+                    "props": {
+                      "label": "Layer 4",
+                      "name": "Layer 4 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-5",
+                    "props": {
+                      "label": "Layer 5",
+                      "name": "Layer 5 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-6",
+                    "props": {
+                      "label": "Layer 6",
+                      "name": "Layer 6 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-7",
+                    "props": {
+                      "label": "Layers 7 and up",
+                      "name": "Layers 7 and up colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-sweep",
+                    "props": {
+                      "label": "Sweep the layer's colour across the lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-sweep-help",
+                    "props": {
+                      "text": "Shows while a scene runs."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-layers",
+                "props": {
+                  "title": "Layers"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: on"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "off",
+                  "value": "Off"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "The keyboard's lights are off."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-layers-help",
+                    "props": {
+                      "text": "Each layer's colour shows in the layer overlay and the layer sweep."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "lt-layer-0",
+                    "props": {
+                      "label": "Layer 0 · Base (now)",
+                      "name": "Layer 0 Base colour",
+                      "value": "#535353"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-1",
+                    "props": {
+                      "label": "Layer 1 · Nav",
+                      "name": "Layer 1 Nav colour",
+                      "value": "#508c73"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-2",
+                    "props": {
+                      "label": "Layer 2",
+                      "name": "Layer 2 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-3",
+                    "props": {
+                      "label": "Layer 3",
+                      "name": "Layer 3 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-4",
+                    "props": {
+                      "label": "Layer 4",
+                      "name": "Layer 4 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-5",
+                    "props": {
+                      "label": "Layer 5",
+                      "name": "Layer 5 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-6",
+                    "props": {
+                      "label": "Layer 6",
+                      "name": "Layer 6 colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-7",
+                    "props": {
+                      "label": "Layers 7 and up",
+                      "name": "Layers 7 and up colour",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-sweep",
+                    "props": {
+                      "label": "Sweep the layer's colour across the lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-sweep-help",
+                    "props": {
+                      "text": "Shows while a scene runs."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-layers",
+                "props": {
+                  "title": "Layers"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: off"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %"
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: reading missing"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness-missing",
+                    "props": {
+                      "text": "Brightness: not reported yet"
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: reading missing, older hub"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Right half: last read 8 s ago"
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: right half behind"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Left: Breathe · 68 %. Right: Solid · 40 %."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: halves differ"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-result",
+                "props": {
+                  "live": true,
+                  "tone": "attention",
+                  "value": "Couldn't change the lights: the keyboard didn't answer."
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-retry",
+                "props": {
+                  "focus_after": "lt-result",
+                  "label": "Try again"
+                },
+                "type": "button"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: write failed"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-result",
+                "props": {
+                  "live": true,
+                  "tone": "attention",
+                  "value": "The keyboard didn't keep that change. It shows Breathe · 68 % again."
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-retry",
+                "props": {
+                  "focus_after": "lt-result",
+                  "label": "Try again"
+                },
+                "type": "button"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: keyboard went back"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Spectrum · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Spectrum"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour-own",
+                    "props": {
+                      "text": "Spectrum makes its own colours. Brightness and speed still apply."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: own colours"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-hue",
+                    "props": {
+                      "commit": "release",
+                      "label": "Hue",
+                      "max": 359.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": "°",
+                      "value": 26.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-sat",
+                    "props": {
+                      "commit": "release",
+                      "label": "Saturation",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 76.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: custom colour"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "attention",
+                  "value": "Can't change these lights"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "This keyboard's firmware has no lighting control Foxglove can use. Updating its firmware adds it."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-keyboard",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: old firmware"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Lights not reported"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "This keyboard's firmware doesn't report its lights. Changes still go to it."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "id": "lt-turn-on",
+                        "props": {
+                          "label": "Turn lights on"
+                        },
+                        "type": "button"
+                      },
+                      {
+                        "id": "lt-turn-off",
+                        "props": {
+                          "label": "Turn lights off"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "lt-switch",
+                    "type": "row"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ]
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %"
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5"
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ]
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: lights not reported"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Shown, not changed here"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-open-lights",
+                "props": {
+                  "label": "Open Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: shown, not changed here"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-windows",
+                "props": {
+                  "text": "Windows Dynamic Lighting is drawing the lights. Your changes show through it."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: Windows holds, through"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-windows",
+                "props": {
+                  "text": "Windows Dynamic Lighting is drawing the lights. Your changes show when it lets go."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: Windows holds, after"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-scene",
+                "props": {
+                  "text": "A Foxglove scene is drawing the lights. Your change shows when it stops."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-stop-scene",
+                "props": {
+                  "label": "Stop scene"
+                },
+                "type": "button"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: scene draws"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Another app has the lights"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Bandit HUD changes the keyboard's lights now."
+                },
+                "type": "label"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: another app"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove is paused, so it isn't changing the lights."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-resume",
+                "props": {
+                  "label": "Resume Foxglove"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: paused"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Foxglove is paused, so it isn't changing the lights."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-resume-help",
+                "props": {
+                  "text": "Resume Foxglove from its tray menu."
+                },
+                "type": "label"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: paused, resume from the tray"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "attention",
+                  "value": "Not allowed"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Hideout hasn't let Foxglove use the keyboard. Press Allow on Foxglove in Apps."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-apps",
+                "props": {
+                  "label": "Open Apps",
+                  "opens": "apps"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: declined"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "attention",
+                  "value": "Not allowed"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "Hideout hasn't let Foxglove use the keyboard. Press Allow on Foxglove in Apps."
+                },
+                "type": "label"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: declined, older hub"
     }
   ]
 }
