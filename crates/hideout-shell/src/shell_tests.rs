@@ -7620,23 +7620,76 @@ fn the_hubs_sections_scroll_with_the_modules_page() {
             .map(|(_, p, clip, _)| (p, clip))
     };
     let area = find(&out, "Web UI").expect("a section above the fold").1;
-    if let Some((_, clip)) = find(&out, "Keys") {
-        assert_eq!(
-            clip.bottom(),
-            area.bottom(),
-            "Keys is outside the page's area"
-        );
-    }
     let _ = ctx.run(input(size.0, size.1, wheel_to_the_end()), |c| hub.frame(c));
     for _ in 0..60 {
         out = ctx.run(input(size.0, size.1, vec![]), |c| hub.frame(c));
     }
-    for words in [ABOUT, LAST] {
+    // The hub's heading is cut by the page's own area, not by what is left under it.
+    let (_, clip) = find(&out, "Keys").expect("Keys is painted");
+    assert_eq!(
+        clip.bottom(),
+        area.bottom(),
+        "Keys is outside the page's area"
+    );
+    for words in [ABOUT, "Keys", LAST] {
         let (p, clip) = find(&out, words).unwrap_or_else(|| panic!("{words} not drawn"));
         assert!(
             p.y >= clip.top() && p.y + 16.0 <= clip.bottom(),
             "{words} at {p:?} in {clip:?}"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A refusal shows wherever the page is scrolled to: the hub's lines sit above the page's scroll
+/// area, not at the top of what scrolls (#1117).
+#[test]
+fn a_refusal_shows_on_a_page_scrolled_to_its_end() {
+    const WHY: &str = "The GPU is busy. Try again after this job.";
+    let dir = temp_dir("page-scroll-refusal");
+    let mut hub = ai_hub(&dir, 1500, "VRAM 1.5 of 31.8 GiB");
+    let ctx = ctx();
+    let size = (944.0, 601.0);
+    for _ in 0..3 {
+        let _ = ctx.run(input(size.0, size.1, vec![]), |c| hub.frame(c));
+    }
+    let _ = ctx.run(input(size.0, size.1, wheel_to_the_end()), |c| hub.frame(c));
+    let mut out = Default::default();
+    for _ in 0..60 {
+        out = ctx.run(input(size.0, size.1, vec![]), |c| hub.frame(c));
+    }
+    let end = |out: &egui::FullOutput| {
+        painted_texts(out)
+            .into_iter()
+            .find(|(s, ..)| s == "Release GPU reservation")
+            .expect("the end of the page")
+            .1
+            .y
+    };
+    let before = end(&out);
+    hub.panels.emit(hideout_panels::model::Interaction {
+        key: hideout_panels::PanelKey::new(AI, "page"),
+        node: "root".into(),
+        kind: "click".into(),
+        value: serde_json::Value::Null,
+        optimistic: false,
+    });
+    let seq = hub.panels.take_events()[0].seq;
+    hub.panels.event_result(seq, Err(WHY.into()));
+    for _ in 0..3 {
+        out = ctx.run(input(size.0, size.1, vec![]), |c| hub.frame(c));
+    }
+    let texts = painted_texts(&out);
+    let (_, p, clip, _) = texts
+        .iter()
+        .find(|(s, ..)| s == WHY)
+        .expect("the refusal is painted");
+    assert!(
+        p.y >= clip.top() && p.y + 16.0 <= clip.bottom(),
+        "{p:?} in {clip:?}"
+    );
+    // The page did not jump to show it: its end only moved down by the new line.
+    let moved = end(&out) - before;
+    assert!((0.0..60.0).contains(&moved), "moved {moved}");
     let _ = std::fs::remove_dir_all(&dir);
 }

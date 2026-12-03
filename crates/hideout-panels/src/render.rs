@@ -68,8 +68,8 @@ pub fn panel_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawReport
     panel_body(host, ui, key, Body::PAGE)
 }
 
-/// A module's page as the hub shows it: its tree, then the hub's Keys and Settings (§4.7), in
-/// one scroll area. With the sections after the tree's own area, a page taller than the window
+/// A module's page as the hub shows it: its state and notice lines, which stay in sight, then
+/// its tree and the hub's Keys and Settings (§4.7) in one scroll area. With the sections after the tree's own area, a page taller than the window
 /// left them below its bottom edge, where nothing could scroll to them (#1117). `quiet` leaves
 /// out the state line: the hub drew the crash bar or the stopped card above the page
 /// (docs/hideout-supervisor-ux.md), which already say the state. The offset is kept in the view
@@ -78,18 +78,28 @@ pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -
     let Some(root) = host.panel(key).map(|p| p.tree.id.clone()) else {
         return DrawReport::default();
     };
+    // Above the scroll area: why a press was refused, or why the controls are greyed, shows
+    // wherever the page is scrolled to.
+    let header_panicked = panel_header(host, ui, key, !quiet);
+    // A stopped panel draws no tree: the short page neither takes the kept place nor writes
+    // over it.
+    let stopped = |host: &PanelHost| {
+        host.panel(key)
+            .is_some_and(|p| matches!(p.state, PanelState::Broken | PanelState::Quarantined))
+    };
     let mut area = egui::ScrollArea::vertical()
         .id_salt(node_salt(key, &root))
         .auto_shrink([false, true]);
     let kept = host
         .view(key)
-        .filter(|v| v.restore)
+        .filter(|v| v.restore && !stopped(host))
         .and_then(|v| v.scroll.get(&root));
     if let Some([x, y]) = kept {
         area = area.scroll_offset(Vec2::new(*x, *y));
     }
     let body = Body {
-        banner: !quiet,
+        header: false,
+        banner: false,
         scroll: false,
         press: false,
     };
@@ -98,14 +108,36 @@ pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -
         crate::sections::page_sections_ui(host, ui, key);
         report
     });
-    let o = output.state.offset;
-    host.view_mut(key).scroll.insert(root, [o.x, o.y]);
-    output.inner
+    if !stopped(host) {
+        let o = output.state.offset;
+        host.view_mut(key).scroll.insert(root, [o.x, o.y]);
+    }
+    let mut report = output.inner;
+    report.panicked |= header_panicked;
+    report
+}
+
+/// [`draw_header`] for [`page_ui`], covered as [`panel_body`] covers a body: whether it
+/// panicked.
+fn panel_header(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, banner: bool) -> bool {
+    let mut panicked = false;
+    host.breadcrumb = Some(key.clone());
+    if let Some((panel, ..)) = host.parts(key) {
+        if catch_unwind(AssertUnwindSafe(|| draw_header(ui, panel, banner))).is_err() {
+            log::error!("{}/{}: drawing the panel panicked", key.module, key.panel);
+            panel.state = PanelState::Broken;
+            panicked = true;
+        }
+    }
+    host.breadcrumb = None;
+    panicked
 }
 
 /// How a panel body draws.
 #[derive(Clone, Copy)]
 struct Body {
+    /// The lines above the tree ([`draw_header`]); [`page_ui`] draws them itself.
+    header: bool,
     /// The state line above a panel that isn't live.
     banner: bool,
     /// In a scroll area of its own ([`page_ui`] brings one). A tile has a small fixed body (the
@@ -119,6 +151,7 @@ struct Body {
 
 impl Body {
     const PAGE: Body = Body {
+        header: true,
         banner: true,
         scroll: true,
         press: false,
@@ -425,15 +458,17 @@ fn cold_line(ui: &mut Ui, text: &str, color: Option<egui::Color32>) {
     });
 }
 
-fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
-    if let (PanelState::Cold { line }, true) = (&panel.state, body.banner) {
+/// What the hub says above a panel's tree: the state line (with `banner`), a cold page's note
+/// and why the last press was refused.
+fn draw_header(ui: &mut Ui, panel: &HostedPanel, banner: bool) {
+    if let (PanelState::Cold { line }, true) = (&panel.state, banner) {
         // The hub's own page: its line in the text colour (nothing is wrong with the page), the
         // outcome of the last press under it.
         cold_line(ui, line, None);
     } else if let Some(b) = panel
         .state
         .banner(&panel.module_name)
-        .filter(|_| body.banner && !matches!(panel.state, PanelState::Cold { .. }))
+        .filter(|_| banner && !matches!(panel.state, PanelState::Cold { .. }))
     {
         let label = ui.label(RichText::new(b).color(ui.visuals().warn_fg_color));
         // The state or error id lives in the tooltip, not in the line a person reads.
@@ -453,6 +488,12 @@ fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
             a.set_live(egui::accesskit::Live::Polite);
             a.set_label(n.as_str());
         });
+    }
+}
+
+fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
+    if body.header {
+        draw_header(ui, panel, body.banner);
     }
     // Broken and quarantined panels draw nothing more: drawing is what failed.
     if matches!(panel.state, PanelState::Broken | PanelState::Quarantined) {
@@ -1170,6 +1211,7 @@ pub(crate) fn tile_body(
         ui,
         key,
         Body {
+            header: true,
             banner: false,
             scroll: false,
             press,
