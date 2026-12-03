@@ -6,8 +6,9 @@
 //! (tests/transcripts.rs).
 
 use foxglove_plugin::hideout::{
-    ActionInvoke, ChannelCreate, DrainResult, Handler, ModuleDrain, ModuleRegister, Node, PatchOp,
-    PatchOpKind, Register, RpcError, SettingsSet, UiEvent, UiPatch, UiWindowOpen,
+    ActionInvoke, ChannelCreate, ChildOpened, DrainResult, Handler, ModuleDrain, ModuleRegister,
+    Node, PatchOp, PatchOpKind, Register, RpcError, SettingsSet, UiChildOpen, UiEvent, UiPatch,
+    UiWindowOpen,
 };
 use serde_json::{json, Value};
 
@@ -146,6 +147,9 @@ impl Handler for Scripted {
     }
     fn ui_event(&mut self, _e: UiEvent) -> Result<Value, RpcError> {
         self.next()
+    }
+    fn child_open(&mut self, _o: UiChildOpen) -> Result<ChildOpened, RpcError> {
+        self.typed()
     }
     fn window_open(&mut self, _o: UiWindowOpen) -> Result<Value, RpcError> {
         self.next()

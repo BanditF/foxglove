@@ -6,10 +6,12 @@
 //!
 //! [`channel`] is an in-process pair for tests and for a router that runs on its own thread.
 
-use crate::model::{HubCall, Outgoing, PanelHost, PanelKey};
+use crate::model::{ChildCall, ChildError, HubCall, Outgoing, PanelHost, PanelKey};
 use hideout_contract::capability::SecretsAccess;
 use hideout_contract::error::Error;
-use hideout_contract::messages::{UiAssetPut, UiBadge, UiPatch, UiVisibility};
+use hideout_contract::messages::{
+    ChildOpened, UiAssetPut, UiBadge, UiChildSet, UiChildren, UiPatch, UiVisibility,
+};
 use hideout_contract::panel::{Register, Rejected};
 use serde_json::Value;
 use std::sync::mpsc;
@@ -38,6 +40,15 @@ pub enum Inbound {
     Patch { module: String, patch: UiPatch },
     /// `ui.badge` (a notification, v1.3).
     Badge { module: String, badge: UiBadge },
+    /// `ui.children` (a notification, v1.33): the list under one of the module's pages.
+    Children { module: String, list: UiChildren },
+    /// `ui.child.set` (a notification, v1.33): an open child page's new tree.
+    ChildSet { module: String, set: UiChildSet },
+    /// The module's answer to [`Outbound::ChildOpen`] `seq`.
+    ChildOpened {
+        seq: u64,
+        result: Result<ChildOpened, ChildError>,
+    },
     /// `ui.asset.put` (a call: answer with [`Outbound::Asset`]).
     AssetPut {
         call: u64,
@@ -109,6 +120,8 @@ pub enum Outbound {
     },
     /// A `ui.event` call for the owning module only.
     Event(Outgoing),
+    /// A `ui.child.open` call for the owning module only (v1.33).
+    ChildOpen(ChildCall),
     /// A `ui.visibility` notification for the owning module (v1.3), sent on change only.
     Visibility {
         module: String,
@@ -194,6 +207,18 @@ impl PanelHost {
                 }
                 Inbound::Badge { module, badge } => {
                     self.set_badge(&module, &badge);
+                    changed = true;
+                }
+                Inbound::Children { module, list } => {
+                    self.set_children(&module, list);
+                    changed = true;
+                }
+                Inbound::ChildSet { module, set } => {
+                    self.set_child(&module, &set);
+                    changed = true;
+                }
+                Inbound::ChildOpened { seq, result } => {
+                    self.child_result(seq, result);
                     changed = true;
                 }
                 Inbound::AssetPut {
@@ -286,6 +311,10 @@ impl PanelHost {
         }
         for (module, visibility) in self.take_visibility() {
             feed.send(Outbound::Visibility { module, visibility });
+        }
+        // After `closed`: a page closed and opened again is asked for in that order.
+        for call in self.take_child_calls() {
+            feed.send(Outbound::ChildOpen(call));
         }
         for module in self.take_opened() {
             feed.opened(&module);

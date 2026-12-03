@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: MIT
+//! Child pages in the panel host (§5.10, spec v1.33), window-free: the shared transcripts
+//! `ui/children`, `ui/child-open`, `ui/child-open-gone` and `ui/child-set`, and what a child page
+//! does while hidden, closed, over the open cap or while its app is away.
+
+use std::time::Instant;
+
+use hideout_contract::children::{KEPT_CLOSED, OPEN_PAGES};
+use hideout_contract::error::ErrorId;
+use hideout_contract::messages::{ChildOpened, Mark, UiBadge, UiPatch, Visibility};
+use hideout_contract::panel::Register;
+use hideout_panels::{
+    ChildError, ChildPhase, ChildTab, PanelHost, PanelKey, PanelState, CHILD_NO_ANSWER,
+};
+use serde_json::{json, Value};
+
+const M: &str = "foxglove.example-art";
+
+fn art() -> PanelKey {
+    PanelKey::new(M, "art")
+}
+
+fn child(id: &str) -> PanelKey {
+    PanelKey::new(M, format!("art.{id}"))
+}
+
+fn register(host: &mut PanelHost, instance: &str) {
+    let params: Register = serde_json::from_value(json!({"instance": instance, "panels": [
+        {"id": "art", "slot": "page", "title": "Art", "icon": "image",
+         "tree": {"type": "column", "id": "root"}}]}))
+    .unwrap();
+    assert!(host.register(M, "Art", None, &params).is_empty());
+}
+
+fn host() -> PanelHost {
+    let mut host = PanelHost::default();
+    register(&mut host, "inst-1");
+    host.take_visibility();
+    host
+}
+
+fn tree(words: &str) -> Value {
+    json!({"type": "column", "id": "root", "children": [
+        {"type": "text", "id": "words", "props": {"text": words}}]})
+}
+
+fn opened(title: &str, words: &str) -> ChildOpened {
+    ChildOpened {
+        child: None,
+        title: title.into(),
+        tree: tree(words),
+    }
+}
+
+fn phase<'a>(host: &'a PanelHost, key: &PanelKey) -> &'a ChildPhase {
+    host.panel(key).unwrap().child.as_ref().unwrap().phase()
+}
+
+fn words(host: &PanelHost, key: &PanelKey) -> String {
+    host.panel(key).unwrap().tree.children[0].props["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn set_words(panel: &str, words: &str) -> UiPatch {
+    serde_json::from_value(json!({"panel": panel, "ops": [
+        {"op": "set", "node": "words", "props": {"text": words}}]}))
+    .unwrap()
+}
+
+/// Opens `key` and answers the call; returns when the page is ready.
+fn open_ready(host: &mut PanelHost, key: &PanelKey, title: &str) {
+    assert!(host.open_child(key, title));
+    let call = host.take_child_calls().pop().unwrap();
+    assert_eq!(call.params.panel, key.panel);
+    host.child_result(call.seq, Ok(opened(title, "ready")));
+}
+
+fn visibility_of(host: &mut PanelHost, panel: &str) -> Vec<Visibility> {
+    host.take_visibility()
+        .into_iter()
+        .filter(|(_, v)| v.panel == panel)
+        .map(|(_, v)| v.state)
+        .collect()
+}
+
+// ---- the shared transcripts ----
+
+fn steps(name: &str) -> Vec<Value> {
+    let path = format!(
+        "{}/../../tests/hideout-vectors/transcripts/ui/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(doc["module"], M);
+    doc["steps"].as_array().unwrap().clone()
+}
+
+/// Applies a module's notification as the hub's feed does.
+fn notify(host: &mut PanelHost, msg: &Value, now: Instant) {
+    let params = msg["params"].clone();
+    match msg["method"].as_str().unwrap() {
+        "ui.children" => host.set_children(M, serde_json::from_value(params).unwrap()),
+        "ui.child.set" => host.set_child(M, &serde_json::from_value(params).unwrap()),
+        "ui.patch" => host
+            .patch(M, &serde_json::from_value(params).unwrap(), now)
+            .unwrap(),
+        other => panic!("unexpected notification {other}"),
+    }
+}
+
+fn rows(host: &PanelHost) -> usize {
+    let list = host.children(&art()).unwrap();
+    list.groups.iter().map(|g| g.rows.len()).sum()
+}
+
+#[test]
+fn transcript_children() {
+    let mut host = host();
+    let mut checked = 0;
+    for step in steps("children") {
+        if step["from"] == "module" {
+            notify(&mut host, &step["msg"], Instant::now());
+        } else if step["event"] == "the module goes away" {
+            host.module_gone(M, "restarting");
+        } else if let Some(expect) = step.get("expect") {
+            if let Some(n) = expect.get("rows_under_art") {
+                assert_eq!(rows(&host) as u64, n.as_u64().unwrap());
+                checked += 1;
+            }
+            if expect["marks"] == "none" {
+                let list = host.children(&art()).unwrap();
+                assert!(list
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.rows)
+                    .all(|r| r.mark == Mark::None && r.said.is_none()));
+            }
+            assert!(host.children(&PanelKey::new(M, "other")).is_none());
+        }
+    }
+    assert_eq!(checked, 3);
+}
+
+/// Replays a transcript's `ui.child.open` calls: each hub message must be the host's next call
+/// (made by `press`), and each module answer goes back to it.
+fn replay(host: &mut PanelHost, name: &str, mut press: impl FnMut(&mut PanelHost, &Value)) {
+    let all = steps(name);
+    let mut waiting = None;
+    for (i, step) in all.iter().enumerate() {
+        let msg = &step["msg"];
+        match step["from"].as_str() {
+            Some("hub") if msg["method"] == "ui.child.open" => {
+                press(host, &msg["params"]);
+                let mut calls = host.take_child_calls();
+                assert_eq!(calls.len(), 1, "step {i}");
+                let call = calls.remove(0);
+                assert_eq!(serde_json::to_value(&call.params).unwrap(), msg["params"]);
+                waiting = Some(call.seq);
+            }
+            Some("module") if msg.get("result").is_some() => {
+                let result = serde_json::from_value(msg["result"].clone()).unwrap();
+                host.child_result(waiting.take().unwrap(), Ok(result));
+            }
+            Some("module") if msg.get("error").is_some() => {
+                let data = &msg["error"]["data"];
+                host.child_result(
+                    waiting.take().unwrap(),
+                    Err(ChildError {
+                        id: data["id"].as_str().map(String::from),
+                        reason: data["reason"].as_str().unwrap_or_default().into(),
+                    }),
+                );
+            }
+            Some("module") => notify(host, msg, Instant::now()),
+            _ => {}
+        }
+    }
+    assert!(waiting.is_none());
+}
+
+#[test]
+fn transcript_child_open() {
+    let mut host = host();
+    let first = child("study-1");
+    replay(&mut host, "child-open", |host, params| {
+        if params["new"] == true {
+            host.new_child(&art());
+        } else {
+            assert!(host.open_child(&child("study-1"), "Blue study"));
+            // On screen before the answer: the app hears nothing of it yet.
+            host.set_visible(&[child("study-1")]);
+            assert_eq!(*phase(host, &child("study-1")), ChildPhase::Opening);
+            assert!(visibility_of(host, "art.study-1").is_empty());
+        }
+    });
+    assert_eq!(*phase(&host, &first), ChildPhase::Ready);
+    assert_eq!(words(&host, &first), "Blue study, ready");
+    assert_eq!(
+        visibility_of(&mut host, "art.study-1"),
+        [Visibility::Visible]
+    );
+    let new = child("study-4");
+    assert_eq!(host.take_child_tabs(), [ChildTab::Open(new.clone())]);
+    assert_eq!(host.panel(&new).unwrap().title, "New study");
+    assert_eq!(words(&host, &new), "Nothing here yet");
+}
+
+#[test]
+fn transcript_child_open_gone() {
+    let mut host = host();
+    let key = child("study-9");
+    replay(&mut host, "child-open-gone", |host, _| {
+        assert!(host.open_child(&child("study-9"), "Old study"));
+    });
+    assert_eq!(
+        *phase(&host, &key),
+        ChildPhase::Gone("This study was deleted. Close the tab.".into())
+    );
+    let refused = host
+        .patch(M, &set_words("art.study-9", "late"), Instant::now())
+        .unwrap_err();
+    assert_eq!(refused.id.id(), ErrorId::UiUndeclared.id());
+    host.close_child_tab(&key);
+    assert!(host.panel(&key).is_none());
+    assert_eq!(host.take_child_tabs(), [ChildTab::Close(key)]);
+}
+
+#[test]
+fn transcript_child_set() {
+    let mut host = host();
+    let key = child("study-1");
+    replay(&mut host, "child-set", |host, _| {
+        assert!(host.open_child(&child("study-1"), "Blue study"));
+    });
+    assert_eq!(host.panel(&key).unwrap().title, "Blue study (2)");
+    assert_eq!(words(&host, &key), "Second pass, done");
+    assert!(host.panel(&child("study-2")).is_none());
+}
+
+// ---- beyond the transcripts ----
+
+#[test]
+fn a_hidden_child_page_keeps_taking_patches_and_a_closed_one_keeps_its_place() {
+    let mut host = host();
+    let key = child("a");
+    open_ready(&mut host, &key, "A");
+    host.set_visible(&[]);
+    assert_eq!(visibility_of(&mut host, "art.a"), [Visibility::Hidden]);
+    host.patch(M, &set_words("art.a", "while hidden"), Instant::now())
+        .unwrap();
+    assert_eq!(words(&host, &key), "while hidden");
+
+    host.view_mut(&key)
+        .scroll
+        .insert("root".into(), [0.0, 40.0]);
+    host.close_panel(&key);
+    assert!(host.panel(&key).is_none(), "the tree goes");
+    assert_eq!(visibility_of(&mut host, "art.a"), [Visibility::Closed]);
+    open_ready(&mut host, &key, "A");
+    assert_eq!(host.view(&key).unwrap().scroll["root"], [0.0, 40.0]);
+
+    // Only the last closed pages keep their place.
+    host.close_panel(&key);
+    for i in 0..KEPT_CLOSED {
+        let other = child(&format!("n-{i}"));
+        open_ready(&mut host, &other, "N");
+        host.close_panel(&other);
+    }
+    assert!(host.view(&key).is_none());
+}
+
+#[test]
+fn the_open_cap_closes_the_least_recently_shown_page_never_an_unsaved_one() {
+    let mut host = host();
+    let keys: Vec<PanelKey> = (0..OPEN_PAGES).map(|i| child(&format!("p-{i}"))).collect();
+    for k in &keys {
+        open_ready(&mut host, k, "P");
+    }
+    let dirty = |host: &mut PanelHost, k: &PanelKey| {
+        let b: UiBadge =
+            serde_json::from_value(json!({"panel": k.panel, "badge": "dirty"})).unwrap();
+        host.set_badge(M, &b);
+    };
+    dirty(&mut host, &keys[0]);
+    // Shown just now, so no longer the least recently used.
+    host.set_visible(std::slice::from_ref(&keys[1]));
+    host.set_visible(&[]);
+    host.take_child_tabs();
+    open_ready(&mut host, &child("more"), "More");
+    assert_eq!(host.take_child_tabs(), [ChildTab::Close(keys[2].clone())]);
+    assert!(host.panel(&keys[0]).is_some());
+
+    let open: Vec<PanelKey> = keys
+        .iter()
+        .cloned()
+        .chain([child("more")])
+        .filter(|k| host.panel(k).is_some())
+        .collect();
+    assert_eq!(open.len(), OPEN_PAGES);
+    for k in &open {
+        dirty(&mut host, k);
+    }
+    assert!(!host.open_child(&child("one-too-many"), "No"));
+    assert!(host.take_child_calls().is_empty());
+    assert_eq!(
+        host.panel(&art()).unwrap().notice.as_deref(),
+        Some("Close a Art page with unsaved changes first.")
+    );
+}
+
+#[test]
+fn a_new_instance_is_asked_again_and_the_same_one_keeps_its_pages() {
+    let mut host = host();
+    let key = child("a");
+    open_ready(&mut host, &key, "A");
+    register(&mut host, "inst-1");
+    assert!(host.take_child_calls().is_empty());
+    assert_eq!(*phase(&host, &key), ChildPhase::Ready);
+
+    host.module_gone(M, "restarting");
+    assert!(matches!(
+        host.panel(&key).unwrap().state,
+        PanelState::Greyed(_)
+    ));
+    assert_eq!(words(&host, &key), "ready", "the tree stays while away");
+    register(&mut host, "inst-2");
+    let calls = host.take_child_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].params.panel, "art.a");
+    assert_eq!(*phase(&host, &key), ChildPhase::Opening);
+    host.child_result(calls[0].seq, Ok(opened("A", "again")));
+    assert_eq!(words(&host, &key), "again");
+    assert!(host.panel(&key).unwrap().live());
+}
+
+#[test]
+fn a_page_opened_while_the_app_is_away_waits_and_new_says_so() {
+    let mut host = host();
+    host.module_gone(M, "off");
+    let key = child("a");
+    assert!(host.open_child(&key, "A"));
+    assert!(host.take_child_calls().is_empty());
+    assert_eq!(*phase(&host, &key), ChildPhase::Waiting);
+    assert!(matches!(
+        host.panel(&key).unwrap().state,
+        PanelState::Cold { .. }
+    ));
+    host.new_child(&art());
+    assert!(host.take_child_calls().is_empty());
+    assert_eq!(
+        host.panel(&art()).unwrap().notice.as_deref(),
+        Some("Art isn't running. Start it, then try again.")
+    );
+    register(&mut host, "inst-2");
+    assert_eq!(host.take_child_calls().len(), 1);
+    assert_eq!(*phase(&host, &key), ChildPhase::Opening);
+}
+
+#[test]
+fn a_refused_page_says_why_and_tries_again() {
+    let mut host = host();
+    let key = child("a");
+    assert!(host.open_child(&key, "A"));
+    let call = host.take_child_calls().pop().unwrap();
+    host.child_result(call.seq, Err(ChildError::default()));
+    assert_eq!(
+        *phase(&host, &key),
+        ChildPhase::Refused(CHILD_NO_ANSWER.into())
+    );
+    host.retry_child(&key);
+    let again = host.take_child_calls().pop().unwrap();
+    assert!(again.seq > call.seq);
+    // The answer to the first call no longer counts.
+    host.child_result(call.seq, Ok(opened("A", "stale")));
+    assert_eq!(*phase(&host, &key), ChildPhase::Opening);
+    host.child_result(again.seq, Ok(opened("A", "ready")));
+    assert_eq!(words(&host, &key), "ready");
+
+    // New refused: the reason shows on the parent page and no page opens.
+    host.new_child(&art());
+    let new = host.take_child_calls().pop().unwrap();
+    host.child_result(
+        new.seq,
+        Err(ChildError {
+            id: None,
+            reason: "No room left. Delete a study.".into(),
+        }),
+    );
+    assert_eq!(
+        host.panel(&art()).unwrap().notice.as_deref(),
+        Some("No room left. Delete a study.")
+    );
+    assert!(host.take_child_tabs().is_empty());
+}

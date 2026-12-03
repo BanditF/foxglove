@@ -16,7 +16,8 @@ use serde_json::{json, Map, Value};
 use crate::Plugin;
 
 /// A message from Hideout for the plugin's panels: a `ui.event` call (with `id`, answer it with
-/// [`Plugin::reply`]) or a `ui.visibility` notification.
+/// [`Plugin::reply`]), a `ui.child.open` call (§5.10; answer it with [`Plugin::answer`]) or a
+/// `ui.visibility` notification.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiIn {
     pub method: String,
@@ -46,6 +47,18 @@ impl UiIn {
         (self.method == "ui.visibility")
             .then(|| self.params.get("state") == Some(&json!("visible")))
     }
+}
+
+/// A `page` tree's root that opens at its end and follows it while it grows (§5.2, v1.33).
+pub fn follow_end(mut root: Value) -> Value {
+    root["props"]["follow_end"] = Value::Bool(true);
+    root
+}
+
+/// The data of a refused `ui.child.open` that says the thing is gone (§5.10): the hub shows
+/// `reason` on the page with its own **Close tab** button.
+pub fn child_gone(reason: &str) -> Value {
+    json!({"id": "ui.gone", "reason": reason})
 }
 
 /// What a tile's button does (contract §5.2, v1.4).

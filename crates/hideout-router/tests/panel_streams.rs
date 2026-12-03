@@ -188,12 +188,24 @@ fn the_room_map_streams_to_the_panel_host_while_the_router_stays_idle() {
     assert_eq!(opens.len(), 1);
     for o in opens {
         let StreamCommand::Open {
-            module, channel, ..
+            key,
+            module,
+            channel,
+            ..
         } = o
         else {
             unreachable!()
         };
-        hub.act(|r| r.open_host_channel(&module, &channel, Instant::now()));
+        // As the app's feed does it: the call names the panel and node that ask (v1.33).
+        hub.act(|r| {
+            r.open_stream_channel(
+                &module,
+                &channel,
+                &key.panel.panel,
+                &key.node,
+                Instant::now(),
+            )
+        });
     }
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

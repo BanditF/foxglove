@@ -1,0 +1,50 @@
+{
+  "name": "child-open-gone",
+  "module": "foxglove.example-art",
+  "spec": [
+    "5.10",
+    "15"
+  ],
+  "description": "ui.child.open (v1.33) for a child that no longer exists: data.id ui.gone, and the page shows data.reason with the hub's Close tab. A patch to that page is refused.",
+  "steps": [
+    {
+      "event": "user opens a restored tab for 'Old study' under Art"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "method": "ui.child.open",
+        "params": {
+          "panel": "art.study-9"
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "error": {
+          "code": 5,
+          "message": "refused",
+          "data": {
+            "id": "ui.gone",
+            "reason": "This study was deleted. Close the tab."
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "page_shows": "This study was deleted. Close the tab.",
+        "buttons": [
+          "Close tab"
+        ]
+      }
+    }
+  ]
+}

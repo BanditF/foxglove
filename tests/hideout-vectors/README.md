@@ -1,7 +1,7 @@
 # Hideout shared test vectors (#906)
 
 Vendored by the hub, the Foxglove modules and Vulpes. Spec: [`docs/hideout-contract.md`](../../docs/hideout-contract.md)
-(section 16 sets this folder). Contract version 1.32. **No implementation lives here.**
+(section 16 sets this folder). Contract version 1.33. **No implementation lives here.**
 
 Rules (spec 16, 13.2):
 - A reader MUST pass every vector. A spec change that changes a result changes the vector in the same PR.
@@ -40,13 +40,13 @@ Each manifest and legacy file is **one whole file in, one result out**. Error id
 | `trust/archives/`, `trust/folders/` | the signed archives and unpacked folders the catalogs pin | 12.4 |
 | `trust/keys/` | TEST-ONLY public keys | 12 |
 | `config/` | `hideout.toml` `[[sources]]` and `[[trust.anchors]]` tables, valid, overlapping, and the four `config.*` errors; (v1.6) the `[windows]` pop-out placement table (`windows.*`, read on its own), valid and `config.windows`, and a broken `[windows]` the sources reader passes over | 2.5, 13.4, 13.6 |
-| `panels/` | `ui.register` trees: all node types, under the caps, over each cap, an unknown node type, one bad panel with a good one; (v1.4) `tone`, button `opens` and `action` (an index `context.actions` lists the module's `[[actions]]`), the tile caps; (v1.5) canvas and image sizes, `scaling`, `stale_after_ms`, `mono`, a `markdown` stream, a streamed image's `label`, no streams in a tile; (v1.8) `at-cap-*` and `over-cap-*`: each page cap (nodes, depth, text bytes, canvas shapes, table rows, streams) at the cap and one over; (v1.31) the `slider`, `color` and button props, and `secret` on `text_input`; (v1.32) `send` and `panel:<id>#<node id>` | 5.2, 5.4, 5.5 |
+| `panels/` | `ui.register` trees: all node types, under the caps, over each cap, an unknown node type, one bad panel with a good one; (v1.4) `tone`, button `opens` and `action` (an index `context.actions` lists the module's `[[actions]]`), the tile caps; (v1.5) canvas and image sizes, `scaling`, `stale_after_ms`, `mono`, a `markdown` stream, a streamed image's `label`, no streams in a tile; (v1.8) `at-cap-*` and `over-cap-*`: each page cap (nodes, depth, text bytes, canvas shapes, table rows, streams) at the cap and one over; (v1.31) the `slider`, `color` and button props, and `secret` on `text_input`; (v1.32) `send` and `panel:<id>#<node id>`; (v1.33) `ui.children` lists and a `follow_end` below the root | 5.2, 5.4, 5.5, 5.10 |
 | `facts/supervisor-facts.json` | (v1.4) the supervisor's `module.<id>.restart`, `.recovery`, `.previous` and `.failed` values, valid and invalid rows | 7.8 |
 | `frames/panel-frames.json` | binary stream frames as hex: image, canvas, text, length mismatches; (v1.5) a multibyte character, and a text frame split inside one (dropped) | 5.4, 8.4 |
 | `channels/channel-wire.json` | (v1.4) the channel wire as hex streams (the nonce first, `u32` LE framing, the 256-byte and 64 MiB caps, truncation) with the end each reaches, and which pipe names a consumer may connect to | 8.4 |
 | `transcripts/lifecycle/` | `initialize` (module, tool, bad token, hub not served, not first), `module.register`/`module.ready`, re-registration, `ui.undeclared`, 30 s ready timeout, errors -32601, 2, 4, 8, bad hub minor (7), late reply after timeout, malformed JSON (-32700), module crash mid-call, duplicate request id and oversized line (v1.2) | 7.5, 8.1, 8.8 |
 | `transcripts/swap/` | hot swap overlap and handover, drain `done`, `busy`, Force, Not now, `module.idle`, key action queued during a swap | 7.6 |
-| `transcripts/ui/` | `ui.patch`, `ui.event` refusal, `ui.asset.put`, `ui.window.open`, `action.invoke`, `settings.get`/`set`, `hub.notify`, `ui.badge`, `ui.visibility` (v1.3; tiles too, v1.4) | 5.3, 5.9, 8.8 |
+| `transcripts/ui/` | `ui.patch`, `ui.event` refusal, `ui.asset.put`, `ui.window.open`, `action.invoke`, `settings.get`/`set`, `hub.notify`, `ui.badge`, `ui.visibility` (v1.3; tiles too, v1.4); (v1.33) child pages: `ui.children`, `ui.child.open` (and `ui.gone`), `ui.child.set` | 5.3, 5.9, 5.10, 8.8 |
 | `transcripts/stream/` | a live panel stream grant, `channel.open`/`channel.create`, denial, offer rejected, a provider's bad pipe (v1.4); (v1.5) text restored on visible, reopens then "Stopped updating" | 5.4, 8.4 |
 | `transcripts/facts/`, `modules/`, `mcp/`, `gpu/` | facts, `modules.*`, required-by, MCP and private modules, GPU methods | 8.8, 9, 8.9, 13.5 |
 | `transcripts/net/`, `audio/` | (v1.12) the host services' refusals: `net.open` without its grant (`net.denied`), with a bad argument (`net.argument`), and `net.send` to a stream the caller doesn't hold (`net.stream`); `audio.inputs.set_mute` without `audio.inputs.mute` (`audio.denied`) | 8.10, 8.11 |

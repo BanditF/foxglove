@@ -21,7 +21,9 @@
           "channel": "previews",
           "consumer": "hub.panel-host",
           "consumer_pid": 4242,
-          "nonce": "n-1234"
+          "nonce": "n-1234",
+          "panel": "live",
+          "node": "map"
         }
       },
       "why": "the hub checked channel.open:foxglove.example-art/previews for its panel host (same grant as the module's channel.offer)"

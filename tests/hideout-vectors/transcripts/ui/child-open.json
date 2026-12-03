@@ -1,0 +1,108 @@
+{
+  "name": "child-open",
+  "module": "foxglove.example-art",
+  "spec": [
+    "5.10",
+    "8.8"
+  ],
+  "description": "ui.child.open (v1.33): the user opens a row, the hub asks for the page's tree and the module answers; the hub sends the page's ui.visibility after the answer. New asks with new: true and the answer names the child.",
+  "steps": [
+    {
+      "event": "user opens the row 'Blue study' under Art"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "method": "ui.child.open",
+        "params": {
+          "panel": "art.study-1"
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "result": {
+          "title": "Blue study",
+          "tree": {
+            "type": "column",
+            "id": "root",
+            "props": {
+              "follow_end": true
+            },
+            "children": [
+              {
+                "type": "text",
+                "id": "words",
+                "props": {
+                  "text": "Blue study, ready"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "page": "art.study-1",
+        "then_hub_sends": "ui.visibility visible"
+      }
+    },
+    {
+      "event": "user presses New study"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 41,
+        "method": "ui.child.open",
+        "params": {
+          "panel": "art",
+          "new": true
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 41,
+        "result": {
+          "child": "study-4",
+          "title": "New study",
+          "tree": {
+            "type": "column",
+            "id": "root",
+            "props": {
+              "follow_end": true
+            },
+            "children": [
+              {
+                "type": "text",
+                "id": "words",
+                "props": {
+                  "text": "Nothing here yet"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "page": "art.study-4"
+      }
+    }
+  ]
+}

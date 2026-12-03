@@ -141,7 +141,7 @@ impl StreamIo {
     }
 
     /// Feeds what the readers sent into `streams`, runs its due reopens, closes what it closed,
-    /// and returns the opens for the router (`Router::open_host_channel(module, channel)`;
+    /// and returns the opens for the router (`Router::open_stream_channel`;
     /// hand its `Out::HostChannel` answer to [`StreamIo::granted`]). Returns whether anything
     /// on screen changed.
     pub fn pump(&mut self, streams: &mut Streams, now: Instant) -> (bool, Vec<StreamCommand>) {

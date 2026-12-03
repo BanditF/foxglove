@@ -1,0 +1,143 @@
+{
+  "name": "child-set",
+  "module": "foxglove.example-art",
+  "spec": [
+    "5.10",
+    "5.3"
+  ],
+  "description": "ui.child.set (v1.33) replaces the tree and title of an open child page; ui.patch works on it as on any page. For a page that is not open it is ignored.",
+  "steps": [
+    {
+      "event": "user opens the row 'Blue study' under Art"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "method": "ui.child.open",
+        "params": {
+          "panel": "art.study-1"
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "result": {
+          "title": "Blue study",
+          "tree": {
+            "type": "column",
+            "id": "root",
+            "props": {
+              "follow_end": true
+            },
+            "children": [
+              {
+                "type": "text",
+                "id": "words",
+                "props": {
+                  "text": "Blue study, ready"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.child.set",
+        "params": {
+          "panel": "art.study-1",
+          "title": "Blue study (2)",
+          "tree": {
+            "type": "column",
+            "id": "root",
+            "props": {
+              "follow_end": true
+            },
+            "children": [
+              {
+                "type": "text",
+                "id": "words",
+                "props": {
+                  "text": "Second pass"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.patch",
+        "params": {
+          "panel": "art.study-1",
+          "ops": [
+            {
+              "op": "set",
+              "node": "words",
+              "props": {
+                "text": "Second pass, done"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expect": {
+        "title": "Blue study (2)",
+        "words": "Second pass, done"
+      }
+    },
+    {
+      "event": "variant: ui.child.set for a page that is not open"
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.child.set",
+        "params": {
+          "panel": "art.study-2",
+          "tree": {
+            "type": "column",
+            "id": "root",
+            "props": {
+              "follow_end": true
+            },
+            "children": [
+              {
+                "type": "text",
+                "id": "words",
+                "props": {
+                  "text": "Never shown"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "hub": "ignores and logs",
+        "errors": null
+      }
+    }
+  ]
+}

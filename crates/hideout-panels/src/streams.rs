@@ -149,7 +149,7 @@ pub enum Look {
 }
 
 /// What the hub does for the streams: open a channel through the router
-/// (`Router::open_host_channel`), or close the pipe it reads.
+/// (`Router::open_stream_channel`), or close the pipe it reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamCommand {
     Open {

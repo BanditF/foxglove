@@ -1,5 +1,5 @@
 {
-  "hub": "1.9",
+  "hub": "1.10",
   "icons": [
     "module",
     "battery",
@@ -59,7 +59,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.32",
+  "spec": "1.33",
   "streams": {
     "nodes": [
       "canvas",
@@ -629,8 +629,22 @@
             "null"
           ]
         },
+        "node": {
+          "description": "(v1.33) The id of that node.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "nonce": {
           "type": "string"
+        },
+        "panel": {
+          "description": "(v1.33) The panel whose stream node asks, when the hub's panel host is the consumer. A\nprovider may ignore it.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -682,6 +696,27 @@
         "nonce"
       ],
       "title": "ChannelOpened",
+      "type": "object"
+    },
+    "messages.ChildOpened": {
+      "description": "The result of [`UiChildOpen`]. `child` names the new child, with `new: true` only.",
+      "properties": {
+        "child": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "tree": true
+      },
+      "required": [
+        "title",
+        "tree"
+      ],
+      "title": "ChildOpened",
       "type": "object"
     },
     "messages.DrainResult": {
@@ -1155,6 +1190,162 @@
         "badge"
       ],
       "title": "UiBadge",
+      "type": "object"
+    },
+    "messages.UiChildOpen": {
+      "description": "`ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`\n(`<parent>.<child>`), or with `new: true` a new child of the page `panel`.",
+      "properties": {
+        "new": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "panel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "title": "UiChildOpen",
+      "type": "object"
+    },
+    "messages.UiChildSet": {
+      "description": "`ui.child.set` (M → H, notification, v1.33, §5.10): replaces the tree of one open child page.",
+      "properties": {
+        "panel": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tree": true
+      },
+      "required": [
+        "panel",
+        "tree"
+      ],
+      "title": "UiChildSet",
+      "type": "object"
+    },
+    "messages.UiChildren": {
+      "$defs": {
+        "ChildGroup": {
+          "description": "A titled group of rows in a child list (v1.33, §5.10).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rows": {
+              "items": {
+                "$ref": "#/$defs/ChildRow"
+              },
+              "type": "array"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "rows"
+          ],
+          "type": "object"
+        },
+        "ChildRow": {
+          "description": "One row of a child list (v1.33, §5.10). It opens as the child page `<panel>.<id>`.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "mark": {
+              "$ref": "#/$defs/Mark",
+              "default": "none"
+            },
+            "said": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ],
+          "type": "object"
+        },
+        "Mark": {
+          "description": "The mark of a row in a page's child list (v1.33, §5.10). A mark other than `none` comes with\nthe row's `said`, the words that say it.",
+          "oneOf": [
+            {
+              "const": "none",
+              "description": "No mark.",
+              "type": "string"
+            },
+            {
+              "const": "running",
+              "description": "Something is going on (a ring).",
+              "type": "string"
+            },
+            {
+              "const": "attention",
+              "description": "Something wants a look (a dot).",
+              "type": "string"
+            },
+            {
+              "const": "ok",
+              "description": "Done, or well.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "`ui.children` (M → H, notification, v1.33, §5.10): the list under one of the module's `page`\npanels. It replaces the list before it.",
+      "properties": {
+        "groups": {
+          "items": {
+            "$ref": "#/$defs/ChildGroup"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "The words of a last row that asks for more; absent: no such row.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "new": {
+          "description": "The words of the hub's own New button; absent: no button.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "panel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "panel",
+        "groups"
+      ],
+      "title": "UiChildren",
       "type": "object"
     },
     "messages.UiEvent": {

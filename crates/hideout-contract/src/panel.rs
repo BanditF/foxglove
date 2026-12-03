@@ -322,7 +322,19 @@ fn check_send_props(node: &Node) -> Result<(), String> {
     }
 }
 
-/// Checks the v1.4, v1.5, v1.29, v1.31 and v1.32 props of one node (§5.2): `tone` is a string; a
+/// Checks the v1.33 `follow_end` prop (§5.2): a boolean, on the root of a `page` panel's tree.
+fn check_follow_end(slot: Slot, root: bool, node: &Node) -> Result<(), String> {
+    match node.props.get("follow_end") {
+        None => Ok(()),
+        Some(_) if !root || slot != Slot::Page => {
+            Err("follow_end is for the root of a page panel".into())
+        }
+        Some(v) if !v.is_boolean() => Err("follow_end is true or false".into()),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Checks the v1.4, v1.5, v1.29, v1.31, v1.32 and v1.33 props of one node (§5.2): `tone` is a string; a
 /// button's `disabled` is a boolean; a button has at most one of `opens` (a target of its own
 /// module), `action` (an action id) and `launch` (a `[[launch]]` id, on the `page` panel only);
 /// the stream and size props of [`check_stream_props`]. `actions` and `launches` are the module's
@@ -330,6 +342,7 @@ fn check_send_props(node: &Node) -> Result<(), String> {
 fn check_props(
     panel: &str,
     slot: Slot,
+    root: bool,
     node: &Node,
     actions: Option<&[String]>,
     launches: Option<&[String]>,
@@ -341,6 +354,7 @@ fn check_props(
         }
     }
     check_stream_props(node)
+        .and_then(|()| check_follow_end(slot, root, node))
         .and_then(|()| check_control_props(node))
         .and_then(|()| check_secret_props(node))
         .and_then(|()| check_send_props(node))
@@ -477,7 +491,7 @@ pub fn validate_known(
                 return over("tile buttons");
             }
         }
-        check_props(&panel.id, panel.slot, node, actions, launches)?;
+        check_props(&panel.id, panel.slot, depth == 1, node, actions, launches)?;
         stack.extend(node.children.iter().map(|c| (c, depth + 1)));
     }
     Ok(())

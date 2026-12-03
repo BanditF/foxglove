@@ -69,6 +69,7 @@ error_ids! {
     UiProp => "ui.prop",
     UiAction => "ui.action",
     UiLaunch => "ui.launch",
+    UiGone => "ui.gone",
     LifecycleApi => "lifecycle.api",
     LifecycleRequires => "lifecycle.requires",
     LifecycleRequiredBy => "lifecycle.required-by",

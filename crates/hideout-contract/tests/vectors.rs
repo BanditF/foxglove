@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 
 use hideout_contract::capability::{check_grantable, Capability, Holder, Source};
 use hideout_contract::channel::{is_channel_pipe_in, read_stream};
+use hideout_contract::children;
 use hideout_contract::config::{Config, Windows};
 use hideout_contract::frame::{decode_wire, Frame};
-use hideout_contract::messages::{check_hub_fact, check_message};
+use hideout_contract::messages::{check_hub_fact, check_message, UiChildren};
 use hideout_contract::module::{read_dir, Context, Module};
 use hideout_contract::panel::{parse_message, register_known, Register, LIMITS};
 use hideout_contract::Version;
@@ -130,6 +131,16 @@ fn panels(file: &Path, expected: &Value) -> Result<(), String> {
         }
         Err(e) => return Err(e),
     };
+    // A list under a page (v1.33) is judged whole.
+    if msg["method"] == "ui.children" {
+        let list: UiChildren =
+            serde_json::from_value(msg["params"].clone()).map_err(|e| e.to_string())?;
+        return match (expected["result"].as_str(), children::accept(list)) {
+            (Some("valid"), Ok(_)) => check_message(&msg).map(|_| ()),
+            (Some("invalid"), Err(e)) if expected["id"] == e.id.id() => Ok(()),
+            (_, got) => Err(format!("the list reads as {got:?}")),
+        };
+    }
     check_message(&msg)?;
     let params: Register =
         serde_json::from_value(msg["params"].clone()).map_err(|e| e.to_string())?;

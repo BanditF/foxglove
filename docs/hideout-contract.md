@@ -1,6 +1,8 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.32** (v1.31 plus the `send` prop of `text_input` and the button
+Status: spec, contract version **1.33** (v1.32 plus child pages, a list under a `page` panel
+whose rows open as pages, the `follow_end` prop of a page and `panel` and `node` on
+`channel.create`, #1694; v1.32 was v1.31 plus the `send` prop of `text_input` and the button
 target `panel:<id>#<node id>`, #1711; v1.31 was v1.30 plus more props on `slider` and `color` and the button
 targets `apps` and `panel:<id>`, #1696, and `secret` on `text_input`, #1693; v1.30 was v1.29 plus the optional `label` of a `[[launch]]` entry and the
 hub-made cold page of an app that has not drawn its page yet, #1218; v1.29 was v1.28 plus `[[launch]]` and the button prop `launch`,
@@ -29,6 +31,11 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.33** (#1694, a list under a page and pages opened from it), hub 1.10: `ui.children`,
+  `ui.child.open` and `ui.child.set` (§5.10), the `page` root prop `follow_end` (§5.2), the
+  optional `panel` and `node` of `channel.create` (§8.4) and the error id `ui.gone` (§15). A
+  panel id with a `.` in `ui.register` is `ui.undeclared`, as it was: it names a child page. No
+  manifest key and no permission.
 - **1.28, clarification** (#1640, an app's own entry): an installed app uses its own source's
   entry (§12.5), at a launch, for what it provides and when going back. A kept previous version
   its source no longer lists, or can't be asked about now, is not offered; new hub facts
@@ -624,6 +631,8 @@ The hub MUST NOT contain:
   field is never part of it (§5.2).
 - A cold panel draws from the cache at once, with "Starting…" in its header and its controls
   disabled until `module.ready`. Then the live tree replaces it in place.
+- (v1.33) The list under a page and the trees of its open child pages (§5.10) belong to the
+  cache. A cached list is drawn without marks until the app sends a list again.
 - **The cold page (v1.30):** an app whose manifest declares a `page` panel but which has not
   registered one (it is not running, or has not drawn yet) has that page drawn by the hub from
   the manifest: its title and icon, one line that says why nothing is drawn yet, and one button
@@ -1392,6 +1401,12 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   `value` or `multiline: true`, and `secret` must be a boolean: otherwise `ui.prop`. A module MUST
   NOT send `secret` to a hub below 1.8 (an older hub ignores the prop and would draw the text in
   clear).
+- **`follow_end` (v1.33)** on the root of a `page` panel's tree: `true` opens the page at its
+  end and keeps it at the end while it grows, until the user scrolls up; scrolled back to the
+  end, it follows again. A page that was at its end when it was hidden comes back at its new
+  end; otherwise it comes back where it was. A value that isn't a boolean, or the prop on any
+  other node or slot, is `ui.prop`, so a module sends it only to `hub` 1.10: an older hub
+  ignores it and opens the page at the top.
 
 ### 5.3 Updates, input and assets
 
@@ -1604,11 +1619,60 @@ stays the launcher; the tabs are what is open. UX, states and wording: [hideout-
 - **Hub-owned, not in the contract:** tab order, the active tab and which tabs to restore after
   a restart live in the hub's own files (§2.3). (v1.6) Pop-out placement is hub-owned too, but its
   file shape is written down (`[windows]`, §2.5) so the hub's readers agree; no module reads it. A module can't open, close
-  or reorder tabs; it can ask for attention with a badge or `hub.notify`.
+  or reorder tabs; it can ask for attention with a badge or `hub.notify`. (v1.33) A child page
+  (§5.10) is opened by the user; the app only answers for it.
 - **States:** a tab shows its module's state (§7.8) from `module.<id>.state`: a spinner for
   `starting`, `updating` and `restarting`, a warning mark for `crash-stopped`, `install-failed`,
   `needs-hub` and `quarantined`, greyed for `off`. The panel's header has the reason and the ways
   out. A removed module's tabs close.
+
+### 5.10 Child pages (v1.33)
+
+An app may give one of its `page` panels a list: titled groups of rows, each with a title and
+perhaps a mark. A row opens as a page of its own, a **child page**. The hub gives no meaning to a
+row: it is a title, a mark and words from the app. Every word is untrusted plain text.
+
+- **`ui.children {panel, new?, groups, more?}`** (M → H, notification) is the list under the page
+  panel `panel`; it replaces the list before it. `groups` is at most 32 of `{id, title, note?,
+  rows}`, and `rows` at most 500 over all groups, of `{id, title, mark?, said?}`. Ids are 1 to 64
+  of `a-z`, `0-9` and `-`; group ids are unique in the list and row ids in their group (one row
+  may be in two groups). `title` is at most 60 characters, `said` 40, `note` 120, `new` and `more`
+  40; the hub cleans control, format and bidi characters (as for tray items, §5.1) and cuts what is
+  longer. A title with nothing left is `ui.prop`. `mark` is `none` (the default), `running`,
+  `attention` or `ok`; a mark other than `none` without `said`, the words that say it, is
+  `ui.prop`, so that a mark never stands on its colour alone. `new` is the words of a button for a
+  new child, `more` the words of a last row that asks for more; absent: no button, no row. A list
+  over a count is `ui.limits`. A list that fails a check, or names a panel that is not one of the
+  app's registered pages, is dropped whole and logged; the list before it stays. A module
+  SHOULD send no more than the patch rate (§5.3). While the app is away the hub draws the last
+  list without marks.
+- **A child page** is the page panel `<panel>.<child id>`. Item ids have no `.`, so it never
+  collides with a declared panel. Everything per panel applies to it unchanged: `ui.patch`,
+  `ui.event`, `ui.visibility`, `ui.badge`, streams, view state, pop-out and `[windows]` (§2.5).
+  Its tree is checked as any page tree is, with the page caps (§5.5), each page on its own.
+- **`ui.child.open {panel, new?}`** (H → M, call) asks for a child page's tree: when the user
+  opens a row, with `{panel: <parent>, new: true}` when the user presses the New button, and again
+  for every open child page after the module registers as a new instance. The result is
+  `{title, tree}`, and for `new` also `child`, the new child's id, whose page `<parent>.<child>`
+  the hub then opens. The hub sends the page's `ui.visibility` after the answer. An error carries
+  `data.reason`, at most 64 bytes that say what to do, shown on the page with the hub's **Try
+  again**. With `data.id` `ui.gone` the thing is gone: the page shows `data.reason` with the
+  hub's **Close tab**, and a patch to it is refused. For `new`, a reason is shown on the parent
+  page and no page opens.
+- **`ui.child.set {panel, title?, tree}`** (M → H, notification) replaces the tree, and the title
+  if given, of one open child page. View state stays by node id (§5.6). For a page that is not
+  open and answered, or a tree that breaks the contract, it is ignored and logged.
+- **Registration.** `ui.register` doesn't list child pages and doesn't drop the open ones of the
+  same instance. A patch to a child page that is not open and answered is `ui.undeclared`.
+- **Closing.** On `closed` the hub drops the page's tree and ends its streams. It keeps the view
+  state (scroll, typed text) of the last 20 child pages closed, in memory, so that one opened
+  again is where it was.
+- **Caps.** At most 32 child pages of one app are open at once. Opening one more closes the page
+  least recently shown, never one whose badge is `dirty`; when all are, nothing opens and the
+  parent page says why.
+- **Older hubs.** A hub of contract 1.32 or older (`hub` 1.9 or earlier) drops `ui.children` and
+  `ui.child.set` and never sends `ui.child.open`, so a module keeps its page usable without the
+  list there.
 
 ## 6. Capabilities and permissions
 
@@ -3300,6 +3364,8 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   `[[launch]]`, §4.11). (v1.31) Spec 1.31 is `hub` 1.8 (the button targets `apps` and
   `panel:<id>`, the new `slider` and `color` props and `secret`, §5.2). (v1.32) Spec 1.32 is `hub`
   1.9 (the `send` prop of `text_input` and the button target `panel:<id>#<node id>`, §5.2).
+  (v1.33) Spec 1.33 is `hub` 1.10 (child pages, §5.10, `follow_end`, §5.2, and `panel` and
+  `node` on `channel.create`, §8.4).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -3342,6 +3408,9 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `ui.asset.put` | M → H | call | `{hash, mime, data}` (base64, ≤ 256 KiB) | `{}`; (v1.7) the panel host's refusal as -32602 with `data.id` (§5.3) | — |
 | `ui.window.open` | H → M | call | `{window}` | `{}` | `ui.window` |
 | `ui.badge` (v1.3) | M → H | notification | `{panel, badge: "none" \| "attention" \| "dirty" \| "count", count?}` (`count` ≥ 1 with `count`) | — | the panel is the module's |
+| `ui.children` (v1.33) | M → H | notification | `{panel, new?, groups: [{id, title, note?, rows: [{id, title, mark?, said?}]}], more?}` (§5.10) | — | the panel is the module's |
+| `ui.child.open` (v1.33) | H → M | call | `{panel, new?}` | `{title, tree, child?}`, or an error with `data.reason` and, when the thing is gone, `data.id` `ui.gone` | — |
+| `ui.child.set` (v1.33) | M → H | notification | `{panel, title?, tree}` | — | the panel is the module's |
 | `ui.visibility` (v1.3) | H → M | notification | `{panel, state: "visible" \| "hidden" \| "closed"}` (v1.4: `page` and `tile` panels) | — | — |
 | `action.invoke` | H → M | call | `{action, source: "key" \| "tray" \| "palette" \| "panel"}` (v1.4: `panel` for a button with `action`; (v1.16) `tray` is the user's click on a tray menu item, a user source: a module MUST accept it wherever it accepts `key`) | `{}` | — |
 | `settings.get` | H → M | call | `{}` | `{values: {name: value}}` | — |
@@ -3359,7 +3428,7 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `module.grants` (v1.22) | H → M | notification | `{added, ended?}` (`added`: the grant items the user's Allow just gave this connection, sorted; `ended`: this connection's subscription ids that a narrowing ended) | — | sent only to the connections it is about (never v1 ones): on an Allow, those running the program the Allow is bound to; on a narrowing, those that lost a subscription (`added` empty); grants nothing by itself |
 | `facts.demand` (v1.20) | H → M | notification | `{pattern, subscribers}` (`pattern` one the module registered; `subscribers` = live subscriptions overlapping it, the module's own excluded) | — | sent only to the owner, on the 0 ↔ non-zero edges and once after its register result if already non-zero |
 | `channel.open` | C → H | call | `{module, channel}` | `{pipe, nonce}` | `channel.open:<module>/<channel>` |
-| `channel.create` | H → M | call | `{channel, consumer, nonce}` | `{pipe}` | the provider offers it |
+| `channel.create` | H → M | call | `{channel, consumer, nonce, consumer_pid?, consumer_sid?, panel?, node?}` (v1.33: `panel` and `node` name the stream node that asks, when the hub's panel host consumes; a provider may ignore them, and an older hub doesn't send them) | `{pipe}` | the provider offers it |
 | `channel.closed` (v1.24) | H → M | notification | `{channel, consumer_pid?, reason}` (the consumer may no longer hold the channel, or (v1.25) the provider may no longer offer it: the provider closes its pipes of it for that consumer; `reason` is `"revoked"`) | — | the provider made the pipe |
 
 **Host services (v1.12)**
@@ -3956,9 +4025,10 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `permission.provider` | registering a method the catalog doesn't allow |
 | `permission.list_changed` | (#1178) a grant or deny named a list code that is not the list now (an item, the manifest or the program changed since it was shown); nothing was written |
 | `permission.caller` | (#1178) a grant request over the control pipe from a process that may not grant (inside a module's Job Object, or not `hideout.exe`) |
-| `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]` |
-| `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile) |
-| `ui.prop` | (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]`; (v1.33) a patch to a child page that isn't open |
+| `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile; v1.33: a `ui.children` list with too many groups or rows) |
+| `ui.prop` | (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.gone` | (v1.33) a module's answer to `ui.child.open` for a child that no longer exists (`data.id`) |
 | `ui.action` | (v1.4) a button `action` that names no `[[actions]]` entry of the module |
 | `ui.launch` | (v1.29) a button `launch` that names no `[[launch]]` entry of the module |
 | `lifecycle.api` | a needed API isn't served |
@@ -4031,7 +4101,11 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `panels/invalid/secret-with-value.json`, `panels/invalid/secret-multiline.json` and
 `panels/invalid/secret-not-bool.json`; v1.32: `panels/valid/send.json`,
 `panels/invalid/send-single-line.json`, `panels/invalid/send-not-words.json` and
-`panels/invalid/button-opens-panel-empty-node.json`). The vectors are
+`panels/invalid/button-opens-panel-empty-node.json`; v1.33: `panels/valid/children.json`,
+`panels/invalid/children-mark-unsaid.json`, `panels/invalid/children-bad-id.json`,
+`panels/invalid/children-too-many-rows.json`, `panels/invalid/follow-end-below-root.json`,
+`transcripts/ui/children.json`, `transcripts/ui/child-open.json`,
+`transcripts/ui/child-open-gone.json` and `transcripts/ui/child-set.json`). The vectors are
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).

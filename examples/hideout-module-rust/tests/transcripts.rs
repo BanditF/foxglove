@@ -85,6 +85,12 @@ fn send(inst: &mut Instance, msg: &Value) -> Result<(), String> {
         "ui.patch" => s
             .ui_patch(&serde_json::from_value(params).map_err(parse)?)
             .map(|_| 0),
+        "ui.children" => s
+            .ui_children(&serde_json::from_value(params).map_err(parse)?)
+            .map(|_| 0),
+        "ui.child.set" => s
+            .ui_child_set(&serde_json::from_value(params).map_err(parse)?)
+            .map(|_| 0),
         _ if msg.get("id").is_some() => s.request(method, params),
         _ => s.notify(method, params).map(|_| 0),
     };

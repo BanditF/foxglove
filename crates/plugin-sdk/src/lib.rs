@@ -242,7 +242,10 @@ impl Plugin {
                                 AppWindowEvent::Closed { exe, open }
                             });
                         }
-                    } else if n.method == "ui.event" || n.method == "ui.visibility" {
+                    } else if matches!(
+                        n.method.as_str(),
+                        "ui.event" | "ui.visibility" | "ui.child.open"
+                    ) {
                         // Hideout's panels (contract §5.3, §5.9), through the stdio bridge.
                         let id = n.id.map(|i| serde_json::to_value(i).unwrap_or(Value::Null));
                         let _ = ui_tx.send(ui::UiIn {
@@ -340,7 +343,20 @@ impl Plugin {
         write_line(&self.write, &msg)
     }
 
-    /// Hideout's `ui.event` calls and `ui.visibility` notifications (take it once). Foxglove
+    /// Answers a call whose result holds something: a `ui.child.open` (§5.10) with `Ok` the
+    /// `{title, tree}` (and `child` for a new one), or `Err` the error's data, such as
+    /// `{"reason": …}` or `{"id": "ui.gone", "reason": …}` ([`ui::child_gone`]).
+    pub fn answer(&self, id: &Value, result: std::result::Result<Value, Value>) -> Result<()> {
+        let msg = match result {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(data) => json!({"jsonrpc": "2.0", "id": id, "error": {
+                "code": 5, "message": "refused", "data": data}}),
+        };
+        write_line(&self.write, &msg)
+    }
+
+    /// Hideout's `ui.event` and `ui.child.open` calls and `ui.visibility` notifications (take it
+    /// once). Foxglove
     /// sends none.
     pub fn ui_inbox(&self) -> Option<Receiver<ui::UiIn>> {
         self.ui_inbox

@@ -6,7 +6,8 @@
 
 use crate::assets::Assets;
 use crate::model::{
-    binding, send_words, HostedPanel, Interaction, PanelHost, PanelKey, PanelState,
+    binding, send_words, ChildPage, ChildPhase, HostedPanel, Interaction, PanelHost, PanelKey,
+    PanelState, CHILD_OPENING,
 };
 use crate::secret::{is_secret, SecretText};
 use crate::stream_view::{self, StreamDraw};
@@ -86,22 +87,20 @@ pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -
     // Above the scroll area: why a press was refused, or why the controls are greyed, shows
     // wherever the page is scrolled to.
     let header_panicked = panel_header(host, ui, key, !quiet);
-    // A stopped panel draws no tree: the short page neither takes the kept place nor writes
-    // over it.
+    // A stopped panel draws no tree, nor does a child page the hub words itself (v1.33): the
+    // short page neither takes the kept place nor writes over it.
     let stopped = |host: &PanelHost| {
-        host.panel(key)
-            .is_some_and(|p| matches!(p.state, PanelState::Broken | PanelState::Quarantined))
+        host.panel(key).is_some_and(|p| {
+            matches!(p.state, PanelState::Broken | PanelState::Quarantined)
+                || p.child.as_ref().is_some_and(ChildPage::bare)
+        })
     };
-    let mut area = egui::ScrollArea::vertical()
+    let follow = host.panel(key).is_some_and(|p| follows_end(&p.tree));
+    let area = egui::ScrollArea::vertical()
         .id_salt(node_salt(key, &root))
         .auto_shrink([false, true]);
-    let kept = host
-        .view(key)
-        .filter(|v| v.restore && !stopped(host))
-        .and_then(|v| v.scroll.get(&root));
-    if let Some([x, y]) = kept {
-        area = area.scroll_offset(Vec2::new(*x, *y));
-    }
+    let view = host.view(key).filter(|_| !stopped(host));
+    let area = placed(area, view, &root, follow);
     let body = Body {
         header: false,
         banner: false,
@@ -114,12 +113,90 @@ pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -
         report
     });
     if !stopped(host) {
-        let o = output.state.offset;
-        host.view_mut(key).scroll.insert(root, [o.x, o.y]);
+        keep_place(ui, host.view_mut(key), &root, follow, &output);
     }
     let mut report = output.inner;
     report.panicked |= header_panicked;
     report
+}
+
+/// Whether a page's root asks to stay at its end (`follow_end`, v1.33).
+fn follows_end(n: &Node) -> bool {
+    n.props.get("follow_end") == Some(&Value::Bool(true))
+}
+
+/// A scroll area that takes its kept place back after a rebuild (§5.6). With `follow` (v1.33)
+/// it opens at the end and stays there while its content grows, until the user scrolls up; a
+/// page left at its end comes back at the new one.
+fn placed(
+    area: egui::ScrollArea,
+    view: Option<&ViewState>,
+    id: &str,
+    follow: bool,
+) -> egui::ScrollArea {
+    let kept = view
+        .filter(|v| v.restore && !(follow && v.at_end))
+        .and_then(|v| v.scroll.get(id));
+    match kept {
+        // For this draw the area doesn't stick: egui would take a fresh one to its end.
+        Some([x, y]) => area.scroll_offset(Vec2::new(*x, *y)),
+        None => area.stick_to_bottom(follow),
+    }
+}
+
+/// Keeps a scroll area's offset in the view state, and for a `follow` area whether it is at its
+/// end.
+fn keep_place<R>(
+    ui: &Ui,
+    view: &mut ViewState,
+    id: &str,
+    follow: bool,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+) {
+    let o = output.state.offset;
+    let before = view.scroll.insert(id.to_string(), [o.x, o.y]);
+    if follow {
+        let end = (output.content_size.y - output.inner_rect.height()).max(0.0);
+        view.at_end = o.y >= end - 0.5;
+        // egui moves to the end after it has drawn: one more frame shows it.
+        if before != Some([o.x, o.y]) {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// A button of a child page the hub words itself (v1.33).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChildButton {
+    Close,
+    Retry,
+}
+
+/// The body of a child page whose tree isn't here: "Opening\u{2026}", or why there is none, with
+/// the way on. A waiting or quarantined page says so in the lines above.
+fn child_words(
+    ui: &mut Ui,
+    panel: &HostedPanel,
+    rects: &mut HashMap<String, Rect>,
+) -> Option<ChildButton> {
+    let phase = panel.child.as_ref()?.phase();
+    let (words, button) = match phase {
+        ChildPhase::Opening => (CHILD_OPENING, None),
+        ChildPhase::Gone(words) => (
+            words.as_str(),
+            Some(("hub.child.close", "Close tab", ChildButton::Close)),
+        ),
+        ChildPhase::Refused(reason) => (
+            reason.as_str(),
+            Some(("hub.child.retry", "Try again", ChildButton::Retry)),
+        ),
+        ChildPhase::Waiting | ChildPhase::Ready => return None,
+    };
+    cold_line(ui, words, None);
+    let (id, label, press) = button?;
+    let r = ui.button(label);
+    rects.insert(id.to_string(), r.rect);
+    r.clicked().then_some(press)
 }
 
 /// [`draw_header`] for [`page_ui`], covered as [`panel_body`] covers a body: whether it
@@ -171,6 +248,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     let mut go = Vec::new();
     let mut acts = Vec::new();
     host.breadcrumb = Some(key.clone());
+    let mut child_press = None;
     // A hot swap keeps its streams' last frames at full colour for up to 2 s (UX).
     let swap_grace = host
         .last_seen(&key.module, std::time::Instant::now())
@@ -215,14 +293,21 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             beside: false,
             sliders: SliderColumns::default(),
         };
-        let result = catch_unwind(AssertUnwindSafe(|| draw_panel(ui, panel, &mut d, body)));
-        if result.is_err() {
-            log::error!("{}/{}: drawing the panel panicked", key.module, key.panel);
-            panel.state = PanelState::Broken;
-            report.panicked = true;
+        match catch_unwind(AssertUnwindSafe(|| draw_panel(ui, panel, &mut d, body))) {
+            Ok(press) => child_press = press,
+            Err(_) => {
+                log::error!("{}/{}: drawing the panel panicked", key.module, key.panel);
+                panel.state = PanelState::Broken;
+                report.panicked = true;
+            }
         }
     }
     host.breadcrumb = None;
+    match child_press {
+        Some(ChildButton::Close) => host.close_child_tab(key),
+        Some(ChildButton::Retry) => host.retry_child(key),
+        None => {}
+    }
     for i in out {
         host.emit(i);
     }
@@ -428,18 +513,14 @@ impl Draw<'_> {
         max_h: f32,
         body: impl FnOnce(&mut Ui, &mut Self),
     ) {
-        let mut area = egui::ScrollArea::vertical()
+        let follow = follows_end(n);
+        let area = egui::ScrollArea::vertical()
             .id_salt(self.salt(n))
             .max_height(max_h)
             .auto_shrink([false, true]);
-        if self.view.restore {
-            if let Some([x, y]) = self.view.scroll.get(&n.id) {
-                area = area.scroll_offset(Vec2::new(*x, *y));
-            }
-        }
+        let area = placed(area, Some(&*self.view), &n.id, follow);
         let output = area.show(ui, |ui| body(ui, self));
-        let o = output.state.offset;
-        self.view.scroll.insert(n.id.clone(), [o.x, o.y]);
+        keep_place(ui, self.view, &n.id, follow, &output);
     }
 }
 
@@ -507,13 +588,22 @@ fn draw_header(ui: &mut Ui, panel: &HostedPanel, banner: bool) {
     }
 }
 
-fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
+fn draw_panel(
+    ui: &mut Ui,
+    panel: &mut HostedPanel,
+    d: &mut Draw,
+    body: Body,
+) -> Option<ChildButton> {
     if body.header {
         draw_header(ui, panel, body.banner);
     }
     // Broken and quarantined panels draw nothing more: drawing is what failed.
     if matches!(panel.state, PanelState::Broken | PanelState::Quarantined) {
-        return;
+        return None;
+    }
+    // A child page without its tree: the view state waits for it.
+    if panel.child.as_ref().is_some_and(ChildPage::bare) {
+        return child_words(ui, panel, d.rects);
     }
     let tree = &panel.tree;
     // A cold page's tree is the hub's: the node a button asked for waits for the app's.
@@ -533,6 +623,7 @@ fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
         }
     });
     d.view.restore = false;
+    None
 }
 
 fn node(ui: &mut Ui, n: &Node, d: &mut Draw) {

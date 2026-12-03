@@ -69,6 +69,14 @@ const NOT_ROUTER: &[(&str, &str)] = &[
     ),
     ("transcripts/ui/badge.json", "the panel host's tab badges"),
     (
+        "transcripts/ui/children.json",
+        "the panel host's lists: run by crates/hideout-panels/tests/child_pages.rs",
+    ),
+    (
+        "transcripts/ui/child-set.json",
+        "the panel host's child pages: run by crates/hideout-panels/tests/child_pages.rs",
+    ),
+    (
         "transcripts/net/stream-refused.json",
         "the network broker answers net.stream: run by crates/hideout-services/tests/net.rs",
     ),
@@ -336,10 +344,19 @@ impl Replay {
         let cmds = self.host.as_mut().unwrap().streams.take_commands();
         for c in cmds {
             if let StreamCommand::Open {
-                module, channel, ..
+                key,
+                module,
+                channel,
+                ..
             } = c
             {
-                let out = self.router.open_host_channel(&module, &channel, self.now);
+                let out = self.router.open_stream_channel(
+                    &module,
+                    &channel,
+                    &key.panel.panel,
+                    &key.node,
+                    self.now,
+                );
                 self.take(out);
             }
         }
@@ -573,7 +590,8 @@ fn setup(name: &str) -> Replay {
             );
             r
         }
-        "panel-stream-grant" | "notify" | "action-invoke" | "window-open" | "settings-get-set" => {
+        "panel-stream-grant" | "notify" | "action-invoke" | "window-open" | "settings-get-set"
+        | "child-open" | "child-open-gone" => {
             let mut r = Replay::new(vec![]);
             r.module("module", ART, Some(json!({"methods":["example.art.*"],"facts":[],"channels":["previews"],"apis":{}})));
             r
@@ -780,7 +798,9 @@ fn event(r: &mut Replay, name: &str, text: &str) -> Result<(), String> {
         }
         ("activation-by-call", _) => {}
         ("panel-stream-grant", t) if t.starts_with("panel visible") => {
-            let out = r.router.open_host_channel(ART, "previews", r.now);
+            let out = r
+                .router
+                .open_stream_channel(ART, "previews", "live", "map", r.now);
             r.take(out);
         }
         ("panel-stream-grant", t) if t.starts_with("hub returns") => {

@@ -2,7 +2,8 @@
 //! The router's side of the panel host's feed (§5, §8.2 v1.4): what modules register and patch,
 //! the facts the panels need (module states, `when` facts, bindings), `ui.asset.put` (whose
 //! answer goes back to the module) and the answers to the hub's calls go to the shell; `ui.event`, `ui.visibility`, `action.invoke`, `settings.get`
-//! and `settings.set` go to the module, bridged stdio plugins included. Event-driven: the
+//! and `settings.set` go to the module, bridged stdio plugins included, as do `ui.child.open`
+//! and the lists and child pages an app sends (§5.10, v1.33). Event-driven: the
 //! router's events thread pushes and wakes the shell; nothing polls.
 
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ use hideout_router::Out;
 use hideout_shell::hideout_panels::feed::Waker;
 use hideout_shell::hideout_panels::stream_io::{system_reduced_motion, StreamIo};
 use hideout_shell::hideout_panels::streams::{StreamCommand, Streams};
-use hideout_shell::hideout_panels::{HubCall, Inbound, Outbound, PanelFeed};
+use hideout_shell::hideout_panels::{ChildError, HubCall, Inbound, Outbound, PanelFeed};
 use hideout_shell::quick_actions::{self, Notice};
 use serde_json::{json, Value};
 
@@ -25,6 +26,11 @@ use serde_json::{json, Value};
 #[derive(Debug)]
 enum Tag {
     Event(u64),
+    /// `ui.child.open`, by the panel host's `seq`.
+    ChildOpen {
+        module: String,
+        seq: u64,
+    },
     Invoke {
         module: String,
         action: String,
@@ -337,6 +343,23 @@ fn tray_notice(module: &str, action: &str, e: &Value) -> Option<Notice> {
     ))
 }
 
+/// The app's answer to `ui.child.open`. Only its own `data.reason` is shown: without one the
+/// panel host says its own words, not a protocol message.
+fn child_opened(module: &str, seq: u64, result: &Result<Value, Value>) -> Inbound {
+    let field = |e: &Value, at: &str| e.pointer(at).and_then(Value::as_str).map(String::from);
+    let result = match result {
+        Ok(v) => serde_json::from_value(v.clone()).map_err(|e| {
+            log::warn!("panels: {module}: ui.child.open result not read: {e}");
+            ChildError::default()
+        }),
+        Err(e) => Err(ChildError {
+            id: field(e, "/data/id"),
+            reason: field(e, "/data/reason").unwrap_or_default(),
+        }),
+    };
+    Inbound::ChildOpened { seq, result }
+}
+
 /// `data.reason` of an error result, else its message.
 fn reason(e: &Value) -> String {
     e.pointer("/data/reason")
@@ -447,6 +470,26 @@ impl RouterSide {
                     return;
                 }
             },
+            Out::Children { module, params } => match serde_json::from_value(params.clone()) {
+                Ok(list) => Inbound::Children {
+                    module: module.clone(),
+                    list,
+                },
+                Err(e) => {
+                    log::warn!("panels: {module}: ui.children not read: {e}");
+                    return;
+                }
+            },
+            Out::ChildSet { module, params } => match serde_json::from_value(params.clone()) {
+                Ok(set) => Inbound::ChildSet {
+                    module: module.clone(),
+                    set,
+                },
+                Err(e) => {
+                    log::warn!("panels: {module}: ui.child.set not read: {e}");
+                    return;
+                }
+            },
             // The router checked the params' shape; the panel host stores the image and its
             // answer goes back through `Router::host_answer` (§5.3, v1.7).
             Out::AssetPut {
@@ -502,6 +545,7 @@ impl RouterSide {
                         seq,
                         result: r.as_ref().map(|_| ()).map_err(reason),
                     },
+                    (Tag::ChildOpen { module, seq }, r) => child_opened(&module, seq, r),
                     (Tag::SettingsGet(module), Ok(v)) => Inbound::Settings {
                         module,
                         values: v
@@ -680,6 +724,15 @@ impl PanelFeed for HubFeed {
                 self.hub
                     .act(|r| r.call_module(&e.module, "ui.event", params, tag, now));
             }
+            Outbound::ChildOpen(c) => {
+                let tag = self.tag(Tag::ChildOpen {
+                    module: c.module.clone(),
+                    seq: c.seq,
+                });
+                let params = serde_json::to_value(&c.params).unwrap_or_default();
+                self.hub
+                    .act(|r| r.call_module(&c.module, "ui.child.open", params, tag, now));
+            }
             Outbound::Visibility { module, visibility } => {
                 let params = serde_json::to_value(&visibility).unwrap_or_default();
                 self.hub
@@ -772,11 +825,16 @@ impl PanelFeed for HubFeed {
         let (_, opens) = io.pump(streams, now);
         for o in opens {
             if let StreamCommand::Open {
-                module, channel, ..
+                key,
+                module,
+                channel,
+                ..
             } = o
             {
+                // The panel and node say which page the stream is drawn in (v1.33).
+                let (panel, node) = (key.panel.panel, key.node);
                 self.hub
-                    .act(|r| r.open_host_channel(&module, &channel, now));
+                    .act(|r| r.open_stream_channel(&module, &channel, &panel, &node, now));
             }
         }
     }
