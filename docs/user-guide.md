@@ -666,6 +666,8 @@ this, and you can turn it on for any device whose volume Windows hands to the ha
 is on, Foxglove holds the device itself near the top and turns each app down by master's amount
 instead, so the knob, Windows' slider and the volume keys all change the sound. Windows' slider
 goes back near the top after you let go of it; Foxglove's card above it shows the level you chose.
+The card is a small window of its own that appears for a moment and never takes focus or clicks; it is
+not shown over an exclusive full-screen game, while the PC is away, or while Foxglove is paused.
 Windows' Volume mixer shows the lower app levels, and the knob shows each app's own. Apps that
 take exclusive control of the device play at full volume. If Windows lets apps take exclusive
 control, **Open Sound settings** opens Windows' Sound panel, where you can turn that off on the

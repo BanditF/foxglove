@@ -9,7 +9,12 @@ Popup code is `app/src/foxglove/popup_window.rs` and every other file under app/
 - none of `ViewportCommand::Visible(true)`, `ViewportCommand::Focus`,
   `ViewportCommand::RequestUserAttention`, `with_active(true)`, `bring_to_front`,
   `SetForegroundWindow`, `SetActiveWindow`, `SetFocus`, `BringWindowToTop`, `SwitchToThisWindow`,
-  `AllowSetForegroundWindow`, `FlashWindow(Ex)`, `SendInput` appears.
+  `AllowSetForegroundWindow`, `FlashWindow(Ex)`, `SendInput`, `DeferWindowPos`,
+  `SetWindowPlacement`, `AttachThreadInput`, `LockSetForegroundWindow`, `keybd_event`,
+  `mouse_event`, `ViewportCommand::Minimized(false)` appears; `Visible(..)` and `with_active(..)`
+  take only a literal `false` (a variable could be true);
+- a `SetWindowPos(..)` that is a block's last expression (no `;`) is checked too; a `//` inside a
+  string is not a comment.
 
 A surface that must take focus (the tray panel, the editor) does it from the user's own click in
 its own file, which does not name `popup_window::` for that window.
@@ -27,19 +32,42 @@ SRC = REPO / 'app' / 'src'
 KIT = 'app/src/foxglove/popup_window.rs'
 
 BANNED = re.compile(
-    r'ViewportCommand::Visible\(\s*true|ViewportCommand::Focus|ViewportCommand::RequestUserAttention'
-    r'|with_active\(\s*true|\bbring_to_front\b|\bSetForegroundWindow\b|\bSetActiveWindow\b'
+    r'ViewportCommand::Visible\(\s*(?!false\b)|ViewportCommand::Focus'
+    r'|ViewportCommand::RequestUserAttention|ViewportCommand::Minimized\(\s*false'
+    r'|with_active\(\s*(?!false\b)|\bbring_to_front\b|\bSetForegroundWindow\b|\bSetActiveWindow\b'
     r'|\bSetFocus\b|\bBringWindowToTop\b|\bSwitchToThisWindow\b|\bAllowSetForegroundWindow\b'
-    r'|\bFlashWindow(Ex)?\b|\bSendInput\b|\bSWP_SHOWWINDOW\b'
+    r'|\bFlashWindow(Ex)?\b|\bSendInput\b|\bSWP_SHOWWINDOW\b|\bDeferWindowPos\b'
+    r'|\bSetWindowPlacement\b|\bAttachThreadInput\b|\bLockSetForegroundWindow\b'
+    r'|\bkeybd_event\b|\bmouse_event\b'
 )
 SHOW = re.compile(r'\bShowWindow(?:Async)?\s*\(([^;]*)\)\s*[;)}]?', re.S)
 ALLOWED_SHOW = {'SW_SHOWNOACTIVATE', 'SW_SHOWNA', 'SW_HIDE'}
 BAD_SW = re.compile(r'\bSW_(?!SHOWNOACTIVATE\b|SHOWNA\b|HIDE\b)\w+')
-POS = re.compile(r'\bSetWindowPos\s*\(([^;]*?)\)\s*;', re.S)
+# A call ends at `;`, or at the `}` / end of text when it is a block's last expression.
+POS = re.compile(r'\bSetWindowPos\s*\(([^;]*?)\)\s*(?=[;}]|$)', re.S)
+
+
+def strip_line(line):
+    """The code of one line: a `//` inside a string literal does not start a comment."""
+    in_str = False
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if in_str:
+            if c == '\\':
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif line.startswith('//', i):
+            return line[:i]
+        i += 1
+    return line
 
 
 def strip_comments(text):
-    return '\n'.join(line.split('//', 1)[0] for line in text.split('\n'))
+    return '\n'.join(strip_line(line) for line in text.split('\n'))
 
 
 def check_text(rel, text):
@@ -96,6 +124,18 @@ def self_test():
         'crate::foxglove::focus::bring_to_front(h);',
         'SetForegroundWindow(h);',
         'b.with_active(true)',
+        'b.with_active(flag)',
+        'ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(show));',
+        'ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));',
+        'unsafe { SetWindowPos(h, None, 0, 0, 1, 1, SWP_NOZORDER) }',
+        'fn f() {\n    SetWindowPos(h, None, 0, 0, 1, 1, SWP_NOZORDER)\n}',
+        'DeferWindowPos(d, h, None, 0, 0, 1, 1, SWP_NOACTIVATE);',
+        'SetWindowPlacement(h, &p);',
+        'AttachThreadInput(a, b, true);',
+        'LockSetForegroundWindow(1);',
+        'keybd_event(0, 0, 0, 0);',
+        'mouse_event(0, 0, 0, 0, 0);',
+        'let s = "http://x"; SetForegroundWindow(h);',
     ]
     good = [
         'ShowWindow(hwnd(h), SW_SHOWNOACTIVATE);',
@@ -105,6 +145,9 @@ def self_test():
         '// bring_to_front(h); SW_SHOW\nlet x = 1;',
         'b.with_active(false).with_visible(false)',
         'ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(false));',
+        'unsafe { SetWindowPos(h, None, 0, 0, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE) }',
+        'let u = "https://x//y"; // SetForegroundWindow(h)',
+        'eprintln!("a // b");',
     ]
     failed = [s for s in bad if not check_text('x.rs', s)]
     failed += [s for s in good if check_text('x.rs', s)]

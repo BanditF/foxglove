@@ -2,10 +2,14 @@
 //! and look of Windows' volume flyout (bottom centre of the display's work area, just above the
 //! taskbar), with the app's icon, name, level and its place in the cycle.
 //!
-//! - It is drawn on the overlay window (`overlay_window.rs`): the always-on-top, click-through
-//!   window that never activates, which covers the chosen display's work area. The card is a
-//!   non-interactable egui area, so it takes no focus and no clicks; egui's points carry the
-//!   display's DPI.
+//! - It lives in a window of its own (#1655 PR 2, the popup kit, `popup_window.rs`): a small
+//!   always-on-top tool window the size of the card, made when the card is first shown and gone
+//!   with it (no window exists while no card shows). It is click-through and never activates, so
+//!   it takes no focus and no clicks, and it is not shown at all while an exclusive (D3D)
+//!   full-screen game runs, while the PC is away or Foxglove is paused (the event is dropped,
+//!   not queued). Its place is the chosen display's work area, as before. Where the host has no
+//!   native windows (Wayland, which draws every viewport inside its one surface) the card is
+//!   drawn on the overlay as it was.
 //! - On master, while Foxglove holds master volume (#855, firmware with D7 16), the turns and a
 //!   double click come to Foxglove: it sets master's level and mute and shows this card for
 //!   master (Windows shows no flyout: no volume keys went). On firmware without it Foxglove
@@ -17,12 +21,16 @@
 //!   knob: master" 3 s; the tab 2 s after master's level last changed.
 //!
 //! Polling: none. Start: [`show`] (the knob service, on a knob event or a session/master
-//! change). Stop: the card's own deadline, one `request_repaint_after` for it.
+//! change). Stop: the card's own deadline, one `request_repaint_after` for it; the first frames
+//! of a new window each ask for the next one until it is on screen.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect};
+
+use super::popup_window::{self, Backend, Gate, Kind, Native, Popup, Spec};
+use crate::monitors::Monitor;
 
 /// What the card says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +133,8 @@ pub const RESET_DONE: Duration = Duration::from_millis(3000);
 struct Shown {
     card: Card,
     until: Instant,
+    /// The time [`show`] was asked for, until the log has said what became of it.
+    owed: Option<Duration>,
 }
 
 /// The card on screen and its deadline.
@@ -138,7 +148,34 @@ impl Slot {
             Some(s) if s.card == card => s.until.max(until),
             _ => until,
         };
-        self.0 = Some(Shown { card, until });
+        self.0 = Some(Shown {
+            card,
+            until,
+            owed: None,
+        });
+    }
+
+    /// The card just put up still has to be reported, as shown for `time` or as failed.
+    fn owe(&mut self, time: Duration) {
+        if let Some(s) = &mut self.0 {
+            s.owed = Some(time);
+        }
+    }
+
+    /// What became of `card`, once per [`show`]: the log's line. `None` when nothing is owed
+    /// (or another card has taken its place).
+    fn report(&mut self, card: &Card, on_screen: bool) -> Option<String> {
+        let s = self.0.as_mut().filter(|s| s.card == *card)?;
+        let time = s.owed.take()?;
+        let words = card.words();
+        Some(if on_screen {
+            format!(
+                "Foxglove: knob popup shown: {words} ({:.1} s)",
+                time.as_secs_f32()
+            )
+        } else {
+            format!("Foxglove: knob popup failed, nothing on screen: {words}")
+        })
     }
 
     /// The card showing at `now`, if any (it goes once its time is up).
@@ -157,23 +194,48 @@ impl Slot {
 static SHOWN: Mutex<Slot> = Mutex::new(Slot(None));
 static WAKE: std::sync::OnceLock<crate::ui_wake::UiWake> = std::sync::OnceLock::new();
 
+/// What is read once per show event (never polled): the PC away, Foxglove paused, an exclusive
+/// full-screen game running (#1655 D4a).
+fn gate_now() -> Gate {
+    Gate {
+        away: super::away::away(),
+        paused: super::pause::paused(),
+        exclusive_fullscreen: super::notify_windows::exclusive_fullscreen(),
+    }
+}
+
+/// Puts `card` up unless the gate drops the event; says why when it does.
+fn offer(
+    slot: &mut Slot,
+    card: Card,
+    until: Instant,
+    gate: Gate,
+) -> Result<(), popup_window::Refusal> {
+    match popup_window::refusal(Kind::KnobCard, gate) {
+        Some(why) => Err(why),
+        None => {
+            slot.put(card, until);
+            Ok(())
+        }
+    }
+}
+
 /// Shows `card` for `time` from now (a later deadline of the same card is kept: turning keeps
-/// it up). Any thread; draws a frame. Notes it in the health view and the log.
+/// it up). Any thread; draws a frame. The log and the health view say it was shown only once it
+/// is on screen ([`draw`]). Dropped, not queued, while the PC is away, Foxglove is paused or an
+/// exclusive full-screen game runs.
 pub fn show(card: Card, time: Duration) {
     let until = Instant::now() + time;
-    SHOWN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .put(card.clone(), until);
     let words = card.words();
-    eprintln!(
-        "Foxglove: knob popup shown: {words} ({:.1} s)",
-        time.as_secs_f32()
-    );
-    super::knob_health::note(|h| {
-        h.popups += 1;
-        h.last_popup = Some(words);
-    });
+    let gate = gate_now();
+    let offered = {
+        let mut slot = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        offer(&mut slot, card, until, gate).map(|()| slot.owe(time))
+    };
+    if let Err(why) = offered {
+        eprintln!("Foxglove: knob popup not shown ({why:?}): {words}");
+        return;
+    }
     if let Some(w) = WAKE.get() {
         w.request_repaint();
     }
@@ -265,12 +327,65 @@ fn round_icon(p: &Painter, c: Pos2, fill: Color32, glyph: &str) {
     );
 }
 
+/// Where `card` goes on a work area of `work` (points): the card itself, without its 1 pt edge.
+pub fn bounds(work: Rect, card: &Card) -> Rect {
+    let s = spot(work);
+    match card {
+        Card::MasterTab => {
+            Rect::from_min_size(pos2(s.left() + 12.0, s.top() - 18.0), vec2(96.0, 18.0))
+        }
+        Card::Outside { first, .. } => above(work, *first),
+        Card::ResetAsk { .. } => tall_spot(work),
+        _ => s,
+    }
+}
+
+/// The transparent margin around the card in its window, in points: its 1 pt edge and the
+/// anti-aliasing of it.
+pub const MARGIN: f32 = 2.0;
+
+/// The card's work area in points: the display's work area (physical pixels) over its scale.
+fn work_points(monitor: &Monitor) -> Rect {
+    let wa = monitor.work_area;
+    let s = monitor.scale();
+    Rect::from_min_size(
+        Pos2::ZERO,
+        vec2((wa[2] - wa[0]) as f32 / s, (wa[3] - wa[1]) as f32 / s),
+    )
+}
+
+/// The card's window on `monitor`: the card's size plus its margin, placed at the card's spot.
+pub fn spec_for(card: &Card, monitor: &Monitor) -> Spec {
+    let r = bounds(work_points(monitor), card);
+    Spec {
+        kind: Kind::KnobCard,
+        content: [r.width(), r.height()],
+        margin: MARGIN,
+        monitor: monitor.clone(),
+        corner: [r.min.x - MARGIN, r.min.y - MARGIN],
+    }
+}
+
+/// The display's work area in the window's own points: what [`paint`] gets as `work` so that
+/// the card lands inside its window (the window's left-top, in physical pixels as placed, is
+/// the new origin).
+fn work_in_window(spec: &Spec) -> Rect {
+    let s = spec.monitor.scale();
+    let placed = popup_window::physical_rect(spec);
+    let wa = spec.monitor.work_area;
+    let origin = vec2(
+        (placed[0] - wa[0]) as f32 / s,
+        (placed[1] - wa[1]) as f32 / s,
+    );
+    work_points(&spec.monitor).translate(-origin)
+}
+
 /// Paints `card` in its place on a work area of `work` (points).
 pub fn paint(p: &Painter, work: Rect, card: &Card) {
     use egui_phosphor::regular as icon;
-    let s = spot(work);
+    let s = bounds(work, card);
     if *card == Card::MasterTab {
-        let tab = Rect::from_min_size(pos2(s.left() + 12.0, s.top() - 18.0), vec2(96.0, 18.0));
+        let tab = s;
         p.rect_filled(tab, 5.0, CARD);
         p.text(
             tab.center(),
@@ -281,11 +396,6 @@ pub fn paint(p: &Painter, work: Rect, card: &Card) {
         );
         return;
     }
-    let s = match card {
-        Card::Outside { first, .. } => above(work, *first),
-        Card::ResetAsk { .. } => tall_spot(work),
-        _ => s,
-    };
     p.rect_filled(s.expand(1.0), 9.0, EDGE);
     p.rect_filled(s, 8.0, CARD);
     if let Card::Outside { first: true, .. } = card {
@@ -476,18 +586,123 @@ pub fn paint(p: &Painter, work: Rect, card: &Card) {
     }
 }
 
-/// Draws the card showing now on the overlay window. `on_main_display`: whether the overlay
-/// covers the display Windows shows its flyout on (the tab goes only there). Called each frame.
-pub fn draw(ctx: &egui::Context, on_main_display: impl FnOnce() -> bool) {
+/// The card's window while it shows.
+struct Live {
+    popup: Popup,
+    /// The window's description as it was made: handed to egui unchanged every frame, so egui
+    /// never patches the window (its place and size follow the card through the kit).
+    builder: egui::ViewportBuilder,
+    /// The card its window is named for.
+    named: Option<Card>,
+}
+
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+
+/// Draws the card showing now, in its own window, or nothing: the window goes the frame the
+/// card's time is up (egui closes a viewport that a pass does not show). `monitor_id`: the
+/// display the overlay is on (the tab goes only on the main one). Called each frame of the root.
+pub fn draw(ctx: &egui::Context, monitor_id: &str) {
     let _ = WAKE.set(crate::ui_wake::UiWake::from_ctx(ctx));
     let now = Instant::now();
     let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).current(now);
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     let Some((card, until)) = shown else {
+        *live = None;
         return;
     };
-    if card == Card::MasterTab && !on_main_display() {
-        return;
+    let monitors = crate::monitors::list();
+    let monitor = crate::monitors::find(&monitors, monitor_id);
+    let became = match monitor {
+        // A host with native windows and displays it knows: the card's own window.
+        Some(m) if !ctx.embed_viewports() => {
+            let shown = Some((card.clone(), until));
+            frame(&mut live, ctx, shown, &m, now, &Native)
+        }
+        // Wayland's one surface (or no display list): on the overlay, as before.
+        other => {
+            *live = None;
+            let here = card != Card::MasterTab || other.is_none_or(|m| m.primary);
+            if here {
+                draw_on_overlay(ctx, &card, until, now);
+            }
+            here.then_some(true)
+        }
+    };
+    if let Some(on_screen) = became {
+        announce(&card, on_screen);
     }
+}
+
+/// Logs what became of a card asked for, and counts it in the health view only if it showed.
+fn announce(card: &Card, on_screen: bool) {
+    let line = SHOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .report(card, on_screen);
+    let Some(line) = line else { return };
+    eprintln!("{line}");
+    if on_screen {
+        super::knob_health::note(|h| {
+            h.popups += 1;
+            h.last_popup = Some(card.words());
+        });
+    }
+}
+
+/// One frame of the root: shows, moves or drops the card's window. `Some(true)` once the card is
+/// on screen, `Some(false)` when its window failed, `None` while it starts or none is wanted.
+fn frame(
+    live: &mut Option<Live>,
+    ctx: &egui::Context,
+    shown: Option<(Card, Instant)>,
+    monitor: &Monitor,
+    now: Instant,
+    b: &dyn Backend,
+) -> Option<bool> {
+    let Some((card, until)) = shown else {
+        *live = None;
+        return None;
+    };
+    if card == Card::MasterTab && !monitor.primary {
+        *live = None;
+        return None;
+    }
+    let spec = spec_for(&card, monitor);
+    let l = live.get_or_insert_with(|| Live {
+        builder: popup_window::builder(&spec),
+        popup: Popup::new(spec.clone()),
+        named: None,
+    });
+    if l.popup.spec != spec {
+        // Another card (or display) before this one ended: the same window, moved and sized.
+        l.popup.re_place_with(spec.clone(), b);
+    }
+    let work = work_in_window(&spec);
+    let words = card.words();
+    let builder = l.builder.clone();
+    ctx.show_viewport_immediate(Kind::KnobCard.viewport_id(), builder, |ui, _class| {
+        l.popup.on_frame_with(b);
+        if l.popup.has_window() && l.named.as_ref() != Some(&card) {
+            // The window's name is what the card says, so a screen reader reads what is shown.
+            l.popup.rename_with(&words, b);
+            l.named = Some(card.clone());
+        }
+        if l.popup.is_starting() {
+            // Shown cloaked, then uncloaked a frame after its first paint: each asks for the next.
+            ui.ctx().request_repaint();
+        }
+        paint(ui.painter(), work, &card);
+    });
+    // Its one deadline: the frame that takes it down.
+    ctx.request_repaint_after(until.saturating_duration_since(now));
+    match l.popup.phase() {
+        popup_window::Phase::Failed => Some(false),
+        phase => phase.on_screen().then_some(true),
+    }
+}
+
+/// The old way, for a host whose viewports are all drawn inside its one surface.
+fn draw_on_overlay(ctx: &egui::Context, card: &Card, until: Instant, now: Instant) {
     // The overlay's work area, in the window's own points.
     let work = ctx
         .input(|i| i.viewport().inner_rect)
@@ -497,8 +712,7 @@ pub fn draw(ctx: &egui::Context, on_main_display: impl FnOnce() -> bool) {
         .order(egui::Order::Tooltip)
         .interactable(false)
         .fixed_pos(Pos2::ZERO)
-        .show(ctx, |ui| paint(ui.painter(), work, &card));
-    // Its one deadline: the frame that takes it down.
+        .show(ctx, |ui| paint(ui.painter(), work, card));
     ctx.request_repaint_after(until.saturating_duration_since(now));
 }
 
@@ -625,5 +839,403 @@ mod tests {
             muted: true,
         };
         assert_eq!(muted.words(), "Master volume muted");
+    }
+
+    // ---- the card's own window (#1655 PR 2): no real window anywhere ----------------------
+
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Fake {
+        calls: RefCell<Vec<String>>,
+        undrawable: bool,
+    }
+
+    impl Fake {
+        fn count(&self, what: &str) -> usize {
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.starts_with(what))
+                .count()
+        }
+    }
+
+    impl Backend for Fake {
+        fn find(&self, title: &str) -> Option<isize> {
+            self.calls.borrow_mut().push(format!("find {title}"));
+            Some(9)
+        }
+        fn prepare(&self, h: isize, _spec: &Spec) -> bool {
+            self.calls.borrow_mut().push(format!("prepare {h}"));
+            true
+        }
+        fn drawable(&self, _h: isize) -> bool {
+            !self.undrawable
+        }
+        fn show_no_activate(&self, h: isize) {
+            self.calls
+                .borrow_mut()
+                .push(format!("show_no_activate {h}"));
+        }
+        fn uncloak(&self, h: isize) {
+            self.calls.borrow_mut().push(format!("uncloak {h}"));
+        }
+        fn place(&self, h: isize, rect: [i32; 4]) {
+            self.calls.borrow_mut().push(format!("place {h} {rect:?}"));
+        }
+        fn rename(&self, h: isize, name: &str) {
+            self.calls.borrow_mut().push(format!("rename {h} {name}"));
+        }
+    }
+
+    fn display(primary: bool, dpi: u32) -> Monitor {
+        let s = dpi as f32 / 96.0;
+        Monitor {
+            id: "D".into(),
+            label: "D".into(),
+            primary,
+            work_area: [100, 50, 100 + (1920.0 * s) as i32, 50 + (1032.0 * s) as i32],
+            dpi,
+        }
+    }
+
+    fn master() -> Card {
+        Card::Master {
+            level: Some(40),
+            note: "",
+            muted: false,
+        }
+    }
+
+    fn app(level: u8) -> Card {
+        Card::App {
+            name: "Spotify".into(),
+            place: Some((1, 3)),
+            level: Some(level),
+            muted: false,
+        }
+    }
+
+    fn outside(first: bool) -> Card {
+        Card::Outside {
+            level: Some(30),
+            muted: false,
+            first,
+        }
+    }
+
+    /// Runs `f` on a thread of its own with a fake backend that has immediate viewports as
+    /// eframe's, so `show_viewport_immediate` runs the card's pass. No window exists.
+    fn headless<T: Send + 'static>(f: impl FnOnce(&egui::Context) -> T + Send + 'static) -> T {
+        std::thread::spawn(move || {
+            egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+                let mut input = egui::RawInput {
+                    viewport_id: viewport.ids.this,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .insert(viewport.ids.this, Default::default());
+                input.viewports.insert(
+                    crate::foxglove::overlay_viewport::overlay_viewport_id(),
+                    Default::default(),
+                );
+                let mut cb = viewport.viewport_ui_cb;
+                let mut out = ctx.run_ui(input, |ui| cb(ui));
+                out.textures_delta.clear();
+            });
+            let ctx = super::super::pc_lights_ui::tests::test_ctx();
+            ctx.set_embed_viewports(false);
+            f(&ctx)
+        })
+        .join()
+        .unwrap()
+    }
+
+    /// One root pass; the viewports it showed.
+    fn pass(
+        ctx: &egui::Context,
+        live: &mut Option<Live>,
+        shown: Option<(Card, Instant)>,
+        monitor: &Monitor,
+        b: &Fake,
+    ) -> std::collections::BTreeMap<egui::ViewportId, egui::ViewportOutput> {
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(
+            crate::foxglove::overlay_viewport::overlay_viewport_id(),
+            Default::default(),
+        );
+        let mut out = ctx.run_ui(input, |ui| {
+            frame(live, ui.ctx(), shown.clone(), monitor, Instant::now(), b);
+        });
+        out.textures_delta.clear();
+        out.viewport_output
+    }
+
+    #[test]
+    fn the_card_is_a_window_of_its_own_that_never_takes_focus() {
+        let (out, calls) = headless(|ctx| {
+            let (mut live, fake) = (None, Fake::default());
+            let until = Instant::now() + TURN;
+            let out = pass(
+                ctx,
+                &mut live,
+                Some((master(), until)),
+                &display(true, 96),
+                &fake,
+            );
+            (out, fake.calls.into_inner())
+        });
+        let v = out
+            .get(&Kind::KnobCard.viewport_id())
+            .expect("the card has a viewport while it shows");
+        let b = &v.builder;
+        assert_eq!(b.title.as_deref(), Some(Kind::KnobCard.lookup_title()));
+        assert_eq!(b.active, Some(false), "never created active");
+        assert_eq!(b.mouse_passthrough, Some(true), "click-through");
+        assert_eq!(b.window_level, Some(egui::WindowLevel::AlwaysOnTop));
+        assert_eq!(b.decorations, Some(false));
+        assert_eq!(b.transparent, Some(true));
+        assert_eq!(b.taskbar, Some(false));
+        assert_eq!(b.visible, Some(!cfg!(target_os = "windows")));
+        assert_eq!(
+            b.inner_size,
+            Some(vec2(SIZE.x + 2.0 * MARGIN, SIZE.y + 2.0 * MARGIN)),
+            "content-sized"
+        );
+        assert!(calls.iter().any(|c| c.starts_with("find")), "{calls:?}");
+    }
+
+    #[test]
+    fn the_window_exists_only_while_the_card_shows() {
+        let (before, during, after, live_after) = headless(|ctx| {
+            let (mut live, fake) = (None, Fake::default());
+            let m = display(true, 96);
+            let id = Kind::KnobCard.viewport_id();
+            let before = pass(ctx, &mut live, None, &m, &fake).contains_key(&id);
+            let card = Some((master(), Instant::now() + TURN));
+            let during = pass(ctx, &mut live, card, &m, &fake).contains_key(&id);
+            let after = pass(ctx, &mut live, None, &m, &fake).contains_key(&id);
+            (before, during, after, live.is_some())
+        });
+        assert!(!before, "no window before the first card");
+        assert!(during);
+        assert!(!after, "the pass that does not show it closes it");
+        assert!(!live_after, "and its state is dropped");
+    }
+
+    #[test]
+    fn a_new_card_moves_and_renames_the_same_window() {
+        let fake = headless(|ctx| {
+            let (mut live, fake) = (None, Fake::default());
+            let m = display(true, 144);
+            let until = Instant::now() + TURN;
+            for _ in 0..5 {
+                pass(ctx, &mut live, Some((app(40), until)), &m, &fake);
+            }
+            for _ in 0..2 {
+                pass(ctx, &mut live, Some((app(41), until)), &m, &fake);
+            }
+            fake
+        });
+        assert_eq!(fake.count("find"), 1, "one window for the whole lifetime");
+        assert_eq!(fake.count("show_no_activate"), 1);
+        assert_eq!(fake.count("uncloak"), 1, "uncloaked once, after its frames");
+        assert_eq!(
+            fake.count(&format!("rename 9 {}", app(40).words())),
+            1,
+            "named for what it shows: {:?}",
+            fake.calls.borrow()
+        );
+        assert_eq!(fake.count(&format!("rename 9 {}", app(41).words())), 1);
+        let order: Vec<String> = fake
+            .calls
+            .borrow()
+            .iter()
+            .map(|c| c.split(' ').next().unwrap().to_string())
+            .collect();
+        let at = |w: &str| order.iter().position(|c| c == w).unwrap();
+        assert!(at("find") < at("prepare") && at("prepare") < at("show_no_activate"));
+        assert!(at("show_no_activate") < at("uncloak"));
+    }
+
+    #[test]
+    fn another_card_of_another_size_moves_the_window() {
+        let fake = headless(|ctx| {
+            let (mut live, fake) = (None, Fake::default());
+            let m = display(true, 96);
+            let until = Instant::now() + TURN;
+            for _ in 0..4 {
+                pass(ctx, &mut live, Some((master(), until)), &m, &fake);
+            }
+            pass(ctx, &mut live, Some((outside(true), until)), &m, &fake);
+            fake
+        });
+        assert_eq!(fake.count("find"), 1);
+        assert_eq!(fake.count("place 9"), 1, "{:?}", fake.calls.borrow());
+    }
+
+    #[test]
+    fn a_card_is_reported_shown_only_once_it_is_on_screen() {
+        for undrawable in [false, true] {
+            let became = headless(move |ctx| {
+                let mut live = None;
+                let fake = Fake {
+                    undrawable,
+                    ..Default::default()
+                };
+                let until = Instant::now() + TURN;
+                let m = display(true, 96);
+                let mut became = Vec::new();
+                for _ in 0..5 {
+                    let mut input = egui::RawInput::default();
+                    input.viewports.insert(
+                        crate::foxglove::overlay_viewport::overlay_viewport_id(),
+                        Default::default(),
+                    );
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let card = Some((master(), until));
+                        let now = Instant::now();
+                        became.push(frame(&mut live, ui.ctx(), card, &m, now, &fake));
+                    });
+                    out.textures_delta.clear();
+                }
+                became
+            });
+            assert_eq!(became[0], None, "not before it is on screen: {became:?}");
+            assert_eq!(became.last(), Some(&Some(!undrawable)), "{became:?}");
+            assert!(!undrawable || !became.contains(&Some(true)), "{became:?}");
+        }
+        let mut slot = Slot::default();
+        slot.put(master(), Instant::now() + TURN);
+        slot.owe(TURN);
+        assert_eq!(slot.report(&app(1), true), None, "another card's frame");
+        let line = slot.report(&master(), false).unwrap();
+        assert!(!line.contains("knob popup shown"), "{line}");
+        assert_eq!(slot.report(&master(), true), None, "once per show");
+        slot.owe(TURN);
+        assert_eq!(
+            slot.report(&master(), true).unwrap(),
+            "Foxglove: knob popup shown: Master volume 40 % (1.5 s)"
+        );
+    }
+
+    #[test]
+    fn the_first_paint_is_counted() {
+        let before = popup_window::first_paint_stats().count;
+        headless(|ctx| {
+            let (mut live, fake) = (None, Fake::default());
+            let until = Instant::now() + TURN;
+            for _ in 0..5 {
+                pass(
+                    ctx,
+                    &mut live,
+                    Some((master(), until)),
+                    &display(true, 96),
+                    &fake,
+                );
+            }
+        });
+        assert!(popup_window::first_paint_stats().count > before);
+    }
+
+    #[test]
+    fn the_tab_is_only_on_the_main_display() {
+        let (main, other, live_other) = headless(|ctx| {
+            let id = Kind::KnobCard.viewport_id();
+            let (mut live, fake) = (None, Fake::default());
+            let until = Instant::now() + TURN;
+            let tab = Some((Card::MasterTab, until));
+            let main =
+                pass(ctx, &mut live, tab.clone(), &display(true, 96), &fake).contains_key(&id);
+            let other = pass(ctx, &mut live, tab, &display(false, 96), &fake).contains_key(&id);
+            (main, other, live.is_some())
+        });
+        assert!(main);
+        assert!(!other);
+        assert!(!live_other);
+    }
+
+    #[test]
+    fn the_gate_drops_the_card_and_never_queues_it() {
+        let until = Instant::now() + TURN;
+        for gate in [
+            Gate {
+                away: true,
+                ..Gate::default()
+            },
+            Gate {
+                paused: true,
+                ..Gate::default()
+            },
+            Gate {
+                exclusive_fullscreen: true,
+                ..Gate::default()
+            },
+        ] {
+            let mut slot = Slot::default();
+            assert!(offer(&mut slot, master(), until, gate).is_err(), "{gate:?}");
+            assert!(
+                slot.current(Instant::now()).is_none(),
+                "{gate:?}: dropped, not kept"
+            );
+        }
+        let mut slot = Slot::default();
+        assert!(offer(&mut slot, master(), until, Gate::default()).is_ok());
+        assert_eq!(slot.current(Instant::now()).unwrap().0, master());
+    }
+
+    #[test]
+    fn the_window_is_the_card_and_its_margin_at_every_scale() {
+        for dpi in [96, 120, 144, 192] {
+            let m = display(true, dpi);
+            for card in [
+                app(40),
+                master(),
+                Card::Stopped {
+                    name: "Spotify".into(),
+                },
+                Card::MasterTab,
+                outside(true),
+                outside(false),
+                Card::ResetAsk { level: Some(50) },
+            ] {
+                let spec = spec_for(&card, &m);
+                let r = bounds(work_points(&m), &card);
+                assert_eq!(spec.content, [r.width(), r.height()], "{dpi} {card:?}");
+                assert_eq!(spec.margin, MARGIN);
+                // The window's physical rectangle lies inside the display's work area.
+                let p = popup_window::physical_rect(&spec);
+                let wa = m.work_area;
+                assert!(
+                    p[0] >= wa[0] && p[1] >= wa[1] && p[2] <= wa[2] && p[3] <= wa[3],
+                    "{p:?} {wa:?}"
+                );
+                // Every shape of the card lies inside its window.
+                let win = Rect::from_min_size(
+                    Pos2::ZERO,
+                    vec2(
+                        spec.content[0] + 2.0 * MARGIN,
+                        spec.content[1] + 2.0 * MARGIN,
+                    ),
+                )
+                .expand(1.0 / m.scale());
+                let ctx = super::super::pc_lights_ui::tests::test_ctx();
+                let w = work_in_window(&spec);
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    paint(ui.painter(), w, &card)
+                });
+                out.textures_delta.clear();
+                assert!(!out.shapes.is_empty());
+                for s in &out.shapes {
+                    let b = s.shape.visual_bounding_rect();
+                    assert!(
+                        win.contains_rect(b),
+                        "{dpi} {card:?}: {b:?} outside {win:?}"
+                    );
+                }
+            }
+        }
     }
 }

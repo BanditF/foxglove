@@ -33,7 +33,7 @@ pub struct Arrivals {
     _inner: imp::Inner,
 }
 
-pub use imp::{access, quiet, toasts};
+pub use imp::{access, exclusive_fullscreen, quiet, toasts};
 
 /// Asks Windows for access (identity only; the user's click on the Notifications card). Called
 /// on the UI thread; the answer is awaited on a worker, then the service checks access again.
@@ -268,6 +268,14 @@ mod imp {
         }
     }
 
+    /// An exclusive (D3D) full-screen app runs (#1655 D4a): popups stay away from it. Read when
+    /// a popup is asked for, never polled. A failing read counts as no.
+    pub fn exclusive_fullscreen() -> bool {
+        use windows::Win32::UI::Shell::*;
+        // SAFETY: takes no pointers and only reads the shell's state.
+        unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+    }
+
     pub fn quiet() -> Option<Quiet> {
         use windows::Win32::UI::Shell::*;
         if focus_assist().is_some_and(|v| v != 0) {
@@ -312,6 +320,9 @@ mod imp {
     }
     pub fn toasts(_: &dyn Fn(&str) -> bool) -> Result<Vec<Toast>, String> {
         Ok(Vec::new())
+    }
+    pub fn exclusive_fullscreen() -> bool {
+        false
     }
     pub fn quiet() -> Option<Quiet> {
         None

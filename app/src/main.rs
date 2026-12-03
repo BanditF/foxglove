@@ -77,6 +77,7 @@ fn main() {
     let available_devices = discover_devices();
     foxglove::features::start_all(); // Foxglove (#1143): every feature's start, in the table's order
     foxglove::hub_link::start(); // Foxglove (#1143 P5): with --module, the keyboard's facts to the hub (a no-op otherwise; after the table, whose order is unchanged)
+    foxglove::knob_lab_cards::start(); // Foxglove (#1655): lab builds only, a folder of files raises knob cards
     let result = platform::run(settings, available_devices);
     // Foxglove (#618): an exit through the window loop (not the tray's Quit) says so, so a
     // test app that ended is told apart from one that crashed.
