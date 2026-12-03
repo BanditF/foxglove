@@ -774,6 +774,36 @@ mod tests {
         assert!(again.is_visible(at(500)));
     }
 
+    /// Foxglove (#1655): the UI pass reads the overlay's visibility and its next wake at one
+    /// instant. Read at two (the lab's stuck HUD, PR 1682), a pass that began just before the
+    /// timeout drew the overlay, presented the HUD's window, then found no change due: no wake,
+    /// and the HUD stayed up until something else woke the UI.
+    #[test]
+    fn a_shown_overlay_always_has_a_wake_when_both_are_read_at_one_instant() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_micros(ms);
+        let released = next_visibility_window(
+            Base,
+            Selected,
+            VisibilityWindow::hidden(start),
+            start,
+            CONFIG,
+        );
+        let until = 2_000_000; // the timeout, in microseconds
+                               // The failing sequence: drawn at 16 ms before the timeout, wake read one frame later.
+        let (drawn, woken) = (at(until - 16_000), at(until + 600));
+        assert!(released.is_visible(drawn));
+        assert_eq!(released.changes_in(woken), None, "two clocks lose the wake");
+        // One instant, anywhere around the timeout: shown means a wake is due.
+        for us in (until - 40_000..until + 40_000).step_by(100) {
+            let now = at(us);
+            if released.is_visible(now) {
+                let wake = released.changes_in(now);
+                assert!(wake.is_some_and(|d| !d.is_zero()), "{us}: {wake:?}");
+            }
+        }
+    }
+
     /// Without a delay the overlay behaves as it does with the feature turned off.
     #[test]
     fn zero_delay_shows_the_overlay_right_away() {

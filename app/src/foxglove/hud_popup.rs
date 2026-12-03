@@ -395,6 +395,9 @@ impl Hud {
                 ui.ctx().request_repaint();
             }
             if l.passthrough == clickable {
+                // winit re-applies all its window flags for this (and would hide the window and
+                // drop its layer); the kit's subclass keeps it shown and layered
+                // (`popup_window::restyle`, `popup_window::keep_shown`).
                 l.passthrough = !clickable;
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::MousePassthrough(!clickable));

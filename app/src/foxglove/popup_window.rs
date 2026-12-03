@@ -10,10 +10,13 @@
 //!   display with other scaling takes the right size), cloaked, shown with `SW_SHOWNOACTIVATE`,
 //!   and uncloaked only once its first frame has been presented, so nobody sees an unpainted
 //!   window ([`Phase`]);
-//! - a layered window (a click-through one) is given its layer alpha (opaque; the per-pixel
-//!   alpha is DWM's), without which Windows draws nothing of it; again whenever winit puts the
-//!   layered bit back. A window that can't be given it fails: never uncloaked, never counted as
-//!   painted;
+//! - it is a layered window for good, given its layer alpha (opaque; the per-pixel alpha is
+//!   DWM's), without which Windows draws nothing of it. A window that can't be given it fails:
+//!   never uncloaked, never counted as painted;
+//! - winit never hides it nor takes its layer away: the subclass keeps its visibility, layered
+//!   bit and tool-window bits through every flag re-apply of winit's ([`restyle`],
+//!   [`keep_shown`]), and a pass that finds it hidden or undrawn shows it again (no activation)
+//!   or gives it up;
 //! - it NEVER takes focus by itself. The only calls here that show or place a window are the
 //!   no-activate ones, and `scripts/check_popup_focus.py` (in the gate) fails when any popup
 //!   code shows a window with an activating call. A surface that must take focus (the tray
@@ -130,11 +133,17 @@ const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 
 /// A popup's extended style, as the subclass hook keeps it through every style rewrite by winit:
-/// a tool window that never activates (no taskbar button, no Alt+Tab entry), and click-through
-/// for good when `always_click_through` (the HUD's passthrough changes at run time, winit's
-/// `set_cursor_hittest`, so the hook leaves its bits alone).
+/// a tool window that never activates (no taskbar button, no Alt+Tab entry), layered for good,
+/// and click-through for good when `always_click_through` (the HUD's passthrough changes at run
+/// time, winit's `set_cursor_hittest`, so the hook leaves that bit alone).
+///
+/// Always layered: winit ties `WS_EX_LAYERED` to its click-through flag, so turning the HUD's
+/// passthrough off and on again would drop the layer and make it anew, and a window newly made
+/// layered has no layer alpha (Windows draws nothing of it). Kept layered, the alpha set once at
+/// [`Popup::on_frame_with`]'s prepare stays. A layer with only an alpha (no colour key) is
+/// hit-tested like any window, so a clickable popup still takes the mouse everywhere.
 pub fn popup_ex_style(ex: u32, always_click_through: bool, never_activates: bool) -> u32 {
-    let ex = super::overlay_restore::tool_window_ex_style(ex);
+    let ex = super::overlay_restore::tool_window_ex_style(ex) | WS_EX_LAYERED;
     // A kind that may take focus (the tray panel, later) loses the no-activate bit; the others
     // keep it whatever winit writes.
     let ex = if never_activates {
@@ -143,7 +152,7 @@ pub fn popup_ex_style(ex: u32, always_click_through: bool, never_activates: bool
         ex & !WS_EX_NOACTIVATE
     };
     if always_click_through {
-        ex | WS_EX_TRANSPARENT | WS_EX_LAYERED
+        ex | WS_EX_TRANSPARENT
     } else {
         ex
     }
@@ -156,16 +165,38 @@ pub fn popup_style(style: u32) -> u32 {
 
 const GWL_EXSTYLE: i32 = -20;
 const GWL_STYLE: i32 = -16;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const SWP_HIDEWINDOW: u32 = 0x0080;
 
 /// What a popup's subclass writes into a style change winit asked for (`WM_STYLECHANGING`):
-/// `which` is the message's `wparam` (`GWL_EXSTYLE` or `GWL_STYLE`); any other value is left as
-/// it is.
-pub fn restyle(which: i32, new: u32, always_click_through: bool, never_activates: bool) -> u32 {
+/// `which` is the message's `wparam` (`GWL_EXSTYLE` or `GWL_STYLE`), `old` and `new` the
+/// message's styles; any other `which` is left as it is.
+///
+/// The window style keeps the visibility it had: winit rewrites the whole style from its own
+/// flags whenever any flag changes, and it never learns that the kit showed the window (made
+/// with `with_visible(false)`, shown here with `SW_SHOWNOACTIVATE`), so its style says hidden.
+pub fn restyle(
+    which: i32,
+    old: u32,
+    new: u32,
+    always_click_through: bool,
+    never_activates: bool,
+) -> u32 {
     match which {
         GWL_EXSTYLE => popup_ex_style(new, always_click_through, never_activates),
-        GWL_STYLE => popup_style(new),
+        GWL_STYLE => (popup_style(new) & !WS_VISIBLE) | (old & WS_VISIBLE),
         _ => new,
     }
+}
+
+/// What a popup's subclass leaves of a placement's flags (`WM_WINDOWPOSCHANGING`): never a hide.
+///
+/// winit 0.30 (`WindowFlags::apply_diff`) calls `ShowWindow(SW_HIDE)` on every change of any of
+/// its window flags (click-through, level, resizable, decorations, ...) while its flags say the
+/// window is hidden, and they always do for a popup (see [`restyle`]). The kit never hides a
+/// popup: it goes only when egui drops its viewport, which destroys the window.
+pub fn keep_shown(flags: u32) -> u32 {
+    flags & !SWP_HIDEWINDOW
 }
 
 /// The facts the lab and tests check about a popup's extended style.
@@ -707,11 +738,12 @@ mod imp_win {
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, InvalidateRect, HGDIOBJ};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetLayeredWindowAttributes, GetWindowLongPtrW, IsWindow, SetLayeredWindowAttributes,
-        SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
-        LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_STYLECHANGED, WM_STYLECHANGING,
+        GetLayeredWindowAttributes, GetWindowLongPtrW, IsWindow, IsWindowVisible,
+        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+        GWL_EXSTYLE, GWL_STYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SET_WINDOW_POS_FLAGS,
+        STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOWNOACTIVATE, WINDOWPOS, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+        WM_STYLECHANGED, WM_STYLECHANGING, WM_WINDOWPOSCHANGING,
     };
 
     /// Our subclass of a popup window ("FoxP").
@@ -737,6 +769,10 @@ mod imp_win {
     pub(super) trait Layer {
         /// The handle still names a window (a stale one reads as style 0, "not layered").
         fn exists(&self, h: isize) -> bool;
+        /// The window is shown (`IsWindowVisible`).
+        fn visible(&self, h: isize) -> bool;
+        /// Shows it again, never activating it.
+        fn show(&self, h: isize);
         fn ex_style(&self, h: isize) -> u32;
         fn set_ex_style(&self, h: isize, ex: u32);
         fn set_alpha(&self, h: isize, alpha: u8) -> Result<(), String>;
@@ -750,6 +786,13 @@ mod imp_win {
         fn exists(&self, h: isize) -> bool {
             // SAFETY: a read; any value may be passed.
             unsafe { IsWindow(Some(hwnd(h))).as_bool() }
+        }
+        fn visible(&self, h: isize) -> bool {
+            // SAFETY: a read; any value may be passed.
+            unsafe { IsWindowVisible(hwnd(h)).as_bool() }
+        }
+        fn show(&self, h: isize) {
+            show_no_activate(h);
         }
         fn ex_style(&self, h: isize) -> u32 {
             // SAFETY: a read on a window handle; a stale one gives 0.
@@ -821,15 +864,20 @@ mod imp_win {
         Ok(())
     }
 
-    /// Windows draws the window: it exists, and is not layered or its layer has an alpha above
-    /// zero.
+    /// Windows draws the window: it exists, is shown, and is not layered or its layer has an
+    /// alpha above zero. Read only once the kit has shown it.
     pub(super) fn can_draw(w: &dyn Layer, h: isize) -> bool {
         w.exists(h)
+            && w.visible(h)
             && (w.ex_style(h) & super::WS_EX_LAYERED == 0 || w.alpha(h).is_some_and(|a| a > 0))
     }
 
-    /// Gives an undrawn layered window its alpha again.
+    /// Shows an on-screen popup found hidden again (no activation) and gives an undrawn layered
+    /// one its alpha again.
     pub(super) fn restore(w: &dyn Layer, h: isize) -> Result<(), String> {
+        if w.exists(h) && !w.visible(h) {
+            w.show(h);
+        }
         if w.exists(h) && w.ex_style(h) & super::WS_EX_LAYERED != 0 {
             set_opaque(w, h)?;
         }
@@ -988,10 +1036,24 @@ mod imp_win {
         }
     }
 
-    /// A popup's messages, before winit's: keeps the tool-window, no-activate (and, for a
-    /// card, click-through) extended style and the borderless style through winit's rewrites,
-    /// answers a click with "do not activate" and gives the client area the whole window
-    /// ([`answer_before_winit`]).
+    /// `WM_WINDOWPOSCHANGING`: takes the hide out of a placement ([`super::keep_shown`]) before
+    /// winit or Windows acts on it. `lparam` is the message's `WINDOWPOS` (null: nothing done).
+    ///
+    /// # Safety
+    /// `lparam` is null or points at a `WINDOWPOS` that may be changed for the call.
+    pub(super) unsafe fn keep_shown(lparam: LPARAM) {
+        if lparam.0 != 0 {
+            // SAFETY: the caller's contract.
+            let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+            pos.flags = SET_WINDOW_POS_FLAGS(super::keep_shown(pos.flags.0));
+        }
+    }
+
+    /// A popup's messages, before winit's: keeps the tool-window, no-activate, layered (and, for
+    /// a card, click-through) extended style, the borderless style and the window's visibility
+    /// through winit's rewrites (any flag change of winit's would otherwise hide the window:
+    /// [`super::keep_shown`]), answers a click with "do not activate" and gives the client area
+    /// the whole window ([`answer_before_winit`]).
     pub(super) unsafe extern "system" fn proc(
         window: HWND,
         message: u32,
@@ -1002,7 +1064,7 @@ mod imp_win {
     ) -> LRESULT {
         // SAFETY (whole body): Windows calls this on the window's own thread with valid
         // arguments for `message`; `lparam` of WM_STYLECHANGING points at a STYLESTRUCT that may
-        // be changed for the call.
+        // be changed for the call, and that of WM_WINDOWPOSCHANGING at a WINDOWPOS.
         unsafe {
             if let Some(answer) = answer_before_winit(message, flags) {
                 return LRESULT(answer);
@@ -1010,9 +1072,17 @@ mod imp_win {
             if message == WM_STYLECHANGING {
                 let result = DefSubclassProc(window, message, wparam, lparam);
                 let s = &mut *(lparam.0 as *mut STYLESTRUCT);
-                s.styleNew =
-                    super::restyle(wparam.0 as i32, s.styleNew, flags & 1 != 0, flags & 2 != 0);
+                s.styleNew = super::restyle(
+                    wparam.0 as i32,
+                    s.styleOld,
+                    s.styleNew,
+                    flags & 1 != 0,
+                    flags & 2 != 0,
+                );
                 return result;
+            }
+            if message == WM_WINDOWPOSCHANGING {
+                keep_shown(lparam);
             }
             if message == WM_STYLECHANGED {
                 let result = DefSubclassProc(window, message, wparam, lparam);
@@ -1162,6 +1232,7 @@ mod tests {
             for ex in [0, WS_EX_APPWINDOW, u32::MAX, 0x0000_0008] {
                 let out = popup_ex_style(ex, always, true);
                 assert!(is_non_activating_tool_window(out), "{ex:#x} -> {out:#x}");
+                assert_ne!(out & WS_EX_LAYERED, 0, "layered for good: {out:#x}");
                 assert_eq!(
                     out & WS_EX_TRANSPARENT != 0,
                     always || ex & WS_EX_TRANSPARENT != 0
@@ -1196,17 +1267,48 @@ mod tests {
     #[test]
     fn winit_cannot_rewrite_a_popups_style_into_an_activating_one() {
         // What the subclass writes for each style change winit asks for (WM_STYLECHANGING).
-        let ex = restyle(GWL_EXSTYLE, 0, true, true);
+        let ex = restyle(GWL_EXSTYLE, 0, 0, true, true);
         assert!(is_non_activating_tool_window(ex));
         assert_ne!(ex & WS_EX_TRANSPARENT, 0, "the card stays click-through");
-        let ex = restyle(GWL_EXSTYLE, WS_EX_APPWINDOW, false, true);
+        let ex = restyle(GWL_EXSTYLE, 0, WS_EX_APPWINDOW, false, true);
         assert!(is_non_activating_tool_window(ex), "{ex:#x}");
-        assert_eq!(restyle(GWL_STYLE, u32::MAX, false, true) & 0x00C0_0000, 0);
         assert_eq!(
-            restyle(0, 0x1234, true, true),
+            restyle(GWL_STYLE, 0, u32::MAX, false, true) & 0x00C0_0000,
+            0
+        );
+        assert_eq!(
+            restyle(0, 0, 0x1234, true, true),
             0x1234,
             "any other change is left"
         );
+    }
+
+    #[test]
+    fn winit_cannot_hide_a_popup_or_take_its_layer() {
+        // winit writes a style without WS_VISIBLE (its flags say hidden): the shown window
+        // stays shown, a hidden one stays hidden (the kit shows it, never winit).
+        assert_ne!(
+            restyle(GWL_STYLE, WS_VISIBLE, 0, false, true) & WS_VISIBLE,
+            0
+        );
+        assert_eq!(
+            restyle(GWL_STYLE, 0, WS_VISIBLE, false, true) & WS_VISIBLE,
+            0
+        );
+        // Click-through off in winit's flags: no layered bit in what it writes; kept anyway.
+        for kind in [Kind::LayerHud, Kind::KnobCard, Kind::TrayPanel] {
+            let ex = restyle(
+                GWL_EXSTYLE,
+                WS_EX_LAYERED,
+                0x0000_0118,
+                kind.always_click_through(),
+                kind.never_activates(),
+            );
+            assert_ne!(ex & WS_EX_LAYERED, 0, "{kind:?}: {ex:#x}");
+        }
+        // A hide never gets through; every other placement flag does.
+        assert_eq!(keep_shown(SWP_HIDEWINDOW | 0x0017), 0x0017);
+        assert_eq!(keep_shown(0x0040), 0x0040, "a show is left alone");
     }
 
     /// The real subclass procedure: a click on a popup answers "do not activate" (no window
@@ -1301,12 +1403,21 @@ mod tests {
         alpha: std::cell::Cell<Option<u8>>,
         refuses: bool,
         gone: bool,
+        hidden: std::cell::Cell<bool>,
+        shows: std::cell::Cell<u32>,
     }
 
     #[cfg(target_os = "windows")]
     impl imp_win::Layer for FakeLayer {
         fn exists(&self, _h: isize) -> bool {
             !self.gone
+        }
+        fn visible(&self, _h: isize) -> bool {
+            !self.hidden.get()
+        }
+        fn show(&self, _h: isize) {
+            self.shows.set(self.shows.get() + 1);
+            self.hidden.set(false);
         }
         fn ex_style(&self, _h: isize) -> u32 {
             self.ex.get()
@@ -1341,11 +1452,117 @@ mod tests {
             assert!(imp_win::can_draw(&w, 1), "{ex:#x}");
             assert_eq!(w.alpha.get(), Some(255), "opaque: DWM's per-pixel alpha");
         }
-        // A kind that is not layered needs none.
+        // A kind that takes the mouse (the HUD while Settings has it, the panel) is layered too.
         let w = FakeLayer::default();
         assert_eq!(imp_win::apply_ex_style(&w, 1, false, false), Ok(()));
         assert!(imp_win::can_draw(&w, 1));
-        assert_eq!(w.alpha.get(), None);
+        assert_eq!(w.alpha.get(), Some(255));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_popup_found_hidden_is_shown_again_without_activation() {
+        let w = FakeLayer::default();
+        assert_eq!(imp_win::apply_ex_style(&w, 1, false, true), Ok(()));
+        w.hidden.set(true);
+        assert!(!imp_win::can_draw(&w, 1), "hidden is not drawn");
+        assert_eq!(imp_win::restore(&w, 1), Ok(()));
+        assert_eq!(w.shows.get(), 1);
+        assert!(imp_win::can_draw(&w, 1));
+        // Shown already: not shown again.
+        assert_eq!(imp_win::restore(&w, 1), Ok(()));
+        assert_eq!(w.shows.get(), 1);
+    }
+
+    /// winit 0.30's `WindowFlags::apply_diff`, as it runs for any one flag change of a popup
+    /// (the HUD's `MousePassthrough`, a level, title-bar buttons, resizable): its flags never
+    /// say VISIBLE (the window was made with `with_visible(false)`, the kit showed it), so it
+    /// hides the window, then writes both styles from its flags, layered only while it ignores
+    /// the mouse. Each Windows call goes through the popup's subclass as Windows sends it.
+    #[cfg(target_os = "windows")]
+    fn winit_reapplies_its_flags(w: &FakeLayer, style: &std::cell::Cell<u32>, ignore_mouse: bool) {
+        use imp_win::Layer;
+        const SWP_NOSIZE: u32 = 0x1;
+        const SWP_NOMOVE: u32 = 0x2;
+        const SWP_NOZORDER: u32 = 0x4;
+        // ShowWindow(SW_HIDE): Windows places it with SWP_HIDEWINDOW (WM_WINDOWPOSCHANGING).
+        let pos = keep_shown(SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER);
+        if pos & SWP_HIDEWINDOW != 0 {
+            w.hidden.set(true);
+        }
+        // `to_window_styles` without VISIBLE: caption, border, clip siblings, system menu.
+        let winit_style = 0x00C0_0000 | 0x0080_0000 | 0x0400_0000 | 0x0008_0000;
+        let mut winit_ex = 0x0000_0100 | 0x0000_0010 | 0x0000_0008; // edge, accept files, topmost
+        if ignore_mouse {
+            winit_ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        }
+        // SetWindowLongW(GWL_STYLE) and (GWL_EXSTYLE): WM_STYLECHANGING, then WM_STYLECHANGED.
+        let new = restyle(GWL_STYLE, style.get(), winit_style, false, true);
+        style.set(new);
+        if new & WS_VISIBLE == 0 {
+            w.hidden.set(true);
+        }
+        let old_ex = w.ex_style(1);
+        let new_ex = restyle(GWL_EXSTYLE, old_ex, winit_ex, false, true);
+        w.set_ex_style(1, new_ex);
+        assert_eq!(
+            imp_win::after_style_change(w, 1, GWL_EXSTYLE, old_ex, new_ex),
+            Ok(())
+        );
+    }
+
+    /// The lab's failure (PR 1682 at 5529487d): the HUD shown with Settings open, then its
+    /// passthrough turned off as Settings takes the focus: hidden 60 ms later, ex style
+    /// 0x80800B8 -> 0x8000098. Now no re-apply of winit's flags hides it or takes its layer.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn winits_flag_re_apply_never_hides_or_unlayers_a_popup() {
+        let w = FakeLayer::default();
+        // Made by winit click-through, hidden; prepared and shown by the kit.
+        w.ex.set(WS_EX_TRANSPARENT | WS_EX_LAYERED | 0x0000_0100 | 0x0000_0010 | 0x0000_0008);
+        w.hidden.set(true);
+        assert_eq!(imp_win::apply_ex_style(&w, 1, false, true), Ok(()));
+        w.hidden.set(false);
+        let style = std::cell::Cell::new(WS_VISIBLE | 0x0400_0000);
+        assert!(imp_win::can_draw(&w, 1));
+        // Settings takes the focus, loses it, takes it: passthrough off, on, off; then any other
+        // flag change (a level, a title-bar button) re-applies the same flags.
+        for ignore_mouse in [false, true, false, false, true] {
+            winit_reapplies_its_flags(&w, &style, ignore_mouse);
+            let ex = w.ex.get();
+            assert!(!w.hidden.get(), "still shown ({ignore_mouse})");
+            assert_ne!(style.get() & WS_VISIBLE, 0, "its style says shown");
+            assert_ne!(ex & WS_EX_LAYERED, 0, "still layered: {ex:#x}");
+            assert_eq!(w.alpha.get(), Some(255), "its alpha was never lost");
+            assert!(is_non_activating_tool_window(ex), "{ex:#x}");
+            assert_eq!(
+                ex & WS_EX_TRANSPARENT != 0,
+                ignore_mouse,
+                "winit's click-through still applies"
+            );
+            assert!(imp_win::can_draw(&w, 1));
+        }
+        assert_eq!(w.shows.get(), 0, "nothing had to be shown again");
+    }
+
+    /// The subclass's own handling of `WM_WINDOWPOSCHANGING` on a real `WINDOWPOS`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_subclass_takes_the_hide_out_of_a_placement() {
+        use windows::Win32::Foundation::LPARAM;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, WINDOWPOS,
+        };
+        let mut pos = WINDOWPOS {
+            flags: SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOACTIVATE,
+            ..Default::default()
+        };
+        // SAFETY: a WINDOWPOS that outlives the call.
+        unsafe { imp_win::keep_shown(LPARAM(&mut pos as *mut WINDOWPOS as isize)) };
+        assert_eq!(pos.flags, SWP_NOMOVE | SWP_NOACTIVATE);
+        assert_eq!(pos.flags.0 & SWP_HIDEWINDOW.0, 0);
+        // SAFETY: null is allowed and does nothing.
+        unsafe { imp_win::keep_shown(LPARAM(0)) };
     }
 
     #[cfg(target_os = "windows")]
