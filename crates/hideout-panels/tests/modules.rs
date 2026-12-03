@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Window-free tests over the panel model for every module in `tests/hideout-vectors/modules`
-//! (H2.8): each state's tile and page register with the module's declared panels and actions,
+//! (H2.8): each state's tiles and pages register with the module's declared panels and actions,
 //! stay inside the tile caps and the published tones and icons, show none of the words a person
 //! never sees, and draw without panicking. The hub knows no module: it reads whatever is there.
 
@@ -85,12 +85,12 @@ fn every_module_state_registers_within_the_tile_rules() {
             let rejected =
                 host.register_with(module, name, Some(&declared), Some(&actions), &params);
             assert!(rejected.is_empty(), "{what}: {rejected:?}");
-            // Tiles (a module may show several, or none), then one page.
+            // Tiles (a module may show several, or none), then its pages, at least one.
             let slots: Vec<Slot> = host.panels().iter().map(|p| p.slot).collect();
-            let tiles = slots.iter().filter(|s| **s == Slot::Tile).count();
+            let tiles = slots.iter().take_while(|s| **s == Slot::Tile).count();
             assert!(
-                slots.len() == tiles + 1 && slots.last() == Some(&Slot::Page),
-                "{what}: tiles and one page: {slots:?}"
+                tiles < slots.len() && slots[tiles..].iter().all(|s| *s == Slot::Page),
+                "{what}: tiles, then pages: {slots:?}"
             );
             for p in host.panels() {
                 assert!(ICONS.contains(&p.icon.as_str()), "{what}: icon {}", p.icon);

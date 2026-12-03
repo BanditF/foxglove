@@ -1012,8 +1012,14 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
     }
     let held = d.view.held.get(&n.id).map(|(v, _)| *v);
     let mut v = held.unwrap_or(reported);
+    // In a column the rail takes the width; in a row it shares the line at its own.
+    let rail = (!ui.layout().is_horizontal())
+        .then(|| rail_width(ui, [lo, hi, reported], s(p, "suffix"), label));
     let r = ui
         .horizontal(|ui| {
+            if let Some(rail) = rail {
+                ui.spacing_mut().slider_width = rail;
+            }
             // `Edits`: a reported value off the step or outside the range is shown as it is,
             // and only the user's own change is a change.
             let mut widget = egui::Slider::new(&mut v, lo..=hi)
@@ -1064,6 +1070,32 @@ fn slider(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Dr
         let value = serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number);
         d.emit(&n.id, "change", value, true);
     }
+}
+
+/// What is left of the line for a slider's rail once the widest of `values` and the words have
+/// their place after it; never narrower than a rail is anyway. A drag doesn't change it.
+fn rail_width(ui: &Ui, values: [f64; 3], suffix: Option<&str>, label: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let wide = |text: String| {
+        let colour = ui.visuals().text_color();
+        ui.painter()
+            .layout_no_wrap(text, font.clone(), colour)
+            .size()
+            .x
+    };
+    let gap = ui.spacing().item_spacing.x;
+    let mut after = gap
+        + values
+            .into_iter()
+            .map(|v| wide(value_text(v, suffix)))
+            .fold(0.0, f32::max);
+    if !label.is_empty() {
+        after += gap + wide(label.to_string());
+    }
+    // A point to spare, so rounding never pushes the words past the edge.
+    (ui.available_width() - after - 1.0)
+        .floor()
+        .max(ui.spacing().slider_width)
 }
 
 /// A slider's value as drawn: up to three decimals, then the unit.

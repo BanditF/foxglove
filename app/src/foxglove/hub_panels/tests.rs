@@ -2,6 +2,7 @@
 //! and the vectors the hub's render tests draw (`tests/hideout-vectors/modules/foxglove.json`).
 
 use super::*;
+use crate::foxglove::hub_lighting;
 use crate::foxglove::hub_link::manifest;
 use hideout_contract::module::{Context, Module};
 
@@ -97,7 +98,7 @@ fn assert_valid(all: &[Value]) {
         &LIMITS,
     );
     assert!(rejected.is_empty(), "rejected: {rejected:?}");
-    assert_eq!(ok.len(), 4);
+    assert_eq!(ok.len(), 5);
 }
 
 #[test]
@@ -120,10 +121,16 @@ fn the_connected_tiles_say_what_the_plan_words() {
     let titles: Vec<_> = all.iter().map(|p| p["title"].as_str().unwrap()).collect();
     assert_eq!(
         titles,
-        ["Keyboard", "Keyboard lights", "Keyboard art", "Foxglove"]
+        [
+            "Keyboard",
+            "Keyboard lights",
+            "Keyboard art",
+            "Foxglove",
+            "Lighting"
+        ]
     );
     let icons: Vec<_> = all.iter().map(|p| p["icon"].as_str().unwrap()).collect();
-    assert_eq!(icons, ["keyboard", "lights", "image", "keyboard"]);
+    assert_eq!(icons, ["keyboard", "lights", "image", "keyboard", "lights"]);
 }
 
 #[test]
@@ -391,6 +398,15 @@ fn a_click_opens_the_matching_page() {
     assert_eq!(Part::of_event("page", "go"), None);
     assert_eq!(Part::of_event("lights", "go-art"), None);
     assert_eq!(Part::of_event("nope", "go"), None);
+    for node in [hub_lighting::OPEN_LIGHTS, hub_lighting::MORE] {
+        assert_eq!(Part::of_event("lighting", node), Some(Part::Lights));
+        assert_eq!(Part::of_event("page", node), None);
+    }
+    assert_eq!(
+        Part::of_event("lighting", hub_lighting::OPEN_KEYBOARD),
+        Some(Part::Keyboard)
+    );
+    assert_eq!(Part::of_event("lighting", "go"), None);
     assert_eq!(Part::Keyboard.settings_page(), Page::Keyboard);
     assert_eq!(Part::Lights.settings_page(), Page::Lights);
     assert_eq!(
@@ -449,7 +465,7 @@ fn the_manifest_declares_what_ui_register_sends() {
         .iter()
         .map(|p| serde_json::to_value(p.slot).unwrap())
         .collect();
-    assert_eq!(slots, ["tile", "tile", "tile", "page"]);
+    assert_eq!(slots, ["tile", "tile", "tile", "page", "page"]);
     let sent = panels(&view(&[]));
     for (decl, panel) in m.panels.iter().zip(&sent) {
         assert_eq!(decl.id, panel["id"]);
@@ -480,7 +496,12 @@ fn the_panels_match_the_hub_vectors() {
         },
     );
     let long = with(connected(), vec![t("keyboard.art.name", &"Ä".repeat(80))]);
-    let states: Vec<(&str, Vec<Value>)> = vec![
+    // The Lighting page's states, each alone (#1696).
+    let lighting: Vec<(String, Vec<Value>)> = hub_lighting::tests::states()
+        .into_iter()
+        .map(|(name, v)| (format!("Lighting: {name}"), vec![hub_lighting::panel(&v)]))
+        .collect();
+    let mut states: Vec<(&str, Vec<Value>)> = vec![
         ("Waiting for the keyboard", panels(&view(&[]))),
         ("Connected", panels(&view(&connected()))),
         (
@@ -688,6 +709,7 @@ fn the_panels_match_the_hub_vectors() {
         assert_valid(all);
         let _ = name;
     }
+    states.extend(lighting.iter().map(|(n, p)| (n.as_str(), p.clone())));
     foxglove_plugin::ui::check_vectors("foxglove.json", (&m.id, &m.name, &declared, &[]), states);
 }
 

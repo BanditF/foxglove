@@ -1753,12 +1753,19 @@ fn a_click_opens_settings_at_the_matching_page_and_nothing_else_does() {
         ("lights", "go"),
         ("art", "go"),
         ("page", "go-lights"),
+        ("lighting", "lt-open-lights"),
     ] {
         rig.link.line(&click(panel, node, "click")).unwrap();
     }
     assert_eq!(
         *opened.lock().unwrap(),
-        [Page::Keyboard, Page::Lights, Page::Screens, Page::Lights]
+        [
+            Page::Keyboard,
+            Page::Lights,
+            Page::Screens,
+            Page::Lights,
+            Page::Lights
+        ]
     );
     // Not a click, not a button, not ours: nothing opens, and each is still answered.
     opened.lock().unwrap().clear();

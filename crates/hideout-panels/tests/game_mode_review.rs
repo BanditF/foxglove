@@ -49,6 +49,17 @@ fn rasterise_with(
     w: u32,
     h: u32,
     frames: &[Vec<egui::Event>],
+    draw: impl FnMut(&egui::Context),
+) -> Option<Vec<u8>> {
+    rasterise_scaled(w, h, 1.0, frames, draw)
+}
+
+/// [`rasterise_with`] for a `w` by `h` pixel image of a display scaled by `scale`.
+fn rasterise_scaled(
+    w: u32,
+    h: u32,
+    scale: f32,
+    frames: &[Vec<egui::Event>],
     mut draw: impl FnMut(&egui::Context),
 ) -> Option<Vec<u8>> {
     let ctx = egui::Context::default();
@@ -60,14 +71,18 @@ fn rasterise_with(
     let mut textures: HashMap<TextureId, epaint::ColorImage> = HashMap::new();
     let mut last = None;
     for events in frames {
-        let raw = egui::RawInput {
+        let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                Vec2::new(w as f32, h as f32),
+                Vec2::new(w as f32, h as f32) / scale,
             )),
             events: events.clone(),
             ..Default::default()
         };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(scale);
         let out = ctx.run(raw, &mut draw);
         for (id, delta) in &out.textures_delta.set {
             let epaint::ImageData::Color(img) = &delta.image;
@@ -106,13 +121,13 @@ fn rasterise_with(
         let Some(tex) = textures.get(&mesh.texture_id) else {
             continue;
         };
-        let clip = prim.clip_rect;
+        let clip = prim.clip_rect * scale;
         for tri in mesh.indices.chunks(3) {
-            let v = [
-                &mesh.vertices[tri[0] as usize],
-                &mesh.vertices[tri[1] as usize],
-                &mesh.vertices[tri[2] as usize],
-            ];
+            let v = [0, 1, 2].map(|i| {
+                let mut v = mesh.vertices[tri[i] as usize];
+                v.pos = (v.pos.to_vec2() * scale).to_pos2();
+                v
+            });
             let xs = v.iter().map(|v| v.pos.x);
             let ys = v.iter().map(|v| v.pos.y);
             let minx = xs
@@ -548,6 +563,47 @@ fn renders_the_wallpaper_pause_edge_cases_for_review() {
                 )
                 .display()
             );
+        }
+    }
+}
+
+/// Review images for the Lighting page (#1696): every "Lighting: ..." vector state, at 100% and
+/// 150% of a 620 point page.
+#[test]
+fn renders_the_lighting_page_for_review() {
+    let vectors: Value = serde_json::from_str(FOX_VECTORS).unwrap();
+    let text = FOX
+        .replace("@VERSION@", "0.2.0")
+        .replace("@EXE@", "C:/x/foxglove.exe");
+    let states: Vec<&Value> = vectors["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["state"].as_str().unwrap().starts_with("Lighting: "))
+        .collect();
+    assert!(!states.is_empty(), "no Lighting states in the vectors");
+    for (n, st) in states.into_iter().enumerate() {
+        let mut host = PanelHost::default();
+        host.set_manifest(Module::parse(&text, &Context::default()).unwrap());
+        host.set_fact("module.foxglove.state", json!("running"));
+        let params: Register =
+            serde_json::from_value(json!({"instance": "f1", "panels": st["panels"]})).unwrap();
+        let declared: Vec<String> = serde_json::from_value(vectors["declared"].clone()).unwrap();
+        let rej = host.register_with("foxglove", "Foxglove", Some(&declared), Some(&[]), &params);
+        assert!(rej.is_empty(), "{rej:?}");
+        for scale in [1.0f32, 1.5] {
+            let (w, h) = ((620.0 * scale) as u32, (1100.0 * scale) as u32);
+            let Some(px) = rasterise_scaled(w, h, scale, &[vec![], vec![], vec![]], |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.heading("Lighting");
+                    panel_ui(&mut host, ui, &PanelKey::new("foxglove", "lighting"));
+                });
+            }) else {
+                eprintln!("no system font; review images skipped");
+                return;
+            };
+            let name = format!("lighting-{:02}-{}.png", n + 1, (scale * 100.0) as u32);
+            println!("{}: {}", st["state"], save_png(&name, w, h, px).display());
         }
     }
 }

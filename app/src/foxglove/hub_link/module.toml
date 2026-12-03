@@ -70,9 +70,10 @@ permissions = [
   "net",
 ]
 
-# Foxglove's panels in the hub (P8): three tiles and one page, built from the keyboard.* facts
-# (hub_panels.rs; a test keeps these and what ui.register sends equal). Read-only: the one button
-# opens Foxglove's own Settings window. No permission beyond the facts the module already has.
+# Foxglove's panels in the hub (P8): three tiles and two pages, built from the keyboard.* facts
+# (hub_panels.rs and, for Lighting, hub_lighting.rs; a test keeps these and what ui.register sends
+# equal). Their buttons open Foxglove's own Settings window. No permission beyond the facts the
+# module already has.
 [[ui.panels]]
 id = "keyboard"
 slot = "tile"
@@ -96,6 +97,12 @@ id = "page"
 slot = "page"
 title = "Foxglove"
 icon = "keyboard"
+
+[[ui.panels]]
+id = "lighting"
+slot = "page"
+title = "Lighting"
+icon = "lights"
 
 # Identify (hub card): shows the layer overlay, the Keyboard page's "Show layer overlay" setting
 # (`overlay.set_shown`, handled in hub_link.rs `Hub::action`). No permission beyond the method
