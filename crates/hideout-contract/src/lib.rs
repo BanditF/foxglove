@@ -7,6 +7,7 @@
 //! - [`path`]: Windows paths compared as text, for the one-run rule among others
 //! - [`capability`]: the full §6.1 grammar and the never-list (§6.6)
 //! - [`panel`]: the panel schema, `ui.register` trees and their caps (§5)
+//! - [`children`]: child pages, the list under a page panel, its ids, caps and words (§5.10, v1.33)
 //! - [`frame`]: direct-channel stream frames (§5.4, §8.4)
 //! - [`channel`]: the direct channel's wire: pipe names, the nonce frame, framing (§8.4)
 //! - [`messages`]: registration and channel handshake messages (§8.8)
@@ -22,6 +23,7 @@
 
 pub mod capability;
 pub mod channel;
+pub mod children;
 pub mod config;
 pub mod error;
 pub mod frame;
@@ -56,12 +58,17 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// 1.8 since spec v1.31 (the button targets `apps` and `panel:<id>`, which an older hub refuses;
 /// the new `slider` and `color` props and `secret` on `text_input`, section 5.2);
 /// 1.9 since spec v1.32 (the `send` prop of `text_input` and the button target
-/// `panel:<id>#<node id>`, section 5.2).
-pub const HUB_VERSION: Version = Version { major: 1, minor: 9 };
+/// `panel:<id>#<node id>`, section 5.2);
+/// 1.10 since spec v1.33 (child pages, section 5.10, the `follow_end` prop and `panel` and `node`
+/// on `channel.create`).
+pub const HUB_VERSION: Version = Version {
+    major: 1,
+    minor: 10,
+};
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.32";
+pub const SPEC_VERSION: &str = "1.33";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -175,6 +182,10 @@ pub fn schema() -> serde_json::Value {
         messages::UiWindowOpen,
         messages::UiBadge,
         messages::UiVisibility,
+        messages::UiChildren,
+        messages::UiChildOpen,
+        messages::ChildOpened,
+        messages::UiChildSet,
         messages::ActionInvoke,
         messages::SettingsSet,
         messages::HubNotify,
@@ -365,7 +376,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.9"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.10"), Some(HUB_VERSION));
+        assert!(Version::parse("1.9").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.8").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.7").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.6").unwrap().served_by(HUB_VERSION));

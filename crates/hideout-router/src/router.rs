@@ -164,6 +164,10 @@ pub enum Out {
     Patch { module: String, params: Value },
     /// `ui.badge` from a module (v1.3, §5.9), for the panel host: its tab's badge.
     Badge { module: String, params: Value },
+    /// `ui.children` from a module (v1.33, §5.10), for the panel host: the list under a page.
+    Children { module: String, params: Value },
+    /// `ui.child.set` from a module (v1.33, §5.10), for the panel host: a child page's tree.
+    ChildSet { module: String, params: Value },
     /// An Allow gave this app permissions it didn't have: the panel host asks again for the
     /// previews that were not allowed.
     Widened(String),
@@ -4817,6 +4821,8 @@ impl Router {
             "module.idle" => out.push(Out::Idle(module)),
             "ui.patch" => out.push(Out::Patch { module, params }),
             "ui.badge" => out.push(Out::Badge { module, params }),
+            "ui.children" => out.push(Out::Children { module, params }),
+            "ui.child.set" => out.push(Out::ChildSet { module, params }),
             // A hub-owned name (§8.3: `net.*`, `audio.inputs.*`, `facts.*`, `channel.*` …) is the
             // hub's to send, never a module's: a module can't forge another stream's
             // `net.data`, nor a `facts.changed` for `mic.*` (v1.12, #1107 review).
@@ -5692,7 +5698,7 @@ impl Router {
             module: module.clone(),
             channel: channel.clone(),
         };
-        self.create_channel(&module, &channel, &consumer, nonce, waiter, now, out);
+        self.create_channel(&module, &channel, &consumer, None, nonce, waiter, now, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5701,6 +5707,7 @@ impl Router {
         module: &str,
         channel: &str,
         consumer: &str,
+        asking: Option<(&str, &str)>,
         nonce: String,
         waiter: Waiter,
         now: Instant,
@@ -5728,6 +5735,11 @@ impl Router {
                 }
                 if let Some(sid) = sid {
                     params["consumer_sid"] = json!(sid);
+                }
+                // The panel and node whose stream asks (v1.33), from the hub's panel host.
+                if let Some((panel, node)) = asking {
+                    params["panel"] = json!(panel);
+                    params["node"] = json!(node);
                 }
                 let deadline = now + self.settings.call_timeout;
                 self.forward(p, waiter, "channel.create", params, deadline, out);
@@ -5884,6 +5896,29 @@ impl Router {
     /// The hub's panel host opens a module's stream channel (§5.4): the same grant as any
     /// consumer, the module's own `channel.offer`. The answer comes as [`Out::HostChannel`].
     pub fn open_host_channel(&mut self, module: &str, channel: &str, now: Instant) -> Vec<Out> {
+        self.host_channel(module, channel, None, now)
+    }
+
+    /// [`Router::open_host_channel`] for one stream node: `channel.create` also names the panel
+    /// and the node that ask (v1.33), so a provider can tell its pages apart.
+    pub fn open_stream_channel(
+        &mut self,
+        module: &str,
+        channel: &str,
+        panel: &str,
+        node: &str,
+        now: Instant,
+    ) -> Vec<Out> {
+        self.host_channel(module, channel, Some((panel, node)), now)
+    }
+
+    fn host_channel(
+        &mut self,
+        module: &str,
+        channel: &str,
+        asking: Option<(&str, &str)>,
+        now: Instant,
+    ) -> Vec<Out> {
         let mut out = Vec::new();
         let nonce = fresh_secret();
         let waiter = Waiter::Host {
@@ -5891,7 +5926,16 @@ impl Router {
             channel: channel.into(),
             nonce: nonce.clone(),
         };
-        self.create_channel(module, channel, HOST_CONSUMER, nonce, waiter, now, &mut out);
+        self.create_channel(
+            module,
+            channel,
+            HOST_CONSUMER,
+            asking,
+            nonce,
+            waiter,
+            now,
+            &mut out,
+        );
         out
     }
 

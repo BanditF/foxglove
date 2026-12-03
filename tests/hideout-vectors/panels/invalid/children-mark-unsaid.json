@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"ui.children","params":{"panel":"page","groups":[{"id":"today","title":"Today","rows":[{"id":"n-1","title":"Groceries","mark":"attention"}]}]}}

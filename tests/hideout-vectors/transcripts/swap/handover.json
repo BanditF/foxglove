@@ -93,7 +93,7 @@
         "jsonrpc": "2.0",
         "id": 1,
         "result": {
-          "hub": "1.9",
+          "hub": "1.10",
           "api": {
             "foxglove": "1.13"
           },

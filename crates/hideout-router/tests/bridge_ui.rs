@@ -216,6 +216,52 @@ fn ui_event_action_invoke_and_visibility_reach_a_bridged_plugin() {
             params: json!({"panel": "tile", "badge": "count", "count": 3})
         }
     );
+
+    // ui.child.open (v1.33): a call; the page's tree comes back by tag.
+    let now = Instant::now();
+    hub.act(|r| r.call_module(ID, "ui.child.open", json!({"panel": "tile.a"}), 43, now));
+    let call = read();
+    assert_eq!(call["method"], "ui.child.open");
+    assert_eq!(call["params"], json!({"panel": "tile.a"}));
+    let page = json!({"title": "A", "tree": {"type": "column", "id": "root"}});
+    send(json!({"jsonrpc":"2.0","id": call["id"],"result": page}));
+    let r = recv(&rx, |o| matches!(o, Out::HubResult { tag: 43, .. }));
+    assert_eq!(
+        r,
+        Out::HubResult {
+            tag: 43,
+            result: Ok(page)
+        }
+    );
+
+    // A page that never comes: the hub's call ends with a timeout the page can show.
+    hub.act(|r| r.call_module(ID, "ui.child.open", json!({"panel": "tile.b"}), 44, now));
+    assert_eq!(read()["method"], "ui.child.open");
+    hub.act(|r| r.tick(now + Duration::from_secs(3600)));
+    let r = recv(&rx, |o| matches!(o, Out::HubResult { tag: 44, .. }));
+    assert!(matches!(&r, Out::HubResult { result: Err(_), .. }), "{r:?}");
+
+    // ui.children and ui.child.set (v1.33): for the panel host, passed unchanged.
+    let list = json!({"panel": "tile", "groups": []});
+    send(json!({"jsonrpc":"2.0","method":"ui.children","params": list}));
+    let c = recv(&rx, |o| matches!(o, Out::Children { .. }));
+    assert_eq!(
+        c,
+        Out::Children {
+            module: ID.into(),
+            params: list
+        }
+    );
+    let set = json!({"panel": "tile.a", "tree": {"type": "column", "id": "root"}});
+    send(json!({"jsonrpc":"2.0","method":"ui.child.set","params": set}));
+    let c = recv(&rx, |o| matches!(o, Out::ChildSet { .. }));
+    assert_eq!(
+        c,
+        Out::ChildSet {
+            module: ID.into(),
+            params: set
+        }
+    );
 }
 
 #[test]

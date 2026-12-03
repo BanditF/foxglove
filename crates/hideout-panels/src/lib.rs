@@ -4,6 +4,7 @@
 //! - [`model`]: the panels the hub holds. `ui.register` replaces a module's panels in one step,
 //!   `ui.patch` changes nodes in place (validated and coalesced to ~20 a second), facts fill
 //!   bindings, and input becomes `ui.event` with optimistic values that a refusal reverts.
+//!   Child pages (§5.10) are page panels the hub opens from a list an app sends.
 //! - [`view`]: view state (scroll offsets, selected tabs, open sections, text being typed) keyed by
 //!   stable node ids, so a re-registration keeps it (§5.6).
 //! - [`tree`]: the patch operations on a tree.
@@ -41,8 +42,9 @@ pub use feed::{Inbound, KeyInvoker, Outbound, PanelFeed};
 pub use hideout_contract::messages::{Badge, Visibility};
 pub use hideout_contract::module::Slot;
 pub use model::{
-    state_words, when_true, FilePicker, HostedPanel, HubCall, Outgoing, PanelHost, PanelKey,
-    PanelState,
+    state_words, when_true, ChildCall, ChildError, ChildPage, ChildPhase, ChildTab, FilePicker,
+    HostedPanel, HubCall, Outgoing, PanelHost, PanelKey, PanelState, CHILD_GONE, CHILD_NO_ANSWER,
+    CHILD_OPENING, CHILD_STARTING, CHILD_UNREADABLE,
 };
 pub use render::{key_chip, page_ui, panel_ui, DrawReport, Glance, Go};
 pub use sections::page_sections_ui;

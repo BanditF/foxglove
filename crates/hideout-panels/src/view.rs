@@ -17,6 +17,9 @@ pub struct ViewState {
     pub open: HashMap<String, bool>,
     /// Text being typed in a `text_input`. A `secret` field's text never enters it (v1.31).
     pub text: HashMap<String, String>,
+    /// A `follow_end` page (v1.33) was at its end at the last draw: it opens at the new end,
+    /// not at the kept offset.
+    pub at_end: bool,
     /// Values the user set that wait for the module's answer to their `ui.event` (§5.3). Drawn
     /// in place of the tree's value; a refusal drops them.
     pub optimistic: HashMap<String, Value>,

@@ -1,0 +1,126 @@
+{
+  "name": "children",
+  "module": "foxglove.example-art",
+  "spec": [
+    "5.10",
+    "8.8"
+  ],
+  "description": "ui.children (v1.33) is the list under a page; the next one replaces it. A list for a panel the module did not register is ignored. While the module is away the rows lose their marks.",
+  "steps": [
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.children",
+        "params": {
+          "panel": "art",
+          "new": "New study",
+          "groups": [
+            {
+              "id": "recent",
+              "title": "Recent",
+              "rows": [
+                {
+                  "id": "study-1",
+                  "title": "Blue study",
+                  "mark": "running",
+                  "said": "rendering"
+                },
+                {
+                  "id": "study-2",
+                  "title": "Red study",
+                  "mark": "none"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expect": {
+        "rows_under_art": 2
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.children",
+        "params": {
+          "panel": "art",
+          "new": "New study",
+          "groups": [
+            {
+              "id": "recent",
+              "title": "Recent",
+              "rows": [
+                {
+                  "id": "study-1",
+                  "title": "Blue study",
+                  "mark": "running",
+                  "said": "rendering"
+                },
+                {
+                  "id": "study-2",
+                  "title": "Red study",
+                  "mark": "none"
+                }
+              ]
+            },
+            {
+              "id": "older",
+              "title": "Older",
+              "note": "From last week",
+              "rows": [
+                {
+                  "id": "study-3",
+                  "title": "Grey study",
+                  "mark": "none"
+                }
+              ]
+            }
+          ],
+          "more": "Show more"
+        }
+      }
+    },
+    {
+      "expect": {
+        "rows_under_art": 3
+      }
+    },
+    {
+      "event": "variant: a list for a panel the module did not register"
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.children",
+        "params": {
+          "panel": "other",
+          "groups": []
+        }
+      }
+    },
+    {
+      "expect": {
+        "hub": "ignores and logs",
+        "errors": null
+      }
+    },
+    {
+      "event": "the module goes away"
+    },
+    {
+      "expect": {
+        "rows_under_art": 3,
+        "marks": "none"
+      }
+    }
+  ]
+}

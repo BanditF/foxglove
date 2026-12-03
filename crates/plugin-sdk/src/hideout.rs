@@ -41,6 +41,10 @@ pub use foxglove_plugin_api::hideout::messages::{
     RegisterResult, SettingsSet, UiAssetPut, UiEvent, UiPatch, UiWindowOpen,
 };
 pub use foxglove_plugin_api::hideout::messages::{ChannelClosed, CHANNEL_CLOSED};
+/// Child pages (§5.10, v1.33): the list under a `page` panel and the pages its rows open.
+pub use foxglove_plugin_api::hideout::messages::{
+    ChildGroup, ChildOpened, ChildRow, Mark, UiChildOpen, UiChildSet, UiChildren,
+};
 pub use foxglove_plugin_api::hideout::panel::{Node, Panel, Register};
 
 /// The most a message may be on the wire (§8.1).
@@ -173,6 +177,11 @@ pub trait Handler {
     /// `ui.event` from one of the module's panels.
     fn ui_event(&mut self, _event: UiEvent) -> std::result::Result<Value, RpcError> {
         Ok(json!({}))
+    }
+    /// `ui.child.open` (§5.10, v1.33): the title and tree of a child page, or with `new` a new
+    /// child. Only a module that sends [`Session::ui_children`] is asked.
+    fn child_open(&mut self, _open: UiChildOpen) -> std::result::Result<ChildOpened, RpcError> {
+        Err(RpcError::new(code::UNSUPPORTED, "no child pages"))
     }
     /// `ui.window.open`.
     fn window_open(&mut self, _open: UiWindowOpen) -> std::result::Result<Value, RpcError> {
@@ -508,6 +517,16 @@ impl<R: BufRead, W: Write> Session<R, W> {
         self.notify("ui.patch", params)
     }
 
+    /// `ui.children` (§5.10, v1.33): the list under a `page` panel; it replaces the one before.
+    pub fn ui_children(&mut self, params: &UiChildren) -> Result<()> {
+        self.notify("ui.children", params)
+    }
+
+    /// `ui.child.set` (§5.10, v1.33): replaces the tree of one open child page.
+    pub fn ui_child_set(&mut self, params: &UiChildSet) -> Result<()> {
+        self.notify("ui.child.set", params)
+    }
+
     /// `ui.asset.put {hash, mime, data}`.
     pub fn asset_put(&mut self, params: &UiAssetPut) -> Result<i64> {
         self.request("ui.asset.put", params)
@@ -716,6 +735,7 @@ fn dispatch(
         "state.export" => ser(handler.state_export()?),
         "state.import" => handler.state_import(params),
         "ui.event" => handler.ui_event(parse(params)?),
+        "ui.child.open" => ser(handler.child_open(parse(params)?)?),
         "ui.window.open" => handler.window_open(parse(params)?),
         "action.invoke" => handler.action(parse(params)?),
         "settings.get" => handler.settings_get(params),

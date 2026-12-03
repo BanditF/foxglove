@@ -17,6 +17,12 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+mod children;
+pub use children::{
+    ChildCall, ChildError, ChildPage, ChildPhase, ChildTab, CHILD_GONE, CHILD_NO_ANSWER,
+    CHILD_OPENING, CHILD_STARTING, CHILD_UNREADABLE,
+};
+
 /// Patches applied per panel at most this often (~20 a second, §5.3); the rest are coalesced.
 pub const PATCH_INTERVAL: Duration = Duration::from_millis(50);
 /// Patches a panel may hold back while it waits for its next slot. Past this the oldest go: a
@@ -216,6 +222,8 @@ pub struct HostedPanel {
     /// A cold page's plain result line ("Started in the background."), until the next press or
     /// the state line changes. A refusal is the `notice`.
     pub cold_note: Option<String>,
+    /// Set for a child page (§5.10, v1.33): the hub opened it under a page panel.
+    pub child: Option<ChildPage>,
     gate: PatchGate,
 }
 
@@ -405,6 +413,8 @@ pub struct PanelHost {
     /// Modules that have registered a panel since the hub started: their cold page is gone for
     /// good, whatever the app does next (v1.30).
     registered: HashSet<String>,
+    /// The lists under page panels and the child pages' calls (§5.10, v1.33).
+    children: children::Children,
 }
 
 /// A call the hub makes to a module for its own UI (not a `ui.event`).
@@ -550,6 +560,7 @@ impl PanelHost {
             removed_out: Vec::new(),
             opened_out: Vec::new(),
             registered: HashSet::new(),
+            children: Default::default(),
         }
     }
 
@@ -681,6 +692,7 @@ impl PanelHost {
     /// each `[[launch]]`. Called when the manifest, the module's `state` or `failed` fact, or
     /// its quarantine changes. Once the module has registered its page, none are made again.
     fn sync_cold(&mut self, module: &str) {
+        self.sync_children(module);
         let wanted: Vec<(String, String, String)> = match self.manifests.get(module) {
             Some(m) if !self.registered.contains(module) => m
                 .panels
@@ -754,6 +766,7 @@ impl PanelHost {
                     badge_count: None,
                     cold: true,
                     cold_note: None,
+                    child: None,
                     gate: PatchGate::default(),
                 }),
             }
@@ -1174,7 +1187,8 @@ impl PanelHost {
             .unwrap_or(self.panels.len());
         let (old, rest): (Vec<HostedPanel>, Vec<HostedPanel>) = std::mem::take(&mut self.panels)
             .into_iter()
-            .partition(|p| p.key.module == module);
+            // Child pages stay: `ui.register` doesn't list them (v1.33).
+            .partition(|p| p.key.module == module && p.child.is_none());
         self.panels = rest;
         let mut fresh = Vec::new();
         // A new instance starts with no badge and a fresh `ui.visibility` (5.9).
@@ -1213,11 +1227,23 @@ impl PanelHost {
                 badge_count,
                 cold: false,
                 cold_note: None,
+                child: None,
                 gate: PatchGate::default(),
             });
         }
-        // A rejected panel keeps its place (and its old tree, greyed) so the user sees why.
+        // A registered panel wins over a child page of the same id. No manifest can declare
+        // one (item ids have no `.`), so this is only a registration the hub has none for.
+        self.panels
+            .retain(|p| p.child.is_none() || !fresh.iter().any(|f| f.key == p.key));
+        // A rejected panel keeps its place (and its old tree, greyed) so the user sees why;
+        // not one that names an open child page, which keeps its own.
         for r in &rejected {
+            let child = |p: &HostedPanel| {
+                p.child.is_some() && p.key.module == module && p.key.panel == r.panel
+            };
+            if self.panels.iter().any(child) {
+                continue;
+            }
             let prior = old.iter().find(|o| o.key.panel == r.panel);
             let raw = params
                 .panels
@@ -1249,6 +1275,7 @@ impl PanelHost {
                 badge_count: None,
                 cold: false,
                 cold_note: None,
+                child: None,
                 gate: PatchGate::default(),
             });
         }
@@ -1266,7 +1293,6 @@ impl PanelHost {
         if drew {
             self.registered.insert(module.to_string());
         }
-        self.sync_cold(module);
         // Answers still owed for the old instance's events no longer apply.
         self.forget_pending(module);
         // Another instance never answers the old one's sends: their text goes back. The same
@@ -1274,6 +1300,9 @@ impl PanelHost {
         self.give_back_where(|d| d.key.module == module && d.instance != params.instance);
         // A panel registered again starts with empty `secret` fields (v1.31).
         self.secrets_typed.drop_module(module);
+        // A new instance is asked for its open child pages again (v1.33).
+        self.children_registered(module, &params.instance);
+        self.sync_cold(module);
         rejected
     }
 
@@ -1290,6 +1319,16 @@ impl PanelHost {
                     format!("{module} has no panel {}", patch.panel),
                 )
             })?;
+        let closed = self.panels[i]
+            .child
+            .as_ref()
+            .is_some_and(|c| *c.phase() != ChildPhase::Ready);
+        if closed {
+            return Err(Error::new(
+                ErrorId::UiUndeclared,
+                format!("{module}'s page {} is not open", patch.panel),
+            ));
+        }
         self.streams.patch_received(&self.panels[i].key, &patch.ops);
         let p = &mut self.panels[i];
         if p.gate.due(now) && p.gate.queued.is_empty() {
@@ -1374,6 +1413,7 @@ impl PanelHost {
         }
         self.manifests.remove(module);
         self.registered.remove(module);
+        self.children.removed(module);
         self.quarantined.remove(module);
         self.gone_at.remove(module);
         self.restart_since.remove(module);
@@ -1410,8 +1450,12 @@ impl PanelHost {
         } else {
             state
         };
-        let mut was_live = false;
-        for p in self.panels.iter_mut().filter(|p| p.key.module == module) {
+        let mut was_live = self.children_gone(module, state);
+        for p in self
+            .panels
+            .iter_mut()
+            .filter(|p| p.key.module == module && p.child.is_none())
+        {
             match &p.state {
                 PanelState::Live => {
                     was_live = true;
@@ -1479,6 +1523,7 @@ impl PanelHost {
             self.secrets_typed.drop_panel(gone);
         }
         self.shown = shown.to_vec();
+        self.children_shown(shown);
         self.sync_visibility();
     }
 
@@ -1541,7 +1586,12 @@ impl PanelHost {
             .or_else(|| {
                 self.panels
                     .iter()
-                    .find(|p| p.key.module == module && p.slot == Slot::Page && is(&p.key.panel))
+                    .find(|p| {
+                        p.key.module == module
+                            && p.slot == Slot::Page
+                            && (p.child.is_none() || wanted.is_some())
+                            && is(&p.key.panel)
+                    })
                     .map(|p| p.key.clone())
             })?;
         let focus = match target {
@@ -1559,7 +1609,14 @@ impl PanelHost {
     fn sync_visibility(&mut self) {
         let mut out = Vec::new();
         let shown = &self.shown;
-        for p in self.panels.iter().filter(|p| !p.cold) {
+        // Nor a child page the app has not sent yet: its first word follows the answer (v1.33).
+        let built = |p: &&HostedPanel| {
+            !p.cold
+                && p.child
+                    .as_ref()
+                    .is_none_or(|c| *c.phase() == ChildPhase::Ready)
+        };
+        for p in self.panels.iter().filter(built) {
             let want = match p.slot {
                 Slot::Page if self.closed.contains(&p.key) => Visibility::Closed,
                 Slot::Page if shown.contains(&p.key) => Visibility::Visible,
@@ -1587,7 +1644,12 @@ impl PanelHost {
     }
 
     /// The user closed the panel's tab: it reads `closed` until it is opened again.
+    /// A child page goes with its tree (v1.33); [`PanelHost::open_child`] opens it again.
     pub fn close_panel(&mut self, key: &PanelKey) {
+        if let Some(i) = self.index(key).filter(|i| self.panels[*i].child.is_some()) {
+            self.close_child(i);
+            return;
+        }
         self.closed.insert(key.clone());
         self.secrets_typed.drop_panel(key);
     }
@@ -1630,7 +1692,7 @@ impl PanelHost {
     pub fn release(&mut self, module: &str) {
         self.quarantined.remove(module);
         for p in self.panels.iter_mut().filter(|p| p.key.module == module) {
-            if p.state == PanelState::Quarantined && !p.cold {
+            if p.state == PanelState::Quarantined && !p.cold && p.child.is_none() {
                 p.state = PanelState::Live;
             }
         }
@@ -1674,7 +1736,10 @@ impl PanelHost {
                     self.release(m);
                     // Greyed with the new state until its next `ui.register`.
                     if let Some(s) = value.as_str().filter(|s| *s != "running") {
-                        for p in self.panels.iter_mut().filter(|p| p.key.module == m) {
+                        // A child page the hub words itself keeps its own state.
+                        for p in self.panels.iter_mut().filter(|p| {
+                            p.key.module == m && p.child.as_ref().is_none_or(|c| !c.bare())
+                        }) {
                             if p.state == PanelState::Live {
                                 p.state = PanelState::Greyed(s.to_string());
                             }
@@ -1951,9 +2016,12 @@ impl PanelHost {
         &self.panels
     }
 
-    /// The panels in one slot, in registration order (`page` for the sidebar).
+    /// The panels in one slot, in registration order (`page` for the sidebar). Child pages are
+    /// not among them: they are listed under their parent (v1.33).
     pub fn in_slot(&self, slot: Slot) -> impl Iterator<Item = &HostedPanel> {
-        self.panels.iter().filter(move |p| p.slot == slot)
+        self.panels
+            .iter()
+            .filter(move |p| p.slot == slot && p.child.is_none())
     }
 
     pub fn view(&self, key: &PanelKey) -> Option<&ViewState> {

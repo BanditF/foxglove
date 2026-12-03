@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.32",
+  "contract": "1.33",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -574,7 +574,7 @@
       ],
       "result": "invalid",
       "id": "manifest.hub",
-      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8; v1.31: it serves 1.8, so the vector says 1.9; v1.32: it serves 1.9, so the vector says 1.10.)"
+      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8; v1.31: it serves 1.8, so the vector says 1.9; v1.32: it serves 1.9, so the vector says 1.10; v1.33: it serves 1.10, so the vector says 1.11.)"
     },
     "manifests/invalid/hub-newer-minor-new-key.toml": {
       "spec": [
@@ -2218,7 +2218,7 @@
         "8.7",
         "8.1"
       ],
-      "note": "A hub minor the hub does not serve (1.10 against the served minor) gets error 7 and the connection closes.",
+      "note": "A hub minor the hub does not serve (1.11 against the served minor; v1.33 serves 1.10) gets error 7 and the connection closes.",
       "result": "valid",
       "final": {
         "state": "refused",
@@ -5187,6 +5187,85 @@
           -32602
         ]
       }
+    },
+    "panels/valid/children.json": {
+      "spec": [
+        "5.10"
+      ],
+      "result": "valid",
+      "note": "(v1.33) A ui.children list: groups with a note and no rows, marks with their words, one row in two groups, New and Show more."
+    },
+    "panels/invalid/children-mark-unsaid.json": {
+      "spec": [
+        "5.10",
+        "15"
+      ],
+      "result": "invalid",
+      "note": "(v1.33) A mark other than none without said.",
+      "id": "ui.prop"
+    },
+    "panels/invalid/children-bad-id.json": {
+      "spec": [
+        "5.10",
+        "15"
+      ],
+      "result": "invalid",
+      "note": "(v1.33) A row id with a '.': ids are a-z, 0-9 and -.",
+      "id": "ui.prop"
+    },
+    "panels/invalid/children-too-many-rows.json": {
+      "spec": [
+        "5.10",
+        "15"
+      ],
+      "result": "invalid",
+      "note": "(v1.33) 501 rows, one over the list's cap of 500.",
+      "id": "ui.limits"
+    },
+    "panels/invalid/follow-end-below-root.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "note": "(v1.33) follow_end belongs on a page's root.",
+      "id": "ui.prop"
+    },
+    "transcripts/ui/children.json": {
+      "spec": [
+        "5.10",
+        "8.8"
+      ],
+      "result": "valid",
+      "note": "(v1.33) ui.children replaces the list under a page; marks go when the module does.",
+      "final": {}
+    },
+    "transcripts/ui/child-open.json": {
+      "spec": [
+        "5.10",
+        "8.8"
+      ],
+      "result": "valid",
+      "note": "(v1.33) ui.child.open for a row and for New.",
+      "final": {}
+    },
+    "transcripts/ui/child-open-gone.json": {
+      "spec": [
+        "5.10",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.33) ui.child.open answered ui.gone.",
+      "final": {}
+    },
+    "transcripts/ui/child-set.json": {
+      "spec": [
+        "5.10",
+        "5.3"
+      ],
+      "result": "valid",
+      "note": "(v1.33) ui.child.set and ui.patch on an open child page.",
+      "final": {}
     }
   }
 }

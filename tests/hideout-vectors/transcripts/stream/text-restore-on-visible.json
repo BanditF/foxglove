@@ -34,7 +34,9 @@
           "channel": "log",
           "consumer": "hub.panel-host",
           "consumer_pid": 4242,
-          "nonce": "n-5001"
+          "nonce": "n-5001",
+          "panel": "activity",
+          "node": "log"
         }
       }
     },
@@ -114,7 +116,9 @@
           "channel": "log",
           "consumer": "hub.panel-host",
           "consumer_pid": 4242,
-          "nonce": "n-5002"
+          "nonce": "n-5002",
+          "panel": "activity",
+          "node": "log"
         }
       }
     },

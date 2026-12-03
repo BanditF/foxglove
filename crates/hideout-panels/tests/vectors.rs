@@ -1,7 +1,7 @@
 //! The shared panel vectors (tests/hideout-vectors/panels, transcripts/ui and the
 //! re-registration transcript) through the panel host.
 
-use hideout_contract::messages::{UiAssetPut, UiPatch};
+use hideout_contract::messages::{UiAssetPut, UiChildren, UiPatch};
 use hideout_contract::panel::{parse_message, Register};
 use hideout_panels::{PanelHost, PanelKey, PanelState};
 use serde_json::{json, Value};
@@ -40,6 +40,15 @@ fn every_panel_vector_matches_the_index() {
                 continue;
             }
         };
+        if msg["method"] == "ui.children" {
+            let list = serde_json::from_value(msg["params"].clone()).unwrap();
+            assert_eq!(
+                listed(list),
+                expected["result"] == "valid",
+                "{key}: the host keeps a valid list only"
+            );
+            continue;
+        }
         let params: Register = serde_json::from_value(msg["params"].clone()).unwrap();
         let mut host = PanelHost::default();
         let rejected = host.register("example.module", "Example", None, &params);
@@ -75,7 +84,22 @@ fn every_panel_vector_matches_the_index() {
             other => panic!("{key}: result {other}"),
         }
     }
-    assert_eq!(checked, 70, "panel vectors in the index");
+    assert_eq!(checked, 75, "panel vectors in the index");
+}
+
+/// Whether a host with the page `page` keeps this list under it.
+fn listed(list: UiChildren) -> bool {
+    let mut host = PanelHost::default();
+    let reg = serde_json::from_value(json!({"instance": "inst-1", "panels": [
+        {"id": "page", "slot": "page", "title": "Page", "icon": "x",
+         "tree": {"type": "column", "id": "root"}}]}))
+    .unwrap();
+    assert!(host
+        .register("example.module", "Example", None, &reg)
+        .is_empty());
+    host.set_children("example.module", list);
+    host.children(&PanelKey::new("example.module", "page"))
+        .is_some()
 }
 
 fn steps(key: &str) -> Vec<Value> {

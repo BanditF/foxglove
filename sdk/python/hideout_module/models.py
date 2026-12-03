@@ -10,8 +10,8 @@ from typing import Any, ClassVar, Literal, Optional, Union
 
 from ._model import Model
 
-HUB = '1.9'
-SPEC = '1.32'
+HUB = '1.10'
+SPEC = '1.33'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -324,14 +324,18 @@ class ChannelCreate(Model):
     consumer: str
     consumer_pid: Optional[int] = None
     consumer_sid: Optional[str] = None
+    node: Optional[str] = None
     nonce: str
+    panel: Optional[str] = None
 
     FIELDS: ClassVar[dict] = {
         'channel': ('channel', 'str'),
         'consumer': ('consumer', 'str'),
         'consumer_pid': ('consumer_pid', ('opt', 'int')),
         'consumer_sid': ('consumer_sid', ('opt', 'str')),
+        'node': ('node', ('opt', 'str')),
         'nonce': ('nonce', 'str'),
+        'panel': ('panel', ('opt', 'str')),
     }
 
 
@@ -360,6 +364,21 @@ class ChannelOpened(Model):
         'nonce': ('nonce', 'str'),
         'pid': ('pid', ('opt', 'int')),
         'pipe': ('pipe', 'str'),
+    }
+
+
+@dataclass(kw_only=True)
+class ChildOpened(Model):
+    """The result of [`UiChildOpen`]. `child` names the new child, with `new: true` only."""
+
+    child: Optional[str] = None
+    title: str
+    tree: Any
+
+    FIELDS: ClassVar[dict] = {
+        'child': ('child', ('opt', 'str')),
+        'title': ('title', 'str'),
+        'tree': ('tree', 'any'),
     }
 
 
@@ -649,6 +668,91 @@ class UiBadge(Model):
     FIELDS: ClassVar[dict] = {
         'badge': ('badge', ('ref', 'Badge')),
         'count': ('count', ('opt', 'int')),
+        'panel': ('panel', 'str'),
+    }
+
+
+@dataclass(kw_only=True)
+class UiChildOpen(Model):
+    """`ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`
+(`<parent>.<child>`), or with `new: true` a new child of the page `panel`."""
+
+    new: Optional[bool] = None
+    panel: str
+
+    FIELDS: ClassVar[dict] = {
+        'new': ('new', ('opt', 'bool')),
+        'panel': ('panel', 'str'),
+    }
+
+
+@dataclass(kw_only=True)
+class UiChildSet(Model):
+    """`ui.child.set` (M → H, notification, v1.33, §5.10): replaces the tree of one open child page."""
+
+    panel: str
+    title: Optional[str] = None
+    tree: Any
+
+    FIELDS: ClassVar[dict] = {
+        'panel': ('panel', 'str'),
+        'title': ('title', ('opt', 'str')),
+        'tree': ('tree', 'any'),
+    }
+
+
+@dataclass(kw_only=True)
+class ChildGroup(Model):
+    """A titled group of rows in a child list (v1.33, §5.10)."""
+
+    id: str
+    note: Optional[str] = None
+    rows: list[ChildRow]
+    title: str
+
+    FIELDS: ClassVar[dict] = {
+        'id': ('id', 'str'),
+        'note': ('note', ('opt', 'str')),
+        'rows': ('rows', ('list', ('ref', 'ChildRow'))),
+        'title': ('title', 'str'),
+    }
+
+
+@dataclass(kw_only=True)
+class ChildRow(Model):
+    """One row of a child list (v1.33, §5.10). It opens as the child page `<panel>.<id>`."""
+
+    id: str
+    mark: Mark = 'none'
+    said: Optional[str] = None
+    title: str
+
+    FIELDS: ClassVar[dict] = {
+        'id': ('id', 'str'),
+        'mark': ('mark', ('ref', 'Mark')),
+        'said': ('said', ('opt', 'str')),
+        'title': ('title', 'str'),
+    }
+
+
+Mark = Literal['none', 'running', 'attention', 'ok']
+MARK_SPEC = ('enum', ('none', 'running', 'attention', 'ok'))
+
+
+@dataclass(kw_only=True)
+class UiChildren(Model):
+    """`ui.children` (M → H, notification, v1.33, §5.10): the list under one of the module's `page`
+panels. It replaces the list before it."""
+
+    groups: list[ChildGroup]
+    more: Optional[str] = None
+    new: Optional[str] = None
+    panel: str
+
+    FIELDS: ClassVar[dict] = {
+        'groups': ('groups', ('list', ('ref', 'ChildGroup'))),
+        'more': ('more', ('opt', 'str')),
+        'new': ('new', ('opt', 'str')),
         'panel': ('panel', 'str'),
     }
 
@@ -1141,6 +1245,7 @@ TYPES = {
     'messages.ChannelCreate': ChannelCreate,
     'messages.ChannelOpen': ChannelOpen,
     'messages.ChannelOpened': ChannelOpened,
+    'messages.ChildOpened': ChildOpened,
     'messages.DrainResult': DrainResult,
     'messages.FactsDemand': FactsDemand,
     'messages.HubNotify': HubNotify,
@@ -1158,6 +1263,9 @@ TYPES = {
     'messages.SettingsSet': SettingsSet,
     'messages.UiAssetPut': UiAssetPut,
     'messages.UiBadge': UiBadge,
+    'messages.UiChildOpen': UiChildOpen,
+    'messages.UiChildSet': UiChildSet,
+    'messages.UiChildren': UiChildren,
     'messages.UiEvent': UiEvent,
     'messages.UiPatch': UiPatch,
     'messages.UiVisibility': UiVisibility,

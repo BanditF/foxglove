@@ -206,6 +206,86 @@ pub struct UiVisibility {
     pub state: Visibility,
 }
 
+/// The mark of a row in a page's child list (v1.33, §5.10). A mark other than `none` comes with
+/// the row's `said`, the words that say it.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    /// No mark.
+    #[default]
+    None,
+    /// Something is going on (a ring).
+    Running,
+    /// Something wants a look (a dot).
+    Attention,
+    /// Done, or well.
+    Ok,
+}
+
+/// One row of a child list (v1.33, §5.10). It opens as the child page `<panel>.<id>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ChildRow {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub mark: Mark,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+}
+
+/// A titled group of rows in a child list (v1.33, §5.10).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ChildGroup {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub rows: Vec<ChildRow>,
+}
+
+/// `ui.children` (M → H, notification, v1.33, §5.10): the list under one of the module's `page`
+/// panels. It replaces the list before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UiChildren {
+    pub panel: String,
+    /// The words of the hub's own New button; absent: no button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
+    pub groups: Vec<ChildGroup>,
+    /// The words of a last row that asks for more; absent: no such row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<String>,
+}
+
+/// `ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`
+/// (`<parent>.<child>`), or with `new: true` a new child of the page `panel`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UiChildOpen {
+    pub panel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<bool>,
+}
+
+/// The result of [`UiChildOpen`]. `child` names the new child, with `new: true` only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ChildOpened {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<String>,
+    pub title: String,
+    pub tree: serde_json::Value,
+}
+
+/// `ui.child.set` (M → H, notification, v1.33, §5.10): replaces the tree of one open child page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UiChildSet {
+    pub panel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub tree: serde_json::Value,
+}
+
 /// `ui.window.open` (H → M).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UiWindowOpen {
@@ -493,6 +573,13 @@ pub struct ChannelCreate {
     /// lets that SID in with client rights and carries a Low label, and nothing else changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consumer_sid: Option<String>,
+    /// (v1.33) The panel whose stream node asks, when the hub's panel host is the consumer. A
+    /// provider may ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
+    /// (v1.33) The id of that node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 /// The method name of [`ChannelClosed`] (v1.24).
@@ -553,6 +640,15 @@ pub fn check_params(method: &str, params: &serde_json::Value) -> Result<(), Stri
             }
         }
         "ui.visibility" => typed::<UiVisibility>(params),
+        // Child pages (§5.10, v1.33). A list's ids, marks and caps are checked too.
+        "ui.children" => {
+            let list = UiChildren::deserialize(params).map_err(|e| e.to_string())?;
+            crate::children::accept(list)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+        "ui.child.open" => typed::<UiChildOpen>(params),
+        "ui.child.set" => typed::<UiChildSet>(params),
         "action.invoke" => typed::<ActionInvoke>(params),
         "settings.set" => typed::<SettingsSet>(params),
         "hub.notify" => typed::<HubNotify>(params),
