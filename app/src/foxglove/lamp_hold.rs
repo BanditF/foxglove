@@ -499,7 +499,11 @@ impl Core {
         });
         // Windows can sit on an open for minutes: say so after [`OPEN_SLOW`], once.
         let started = std::time::Instant::now();
-        eprintln!("Foxglove: keyboard LampArray open started (after {why})");
+        // Quiet while Windows keeps refusing: those reopens say nothing new.
+        let quiet = self.refused;
+        if !quiet {
+            eprintln!("Foxglove: keyboard LampArray open started (after {why})");
+        }
         let waited = format!("open after {why}, no answer in {} s", OPEN_SLOW.as_secs());
         let opener = &mut self.opener;
         let opened = watched(
@@ -509,10 +513,12 @@ impl Core {
             },
             || opener.open(vid, pid, changed),
         );
-        eprintln!(
-            "Foxglove: keyboard LampArray open ended after {} ms",
-            started.elapsed().as_millis()
-        );
+        if !quiet || started.elapsed() >= OPEN_SLOW {
+            eprintln!(
+                "Foxglove: keyboard LampArray open ended after {} ms",
+                started.elapsed().as_millis()
+            );
+        }
         super::health::code_clear(Code::FoxLamp001);
         // One set of lines per change, not per reopen: the same refusals again are quiet.
         if opened.not_held != self.shown {
@@ -645,7 +651,7 @@ impl Core {
 /// transport draws on it. The same cases the health rows warn about.
 fn contested(holds: Holds, owner: Option<Owner>, lost: bool) -> Option<&'static str> {
     if lost {
-        Some("not given back after the hold was taken again")
+        Some("lost, and not given back yet")
     } else if holds.usb == Some(false) && owner == Some(Owner::LampArrayUsb) {
         Some("another controller draws over USB")
     } else if holds.ble == Some(false) && owner == Some(Owner::LampArrayBle) {

@@ -36,13 +36,13 @@ next = "Turn the keyboard off and on, or plug it in by USB. Foxglove tries again
 layer = "FOX"
 kind = "fault"
 words = "Windows gave the keyboard's lights to another app."
-next = "In Windows Settings > Personalization > Dynamic Lighting, move Foxglove to the top of the background light control list."
+next = "In Windows Settings > Personalization > Dynamic Lighting > Background light control, drag Foxglove to the top."
 
 [KBD-RELAY-001]
 layer = "KBD"
 kind = "fault"
-words = "The right half isn't answering the left half."
-next = "Check that the right half is on and charged, turn both halves off and on, then press Check now."
+words = "Requests to the right half have been going unanswered."
+next = "Check that the right half is on and charged, turn both halves off and on, then press Check now under Keyboard health on Foxglove's App page."
 
 [HUB-START-001]
 layer = "HUB"
@@ -52,6 +52,6 @@ next = "To change that, open Hideout's Settings and turn on Start with Windows. 
 
 [HUB-UI-001]
 layer = "HUB"
-kind = "fault"
-words = "The Apps page showed permissions that differ from what is saved."
-next = "Quit Hideout and open it again, then check the app's permissions."
+kind = "note"
+words = "The Apps page showed permissions that differ from what is saved. It has been read again."
+next = "If the Apps page still looks wrong, choose Quit Hideout in the tray menu, open Hideout again, then check the app's permissions."

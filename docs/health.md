@@ -155,9 +155,10 @@ with the block answers 4 for it.
 ## Error codes
 
 Some problems carry a code (docs/error-codes.toml; `foxglove_link::diag`). A report lists the
-active ones where the trouble starts first. `KBD-RELAY-001` is the keyboard's: Foxglove raises
-it from a health read when the relay to the right half is not answering, and `foxglove-lab
-health` when its one read gets nothing back from the right half.
+active ones from the keyboard upward. `KBD-RELAY-001` is the keyboard's: Foxglove raises it
+from a health read when the right half gives no reading or more requests to it have timed out
+since the read before, and `foxglove-lab health` when its one read gets nothing back from the
+right half. A read from a keyboard without the relay clears it.
 
 ## Tests
 

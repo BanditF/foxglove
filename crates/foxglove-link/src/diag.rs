@@ -401,7 +401,7 @@ mod tests {
         assert_eq!(symptoms, [Code::FoxLamp001, Code::PopDraw001]);
         let lines = b.report_lines();
         assert!(
-            lines[0].starts_with("Starts here: The right half"),
+            lines[0].starts_with("Starts here: Requests to the right half"),
             "{lines:?}"
         );
         assert!(lines[0].ends_with("[KBD-RELAY-001; no reply]"), "{lines:?}");

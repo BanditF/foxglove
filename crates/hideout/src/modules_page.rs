@@ -992,7 +992,7 @@ impl ModulesPage {
     }
 
     /// After a dialog closed, what the page shows is held against what is saved (HUB-UI-001,
-    /// docs/error-codes.toml). A difference raises the code and is read again; a later close
+    /// docs/error-codes.toml). A difference notes the code and is read again; a later close
     /// that matches clears it.
     fn compare_with_saved(&mut self) {
         use foxglove_link::diag::{self, Because, Code};

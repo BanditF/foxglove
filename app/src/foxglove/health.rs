@@ -267,6 +267,10 @@ pub fn read_now(why: Why) -> Option<Vec<HealthRow>> {
         if diag::is_active(Code::KbdRelay001) {
             mark_relay(&mut rows, Code::KbdRelay001);
         }
+    } else if hello.is_some() {
+        // A keyboard that says it has no relay: nothing is left of another one's trouble.
+        *RELAY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        code_clear(Code::KbdRelay001);
     }
     // HELLO v2: the capability words past HELLO's, asked only of firmware that offers them.
     let v2 = hello.map(|h| foxglove_link::hello_v2::read(link.as_ref(), &h));
