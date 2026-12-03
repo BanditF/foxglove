@@ -23,6 +23,11 @@ that device on purpose. Two things keep it so, and this check fails when either 
    can't reach a lab app from the shell without somebody deciding that it may. A listed name no
    source has any more fails too.
 
+3. The forced scale is lab builds' code only (LAB_SCALE). Only those files call
+   `set_zoom_factor`, each inside a function whose own `cfg` names the file's lab feature; the
+   variable's name is declared under that feature; and the feature is not one the app builds by
+   default. So a released program has nothing that draws at a scale the user's display isn't at.
+
 Exit 0 when clean, 1 with one line per problem. `--self-test` checks the scanner on made-up text.
 """
 import re
@@ -76,6 +81,58 @@ GUARDED = {
     'crates/foxglove-lab/src/rates.rs': (None, "the lab tool's own measurement; main.rs says it is run by hand"),
     'crates/foxglove-lab/src/studio.rs': (None, "the lab tool's own keyboard session; main.rs says it is run by hand"),
 }
+
+
+# The forced-scale files: (the variable they read, the cargo feature that is never released).
+LAB_SCALE = {
+    'app/src/foxglove/lab_scale.rs': ('FOXGLOVE_LAB_SCALE', 'lab-hooks'),
+    'crates/hideout-shell/src/lab_scale.rs': ('HIDEOUT_LAB_SCALE', 'lab-switches'),
+}
+ZOOM = 'set_zoom_factor'
+FN = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn\s+\w+')
+
+
+def attributes_above(lines, i):
+    """The attributes in the unbroken block of attribute and comment lines above line `i`."""
+    out = []
+    j = i - 1
+    while j >= 0 and lines[j].strip().startswith(('#[', '//')):
+        if lines[j].strip().startswith('#['):
+            out.append(lines[j].strip())
+        j -= 1
+    return ' '.join(out)
+
+
+def gated(attributes, feature):
+    return f'feature = "{feature}"' in attributes and 'not(' not in attributes
+
+
+def check_scale(files, app_toml, sites=None):
+    """One line per way the forced scale could reach a released program."""
+    sites = LAB_SCALE if sites is None else sites
+    problems = []
+    for rel in sorted(files):
+        if rel not in sites and ZOOM in code(files[rel]):
+            problems.append(f'{rel}: calls {ZOOM}; a forced scale belongs in a lab_scale.rs listed in '
+                            f'LAB_SCALE (scripts/check_lab_reach.py)')
+    for rel, (name, feature) in sorted(sites.items()):
+        if rel not in files:
+            problems.append(f'{rel}: listed in LAB_SCALE but not there')
+            continue
+        raw = files[rel].replace('\r\n', '\n').split('\n')
+        seen = code(files[rel]).replace('\r\n', '\n').split('\n')
+        for i, line in enumerate(seen):
+            if ZOOM in line:
+                f = next((j for j in range(i, -1, -1) if FN.match(raw[j])), None)
+                if f is None or not gated(attributes_above(raw, f), feature):
+                    problems.append(f'{rel}:{i + 1}: {ZOOM} outside a function gated on {feature}')
+        declared = [i for i, line in enumerate(seen) if 'const' in line and f'"{name}"' in line]
+        if len(declared) != 1 or not gated(attributes_above(raw, declared[0]), feature):
+            problems.append(f'{rel}: {name} must be declared once, directly under cfg(feature = "{feature}")')
+    default = re.search(r'^default\s*=\s*\[(.*?)\]', app_toml, re.M | re.S)
+    if default and 'lab-hooks' in default.group(1):
+        problems.append('app/Cargo.toml: lab-hooks is a default feature; a release would carry the lab hooks')
+    return problems
 
 
 def opens(text, rel):
@@ -174,6 +231,23 @@ def self_test():
     assert len(stale) == 1 and 'in PASSES' in stale[0], stale
     env.PASSES['FOXGLOVE_WIDE'] = ''
     assert any('in both DROPPED and PASSES' in p for p in check_names({f: src}, env))
+
+    at = 'a/lab_scale.rs'
+    sites = {at: ('FOXGLOVE_X_SCALE', 'lab-hooks')}
+    gate = '#[cfg(feature = "lab-hooks")]\n'
+    good = (gate + 'pub const S: &str = "FOXGLOVE_X_SCALE";\n\n/// Words.\n' + gate
+            + 'pub fn start(c: &C) {\n    c.set_zoom_factor(1.5);\n}\n')
+    toml = '[features]\ndefault = []\nlab-hooks = []\n'
+    assert not check_scale({at: good}, toml, sites), check_scale({at: good}, toml, sites)
+    assert not check_scale({at: good.replace('\n', '\r\n')}, toml, sites)
+    for bad in (good.replace(gate + 'pub fn', 'pub fn'),
+                good.replace(gate + 'pub fn', '#[cfg(not(feature = "lab-hooks"))]\npub fn'),
+                good.replace(gate + 'pub const', 'pub const'),
+                good.replace(gate + 'pub fn', gate + '\npub fn')):
+        assert check_scale({at: bad}, toml, sites), bad
+    assert check_scale({at: good, 'a/other.rs': 'fn f(c: &C) { c.set_zoom_factor(2.0) }\n'}, toml, sites)
+    assert check_scale({at: good}, '[features]\ndefault = ["lab-hooks"]\n', sites)
+    assert check_scale({}, toml, sites)
     print('check_lab_reach: self-test ok')
 
 
@@ -182,7 +256,8 @@ def main(argv):
         self_test()
         return 0
     files = rust_files()
-    problems = check_opens(files) + check_names(files)
+    app_toml = (Path(__file__).resolve().parent.parent / 'app' / 'Cargo.toml').read_text(encoding='utf-8')
+    problems = check_opens(files) + check_names(files) + check_scale(files, app_toml)
     for p in problems:
         print(p)
     if problems:

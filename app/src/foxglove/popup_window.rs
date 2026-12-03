@@ -253,9 +253,15 @@ pub fn fit_inside(rect: [i32; 4], area: [i32; 4]) -> [i32; 4] {
     [left, top, left.saturating_add(w), top.saturating_add(h)]
 }
 
+/// Physical pixels per point a popup on `monitor` is placed, sized and drawn at: the display's
+/// own scaling (times a lab build's forced scale, `foxglove::lab_scale`; 1 in a release).
+pub fn scale(monitor: &Monitor) -> f32 {
+    monitor.scale() * super::lab_scale::zoom()
+}
+
 /// The window's rectangle in physical desktop pixels: left, top, right, bottom.
 pub fn physical_rect(spec: &Spec) -> [i32; 4] {
-    let s = spec.monitor.scale();
+    let s = scale(&spec.monitor);
     let [w, h] = physical_size(spec.content, spec.margin, s);
     let left = spec.monitor.work_area[0].saturating_add((spec.corner[0] * s).round() as i32);
     let top = spec.monitor.work_area[1].saturating_add((spec.corner[1] * s).round() as i32);
@@ -272,7 +278,7 @@ pub fn physical_rect(spec: &Spec) -> [i32; 4] {
 /// asks winit for its undecorated shadow anyway); the subclass undoes that shadow's 1 px frame
 /// (`imp_win::answer_before_winit`).
 pub fn builder(spec: &Spec) -> egui::ViewportBuilder {
-    let s = spec.monitor.scale();
+    let s = scale(&spec.monitor);
     let rect = physical_rect(spec);
     egui::ViewportBuilder::default()
         .with_title(spec.kind.lookup_title())

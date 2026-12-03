@@ -499,7 +499,8 @@ pub fn pill_group<R>(
     let n = g.this.pills.len();
     for (i, (pill, _)) in g.this.pills.iter().enumerate() {
         ctx.accesskit_node_builder(*pill, |node| {
-            node.set_position_in_set(i + 1);
+            // AccessKit counts from 0; its Windows adapter reports i + 1.
+            node.set_position_in_set(i);
             node.set_size_of_set(n);
         });
     }
@@ -2341,7 +2342,8 @@ mod pill_group_tests {
                 Toggled::False
             };
             assert_eq!(p.toggled(), Some(checked), "{}", NAMES[i]);
-            assert_eq!(p.position_in_set(), Some(i + 1));
+            // 0-based here: a screen reader hears one more ("1 of 3" for the first).
+            assert_eq!(p.position_in_set(), Some(i));
             assert_eq!(p.size_of_set(), Some(NAMES.len()));
         }
         // The group sits in the row, between its caption and the button beside it.

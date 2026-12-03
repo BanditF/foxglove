@@ -85,7 +85,7 @@ pub fn spec_for(monitor: &Monitor, content: Vec2, content_corner: Pos2, margin: 
 /// Where the keys' corner is in the window, in the window's points: the margin, less what the
 /// kit moved the window to keep it on its display (the keys stay where they are).
 pub fn content_in_window(spec: &Spec, content_corner: Pos2) -> Pos2 {
-    let s = spec.monitor.scale();
+    let s = popup_window::scale(&spec.monitor);
     let placed = popup_window::physical_rect(spec);
     let wa = spec.monitor.work_area;
     pos2(

@@ -166,7 +166,7 @@ fn ignored_switches(
     env: impl Fn(&str) -> Option<OsString>,
     args: impl IntoIterator<Item = OsString>,
 ) -> Vec<&'static str> {
-    const VARS: [&str; 10] = [
+    const VARS: [&str; 11] = [
         LAB_ENV,
         "HIDEOUT_CONFIG_DIR",
         "HIDEOUT_HOME",
@@ -174,6 +174,7 @@ fn ignored_switches(
         "HIDEOUT_DEV_UNSIGNED",
         "FOXGLOVE_DEV_UNSIGNED_PLUGINS",
         "HIDEOUT_LAB_CAPTURE",
+        "HIDEOUT_LAB_SCALE",
         "HIDEOUT_LAB_TOOL_ASK",
         "HIDEOUT_DISABLE",
         "HIDEOUT_WAKE_REPORT_S",

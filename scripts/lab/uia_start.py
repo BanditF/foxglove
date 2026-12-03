@@ -1,4 +1,5 @@
-r"""UI Automation tree of the Foxglove Settings window on the Scenes page (#1376): is the Start button there?
+r"""UI Automation checks of the Foxglove Settings window (#1376, #1085): the Start button on the Scenes
+page, the "Window theme" pill row as a radio group, and how often the Start notice is announced.
 
 Starts a lab Foxglove on its own hidden desktop through scripts/lab/quiet-launch.ps1 (a private
 desktop, a hard time limit, a kill-on-close job), on a temp FOXGLOVE_CONFIG_DIR (never the user's
@@ -38,6 +39,16 @@ A node that was not read says null, never a guess. FAIL needs every node read an
 polite node is found and some (or all) nodes say null, the check is BLOCKED (not FAIL): a Narrator or
 Accessibility Insights look is then the proof. `uia_tree.ps1 -LiveProbe` says whether this PC can read it.
 
+Other cases (--case), on the same hidden lab launch:
+
+  radios   the App page: a Group "Window theme" holding RadioButtons Dark, Light and System, which a
+           screen reader places "1 of 3", "2 of 3", "3 of 3", exactly one checked (#1085, #1095).
+  notice   the Scenes page: uia_events.ps1 records the live-region events while it presses Start once
+           (UIA Invoke; the lab app has no real device): the Start notice is announced exactly once
+           and no text twice (#1376). BLOCKED when no named event arrives at all: that cannot be told
+           apart from a hidden desktop that delivers none.
+
+These count what the app tells UI Automation, never what a screen reader says aloud.
 Human only: "Narrator reads the Start button on the Scenes page" (docs/scripts/uia_start.md).
 """
 import argparse
@@ -61,6 +72,15 @@ PAGE = 'Scenes'
 MIN_NODES = 10    # a bare window plus a few; the Settings window measured about 140
 ATTEMPTS = 4      # uia_tree reads, inside the one deadline
 GAP_S = 4         # between two reads
+EVENTS = Path(__file__).resolve().parent / 'uia_events.ps1'
+LISTEN_S = 15     # how long uia_events listens
+THEME = 'Window theme'
+THEMES = ['Dark', 'Light', 'System']
+# The words a pressed Start can say (app/src/foxglove/scenes_ui.rs say_changes).
+NOTICE = r'^(Scene started: |Screen glow did not start)'
+# --case: (the sidebar page it opens, the (role, name) whose arrival ends the reading)
+CASES = {'start': (PAGE, ('Button', 'Start')), 'radios': ('App', ('Group', THEME)),
+         'notice': (PAGE, ('Button', 'Start'))}
 POLITE = 1        # UIA LiveSetting: 0 off, 1 polite, 2 assertive
 
 
@@ -145,6 +165,51 @@ def judge(tree, page_opened=True):
     return res
 
 
+def judge_radios(tree, page_opened=True):
+    """[(name, ok, detail, blocked)] for the App page's tree (#1085)."""
+    nodes = nodes_of(tree)
+    res = [('the tree is not empty', len(nodes) >= MIN_NODES, f'{len(nodes)} nodes under "{tree.get("name")}"', False),
+           ('the App page is open', bool(find(nodes, 'Button', 'App', 'on')), 'sidebar entry App', not page_opened)]
+    groups = find(nodes, 'Group', THEME)
+    res.append((f'the {THEME} group', bool(groups), f'{len(groups)} Group(s) named "{THEME}"', not page_opened))
+    radios = [n for n in nodes_of(groups[0]) if n.get('role') == 'RadioButton'] if groups else []
+    names = [n.get('name') for n in radios]
+    res.append(('its radio buttons', names == THEMES, f'RadioButtons in the group: {names}',
+                not page_opened or not groups))
+    places = [(n.get('positionInSet'), n.get('sizeOfSet')) for n in radios]
+    unread = not radios or all(p == (None, None) for p in places)
+    res.append(('each is placed n of 3', places == [(i, len(THEMES)) for i in range(1, len(THEMES) + 1)],
+                f'(PositionInSet, SizeOfSet): {places}', unread))
+    on = [n.get('name') for n in radios if n.get('state') == 'on']
+    res.append(('exactly one is checked', len(on) == 1, f'checked: {on}', not radios))
+    return res
+
+
+def judge_notice(code, heard, said=''):
+    """[(name, ok, detail, blocked)] for one uia_events.ps1 run: its exit code, its -OutFile (None
+    when it wrote none) and its last words."""
+    if heard is None:
+        return [('the live-region events are recorded', False, f'uia_events exit {code}, no record: {said}', code == 3)]
+    pressed = [p.get('target') for p in heard.get('pressed') or []]
+    named = [e.get('name') for e in heard.get('events') or [] if e.get('name')]
+    res = [('Start is pressed', pressed == ['Button:Start'], f'pressed: {pressed}', not pressed),
+           ('a live-region event arrives', bool(named),
+            f'{len(named)} named event(s): {named[:6]}' if named else
+            'none: nothing was announced, or this desktop delivers no events (look with Narrator)', not named)]
+    notices = [n for n in named if re.search(NOTICE, n)]
+    res.append(('the Start notice is announced once', len(notices) == 1, f'matching events: {notices}', not named))
+    twice = sorted({n for n in named if named.count(n) > 1})
+    res.append(('no text is announced twice', bool(named) and not twice, f'announced more than once: {twice}', not named))
+    return res
+
+
+def events_command(out_file):
+    """The text quiet-launch's -Run runs on the lab desktop to press Start and record what is
+    announced; {pid} is filled in there. In-process, so the list arguments bind."""
+    return (f"& {ps_quote(EVENTS)} -ProcessId {{pid}} -Title Foxglove -Seconds {LISTEN_S} "
+            f"-Invoke 'Button:Start' -OutFile {ps_quote(out_file)}; exit $LASTEXITCODE")
+
+
 def page_missing(output):
     """uia_tree said the -Page entry could not be selected (the page, not the window, is the problem)."""
     return 'no sidebar entry named' in output
@@ -152,13 +217,18 @@ def page_missing(output):
 
 # ---- the run -----------------------------------------------------------------------------------------
 
-def uia_read(desktop, out_file, page, env, seconds=60):
-    """uia_tree.ps1 on the lab desktop (attach mode), in the built environment `env`. Returns
-    (exit code, last words)."""
+def on_desktop(desktop, command, env, seconds):
+    """`command` on the lab desktop (quiet-launch's attach mode), in the built environment `env`.
+    Returns (exit code, last words)."""
     r = subprocess.run([POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(QUIET), '-Desktop', desktop,
-                        '-Run', uia_command(out_file, page), '-RunTimeoutSec', str(seconds)], capture_output=True,
+                        '-Run', command, '-RunTimeoutSec', str(seconds)], capture_output=True,
                        text=True, env=env, timeout=seconds + 30, creationflags=0x08000000)
     return r.returncode, (r.stdout + r.stderr).strip()[-400:]
+
+
+def uia_read(desktop, out_file, page, env, seconds=60):
+    """uia_tree.ps1 on the lab desktop. Returns (exit code, last words)."""
+    return on_desktop(desktop, uia_command(out_file, page), env, seconds)
 
 
 def load_tree(path):
@@ -173,15 +243,18 @@ def main():
     ap.add_argument('--app', required=True, type=tool_arg('--app'))
     ap.add_argument('--seconds', type=int, default=150, help="the lab Foxglove's hard time limit (60..600)")
     ap.add_argument('--keep-tree', help='copy the last dumped tree (JSON) here')
+    ap.add_argument('--case', choices=sorted(CASES), default='start', help='what to check (default start)')
     args = ap.parse_args()
     if not 60 <= args.seconds <= 600:
         ap.error('--seconds is 60..600')
     require_app_ok()
     check = Checks()
+    page, wanted = CASES[args.case]
 
     cfg = temp_config('foxglove-uiastart-')
     assert Path(cfg) != REAL_CONFIG and 'foxglove-uiastart-' in str(cfg), "the lab never runs on the user's config"
     out_file = str(Path(cfg).parent / 'uia-tree.json')
+    events_file = str(Path(cfg).parent / 'uia-events.json')
     desktop = f'ql-uia{secrets.token_hex(3)}'
     started = {'launcher': None}
 
@@ -214,13 +287,13 @@ def main():
         tree, page_opened, last = None, True, ''
         for attempt in range(1, ATTEMPTS + 1):
             Path(out_file).unlink(missing_ok=True)
-            rc, last = uia_read(desktop, out_file, PAGE if page_opened else None, env)
+            rc, last = uia_read(desktop, out_file, page if page_opened else None, env)
             tree = load_tree(out_file)
             print(f'uia_tree try {attempt}: exit {rc}, {len(nodes_of(tree)) if tree else 0} nodes', flush=True)
             if rc == 3 and 'BLOCKED' in last:
                 check('uia_tree reads the lab Foxglove', False, last, blocked=True)
                 check.finish()
-            if rc == 0 and tree and find(nodes_of(tree), 'Button', 'Start'):
+            if rc == 0 and tree and find(nodes_of(tree), *wanted):
                 break
             if page_opened and page_missing(last):
                 page_opened = False  # the page is not reachable: read the window as it is, once more
@@ -231,15 +304,26 @@ def main():
         if tree is None:
             check('the window answers UI Automation', False, f'no tree after {ATTEMPTS} tries: {last}')
         else:
-            for name, ok, detail, blocked in judge(tree, page_opened):
+            if args.case == 'radios':
+                results = judge_radios(tree, page_opened)
+            elif args.case == 'start':
+                results = judge(tree, page_opened)
+            elif page_opened and find(nodes_of(tree), *wanted):
+                # The read above turned the accessibility tree on; now listen, press, count.
+                rc, last = on_desktop(desktop, events_command(events_file), env, LISTEN_S + 45)
+                print(last, flush=True)
+                results = judge_notice(rc, load_tree(events_file), last)
+            else:
+                results = [('the Start button', False, f'no Start button to press: {last}', True)]
+            for name, ok, detail, blocked in results:
                 check(name, ok, detail, blocked=blocked and not ok)
             if args.keep_tree:
                 Path(args.keep_tree).write_bytes(Path(out_file).read_bytes())
             if not page_opened:
-                print(f'MISSING: the {PAGE} page could not be opened through UI Automation: {last}', flush=True)
+                print(f'MISSING: the {page} page could not be opened through UI Automation: {last}', flush=True)
     finally:
         teardown()
-    print('human only: Narrator reads the Start button on the Scenes page (not run here)', flush=True)
+    print('human only: what a screen reader says aloud (not run here)', flush=True)
     check.finish()
 
 

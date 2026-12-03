@@ -348,7 +348,7 @@ pub const MARGIN: f32 = 2.0;
 /// The card's work area in points: the display's work area (physical pixels) over its scale.
 pub(crate) fn work_points(monitor: &Monitor) -> Rect {
     let wa = monitor.work_area;
-    let s = monitor.scale();
+    let s = popup_window::scale(monitor);
     Rect::from_min_size(
         Pos2::ZERO,
         vec2((wa[2] - wa[0]) as f32 / s, (wa[3] - wa[1]) as f32 / s),
@@ -371,7 +371,7 @@ pub fn spec_for(card: &Card, monitor: &Monitor) -> Spec {
 /// the card lands inside its window (the window's left-top, in physical pixels as placed, is
 /// the new origin).
 fn work_in_window(spec: &Spec) -> Rect {
-    let s = spec.monitor.scale();
+    let s = popup_window::scale(&spec.monitor);
     let placed = popup_window::physical_rect(spec);
     let wa = spec.monitor.work_area;
     let origin = vec2(

@@ -44,6 +44,7 @@ DROPPED = {
     'FOXGLOVE_FLASH_HISTORY': "points at a keyboard update history",
     'FOXGLOVE_FLASH_LOCK': "points at a keyboard update's lock",
     'FOXGLOVE_LAB_PANIC': 'a test hook that stops a page',
+    'FOXGLOVE_LAB_SCALE': 'a test hook that draws the app at another scaling (lab builds only)',
     'FOXGLOVE_SCENE_DEMO': 'starts a demo scene on the lights',
 }
 DROPPED_PREFIX = 'HIDEOUT_'

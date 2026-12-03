@@ -402,6 +402,39 @@ Scripts that start a hub through `QuietHub.start()` must not ask the lab pipe an
 name, and `quiet-launch.ps1` refuses to launch while one is alive ("already running").
 `start()` itself waits for the launcher's `QUIET-LAUNCH` line before its first poll.
 
+### Pages at 150 % without a display change
+
+A lab hub started with `HIDEOUT_LAB_SCALE=1.25` or `1.5` draws its window at that many pixels per point;
+no display setting changes, and `hideout.log` says `lab: drawing at 150 %`. Only a `lab-switches` build
+serving lab control reads it.
+
+```powershell
+$env:FOXGLOVE_APP_OK = '1'; $env:HIDEOUT_LAB_SCALE = '1.5'
+python scripts\lab\hideout_lab_checks.py --app "$bin\hideout.exe" --lab $lab --start --only pages --shots "$lab\shots-150"
+Remove-Item Env:HIDEOUT_LAB_SCALE
+```
+
+PASS: the run's `RESULT PASS`, the log line, and PNGs whose pages are not clipped or overlapping (a
+person or the designer looks).
+
+### What the search bar announces (`hideout_search_events.py`, #1050)
+
+With the lab folder built by "On-call steps" (three or more lab modules) and its hub stopped:
+
+```powershell
+$env:FOXGLOVE_APP_OK = '1'
+python scripts\lab\hideout_search_events.py --app "$bin\hideout.exe" --lab $lab
+```
+
+It seeds two unclean closes so the start enters safe mode, presses Find the app that breaks Hideout and,
+5 s later, It's fine, through UI Automation on a hidden desktop, listens for 80 s, then stops the search
+and puts `hideout.toml`, `run\hub-run.json` and `run\bisect.json` back.
+
+PASS: both presses go through; round 1 is announced once; "Round 1 was fine. Round 2 ... started." is
+announced once; no event holds the minute line; no round text comes twice; the bar is a `Group` named
+Finding the app that breaks Hideout. No named event at all is BLOCKED. By hand: Narrator saying it, and
+the minutes left holding while the PC sleeps. The counting itself: `docs/scripts/uia_start.md`.
+
 **Automated now** (step numbers from the PRs' lab steps):
 - #997 1: a tray click opens the flyout with the default tiles (Focus timer, Mic mute), against
   the taskbar and inside the work area, with a capture.

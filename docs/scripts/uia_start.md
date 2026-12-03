@@ -15,6 +15,7 @@ Run `scripts/ops/game-check.ps1` first. Exit 0 PASS, 1 FAIL, 2 BLOCKED; the last
 | `--app PATH` | required | the Foxglove build under test. |
 | `--seconds N` | 150 | the lab Foxglove's hard limit, 60..600 (also the cleanup if the case is killed). |
 | `--keep-tree FILE` | none | copy the last dumped tree (JSON) there. |
+| `--case NAME` | `start` | `start`, `radios` or `notice` (below). |
 
 ## Checks
 
@@ -33,6 +34,25 @@ Waits: one deadline. The first UI Automation read turns the accessibility tree o
 Window-free tests: `python -m unittest scripts/test_uia_start.py` (run by `scripts/check.ps1`). `uia_tree.ps1` gives each node a `liveSetting` field (UIA LiveSetting: 0 off, 1 polite, 2 assertive; `null` when not read, never a guess) for the live check; its `-SelfTest` covers it.
 
 LiveSetting is read through COM UI Automation (`CUIAutomation`, property 30135), because the .NET UI Automation client the script walks the tree with does not know that property: the first run on 11/25 was BLOCKED with every node `null` for that reason. The COM read lists the window's elements once and each dumped node takes its value by its UIA runtime id. If the COM read fails, `uia_tree.ps1` prints `LiveSetting not read (COM UI Automation): ...` and every node says `null`. `uia_tree.ps1 -LiveProbe` reads the property once on the desktop's root element (no Foxglove, no window, read only) and says whether this PC can read it.
+
+## `--case radios` (#1085, #1095)
+
+Opens the App page and checks the tree: a `Group` named `Window theme` holds `RadioButton`s `Dark`, `Light`, `System`; UIA PositionInSet and SizeOfSet place them 1, 2 and 3 of 3; exactly one is on. BLOCKED when the page cannot be opened or the places were not read. Arrows, Home, End, wrapping and Tab are covered window-free in `app/src/foxglove/theme.rs`. By hand: the Lights keyboard card and the tray panel's rows following the arrows on the real keyboard, and NVDA browse mode.
+
+## `--case notice` (#1376)
+
+Opens the Scenes page, then `uia_events.ps1` on the lab desktop subscribes to the live-region events, presses `Start` once (UIA Invoke) and listens for 15 s.
+
+| Check | PASS when |
+|---|---|
+| Start is pressed | the press went through |
+| a live-region event arrives | at least one event with a name (none: BLOCKED) |
+| the Start notice is announced once | exactly one event starts `Scene started: ` or `Screen glow did not start` |
+| no text is announced twice | no two events carry the same name |
+
+## What `uia_events.ps1` counts
+
+`scripts/lab/uia_events.ps1` attaches to a running Foxglove or Hideout on a hidden lab desktop (it refuses on the user's), subscribes to `UIA_LiveRegionChangedEventId` for at most 300 s, optionally presses named elements, and counts the events' names (`-Count 'N=regex'`, `-Once`). Nothing is polled. It counts what the program told UI Automation, not what a screen reader spoke. `-SelfTest` covers the parsing and counting without a window (run by `scripts/check.ps1`).
 
 ## Human-only row
 
