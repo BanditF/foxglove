@@ -43,7 +43,7 @@ pub use model::{
     state_words, when_true, FilePicker, HostedPanel, HubCall, Outgoing, PanelHost, PanelKey,
     PanelState,
 };
-pub use render::{key_chip, panel_ui, panel_ui_quiet, DrawReport, Glance, Go};
+pub use render::{key_chip, page_ui, panel_ui, DrawReport, Glance, Go};
 pub use sections::page_sections_ui;
 pub use streams::{Look, StreamAct, StreamCommand, StreamKey, Streams};
 pub use tray::{

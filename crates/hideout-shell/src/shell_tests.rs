@@ -7367,3 +7367,276 @@ fn an_off_apps_cold_tab_looks_off() {
     assert!(matches!(hub.panel_look(cold, false).state, TabState::Live));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const AI: &str = "thicket";
+
+/// A hub on Thicket's page, from its golden vector (the idle state), with the meter at `used`
+/// of 32563 MiB.
+fn ai_hub(dir: &std::path::Path, used: u32, words: &str) -> Hub {
+    let v: serde_json::Value = serde_json::from_str(include_str!(
+        "../../hideout-panels/tests/vectors/vulpes.json"
+    ))
+    .unwrap();
+    let manifest = hideout_contract::module::Module::parse(
+        include_str!("../../hideout-panels/tests/vectors/vulpes.module.toml"),
+        &Default::default(),
+    )
+    .expect("Thicket's manifest parses");
+    let mut panels = v["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["state"] == "idle")
+        .unwrap()["panels"]
+        .clone();
+    fn set_meter(n: &mut serde_json::Value, used: u32, words: &str) {
+        if n["type"] == "meter" {
+            n["props"]["value"] = used.into();
+            n["props"]["max"] = 32563.into();
+            n["props"]["label"] = words.into();
+        }
+        let children = n.get_mut("children").and_then(|c| c.as_array_mut());
+        for c in children.into_iter().flatten() {
+            set_meter(c, used, words);
+        }
+    }
+    for p in panels.as_array_mut().unwrap() {
+        set_meter(&mut p["tree"], used, words);
+    }
+    let declared: Vec<String> = serde_json::from_value(v["declared"].clone()).unwrap();
+    let actions: Vec<String> = serde_json::from_value(v["actions"].clone()).unwrap();
+    let params =
+        serde_json::from_value(serde_json::json!({"instance": "i1", "panels": panels})).unwrap();
+    let mut hub = hub_in(dir, None);
+    hub.panels.set_manifest(manifest);
+    hub.panels
+        .set_fact(&format!("module.{AI}.state"), serde_json::json!("running"));
+    let rejected = hub
+        .panels
+        .register_with(AI, "AI", Some(&declared), Some(&actions), &params);
+    assert!(rejected.is_empty(), "{rejected:?}");
+    hub.open(TabId::panel(AI, "page"));
+    hub
+}
+
+/// The pointer over the page area and the wheel turned far down.
+fn wheel_to_the_end() -> Vec<Event> {
+    vec![
+        Event::PointerMoved(egui::pos2(500.0, 300.0)),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            modifiers: Default::default(),
+        },
+    ]
+}
+
+/// Review images of Thicket's page and tile with its VRAM meter (#1117), in the sizes of the
+/// real capture, dark and light, the meter nearly empty and nearly full.
+#[test]
+fn renders_the_meter_review_images() {
+    let themes = [
+        (ThemeChoice::Dark, true, "dark"),
+        (ThemeChoice::Light, false, "light"),
+    ];
+    let fills = [
+        (1500, "VRAM 1.5 of 31.8 GiB", "low"),
+        (9000, "VRAM 8.8 of 31.8 GiB", "mid"),
+        (30000, "VRAM 29.3 of 31.8 GiB", "high"),
+    ];
+    for (theme, dark, mode) in themes {
+        for (used, words, level) in fills {
+            let dir = temp_dir(&format!("meter-{mode}-{level}"));
+            let mut hub = ai_hub(&dir, used, words);
+            let Some(rgba) = rasterise_in(theme, 944, 601, Vec::new(), |c| hub.frame(c)) else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            save_png(&format!("meter-page-{mode}-{level}.png"), 944, 601, rgba);
+            // The same page scrolled to its end: About, then the hub's Keys.
+            let mut events = vec![Vec::new(); 40];
+            events[2] = wheel_to_the_end();
+            let Some(rgba) = rasterise_in(theme, 944, 601, events, |c| hub.frame(c)) else {
+                return;
+            };
+            save_png(
+                &format!("meter-page-end-{mode}-{level}.png"),
+                944,
+                601,
+                rgba,
+            );
+            let t = theme::tokens(dark);
+            let mut layout = TrayLayout::default();
+            let mut editing = false;
+            let w = flyout::WIDTH as u32;
+            let Some(rgba) = rasterise_in(theme, w, 360, Vec::new(), |c| {
+                egui::CentralPanel::default()
+                    .frame(flyout_frame(&t))
+                    .show(c, |ui| {
+                        flyout_panel(ui, &mut hub.panels, &mut layout, &mut editing, &t, None)
+                    });
+            }) else {
+                return;
+            };
+            save_png(&format!("meter-flyout-{mode}-{level}.png"), w, 360, rgba);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Every text drawn in `out`: its words, place, clip and the colour it is painted in.
+fn painted_texts(out: &egui::FullOutput) -> Vec<(String, egui::Pos2, egui::Rect, egui::Color32)> {
+    fn walk(
+        s: &epaint::Shape,
+        clip: egui::Rect,
+        into: &mut Vec<(String, egui::Pos2, egui::Rect, egui::Color32)>,
+    ) {
+        match s {
+            epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, into)),
+            epaint::Shape::Text(t) => {
+                let own = t.galley.job.sections.first().map(|s| s.format.color);
+                let colour = t
+                    .override_text_color
+                    .or(own.filter(|c| *c != egui::Color32::PLACEHOLDER))
+                    .unwrap_or(t.fallback_color);
+                into.push((t.galley.text().to_string(), t.pos, clip, colour));
+            }
+            _ => {}
+        }
+    }
+    let mut into = Vec::new();
+    for s in &out.shapes {
+        walk(&s.shape, s.clip_rect, &mut into);
+    }
+    into
+}
+
+/// The filled rectangles of `out`.
+fn drawn_rects(out: &egui::FullOutput) -> Vec<(egui::Rect, egui::Color32)> {
+    fn walk(s: &epaint::Shape, into: &mut Vec<(egui::Rect, egui::Color32)>) {
+        match s {
+            epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, into)),
+            epaint::Shape::Rect(r) => into.push((r.rect, r.fill)),
+            _ => {}
+        }
+    }
+    let mut into = Vec::new();
+    for s in &out.shapes {
+        walk(&s.shape, &mut into);
+    }
+    into
+}
+
+/// The meter's words in `out` are readable wherever the fill ends: at least 4.5:1 on the fill
+/// left of its edge and on the track right of it, and no other visible copy.
+fn assert_meter_readable(out: &egui::FullOutput, words: &str, accent: Rgb, track: Rgb, at: &str) {
+    let painted: Vec<_> = painted_texts(out)
+        .into_iter()
+        .filter(|(s, _, _, colour)| s == words && *colour != egui::Color32::TRANSPARENT)
+        .collect();
+    assert_eq!(painted.len(), 2, "{at}: {painted:?}");
+    let rects = drawn_rects(out);
+    let bar = rects
+        .iter()
+        .find(|(r, f)| *f == c(track) && r.contains(painted[0].1 + egui::vec2(1.0, 1.0)))
+        .unwrap_or_else(|| panic!("{at}: no track"))
+        .0;
+    let fill = rects
+        .iter()
+        .find(|(r, f)| *f == c(accent) && r.min == bar.min && r.height() == bar.height())
+        .unwrap_or_else(|| panic!("{at}: no fill"))
+        .0;
+    for (_, _, clip, colour) in &painted {
+        let on_fill = clip.left() < fill.right() - 0.5;
+        let under = if on_fill { accent } else { track };
+        if on_fill {
+            assert!(
+                clip.right() <= fill.right() + 0.5,
+                "{at}: {clip:?} {fill:?}"
+            );
+        } else {
+            assert!(clip.left() >= fill.right() - 0.5, "{at}: {clip:?} {fill:?}");
+        }
+        let ratio = theme::contrast(Rgb(colour.r(), colour.g(), colour.b()), under);
+        assert!(ratio >= 4.5, "{at}, on the fill {on_fill}: {ratio:.2}");
+    }
+}
+
+/// The VRAM meter's words on the page and on the tray tile, dark and light (#1117). The hub has
+/// no theme of its own for Windows high contrast.
+#[test]
+fn a_meters_words_are_readable_over_its_fill_and_its_track() {
+    for (theme, dark) in [(ThemeChoice::Dark, true), (ThemeChoice::Light, false)] {
+        let t = theme::tokens(dark);
+        for used in [0, 1500, 9000, 30000, 32563] {
+            let words = "VRAM 8.8 of 31.8 GiB";
+            let dir = temp_dir(&format!("meter-contrast-{dark}-{used}"));
+            let mut hub = ai_hub(&dir, used, words);
+            let ctx = ctx();
+            set_theme(&ctx, theme);
+            let mut out = Default::default();
+            for _ in 0..3 {
+                out = ctx.run(input(944.0, 700.0, vec![]), |c| hub.frame(c));
+            }
+            let at = format!("page, dark {dark}, {used}");
+            assert_meter_readable(&out, words, t.accent, t.surface, &at);
+            let mut layout = TrayLayout::default();
+            let mut editing = false;
+            for _ in 0..3 {
+                out = ctx.run(input(flyout::WIDTH, 360.0, vec![]), |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(flyout_frame(&t))
+                        .show(ctx, |ui| {
+                            flyout_panel(ui, &mut hub.panels, &mut layout, &mut editing, &t, None)
+                        });
+                });
+            }
+            let at = format!("tile, dark {dark}, {used}");
+            assert_meter_readable(&out, words, t.accent, t.bg, &at);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// A page taller than the window scrolls as one: the hub's Keys section sits under the module's
+/// last section inside the same area, and can be scrolled to (#1117: About showed no body and
+/// Keys lay past the window's bottom edge).
+#[test]
+fn the_hubs_sections_scroll_with_the_modules_page() {
+    const ABOUT: &str = "Local AI on this PC: who holds the GPU, chat profile and web UI.";
+    const LAST: &str = "Release GPU reservation";
+    let dir = temp_dir("page-scroll");
+    let mut hub = ai_hub(&dir, 1500, "VRAM 1.5 of 31.8 GiB");
+    let ctx = ctx();
+    let size = (944.0, 601.0);
+    let mut out = Default::default();
+    for _ in 0..3 {
+        out = ctx.run(input(size.0, size.1, vec![]), |c| hub.frame(c));
+    }
+    let find = |out: &egui::FullOutput, words: &str| {
+        painted_texts(out)
+            .into_iter()
+            .find(|(s, ..)| s == words)
+            .map(|(_, p, clip, _)| (p, clip))
+    };
+    let area = find(&out, "Web UI").expect("a section above the fold").1;
+    if let Some((_, clip)) = find(&out, "Keys") {
+        assert_eq!(
+            clip.bottom(),
+            area.bottom(),
+            "Keys is outside the page's area"
+        );
+    }
+    let _ = ctx.run(input(size.0, size.1, wheel_to_the_end()), |c| hub.frame(c));
+    for _ in 0..60 {
+        out = ctx.run(input(size.0, size.1, vec![]), |c| hub.frame(c));
+    }
+    for words in [ABOUT, LAST] {
+        let (p, clip) = find(&out, words).unwrap_or_else(|| panic!("{words} not drawn"));
+        assert!(
+            p.y >= clip.top() && p.y + 16.0 <= clip.bottom(),
+            "{words} at {p:?} in {clip:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

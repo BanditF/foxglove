@@ -68,18 +68,39 @@ pub fn panel_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawReport
     panel_body(host, ui, key, Body::PAGE)
 }
 
-/// [`panel_ui`] without the state line: the hub drew the crash bar or the stopped card above it
-/// (docs/hideout-supervisor-ux.md), which already say the state.
-pub fn panel_ui_quiet(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawReport {
-    panel_body(
-        host,
-        ui,
-        key,
-        Body {
-            banner: false,
-            ..Body::PAGE
-        },
-    )
+/// A module's page as the hub shows it: its tree, then the hub's Keys and Settings (§4.7), in
+/// one scroll area. With the sections after the tree's own area, a page taller than the window
+/// left them below its bottom edge, where nothing could scroll to them (#1117). `quiet` leaves
+/// out the state line: the hub drew the crash bar or the stopped card above the page
+/// (docs/hideout-supervisor-ux.md), which already say the state. The offset is kept in the view
+/// state under the tree's root, as the tree's own area keeps it (§5.6).
+pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> DrawReport {
+    let Some(root) = host.panel(key).map(|p| p.tree.id.clone()) else {
+        return DrawReport::default();
+    };
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(node_salt(key, &root))
+        .auto_shrink([false, true]);
+    let kept = host
+        .view(key)
+        .filter(|v| v.restore)
+        .and_then(|v| v.scroll.get(&root));
+    if let Some([x, y]) = kept {
+        area = area.scroll_offset(Vec2::new(*x, *y));
+    }
+    let body = Body {
+        banner: !quiet,
+        scroll: false,
+        press: false,
+    };
+    let output = area.show(ui, |ui| {
+        let report = panel_body(host, ui, key, body);
+        crate::sections::page_sections_ui(host, ui, key);
+        report
+    });
+    let o = output.state.offset;
+    host.view_mut(key).scroll.insert(root, [o.x, o.y]);
+    output.inner
 }
 
 /// How a panel body draws.
@@ -87,9 +108,10 @@ pub fn panel_ui_quiet(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> Draw
 struct Body {
     /// The state line above a panel that isn't live.
     banner: bool,
-    /// In a scroll area (pages). A tile has a small fixed body (the tile caps, §5.5) and never
-    /// scrolls: in the tray grid a scroll area clipped it at its minimum height, which cut off
-    /// a fourth row (the Focus timer's Pause under its meter, #991).
+    /// In a scroll area of its own ([`page_ui`] brings one). A tile has a small fixed body (the
+    /// tile caps, §5.5) and never scrolls: in the tray grid a scroll area clipped it at its
+    /// minimum height, which cut off a fourth row (the Focus timer's Pause under its meter,
+    /// #991).
     scroll: bool,
     /// Press the body's button this draw (Space on a focused tile).
     press: bool,
@@ -286,6 +308,10 @@ pub fn ellipsize(text: &str, max: usize) -> String {
     out
 }
 
+fn node_salt(key: &PanelKey, node: &str) -> egui::Id {
+    egui::Id::new(("hideout.panel", &key.module, &key.panel, node))
+}
+
 struct Draw<'a> {
     key: &'a PanelKey,
     /// The panel is the module's `page`: the only place a `launch` button works.
@@ -342,7 +368,7 @@ impl Draw<'_> {
     }
 
     fn salt(&self, n: &Node) -> egui::Id {
-        egui::Id::new(("hideout.panel", &self.key.module, &self.key.panel, &n.id))
+        node_salt(self.key, &n.id)
     }
 
     /// A scroll area keyed by node id whose offset lives in the view state (§5.6).
@@ -814,7 +840,11 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 );
                 return;
             }
-            let r = ui.add_visible(value.is_some(), bar);
+            let r = if value.is_some() && !label.is_empty() {
+                meter_with_text(ui, bar, v, &label)
+            } else {
+                ui.add_visible(value.is_some(), bar)
+            };
             // With no words to draw, `name` is the meter's screen-reader-only name: the value
             // beside it already says the number. An undrawn bar has no name either.
             if let (true, true, Some(name)) = (value.is_some(), label.is_empty(), s(&p, "name")) {
@@ -975,6 +1005,48 @@ fn markdown(ui: &mut Ui, text: &str) {
             ui.label(line.replace("**", ""));
         }
     }
+}
+
+/// A progress bar with readable text. egui writes the text in one colour across the whole bar
+/// (`selection.stroke`, here the colour for text on the accent), so past the fill it was dark on
+/// the dark track (#1117). egui's own copy is left unpainted (it still names the node for screen
+/// readers) and the text is painted twice, cut at the fill's edge: the on-accent colour over the
+/// fill, the text colour over the track. The corners are the widgets', not egui's pill, so the
+/// fill's edge is straight where the text crosses it.
+fn meter_with_text(
+    ui: &mut Ui,
+    bar: egui::ProgressBar,
+    progress: f32,
+    text: &str,
+) -> egui::Response {
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let before = ui.visuals().override_text_color;
+    ui.visuals_mut().override_text_color = Some(Color32::TRANSPARENT);
+    let r = ui.add(bar.corner_radius(radius));
+    ui.visuals_mut().override_text_color = before;
+    if !ui.is_rect_visible(r.rect) {
+        return r;
+    }
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    // The fill and the text's place as egui's `ProgressBar` has them.
+    let round = f32::from(radius.sw.max(radius.nw)).min(r.rect.height() / 2.0);
+    let edge = r.rect.left() + (r.rect.width() * progress).max(2.0 * round);
+    let at = r.rect.left_center() + Vec2::new(ui.spacing().item_spacing.x, -galley.size().y / 2.0);
+    let (mut fill, mut track) = (r.rect, r.rect);
+    fill.max.x = edge.min(r.rect.right());
+    track.min.x = fill.max.x;
+    let v = ui.visuals();
+    for (part, colour) in [(fill, v.selection.stroke.color), (track, v.text_color())] {
+        ui.painter()
+            .with_clip_rect(part.intersect(ui.clip_rect()))
+            .galley_with_override_text_color(at, galley.clone(), colour);
+    }
+    r
 }
 
 /// A retained set of shapes (§5.2): drawn from their props, a click returns the shape id. A
