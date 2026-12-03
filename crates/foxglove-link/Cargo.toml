@@ -17,6 +17,8 @@ anyhow = "1"
 crc32fast = "1.4"
 embedded-graphics = "0.8"
 hidapi = { version = "2.6", optional = true }
+# The error code registry (diag), docs/error-codes.toml.
+toml = "0.9"
 # Always: what this run may reach of the real keyboard (foxglove_devices::reach, #1528).
 foxglove-devices = { path = "../devices" }
 

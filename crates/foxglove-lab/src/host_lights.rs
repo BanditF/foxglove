@@ -122,6 +122,7 @@ impl Cases {
     pub fn json(&self) -> serde_json::Value {
         let mut v = Outcome {
             rows: self.rows.clone(),
+            codes: Vec::new(),
             blocked: None,
         }
         .json();
@@ -1312,6 +1313,7 @@ mod tests {
             // Health: a warning, not a failure.
             let mut health = Outcome {
                 rows: Vec::new(),
+                codes: Vec::new(),
                 blocked: None,
             };
             out.fold_into(&mut health);
@@ -1402,6 +1404,7 @@ mod tests {
         );
         let mut health = Outcome {
             rows: Vec::new(),
+            codes: Vec::new(),
             blocked: None,
         };
         cases.fold_into(&mut health);
@@ -1415,6 +1418,7 @@ mod tests {
         });
         let mut health = Outcome {
             rows: Vec::new(),
+            codes: Vec::new(),
             blocked: None,
         };
         run(&f, ALL, None, &FAST).fold_into(&mut health);

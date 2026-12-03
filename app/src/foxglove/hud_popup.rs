@@ -333,6 +333,7 @@ impl Hud {
                 &mut std::io::stderr(),
                 format_args!("Foxglove: layer HUD popup not shown ({why:?})\n"),
             );
+            super::popup_window::note_skipped(super::popup_window::Kind::LayerHud, why);
         }
         let Some(alpha) = out.alpha else {
             if let Some(l) = self.live.as_mut() {

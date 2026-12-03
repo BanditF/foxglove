@@ -453,6 +453,8 @@ fn main() {
                 hideout_shell::startup_switch::AppsNow { running, told }
             }));
         }
+        // HUB-START-001 at the hub's own start (reads the shell; writes nothing).
+        signin_fact::note_code(&hideout_shell::startup_switch::StartupControl::row(&mut sw));
         // A sign-in start says what the switch is, in the log (reads the shell; writes nothing).
         if start_in_tray {
             log::info!("{}", sw.sign_in_line());
@@ -592,7 +594,11 @@ fn watch_sign_in_fact(paths: &hideout_shell::paths::HubPaths, hub: hideout_route
         move || {
             use hideout_shell::startup_switch::StartupControl;
             // A fresh switch: its own snapshot cache is two seconds old at worst otherwise.
-            startup_switch(&own).map(|mut s| s.row().turn_off)
+            startup_switch(&own).map(|mut s| {
+                let row = s.row();
+                signin_fact::note_code(&row);
+                row.turn_off
+            })
         },
         move |on| hub.act(|r| r.set_starts_at_sign_in(on)),
         None,

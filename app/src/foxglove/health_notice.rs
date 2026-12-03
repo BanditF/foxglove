@@ -166,6 +166,16 @@ pub fn check(rows: &[HealthRow]) {
             notify.len()
         );
     }
+    // The log names the code behind a warning; the notice's words don't.
+    for r in &notify {
+        if let Some(c) = r.code {
+            eprintln!(
+                "Foxglove: health warning due for \"{}\": code={}",
+                r.item,
+                c.id()
+            );
+        }
+    }
     for (title, body, level) in outgoing(first_check, module, &notify) {
         super::notice::show(super::notice::Kind::Health, &title, &body, level);
     }

@@ -234,6 +234,7 @@ pub fn show(card: Card, time: Duration) {
     };
     if let Err(why) = offered {
         eprintln!("Foxglove: knob popup not shown ({why:?}): {words}");
+        super::popup_window::note_skipped(super::popup_window::Kind::KnobCard, why);
         return;
     }
     if let Some(w) = WAKE.get() {

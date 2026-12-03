@@ -74,6 +74,9 @@ pub struct HealthRow {
     /// The notification's own title and body, for a row whose default "<item>: warning" says
     /// too little (the app's health notices, #814). `None` keeps the default.
     pub notice: Option<(String, String)>,
+    /// The error code behind the row ([`crate::diag`]). Diagnostics print it; the view's words
+    /// never lead with it.
+    pub code: Option<crate::diag::Code>,
 }
 
 impl HealthRow {
@@ -89,7 +92,14 @@ impl HealthRow {
             level,
             detail: detail.into(),
             notice: None,
+            code: None,
         }
+    }
+
+    /// The same row, carrying an error code.
+    pub fn with_code(mut self, code: crate::diag::Code) -> HealthRow {
+        self.code = Some(code);
+        self
     }
 
     /// The same row, with its own notification title and body.

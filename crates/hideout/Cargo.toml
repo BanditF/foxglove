@@ -24,6 +24,8 @@ lab-switches = [
 ]
 
 [dependencies]
+# The layered error codes (diag) only: no HID transport.
+foxglove-link = { path = "../foxglove-link", default-features = false }
 hideout-acl = { path = "../hideout-acl" }
 hideout-appwatch = { path = "../hideout-appwatch" }
 hideout-contract = { path = "../hideout-contract" }

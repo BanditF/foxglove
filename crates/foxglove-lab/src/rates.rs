@@ -233,6 +233,7 @@ impl Report {
     pub fn json(&self) -> serde_json::Value {
         let mut v = Outcome {
             rows: self.rows.clone(),
+            codes: Vec::new(),
             blocked: None,
         }
         .json();

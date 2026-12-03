@@ -985,6 +985,42 @@ impl ModulesPage {
         }
     }
 
+    /// Whether a permission or keyboard dialog is open.
+    fn dialog_open(&self) -> bool {
+        self.grant.as_ref().is_some_and(|g| g.dialog.is_some())
+            || self.perm.as_ref().is_some_and(|p| p.dialog_open())
+    }
+
+    /// After a dialog closed, what the page shows is held against what is saved (HUB-UI-001,
+    /// docs/error-codes.toml). A difference raises the code and is read again; a later close
+    /// that matches clears it.
+    fn compare_with_saved(&mut self) {
+        use foxglove_link::diag::{self, Because, Code};
+        let mut what = Vec::new();
+        if self.grant.as_ref().is_some_and(|g| g.differs()) {
+            what.push("keyboard access".to_string());
+        }
+        let apps = self
+            .perm
+            .as_ref()
+            .map(|p| p.differing())
+            .unwrap_or_default();
+        if !apps.is_empty() {
+            what.push(format!("permissions of {}", apps.join(", ")));
+        }
+        if what.is_empty() {
+            if let Some(line) = diag::clear(Code::HubUi001) {
+                log::info!("{line}");
+            }
+            return;
+        }
+        let detail = what.join("; ");
+        if let Some(line) = diag::raise(Code::HubUi001, Because::Input("dialog_close"), &detail) {
+            log::warn!("{line}");
+        }
+        self.refresh_dialogs();
+    }
+
     /// The page took a new list: an app with a card that the list shows may have come back.
     /// The saved list decides, so a list read before the Remove drops nothing.
     fn check_leftovers(&mut self) {
@@ -2007,6 +2043,7 @@ impl hideout_shell::Page for ModulesPage {
             }
             self.on_click(click);
         }
+        let was_open = self.dialog_open();
         // The keyboard grant's dialog, over the page.
         if let Some(g) = self.grant.as_mut() {
             g.dialog(ui.ctx(), t);
@@ -2019,6 +2056,9 @@ impl hideout_shell::Page for ModulesPage {
             .unwrap_or_default();
         for done in done {
             self.after_allow(done);
+        }
+        if was_open && !self.dialog_open() {
+            self.compare_with_saved();
         }
         // Only while a row counts down and the page is drawn (no frames while hidden).
         if counting {

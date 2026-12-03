@@ -38,6 +38,7 @@
 //! Without identity none of this runs: an unpackaged Foxglove only drives LampArrays from the
 //! front.
 
+use super::health::{Because, Code};
 use std::sync::{mpsc, Arc, Mutex};
 
 use super::scene_lamps::{Changed, LampDevice};
@@ -496,7 +497,23 @@ impl Core {
         let changed: Changed = Arc::new(move || {
             let _ = tx.send(Job::Changed);
         });
-        let opened = self.opener.open(vid, pid, changed);
+        // Windows can sit on an open for minutes: say so after [`OPEN_SLOW`], once.
+        let started = std::time::Instant::now();
+        eprintln!("Foxglove: keyboard LampArray open started (after {why})");
+        let waited = format!("open after {why}, no answer in {} s", OPEN_SLOW.as_secs());
+        let opener = &mut self.opener;
+        let opened = watched(
+            OPEN_SLOW,
+            move || {
+                super::health::code_raise(Code::FoxLamp001, Because::Input("windows_open"), &waited)
+            },
+            || opener.open(vid, pid, changed),
+        );
+        eprintln!(
+            "Foxglove: keyboard LampArray open ended after {} ms",
+            started.elapsed().as_millis()
+        );
+        super::health::code_clear(Code::FoxLamp001);
         // One set of lines per change, not per reopen: the same refusals again are quiet.
         if opened.not_held != self.shown {
             for n in &opened.not_held {
@@ -529,6 +546,11 @@ impl Core {
             }
             (false, true) => {
                 self.refused = true;
+                super::health::code_raise(
+                    Code::OutLamp002,
+                    Because::Input("windows_refused"),
+                    "Windows code 0x80070490",
+                );
                 eprintln!(
                     "Foxglove: Windows lists the keyboard's LampArray but won't open it \
                      (Element not found, 0x80070490): retried with a fresh listing, will try \
@@ -539,6 +561,7 @@ impl Core {
             (was, _) => {
                 if was {
                     self.refused = false;
+                    super::health::code_clear(Code::OutLamp002);
                     // Held again is a recovery; unplugged or another failure is only the
                     // end of the refusal.
                     if self.held.is_empty() {
@@ -595,6 +618,15 @@ impl Core {
             usb: side(false),
             ble: side(true),
         };
+        let owner = super::lights_owner::lock(&super::lights_owner::shared()).owner();
+        match contested(holds, owner, self.loss.counts.lost_now > 0) {
+            Some(detail) => super::health::code_raise(
+                Code::OutLamp003,
+                Because::Input("windows_controller"),
+                detail,
+            ),
+            None => super::health::code_clear(Code::OutLamp003),
+        }
         if holds != self.holds {
             eprintln!(
                 "Foxglove: keyboard LampArrays held: USB {}, BLE {}",
@@ -606,6 +638,48 @@ impl Core {
             (self.notify)();
         }
     }
+}
+
+/// Another controller has the keyboard's lights: one Foxglove lost and Windows won't give
+/// back, or a held one Windows calls unavailable while the keyboard says a LampArray over that
+/// transport draws on it. The same cases the health rows warn about.
+fn contested(holds: Holds, owner: Option<Owner>, lost: bool) -> Option<&'static str> {
+    if lost {
+        Some("not given back after the hold was taken again")
+    } else if holds.usb == Some(false) && owner == Some(Owner::LampArrayUsb) {
+        Some("another controller draws over USB")
+    } else if holds.ble == Some(false) && owner == Some(Owner::LampArrayBle) {
+        Some("another controller draws over Bluetooth")
+    } else {
+        None
+    }
+}
+
+/// How long an open runs before Foxglove says Windows hasn't answered it.
+const OPEN_SLOW: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs `work`; if it is still running after `after`, calls `slow` once from a thread that
+/// waits for exactly that and ends with `work`.
+fn watched<T>(
+    after: std::time::Duration,
+    slow: impl FnOnce() + Send + 'static,
+    work: impl FnOnce() -> T,
+) -> T {
+    let (done, ended) = mpsc::channel::<()>();
+    let watch = std::thread::Builder::new()
+        .name("lamp-open-watch".into())
+        .spawn(move || {
+            if ended.recv_timeout(after) == Err(mpsc::RecvTimeoutError::Timeout) {
+                slow();
+            }
+        });
+    let out = work();
+    drop(done);
+    if let Ok(w) = watch {
+        // Joined, so a late `slow` can't follow what the caller does next.
+        let _ = w.join();
+    }
+    out
 }
 
 /// The silent-loss counts (#925), for the health row.
@@ -988,6 +1062,37 @@ pub fn follow_draw() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_that_takes_too_long_is_said_while_it_still_runs() {
+        let (said, hear) = mpsc::channel();
+        let out = watched(
+            std::time::Duration::from_millis(1),
+            move || said.send(()).expect("the work is waiting"),
+            // Ends only once the watch has spoken.
+            || hear.recv().is_ok(),
+        );
+        assert!(out);
+        let (said, hear) = mpsc::channel::<()>();
+        watched(
+            std::time::Duration::from_secs(600),
+            move || {
+                let _ = said.send(());
+            },
+            || (),
+        );
+        assert!(hear.try_recv().is_err(), "an open that ended is not slow");
+    }
+
+    #[test]
+    fn lights_are_contested_only_when_another_controller_has_them() {
+        let held = |usb, ble| Holds { usb, ble };
+        let usb = Some(Owner::LampArrayUsb);
+        assert!(contested(held(Some(false), None), usb, false).is_some());
+        assert!(contested(held(Some(true), None), usb, false).is_none());
+        assert!(contested(held(Some(false), None), None, false).is_none());
+        assert!(contested(held(None, None), None, true).is_some());
+    }
 
     #[test]
     fn the_owner_coming_back_to_a_held_lamp_array_repaints_even_on_the_same_transport() {

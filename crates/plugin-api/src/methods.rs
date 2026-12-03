@@ -460,6 +460,9 @@ pub struct HealthRow {
     pub item: String,
     pub level: HealthLevel,
     pub detail: String,
+    /// The row's error code, when it has one (docs/error-codes.toml, API 1.19).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// The keyboard's self-report, read now, and Foxglove's features' rows (API 1.11, #705).
@@ -467,6 +470,10 @@ pub struct HealthRow {
 pub struct Health {
     pub level: HealthLevel,
     pub rows: Vec<HealthRow>,
+    /// What the active error codes say, one line each, where the trouble starts first
+    /// (API 1.19). Absent when no code is active.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codes: Vec<String>,
 }
 
 /// The tray panel (API 1.6, #618): whether it's open, and where it was last drawn, in screen

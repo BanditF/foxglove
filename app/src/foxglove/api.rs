@@ -409,8 +409,10 @@ fn health_json(rows: &[super::health::HealthRow]) -> methods::Health {
                 item: r.item.clone(),
                 level: level(r.level),
                 detail: r.detail.clone(),
+                code: r.code.map(|c| c.id().to_string()),
             })
             .collect(),
+        codes: foxglove_link::diag::report_lines(),
     }
 }
 

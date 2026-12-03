@@ -1,0 +1,57 @@
+# Layered error codes. The words here are what Copy diagnostics, `health.read` and the hub's
+# diagnostics print; `foxglove_link::diag` reads this file, and a test checks that it and the
+# source name the same codes.
+#
+# - A code is <LAYER>-<AREA>-<NNN> and keeps its meaning for good: retire it, never reuse it.
+# - Layers, lowest first: KBD keyboard link, FOX Foxglove, HUB Hideout, MOD app, POP popup window.
+#   OUT is a cause outside our control; its `layer` is the layer that saw it.
+# - kind: "fault" (something is wrong) or "note" (as designed, worth knowing).
+# - words and next: plain words, no brand names; `next` says what to do.
+
+[POP-DRAW-001]
+layer = "POP"
+kind = "fault"
+words = "A card was due on screen, but Windows isn't drawing it."
+next = "Try the same thing again. If the card stays missing, restart Foxglove, then use Copy diagnostics."
+
+[POP-SKIP-001]
+layer = "POP"
+kind = "note"
+words = "A card was held back because you were away, Foxglove was paused or a game filled the screen."
+next = "Nothing to fix. Cards show again when you are back, Foxglove isn't paused and no game fills the screen."
+
+[FOX-LAMP-001]
+layer = "FOX"
+kind = "fault"
+words = "Foxglove has waited over 30 seconds for Windows to open the keyboard's lights."
+next = "Wait a few minutes. If the lights still don't come on, turn the keyboard off and on."
+
+[OUT-LAMP-002]
+layer = "FOX"
+kind = "fault"
+words = "Windows refused to open the keyboard's lights."
+next = "Turn the keyboard off and on, or plug it in by USB. Foxglove tries again when it reconnects."
+
+[OUT-LAMP-003]
+layer = "FOX"
+kind = "fault"
+words = "Windows gave the keyboard's lights to another app."
+next = "In Windows Settings > Personalization > Dynamic Lighting, move Foxglove to the top of the background light control list."
+
+[KBD-RELAY-001]
+layer = "KBD"
+kind = "fault"
+words = "The right half isn't answering the left half."
+next = "Check that the right half is on and charged, turn both halves off and on, then press Check now."
+
+[HUB-START-001]
+layer = "HUB"
+kind = "note"
+words = "Hideout isn't set to start when you sign in."
+next = "To change that, open Hideout's Settings and turn on Start with Windows. If you want it off, nothing to do."
+
+[HUB-UI-001]
+layer = "HUB"
+kind = "fault"
+words = "The Apps page showed permissions that differ from what is saved."
+next = "Quit Hideout and open it again, then check the app's permissions."

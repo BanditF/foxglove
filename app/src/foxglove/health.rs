@@ -17,6 +17,8 @@ use std::time::SystemTime;
 
 use foxglove_devices::pc_lighting::{ZoneSource, Zones};
 use foxglove_devices::Device as _;
+use foxglove_link::diag;
+pub use foxglove_link::diag::{Because, Code};
 use foxglove_link::health::{self as kh, Thresholds};
 pub use foxglove_link::health::{HealthRow, Level};
 use foxglove_link::link::Link;
@@ -74,6 +76,86 @@ fn note_drops<L>(
         return None;
     }
     kh::drops_line(&before, &now)
+}
+
+/// A failure event raises its error code (`foxglove_link::diag`, docs/error-codes.toml); the
+/// log gets the code's line when it is new.
+pub fn code_raise(code: Code, because: Because, detail: &str) {
+    code_log(diag::raise(code, because, detail));
+}
+
+/// The recovery event of `code`.
+pub fn code_clear(code: Code) {
+    code_log(diag::clear(code));
+}
+
+fn code_log(line: Option<String>) {
+    if let Some(line) = line {
+        // Not eprintln: a closed stderr must not panic the UI thread.
+        let _ =
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("Foxglove: {line}\n"));
+    }
+}
+
+/// The left half's count of requests to the right that timed out, at the last read of this
+/// run: the link it came over, the half's uptime then and the count.
+type RelayMark<L> = Option<(Weak<L>, u32, u16)>;
+static RELAY: Mutex<RelayMark<Link>> = Mutex::new(None);
+
+/// What one read says about the relay to the right half.
+#[derive(Debug, PartialEq, Eq)]
+enum Relay {
+    /// The input that was bad, and what it said.
+    Silent(&'static str, String),
+    Answering,
+    /// This read can't tell (the left didn't answer, or the right's firmware has no report).
+    Unknown,
+}
+
+/// A right half that gave no reading, or more timed-out requests than at the read before over
+/// the same link and boot. The running total alone says nothing about now.
+fn relay_finding<L>(mark: &mut RelayMark<L>, link: &Arc<L>, report: &kh::Report) -> Relay {
+    let Ok(left) = &report.left else {
+        return Relay::Unknown;
+    };
+    let link = Arc::downgrade(link);
+    let before = mark.replace((link.clone(), left.uptime_s, left.relay_timeouts));
+    match &report.right {
+        Err(e) if e.is_relay_not_ready() => {
+            Relay::Silent("right_half_read", format!("right half: no reading ({e})"))
+        }
+        Err(_) => Relay::Unknown,
+        Ok(_) => match before {
+            Some((over, uptime, count))
+                if over.ptr_eq(&link) && left.uptime_s >= uptime && left.relay_timeouts > count =>
+            {
+                Relay::Silent(
+                    "relay_timeouts",
+                    format!(
+                        "more requests timed out since the last read: {}",
+                        left.relay_timeouts - count
+                    ),
+                )
+            }
+            _ => Relay::Answering,
+        },
+    }
+}
+
+/// Puts `code` on the row that shows the relay's trouble: the right half's own, else the
+/// relay's or the split link's first row that isn't OK.
+fn mark_relay(rows: &mut [HealthRow], code: Code) {
+    let bad = |r: &HealthRow| r.level != Level::Ok;
+    let at = rows
+        .iter()
+        .position(|r| r.item == "Right half" && bad(r))
+        .or_else(|| {
+            rows.iter()
+                .position(|r| (r.subsystem == "relay" || r.subsystem == "split") && bad(r))
+        });
+    if let Some(i) = at {
+        rows[i].code = Some(code);
+    }
 }
 
 /// Both halves, with the left's drop mark. A right half that didn't answer while the relay to it
@@ -172,6 +254,20 @@ pub fn read_now(why: Why) -> Option<Vec<HealthRow>> {
         }
     }
     let mut rows = kh::rows(&report, &thresholds());
+    if capabilities & foxglove_link::protocol::capabilities::ART_RELAY != 0 {
+        let mut mark = RELAY.lock().unwrap_or_else(|e| e.into_inner());
+        match relay_finding(&mut mark, &link, &report) {
+            Relay::Silent(input, detail) => {
+                code_raise(Code::KbdRelay001, Because::Input(input), &detail)
+            }
+            Relay::Answering => code_clear(Code::KbdRelay001),
+            Relay::Unknown => {}
+        }
+        drop(mark);
+        if diag::is_active(Code::KbdRelay001) {
+            mark_relay(&mut rows, Code::KbdRelay001);
+        }
+    }
     // HELLO v2: the capability words past HELLO's, asked only of firmware that offers them.
     let v2 = hello.map(|h| foxglove_link::hello_v2::read(link.as_ref(), &h));
     rows.push(foxglove_link::hello_v2::row(v2.as_ref()));
@@ -316,12 +412,17 @@ fn relay_settle() {
     }
 }
 
-/// Copy diagnostics' lines: every row, the worst first.
-pub fn diagnostics_lines(rows: &[HealthRow]) -> Vec<String> {
+/// Copy diagnostics' lines: every row, the worst first, then what the error codes say
+/// (`codes`, [`foxglove_link::diag::report_lines`]). A row's code ends its line.
+pub fn diagnostics_lines(rows: &[HealthRow], codes: &[String]) -> Vec<String> {
     let mut rows: Vec<&HealthRow> = rows.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.level));
     rows.into_iter()
-        .map(|r| format!("{:<8}{}", r.level.word(), r.line()))
+        .map(|r| {
+            let code = r.code.map_or(String::new(), |c| format!(" [{}]", c.id()));
+            format!("{:<8}{}{code}", r.level.word(), r.line())
+        })
+        .chain(codes.iter().cloned())
         .collect()
 }
 
@@ -636,18 +737,84 @@ pub(crate) mod tests {
 
     #[test]
     fn diagnostics_put_the_worst_first() {
-        let lines = diagnostics_lines(&[
-            row("Left screen", Level::Ok, "started"),
-            row(
-                "Right screen",
-                Level::Fail,
-                "2 art pushes failed (relay timeout)",
-            ),
-        ]);
+        let lines = diagnostics_lines(
+            &[
+                row("Left screen", Level::Ok, "started"),
+                row(
+                    "Right screen",
+                    Level::Fail,
+                    "2 art pushes failed (relay timeout)",
+                ),
+            ],
+            &[],
+        );
         assert_eq!(
             lines[0],
             "failed  Right screen: 2 art pushes failed (relay timeout)"
         );
         assert_eq!(lines[1], "OK      Left screen: started");
+    }
+
+    #[test]
+    fn diagnostics_print_the_codes_after_the_words() {
+        let mut board = diag::Board::new();
+        board.raise(
+            Code::PopDraw001,
+            Because::Input("window_state"),
+            "popup knob",
+        );
+        board.raise(
+            Code::KbdRelay001,
+            Because::Input("right_half_read"),
+            r"secret abc C:\Users\Name\x",
+        );
+        let rows = [row("Right half", Level::Fail, "no reading").with_code(Code::KbdRelay001)];
+        let lines = diagnostics_lines(&rows, &board.report_lines());
+        assert_eq!(lines[0], "failed  Right half: no reading [KBD-RELAY-001]");
+        let all = lines.join("\n");
+        assert!(all.contains("[KBD-RELAY-001; (removed)]"), "{all}");
+        assert!(all.contains("[POP-DRAW-001; popup knob]"), "{all}");
+        for secret in ["abc", "Users", "Name"] {
+            assert!(!all.contains(secret), "{secret}: {all}");
+        }
+    }
+
+    #[test]
+    fn the_relay_code_follows_the_change_not_the_running_total() {
+        let half = |uptime_s, relay_timeouts| kh::Block {
+            uptime_s,
+            relay_timeouts,
+            ..kh::Block::default()
+        };
+        let report = |l, right_ok: bool| kh::Report {
+            left: Ok(l),
+            right: if right_ok {
+                Ok(kh::Block::default())
+            } else {
+                Err(kh::ReadError::RightTimeout)
+            },
+        };
+        let (link, other) = (Arc::new(()), Arc::new(()));
+        let mut mark = None;
+        let mut find = |link: &Arc<()>, r: kh::Report| relay_finding(&mut mark, link, &r);
+        // An old total at the first read is not a failure now.
+        assert_eq!(find(&link, report(half(10, 7), true)), Relay::Answering);
+        assert_eq!(find(&link, report(half(20, 7), true)), Relay::Answering);
+        assert!(matches!(
+            find(&link, report(half(30, 9), true)),
+            Relay::Silent("relay_timeouts", d) if d.ends_with(": 2")
+        ));
+        // Another link, or a half that restarted: the counts don't compare.
+        assert_eq!(find(&other, report(half(40, 20), true)), Relay::Answering);
+        assert_eq!(find(&other, report(half(5, 30), true)), Relay::Answering);
+        assert!(matches!(
+            find(&other, report(half(50, 30), false)),
+            Relay::Silent("right_half_read", _)
+        ));
+        let no_left = kh::Report {
+            left: Err(kh::ReadError::Busy),
+            right: Err(kh::ReadError::Busy),
+        };
+        assert_eq!(find(&other, no_left), Relay::Unknown);
     }
 }

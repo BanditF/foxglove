@@ -5,6 +5,31 @@
 
 use hideout_shell::startup_switch::{Click, Row, StartupControl};
 
+/// Whether the row says Start with Windows is off, for a copy that could have it on: `None`
+/// where the switch can't write (not installed, a test run), which says nothing.
+pub fn is_off(row: &Row) -> Option<bool> {
+    let ready = row.turn_on || row.turn_off || row.dialog.is_some();
+    ready.then_some(!row.turn_off)
+}
+
+/// HUB-START-001 (docs/error-codes.toml), from a read of the switch the hub made anyway: at
+/// its start, from Settings, or after Windows said the shortcut changed.
+pub fn note_code(row: &Row) {
+    use foxglove_link::diag::{self, Because, Code};
+    let line = match is_off(row) {
+        Some(true) => diag::raise(
+            Code::HubStart001,
+            Because::Input("start_switch"),
+            "Start with Windows is off",
+        ),
+        Some(false) => diag::clear(Code::HubStart001),
+        None => None,
+    };
+    if let Some(line) = line {
+        log::info!("{line}");
+    }
+}
+
 /// Wraps the Settings page's switch and reports "Hideout starts at sign-in" (the switch is
 /// ready and on) to `announce` at first and after every change, never twice for the same value.
 pub struct Announcing<S> {
@@ -26,6 +51,7 @@ impl<S: StartupControl> Announcing<S> {
     }
 
     fn note(&mut self, row: &Row) {
+        note_code(row);
         // `turn_off` is offered only when the switch is installed here and on.
         let on = row.turn_off;
         if self.last != Some(on) {
@@ -79,6 +105,21 @@ mod tests {
         let s = seen.clone();
         let a = Announcing::new(Fake { on }, Box::new(move |v| s.lock().unwrap().push(v)));
         (a, seen)
+    }
+
+    #[test]
+    fn only_a_copy_that_could_start_with_windows_counts_as_off() {
+        let row = |turn_on, turn_off, dialog| Row {
+            turn_on,
+            turn_off,
+            dialog,
+            ..Row::default()
+        };
+        assert_eq!(is_off(&row(true, false, None)), Some(true));
+        assert_eq!(is_off(&row(false, false, Some(false))), Some(true));
+        assert_eq!(is_off(&row(false, true, None)), Some(false));
+        // Not installed, or a test run: nothing to say.
+        assert_eq!(is_off(&row(false, false, None)), None);
     }
 
     #[test]
