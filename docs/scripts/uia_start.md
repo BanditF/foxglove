@@ -41,7 +41,7 @@ Opens the App page and checks the tree: a `Group` named `Window theme` holds `Ra
 
 ## `--case notice` (#1376)
 
-Opens the Scenes page, then `uia_events.ps1` on the lab desktop subscribes to the live-region events, presses `Start` once (UIA Invoke) and listens for 15 s.
+Lab builds only (any other exe is BLOCKED before anything starts). Opens the Scenes page, then `uia_events.ps1` on the lab desktop subscribes to the live-region events, presses `Start` once (UIA Invoke) and listens for 15 s.
 
 | Check | PASS when |
 |---|---|
@@ -52,7 +52,7 @@ Opens the Scenes page, then `uia_events.ps1` on the lab desktop subscribes to th
 
 ## What `uia_events.ps1` counts
 
-`scripts/lab/uia_events.ps1` attaches to a running Foxglove or Hideout on a hidden lab desktop (it refuses on the user's), subscribes to `UIA_LiveRegionChangedEventId` for at most 300 s, optionally presses named elements, and counts the events' names (`-Count 'N=regex'`, `-Once`). Nothing is polled. It counts what the program told UI Automation, not what a screen reader spoke. `-SelfTest` covers the parsing and counting without a window (run by `scripts/check.ps1`).
+`scripts/lab/uia_events.ps1` attaches to a running Foxglove or Hideout on a hidden lab desktop (only a quiet-launch `ql-` desktop; it refuses any other), subscribes to `UIA_LiveRegionChangedEventId` for at most 300 s, optionally presses named elements, and counts the events' names (`-Count 'N=regex'`, `-Once`). Nothing is polled. A hard time limit starts before the first UI Automation call, and a press that would come after the listening time is refused. It counts what the program told UI Automation, not what a screen reader spoke. `-SelfTest` covers the parsing and counting without a window (run by `scripts/check.ps1`).
 
 ## Human-only row
 

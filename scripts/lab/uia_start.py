@@ -44,7 +44,8 @@ Other cases (--case), on the same hidden lab launch:
   radios   the App page: a Group "Window theme" holding RadioButtons Dark, Light and System, which a
            screen reader places "1 of 3", "2 of 3", "3 of 3", exactly one checked (#1085, #1095).
   notice   the Scenes page: uia_events.ps1 records the live-region events while it presses Start once
-           (UIA Invoke; the lab app has no real device): the Start notice is announced exactly once
+           (UIA Invoke; BLOCKED before anything starts unless the exe is a lab build, which has no
+           real device): the Start notice is announced exactly once
            and no text twice (#1376). BLOCKED when no named event arrives at all: that cannot be told
            apart from a hidden desktop that delivers none.
 
@@ -65,7 +66,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hideout_lab_checks import POWERSHELL, QUIET, hidden_ps, launcher_verdict, ps_quote, stop_script  # noqa: E402
 import lab_env  # noqa: E402
-from labkit import Checks, PIPE, REAL_CONFIG, require_app_ok, temp_config, tool_arg  # noqa: E402
+from labkit import Checks, PIPE, REAL_CONFIG, require_app_ok, require_lab_build, temp_config, tool_arg  # noqa: E402
 
 UIA = Path(__file__).resolve().parent / 'uia_tree.ps1'
 PAGE = 'Scenes'
@@ -248,6 +249,8 @@ def main():
     if not 60 <= args.seconds <= 600:
         ap.error('--seconds is 60..600')
     require_app_ok()
+    if args.case == 'notice':
+        require_lab_build(args.app)  # it presses Start: only a lab build has no real device
     check = Checks()
     page, wanted = CASES[args.case]
 

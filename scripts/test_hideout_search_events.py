@@ -4,12 +4,15 @@ launched, no UI Automation call is made.
 
     python -m unittest scripts/test_hideout_search_events.py
 """
+import contextlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 LAB = ROOT / 'scripts' / 'lab'
@@ -18,11 +21,24 @@ sys.path.insert(0, str(LAB))
 import hideout_search_events as s  # noqa: E402
 
 GOOD = ['', 'Round 1 of 2 started. A and B are on.', '', 'Round 1 was fine. Round 2 of 2 started. A is on.']
-REGION_TREE = {'role': 'Window', 'name': 'x', 'children': [{'role': 'Group', 'name': s.REGION, 'children': []}]}
+LINE = 'This round ends in {} min if Hideout stays open.'
+SILENT = 'the minute line is not announced'
 
 
-def verdicts(names, tree=REGION_TREE, pressed=(f'Hyperlink:{s.FIND}', f"Button:{s.FINE}")):
-    heard = {'pressed': [{'target': t} for t in pressed], 'events': [{'name': n} for n in names]}
+def region_tree(minutes=4):
+    """The Apps page afterwards; `minutes` None: no minute line."""
+    line = [] if minutes is None else [{'role': 'Text', 'name': LINE.format(minutes)}]
+    return {'role': 'Window', 'name': 'x', 'children': [{'role': 'Group', 'name': s.REGION, 'children': line}]}
+
+
+REGION_TREE = region_tree()
+
+
+def verdicts(names, tree=REGION_TREE, pressed=(f'Hyperlink:{s.FIND}', f"Button:{s.FINE}"), second_ms=10_000,
+             event_ms=11_000):
+    heard = {'seconds': s.LISTEN_S,
+             'pressed': [{'target': t, 'atMs': at} for t, at in zip(pressed, (5_000, second_ms))],
+             'events': [{'name': n, 'atMs': event_ms} for n in names]}
     return {name: (ok, blocked) for name, ok, _d, blocked in s.judge(0, heard, tree)}
 
 
@@ -38,6 +54,24 @@ class Pure(unittest.TestCase):
         self.assertEqual(v['no round text is announced twice'], (False, False))
         v = verdicts(GOOD + ['This round ends in 4 min if Hideout stays open.'])
         self.assertEqual(v['the minute line is not announced'], (False, False))
+
+    def test_a_late_second_press_blocks_the_minute_line(self):
+        last = s.LISTEN_S * 1000 - s.CHANGE_MS
+        self.assertEqual(verdicts(GOOD, second_ms=last, event_ms=last)[SILENT], (True, False))
+        self.assertEqual(verdicts(GOOD, second_ms=last + 1)[SILENT], (False, True))
+        # pressed in time, but round 2 itself was announced too late (the element took long to find)
+        self.assertEqual(verdicts(GOOD, event_ms=last + 1)[SILENT], (False, True))
+        self.assertEqual(verdicts(GOOD, pressed=(f'Hyperlink:{s.FIND}',))[SILENT], (False, True))
+
+    def test_a_line_not_seen_to_change_blocks(self):
+        for tree in (region_tree(5), region_tree(None), region_tree(14), None):
+            self.assertEqual(verdicts(GOOD, tree=tree)[SILENT], (False, True), tree)
+        for minutes in (1, 4):
+            self.assertEqual(verdicts(GOOD, tree=region_tree(minutes))[SILENT], (True, False))
+
+    def test_a_spoken_minute_line_fails_even_without_the_rest(self):
+        v = verdicts(GOOD + [LINE.format(4)], tree=None, second_ms=10**9)
+        self.assertEqual(v[SILENT], (False, False))
 
     def test_no_named_event_blocks_never_passes(self):
         v = verdicts(['', ''])
@@ -65,7 +99,9 @@ class Pure(unittest.TestCase):
         for part in ('-ProcessId {pid}', '-ProcessName hideout', "[char]0xB7", f"'Hyperlink:{s.FIND}'",
                      "'Button:It''s fine'", f'-Seconds {s.LISTEN_S}', 'exit $LASTEXITCODE'):
             self.assertIn(part, cmd)
-        self.assertGreater(s.LISTEN_S * 1000 - 2 * s.GAP_MS, 60_000, 'the minute line changes while it listens')
+        self.assertGreater(s.LISTEN_S * 1000 - 2 * s.GAP_MS - s.CHANGE_MS, 30_000, 'slack for slow presses')
+        self.assertLessEqual(s.LISTEN_S, 300, 'uia_events -Seconds')
+        self.assertGreater(s.RUN_S, s.LISTEN_S + 45 + 2 * 60 + 60, 'the hub outlives the reads and the listening')
         self.assertNotIn('-Invoke', s.tree_command(r'C:\lab\t.json'))
 
     def test_the_seed_is_two_recent_closes_and_an_open_run(self):
@@ -98,6 +134,53 @@ class Pure(unittest.TestCase):
             s.put_back(lab, kept)
             self.assertEqual((lab / 'hideout.toml').read_bytes(), b'before')
             self.assertFalse((lab / 'run' / 'bisect.json').exists())
+
+    def run_main(self, exe_bytes, hub):
+        """main() with the app's OK assumed and the hub a mock: nothing can start."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lab, exe = Path(tmp) / 'lab', Path(tmp) / 'hideout.exe'
+            exe.write_bytes(exe_bytes)
+            for i in range(s.MIN_MODULES):
+                (lab / 'lab-modules' / f'm{i}').mkdir(parents=True)
+                (lab / 'lab-modules' / f'm{i}' / 'module.toml').write_text('', encoding='utf-8')
+            out = io.StringIO()
+            with mock.patch.object(sys, 'argv', ['x', '--app', str(exe), '--lab', str(lab)]), \
+                    mock.patch.object(s, 'require_app_ok'), mock.patch.object(s, 'QuietHub', hub), \
+                    mock.patch.object(s, 'on_desktop', side_effect=AssertionError('nothing is read')), \
+                    mock.patch.dict(os.environ, {'LOCALAPPDATA': str(Path(tmp) / 'local')}), \
+                    contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as done:
+                s.main()
+        return done.exception.code, out.getvalue()
+
+    def test_only_a_lab_switches_build_is_started(self):
+        for data in (b'', s.hideout_build_mark.OFF):
+            hub = mock.Mock()
+            code, out = self.run_main(data, hub)
+            self.assertEqual(code, 2, out)
+            self.assertIn('not a lab-switches build', out)
+            hub.assert_not_called()
+
+    def test_a_running_hideout_blocks_and_is_left_alone(self):
+        hub = mock.Mock()
+        hub.return_value.do.return_value = {'ok': False}
+        hub.return_value.said = ['refused: hideout.exe is already running (pid 7): stop that one yourself\n']
+        hub.return_value.start.side_effect = RuntimeError('quiet-launch did not start the lab hub')
+        code, out = self.run_main(s.hideout_build_mark.ON, hub)
+        self.assertEqual(code, 2, out)
+        self.assertIn('BLOCKED no other Hideout is running', out)
+        self.assertNotIn('FAIL', out)
+        self.assertNotIn('stop', out.split('BLOCKED no other Hideout is running')[1].lower())
+        quiet = (LAB / 'quiet-launch.ps1').read_text(encoding='utf-8')
+        self.assertIn('Refuse "$image is already running', quiet)
+        self.assertIn('Say "refused: $why"', quiet)
+
+    def test_another_launch_failure_still_fails(self):
+        hub = mock.Mock()
+        hub.return_value.do.return_value = {'ok': False}
+        hub.return_value.said = ['refused: desktop ql-x is already in use by a live launch\n']
+        hub.return_value.start.side_effect = RuntimeError('quiet-launch did not start the lab hub')
+        code, out = self.run_main(s.hideout_build_mark.ON, hub)
+        self.assertEqual(code, 1, out)
 
     def test_the_case_is_blocked_without_the_apps_ok(self):
         env = {k: v for k, v in os.environ.items() if k != 'FOXGLOVE_APP_OK'}

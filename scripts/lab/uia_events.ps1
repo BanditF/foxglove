@@ -11,7 +11,9 @@
 # -Invoke) presses the named elements through their UIA pattern, one -GapMs apart, and records
 # every event until -Seconds (1 to 300) are over. Then it unsubscribes and ends. Nothing is
 # polled: events arrive, and the script waits on one handle for the rest of its time. A hard
-# limit (30 s past -Seconds) ends the process if a window stops answering.
+# limit (-Seconds and 30 s more) ends the process if a window stops answering: armed before the
+# process and window are looked up, and again when listening starts. A press that ends after the
+# listening time is refused, not recorded.
 #
 # What a count means: it is what the program TOLD UI Automation (the event, and the name the node
 # had when it was read on arrival). It is not what a screen reader said aloud. Foxglove and
@@ -24,7 +26,7 @@
 # -Invoke items are Role:Name, as uia_tree.ps1 -Expect names them. Arrays do not bind through
 # `powershell -File`: call the script from PowerShell (quiet-launch's -Run text does).
 #
-# On a hidden lab desktop only: it refuses on the desktop named "Default" (the user's), because
+# On a hidden lab desktop only (a name quiet-launch gives, ql-...): it refuses anywhere else, because
 # -Invoke acts and a subscription there would record the user's own app. Run it with
 # quiet-launch.ps1 -Desktop <lab desktop> -Run. Needs FOXGLOVE_APP_OK=1 and the same attach rules
 # as uia_tree.ps1 (exact process name, your user, your session). Open the page first with
@@ -91,8 +93,8 @@ function Find-Failures($events, [string[]]$rules, [bool]$onlyOnce) {
 # Does the time asked hold every press, with a gap after the last for what it says?
 function Test-Fits([int]$presses, [int]$gapMs, [int]$seconds) { ($presses + 1) * [long]$gapMs -le [long]$seconds * 1000 }
 
-# The user's own desktop is named Default: nothing here runs there.
-function Test-LabDesktop([string]$name) { $name -ne '' -and $name -ne 'Default' }
+# quiet-launch's desktops are named ql-...: nothing here runs on any other (the user's is Default).
+function Test-LabDesktop([string]$name) { $name -clike 'ql-*' }
 
 # The subscription, through COM UI Automation. A COM interface is called by position: the methods
 # before the ones used only hold their place, in uiautomationclient.h's order (IUIAutomation:
@@ -188,9 +190,16 @@ namespace FoxgloveLabEvents {
         public string Error { get { return error; } }
         public long NowMs { get { return clock.ElapsedMilliseconds; } }
 
+        // The hard limit, from now: ends the process if a call to a window never returns.
+        public void Arm(int seconds) {
+            int ms = seconds * 1000 + GraceMs;
+            if (limit == null) limit = new Timer(delegate { Environment.Exit(4); }, null, ms, Timeout.Infinite);
+            else limit.Change(ms, Timeout.Infinite);
+        }
+
         // True once subscribed; false with Error when it failed or did not answer in `waitMs`.
         public bool Start(IntPtr hwnd, int seconds, int waitMs) {
-            limit = new Timer(delegate { Environment.Exit(4); }, null, seconds * 1000 + GraceMs, Timeout.Infinite);
+            Arm(seconds);
             Thread t = new Thread(delegate() { Hold(hwnd, seconds); });
             t.IsBackground = true;
             t.SetApartmentState(ApartmentState.MTA);
@@ -289,7 +298,7 @@ if ($SelfTest) {
     Check (@(Find-Failures @() @('0=x') $false).Count -eq 0) 'no events meet a count of none'
     Check (@(Find-Failures @() @() $true).Count -eq 1) 'no events fail once'
     Check ((Test-Fits 1 3000 15) -and (Test-Fits 4 3000 15) -and -not (Test-Fits 5 3000 15) -and (Test-Fits 0 3000 3)) 'the presses must fit the time'
-    Check ((Test-LabDesktop 'ql-abc123') -and -not (Test-LabDesktop 'Default') -and -not (Test-LabDesktop 'default') -and -not (Test-LabDesktop '')) 'the user''s desktop and an unknown one are refused'
+    Check ((Test-LabDesktop 'ql-abc123') -and -not (Test-LabDesktop 'Default') -and -not (Test-LabDesktop 'default') -and -not (Test-LabDesktop '') -and -not (Test-LabDesktop 'Winlogon')) 'any desktop but a lab one is refused'
     $compiled = $false
     try { Add-Type -TypeDefinition $EventSource; $compiled = $true } catch { $script:fail += "the COM event listener does not compile: $_" }
     if ($compiled) {
@@ -308,6 +317,9 @@ if ($SelfTest) {
     Check ((& $methods 'IUIAutomationElement') -eq 8 -and (& $methods 'IUIAutomationEventHandler') -eq 1 -and (& $methods 'IUIAutomation') -eq 31) 'the COM interfaces declare every method up to the last one called'
     $at = @('void _GetRootElement();', 'int ElementFromHandle(IntPtr', 'void _CreateNotCondition();', 'int AddAutomationEventHandler(', 'int RemoveAutomationEventHandler(') | ForEach-Object { $EventSource.IndexOf($_) }
     Check (($at -notcontains -1) -and (($at | Sort-Object) -join ',') -eq ($at -join ',')) 'the COM methods keep their places'
+    $armed = $self.IndexOf('$listener.Arm(' + '$Seconds)')
+    $asks = @(('Get-Cim' + 'Instance Win32_Process'), ('RootElement.' + 'FindAll(')) | ForEach-Object { $self.IndexOf($_) }
+    Check ($armed -ge 0 -and @($asks | Where-Object { $_ -le $armed }).Count -eq 0) 'the hard limit is armed before the first call that can hang'
     foreach ($w in ('Start' + '-Process'), ('Invoke' + '-Item'), ('Invoke' + '-Expression'), ('Process]::' + 'Start'), ('Start' + '-Sleep')) {
         Check (-not $self.Contains($w)) "the script never uses $w"
     }
@@ -331,6 +343,9 @@ if (-not (Test-Fits $targets.Count $GapMs $Seconds)) {
     Stop-Refused "bad times: $($targets.Count) presses $GapMs ms apart do not fit in $Seconds s"
 }
 if ($ProcessId -le 0) { Stop-Refused "give -ProcessId of a running $ProcessName" }
+Add-Type -TypeDefinition $EventSource
+$listener = New-Object FoxgloveLabEvents.Listener
+$listener.Arm($Seconds)   # before the first call that asks another process anything
 $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
 if (-not $proc -or $proc.ProcessName -cne $ProcessName) {
     Stop-Refused "refused: process $ProcessId is not a running process named exactly '$ProcessName'"
@@ -342,7 +357,6 @@ try {
         Stop-Refused "refused: process $ProcessId belongs to another user"
     }
 } catch { }
-Add-Type -TypeDefinition $EventSource
 $desktop = [FoxgloveLabEvents.Desktop]::Name()
 if (-not (Test-LabDesktop $desktop)) {
     Stop-Refused "refused: this runs on a hidden lab desktop only (this one is '$desktop'); use quiet-launch.ps1 -Desktop <name> -Run"
@@ -355,7 +369,6 @@ $hits = @([System.Windows.Automation.AutomationElement]::RootElement.FindAll([Sy
 if ($hits.Count -ne 1) { Stop-Refused "$($hits.Count) windows of the process are named '$Title' (want exactly 1)" }
 $window = $hits[0]
 
-$listener = New-Object FoxgloveLabEvents.Listener
 if (-not $listener.Start([IntPtr][int]$window.Current.NativeWindowHandle, $Seconds, 20000)) {
     Stop-Refused "not subscribed: $($listener.Error)"
 }
@@ -379,6 +392,7 @@ foreach ($target in $targets) {
     $listener.Pause($GapMs)
     $at = $listener.NowMs
     if (-not (Push-Target $target)) { Stop-Refused "no enabled $($target.Role) named '$($target.Name)' that can be pressed" }
+    if ($listener.NowMs -ge $Seconds * 1000) { Stop-Refused "the listening time ended before '$($target.Name)' was pressed" }
     $pressed += [ordered]@{ target = "$($target.Role):$($target.Name)"; atMs = $at }
     Write-Host "pressed +$at ms $($target.Role) '$($target.Name)'"
 }

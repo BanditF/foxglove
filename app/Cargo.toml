@@ -222,6 +222,8 @@ socket2 = "0.6"
 # Foxglove (#1376): the fork test of the vendored accesskit_windows (window-free).
 [target.'cfg(windows)'.dev-dependencies]
 accesskit_windows = "0.32.1"
+# Foxglove (#1085): the version accesskit_windows uses, to test what it works out from a tree.
+accesskit_consumer = "0.35.0"
 
 # Foxglove: smaller dev/test builds (same as the root workspace; see its Cargo.toml).
 [profile.dev]

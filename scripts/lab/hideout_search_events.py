@@ -6,14 +6,19 @@ folder with at least three modules (docs/hideout-lab.md, On-call steps). Safe mo
 seeded run\hub-run.json that reads as two recent unclean closes and a third now. Then, on that
 desktop: uia_tree.ps1 reads the Apps page, uia_events.ps1 subscribes to the live-region events,
 presses "Find the app that breaks Hideout" and, one gap later, "It's fine", and listens past a
-change of the minute line; uia_tree.ps1 reads the bar. At the end the search is stopped, the hub is
+change of the minute line; uia_tree.ps1 reads the bar. "The minute line is not announced" passes
+only if the line is seen to have changed while the listener was subscribed: round 2 started at
+least 61 s before the listening ended, and the tree read afterwards shows fewer minutes than a new
+round has ("ends in 1" to "4 min"). Otherwise it is BLOCKED. At the end the search is stopped, the hub is
 quit through its tray, and the folder's hideout.toml, run\hub-run.json and run\bisect.json are put
 back as they were.
 
     FOXGLOVE_APP_OK=1 python scripts/lab/hideout_search_events.py --app <hideout.exe> --lab <folder>
     (exit 0 PASS, 1 FAIL, 2 BLOCKED; the last line is RESULT PASS|FAIL|BLOCKED)
 
-Needs FOXGLOVE_APP_OK=1 (On-call). Run scripts/ops/game-check.ps1 first. The counts are of what the
+Needs FOXGLOVE_APP_OK=1 (On-call). Run scripts/ops/game-check.ps1 first. BLOCKED before anything
+starts for a hideout.exe that is not a lab-switches build, and BLOCKED while any other hideout.exe
+runs (the user's own counts: leave it running and run this at another time). The counts are of what the
 hub tells UI Automation, never of what a screen reader says aloud; no named event at all is BLOCKED.
 Human only: Narrator saying these, and the minutes left holding while the PC sleeps.
 """
@@ -29,13 +34,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hideout_lab_checks import POWERSHELL, QuietHub, ps_quote  # noqa: E402
 from labkit import Checks, require_app_ok, tool_arg  # noqa: E402
+import hideout_build_mark  # noqa: E402 (scripts/, which labkit puts on the path)
 from uia_start import on_desktop  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 UIA, EVENTS = HERE / 'uia_tree.ps1', HERE / 'uia_events.ps1'
 MIN_MODULES = 3
 GAP_MS = 5000     # between the two presses
-LISTEN_S = 80     # past the second press by more than a minute, so the minute line changes
+LISTEN_S = 120    # well past a minute after the second press, so the minute line changes
+CHANGE_MS = 61_000  # the line changes a minute into a round; this much must be left to listen
+RUN_S = 420       # the lab hub's hard time limit: start, two tree reads and the listening
 FIND = 'Find the app that breaks Hideout'   # hideout-supervisor words.rs FIND_CULPRIT
 FINE, STOP = "It's fine", 'Stop finding'    # bisect.rs words
 REGION = 'Finding the app that breaks Hideout'
@@ -43,6 +51,7 @@ PAGE = 'Apps'
 ROUND_1 = r'^Round 1 of \d+ started\. '
 ROUND_2 = r'^Round 1 was fine\. Round 2 of \d+ started\. '
 MINUTES = r'ends in \d+ min'
+REDRAWN = r'ends in [1-4] min'  # a round starts at 5 min
 KEPT = ('hideout.toml', 'run/hub-run.json', 'run/bisect.json')
 
 
@@ -60,6 +69,23 @@ def refusal(lab, local_appdata):
     if n < MIN_MODULES:
         return f'{n} module(s) in lab-modules; the check needs {MIN_MODULES} (docs/hideout-lab.md, On-call steps)'
     return None
+
+
+def build_refusal(exe):
+    """Why this exe is not started, or None. Only a lab-switches build keeps to the lab folder.
+    The file is only read, never run."""
+    try:
+        data = Path(exe).read_bytes()
+    except OSError as e:
+        return f'{exe} cannot be read ({e})'
+    if hideout_build_mark.ON not in data:
+        return f'{exe} is not a lab-switches build of hideout.exe (build one: cargo build -p hideout)'
+    return None
+
+
+def refused_as_running(words):
+    """quiet-launch started nothing because a process with the exe's name runs."""
+    return re.search(r'refused: [^\r\n]+? is already running', words) is not None
 
 
 def seeded_run(now_ms):
@@ -105,6 +131,30 @@ def events_command(out_file):
             f"-Seconds {LISTEN_S} -GapMs {GAP_MS} -Invoke {presses} -OutFile {ps_quote(out_file)}; exit $LASTEXITCODE")
 
 
+def nodes(tree):
+    stack = [tree] if tree else []
+    while stack:
+        n = stack.pop()
+        yield n
+        stack.extend(n.get('children') or [])
+
+
+def unseen_change(heard, tree):
+    """Why this run does not show that the minute line changed while uia_events listened, or None."""
+    pressed, seconds = heard.get('pressed') or [], heard.get('seconds')
+    at = pressed[1].get('atMs') if len(pressed) > 1 else None
+    if at is None or seconds is None:
+        return 'the record does not say when the second press was made, or how long it listened'
+    # The press is stamped before the element is looked for; round 2's own event may be later.
+    began = [e.get('atMs') or 0 for e in heard.get('events') or [] if re.search(ROUND_2, e.get('name') or '')]
+    at = max([at, *began])
+    if at + CHANGE_MS > seconds * 1000:
+        return f'round 2 started at +{at} ms of {seconds} s: less than {CHANGE_MS // 1000} s were left to listen'
+    if not any(re.search(REDRAWN, n.get('name') or '') for n in nodes(tree)):
+        return 'the tree read afterwards shows no minute line below 5 min: it was not seen to change'
+    return None
+
+
 def judge(code, heard, tree, said=''):
     """[(name, ok, detail, blocked)]: uia_events' exit code, its -OutFile (None: none written), the
     tree read afterwards (None: none) and uia_events' last words."""
@@ -121,15 +171,14 @@ def judge(code, heard, tree, said=''):
         hits = [n for n in named if re.search(pattern, n)]
         res.append((label, len(hits) == 1, f'matching events: {hits}', not named))
     minutes = [n for n in named if re.search(MINUTES, n)]
-    res.append(('the minute line is not announced', bool(named) and not minutes, f'matching events: {minutes}', not named))
+    unseen = unseen_change(heard, tree)
+    quiet = bool(named) and not unseen and not minutes
+    res.append(('the minute line is not announced', quiet,
+                f'matching events: {minutes}' + (f'; {unseen}' if unseen else ''), not minutes and not quiet))
     rounds = [n for n in named if 'Round ' in n]
     twice = sorted({n for n in rounds if rounds.count(n) > 1})
     res.append(('no round text is announced twice', bool(rounds) and not twice, f'more than once: {twice}', not rounds))
-    stack, groups = [tree] if tree else [], 0
-    while stack:
-        n = stack.pop()
-        groups += n.get('role') == 'Group' and n.get('name') == REGION
-        stack.extend(n.get('children') or [])
+    groups = sum(n.get('role') == 'Group' and n.get('name') == REGION for n in nodes(tree))
     res.append(('the bar is a named region', groups >= 1, f'{groups} Group(s) named "{REGION}"', tree is None))
     return res
 
@@ -151,13 +200,17 @@ def main():
     args = ap.parse_args()
     require_app_ok()
     check = Checks()
+    why = build_refusal(args.app)
+    if why:
+        check('the exe is a lab build', False, why, blocked=True)
+        check.finish()
     lab = Path(args.lab).resolve()
     why = refusal(lab, os.environ.get('LOCALAPPDATA'))
     if why:
         check('the lab folder can be used', False, why, blocked=True)
         check.finish()
     desktop = f'ql-find{secrets.token_hex(3)}'
-    hub = QuietHub(args.app, lab, lab / 'shots', desktop, {}, seconds=300)
+    hub = QuietHub(args.app, lab, lab / 'shots', desktop, {}, seconds=RUN_S)
     if hub.do('state', check=False).get('ok'):
         check('no lab hub runs on this folder yet', False, 'one already answers on its pipe', blocked=True)
         check.finish()
@@ -189,7 +242,11 @@ def main():
                     check(name, passed, detail, blocked=blocked and not passed)
             hub.do('click', STOP, check=False)
     except Exception as e:  # noqa: BLE001 (the folder is put back whatever happened)
-        check('the run finishes', False, f'{type(e).__name__}: {e}')
+        if refused_as_running(''.join(hub.said)):
+            check('no other Hideout is running', False, 'another hideout.exe runs (the user\'s own counts), so '
+                  'nothing was started. Leave it running; run this case at a time when none does.', blocked=True)
+        else:
+            check('the run finishes', False, f'{type(e).__name__}: {e}')
     finally:
         try:
             hub.stop()

@@ -414,6 +414,9 @@ python scripts\lab\hideout_lab_checks.py --app "$bin\hideout.exe" --lab $lab --s
 Remove-Item Env:HIDEOUT_LAB_SCALE
 ```
 
+Delete `$lab\logs\hideout.log` first, so an older run's line cannot count. The line is written only
+when the scale changes: on a display already at that scale there is none.
+
 PASS: the run's `RESULT PASS`, the log line, and PNGs whose pages are not clipped or overlapping (a
 person or the designer looks).
 
@@ -427,12 +430,16 @@ python scripts\lab\hideout_search_events.py --app "$bin\hideout.exe" --lab $lab
 ```
 
 It seeds two unclean closes so the start enters safe mode, presses Find the app that breaks Hideout and,
-5 s later, It's fine, through UI Automation on a hidden desktop, listens for 80 s, then stops the search
+5 s later, It's fine, through UI Automation on a hidden desktop, listens for 120 s, then stops the search
 and puts `hideout.toml`, `run\hub-run.json` and `run\bisect.json` back.
 
 PASS: both presses go through; round 1 is announced once; "Round 1 was fine. Round 2 ... started." is
 announced once; no event holds the minute line; no round text comes twice; the bar is a `Group` named
-Finding the app that breaks Hideout. No named event at all is BLOCKED. By hand: Narrator saying it, and
+Finding the app that breaks Hideout. No named event at all is BLOCKED. The minute line counts only if it
+was seen to change: the second press came at least 61 s before the listening ended and the tree read
+afterwards says "ends in 1 min" to "ends in 4 min", else BLOCKED. Also BLOCKED, with nothing started: an
+exe that is not a `lab-switches` build, or another `hideout.exe` already running (leave the user's own
+running and run this later). By hand: Narrator saying it, and
 the minutes left holding while the PC sleeps. The counting itself: `docs/scripts/uia_start.md`.
 
 **Automated now** (step numbers from the PRs' lab steps):
@@ -458,7 +465,8 @@ the minutes left holding while the PC sleeps. The counting itself: `docs/scripts
 - #995 2: Focus timer page: Keys lists its two actions, and Pause is clicked.
 - #995 3: Corsair iCUE: Settings shows the SDK file field, a path set through it (`set-setting`,
   the form's path) lands, and `settings.json` appears.
-- #995 4: OBS How to opens How to connect (BLOCKED when the page has no How to).
+- #995 4: OBS How to opens How to connect (BLOCKED when the page has no How to; it has one only while
+  OBS is open and its WebSocket server does not answer).
 - #995 5 and #1004: one kill shows the crash bar (two lines, Open log, no Restart now) and
   leaves the tray menu's status line alone, then the page comes back live. Five kills show the
   stopped card with Start again focused and Copy diagnostics, and the tray menu names the module.

@@ -3,12 +3,16 @@ tree and the FOXGLOVE_APP_OK gate. Window-free: nothing is launched, no UI Autom
 
     python -m unittest scripts/test_uia_start.py
 """
+import contextlib
+import io
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 LAB = Path(__file__).resolve().parent / 'lab'
 os.environ.setdefault('APPDATA', str(Path.home()))  # labkit reads it at import (CI is Linux)
@@ -213,6 +217,21 @@ class Pure(unittest.TestCase):
                            capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn('RESULT BLOCKED', r.stdout)
+
+    def test_notice_presses_only_in_a_lab_build(self):
+        """It presses Start: any other exe is BLOCKED before a config or a launcher exists."""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'foxglove.exe'
+            exe.write_bytes(b'foxglove-build: lab=off')
+            out = io.StringIO()
+            never = AssertionError('nothing is made or started')
+            with mock.patch.object(sys, 'argv', ['x', '--app', str(exe), '--case', 'notice']), \
+                    mock.patch.object(u, 'require_app_ok'), mock.patch.object(u, 'temp_config', side_effect=never), \
+                    mock.patch.object(u, 'hidden_ps', side_effect=never), \
+                    contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as done:
+                u.main()
+        self.assertEqual(done.exception.code, 2, out.getvalue())
+        self.assertIn('is not a lab build', out.getvalue())
 
     def test_the_script_never_stops_a_process_by_name(self):
         text = (LAB / 'uia_start.py').read_text(encoding='utf-8')
