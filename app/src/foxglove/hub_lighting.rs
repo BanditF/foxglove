@@ -62,6 +62,8 @@ pub mod words {
         "A Foxglove scene is drawing the lights. Your change shows when it stops.";
     pub const STOP_SCENE: &str = "Stop scene";
     pub const OTHER_APP: &str = "Another app has the lights";
+    pub const OTHER_APP_LINE: &str =
+        "Another app in Hideout changes the keyboard's lights now. Change them in that app.";
     pub const PAUSED: &str = "Foxglove is paused, so it isn't changing the lights.";
     pub const RESUME: &str = "Resume Foxglove";
     pub const RESUME_TRAY: &str = "Resume Foxglove from its tray menu.";
@@ -119,9 +121,6 @@ pub mod words {
             shows
         };
         format!("{NOT_KEPT} It shows {shows} again.")
-    }
-    pub fn other_app(app: &str) -> String {
-        format!("{app} changes the keyboard's lights now. Change them there.")
     }
     pub fn send_failed(reason: &str) -> String {
         format!("{} Try again.", failed(reason))
@@ -189,7 +188,7 @@ pub struct LightingView {
     pub resumable: bool,
     /// Hideout hasn't let Foxglove use the keyboard, and it can't be opened.
     pub declined: bool,
-    /// The app that drives the keyboard's lights in Foxglove's place.
+    /// The id of the app that drives the keyboard's lights in Foxglove's place. Never drawn.
     pub other_app: Option<String>,
     pub windows: Option<Windows>,
     /// A scene is drawing the lights.
@@ -235,23 +234,25 @@ fn only(value: &str, tone: &'static str, line: &str, next: Option<Value>) -> Bod
 
 fn body(v: &LightingView) -> Body<'_> {
     use words as w;
-    if v.declined {
-        // An older hub refuses the panel for `opens: "apps"`; the line names the step anyway.
-        let apps = v.hub_1_8.then(|| {
+    // An older hub refuses the panel for `opens: "apps"`; the line names the step anyway.
+    let apps = || {
+        v.hub_1_8.then(|| {
             ui::button(
                 "lt-apps",
                 &ui::Button::new(w::OPEN_APPS, ui::Press::Opens("apps")),
             )
-        });
-        return only(w::NOT_ALLOWED, "attention", w::NOT_ALLOWED_LINE, apps);
+        })
+    };
+    if v.declined {
+        return only(w::NOT_ALLOWED, "attention", w::NOT_ALLOWED_LINE, apps());
     }
     match v.connected {
         None => return only(w::WAITING, "neutral", w::WAITING_LINE, None),
         Some(false) => return only(w::NOT_CONNECTED, "off", w::TURN_ON, None),
         Some(true) => {}
     }
-    if let Some(app) = &v.other_app {
-        return only(w::OTHER_APP, "neutral", &w::other_app(app), None);
+    if v.other_app.is_some() {
+        return only(w::OTHER_APP, "neutral", w::OTHER_APP_LINE, apps());
     }
     let shown_only = || {
         let open = ui::event_button(OPEN_LIGHTS, super::hub_panels::OPEN);

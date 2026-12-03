@@ -15416,9 +15416,17 @@
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Bandit HUD changes the keyboard's lights now. Change them there."
+                  "text": "Another app in Hideout changes the keyboard's lights now. Change them in that app."
                 },
                 "type": "label"
+              },
+              {
+                "id": "lt-apps",
+                "props": {
+                  "label": "Open Apps",
+                  "opens": "apps"
+                },
+                "type": "button"
               }
             ],
             "id": "lt-page",

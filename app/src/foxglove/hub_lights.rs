@@ -435,8 +435,8 @@ fn refusal(page: &LightingView, resuming: bool) -> Result<&lp::View, String> {
     if page.connected != Some(true) {
         return Err(w::REFUSED_AWAY.into());
     }
-    if let Some(app) = &page.other_app {
-        return Err(w::other_app(app));
+    if page.other_app.is_some() {
+        return Err(w::OTHER_APP_LINE.into());
     }
     if page.paused && !resuming {
         return Err(w::REFUSED_PAUSED.into());

@@ -297,8 +297,12 @@ fn a_refusal_says_why_and_what_to_do() {
     assert_eq!(desk.acted(), []);
 
     // Another app has the lights.
-    rig.link.hub.lights.set_other_app(Some("Bandit HUD".into()));
-    assert_eq!(off(&mut rig), Err(w::other_app("Bandit HUD")));
+    rig.link.hub.lights.set_other_app(Some("bandit-hud".into()));
+    assert_eq!(off(&mut rig), Err(w::OTHER_APP_LINE.into()));
+    redraw(&mut rig, &board());
+    let drawn = lighting(&rig);
+    assert!(drawn.contains(w::OTHER_APP), "{drawn}");
+    assert!(!drawn.contains("bandit-hud"), "{drawn}");
 
     // The keyboard went.
     let facts = board();
@@ -466,7 +470,7 @@ fn an_older_hub_is_sent_none() {
 }
 
 #[test]
-fn the_app_that_provides_the_lights_is_named() {
+fn the_app_that_provides_the_lights_is_found() {
     let desk = Fake::new();
     let mut rig = page(&desk, &granted(), &board());
     rig.link
