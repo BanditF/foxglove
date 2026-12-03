@@ -78,8 +78,9 @@ A tile is a `[[ui.panels]]` entry with `slot = "tile"` (§4.7, §5.1). Two parts
 
 Tones (spec S1): the module picks a word, the hub picks the colour from its theme:
 `neutral` (text), `active` (orange: following, counting), `live` (red: muted, recording, live),
-`ok` (green: rest), `attention` (amber: needs something from you), `off` (muted grey: idle,
-outside app closed). Colour never stands alone: the value word always says the state.
+`ok` (green: rest), `attention` (amber: needs something from you), `off` (idle, outside app
+closed: normal text on a value, muted on a label). Colour never stands alone: the value word
+always says the state.
 
 Rules shared by all tiles:
 - **One primary action at most.** No action is fine: the tile then only shows state and opens the

@@ -16,6 +16,8 @@ pub struct Tokens {
     pub chrome: Rgb,
     /// Cards, inputs, the palette.
     pub surface: Rgb,
+    /// A meter's unfilled bar; draw it through [`meter_track`].
+    pub track: Rgb,
     pub border: Rgb,
     pub text: Rgb,
     pub text_muted: Rgb,
@@ -36,6 +38,7 @@ pub const LIGHT: Tokens = Tokens {
     bg: Rgb(0xfa, 0xf8, 0xf6),
     chrome: Rgb(0xf0, 0xec, 0xe8),
     surface: Rgb(0xff, 0xff, 0xff),
+    track: Rgb(0xe8, 0xe3, 0xde),
     border: Rgb(0xd8, 0xd2, 0xcc),
     text: Rgb(0x1f, 0x1b, 0x18),
     text_muted: Rgb(0x5c, 0x55, 0x4f),
@@ -52,6 +55,7 @@ pub const DARK: Tokens = Tokens {
     bg: Rgb(0x17, 0x15, 0x14),
     chrome: Rgb(0x20, 0x1d, 0x1b),
     surface: Rgb(0x2a, 0x26, 0x23),
+    track: Rgb(0x2a, 0x26, 0x23),
     border: Rgb(0x3d, 0x37, 0x33),
     text: Rgb(0xf2, 0xee, 0xea),
     text_muted: Rgb(0xa8, 0xa0, 0x99),
@@ -68,6 +72,16 @@ pub fn tokens(dark: bool) -> Tokens {
         DARK
     } else {
         LIGHT
+    }
+}
+
+/// A meter's track on the fill `on`: `track`, or the page colour where `on` is the track's own
+/// colour (the dark flyout).
+pub fn meter_track(t: &Tokens, on: Rgb) -> Rgb {
+    if t.track == on {
+        t.bg
+    } else {
+        t.track
     }
 }
 
@@ -242,6 +256,18 @@ mod tests {
             }
             assert!(contrast(t.on_accent, t.accent) >= 4.5, "{t:?} on accent");
             assert!(contrast(t.danger, t.bg) >= 4.5, "{t:?} danger");
+        }
+    }
+
+    #[test]
+    fn a_meters_track_shows_on_the_page_and_the_flyout() {
+        for t in [LIGHT, DARK] {
+            for on in [t.bg, t.surface] {
+                let track = meter_track(&t, on);
+                let edge = contrast(track, on);
+                assert!(edge >= 1.18, "{t:?} on {on:?}: {edge:.3}");
+                assert!(contrast(t.text, track) >= 7.0, "{t:?} text on {track:?}");
+            }
         }
     }
 
