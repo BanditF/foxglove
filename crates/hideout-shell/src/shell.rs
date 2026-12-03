@@ -123,6 +123,9 @@ pub struct ShellOptions {
     /// **Start normally** from the tray menu in safe mode (§7.10): the supervisor's, any
     /// thread. `None` on a hub without one; the item then does nothing.
     pub start_normally: Option<StartNormally>,
+    /// **Run … on its own** from the tray menu (#1705), with the app's id, on the UI thread: it
+    /// must not wait. `None` on a hub without a supervisor.
+    pub run_on_its_own: Option<RunOnItsOwn>,
     /// Finding the module that breaks Hideout (§7.10, #1033): the bar at the top of the pages
     /// and the tray's items. `None` on a hub without a supervisor.
     pub finder: Option<FinderHost>,
@@ -130,6 +133,9 @@ pub struct ShellOptions {
 
 /// What **Start normally** runs (the supervisor ends safe mode and starts the modules).
 pub type StartNormally = Arc<dyn Fn() + Send + Sync>;
+
+/// What **Run … on its own** runs, with the app's id (#1705).
+pub type RunOnItsOwn = Arc<dyn Fn(String) + Send + Sync>;
 
 /// Finding the module that breaks Hideout (§7.10, #1033): the supervisor's search, for the bar
 /// at the top of the pages and the tray menu. Any thread.
@@ -255,6 +261,9 @@ fn tray_sync() {
     if let Some(r) = crate::marks::take_resume_change() {
         tray::set_resume(r.as_deref());
     }
+    if let Some(items) = crate::marks::take_on_its_own_change() {
+        tray::set_on_its_own(&items);
+    }
 }
 
 /// When the crash bar's countdown next needs a frame: once a second while it counts, never at
@@ -278,6 +287,8 @@ struct Shared {
     flyout_dismiss: AtomicBool,
     /// The tray menu's Start normally.
     start_normally: Option<StartNormally>,
+    /// The tray menu's Run … on its own (#1705).
+    run_on_its_own: Option<RunOnItsOwn>,
     /// Quit Hideout's one ask across windows (#1012.5).
     quit: QuitAsk,
 }
@@ -442,6 +453,7 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
         flyout_click: Mutex::new(None),
         flyout_dismiss: AtomicBool::new(false),
         start_normally: opts.start_normally.clone(),
+        run_on_its_own: opts.run_on_its_own.clone(),
         quit: QuitAsk::default(),
     });
     let pages = opts.pages;
@@ -638,9 +650,9 @@ fn on_tray(cmd: tray::Command, shared: &Shared, ctx: &egui::Context) {
             }
             None => log::warn!("Start normally from the tray: no supervisor in this hub"),
         },
-        tray::Command::StartRound | tray::Command::StopFinding => {
+        search @ (tray::Command::StartRound | tray::Command::StopFinding) => {
             use hideout_supervisor::bisect::Act;
-            let act = if cmd == tray::Command::StartRound {
+            let act = if search == tray::Command::StartRound {
                 Act::StartNext
             } else {
                 Act::Stop
@@ -662,6 +674,13 @@ fn on_tray(cmd: tray::Command, shared: &Shared, ctx: &egui::Context) {
             }
         }
         tray::Command::Resume => crate::marks::resume(),
+        tray::Command::RunOnItsOwn(app) => match &shared.run_on_its_own {
+            Some(f) => {
+                log::info!("Run {app} on its own from the tray");
+                f(app);
+            }
+            None => log::warn!("Run {app} on its own from the tray: no supervisor in this hub"),
+        },
     }
     // A hidden or minimised window draws nothing: it repaints when Windows shows it again (#935).
     if platform::main_window_on_screen() {

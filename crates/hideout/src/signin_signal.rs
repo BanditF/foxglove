@@ -124,6 +124,25 @@ pub fn install(tray_start: bool, overridden: bool) {
     }
 }
 
+/// A copy is about to be started to run on its own (#1705). A hub that was not started at
+/// sign-in never opened the event, and a `--tray` start told "Hideout starts you" would wait
+/// out its limit on it: open it, set it, and keep it for this run.
+#[cfg(windows)]
+pub fn given_back() {
+    static HELD: std::sync::OnceLock<hideout_acl::signin_event::SignInEvent> =
+        std::sync::OnceLock::new();
+    // A sign-in hub holds the event already, and has set it by the time a row is turned off.
+    if SIGNAL.get().is_some() || HELD.get().is_some() {
+        return;
+    }
+    match hideout_acl::signin_event::SignInEvent::open().and_then(|ev| ev.set().map(|()| ev)) {
+        Ok(ev) => {
+            let _ = HELD.set(ev);
+        }
+        Err(e) => log::warn!("sign-in: could not tell a copy started on its own: {e}"),
+    }
+}
+
 /// A router event: the first fact that settles Foxglove's row sets the event.
 pub fn on_event(o: &Out) {
     if let (Some(sig), Out::Fact { key, value }) = (SIGNAL.get(), o) {

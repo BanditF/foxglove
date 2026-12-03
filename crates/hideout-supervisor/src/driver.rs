@@ -531,6 +531,9 @@ fn held_by_writer(saved: &Result<(), hideout_registry::Failure>) -> bool {
 /// nothing, by any route. Never shown.
 pub const OFF_PENDING: &str = "a Turn off is still being saved";
 
+/// What [`Supervisor::turn_off_then`] runs once the app's instance has exited.
+pub type OnExit = Box<dyn FnOnce() + Send>;
+
 /// What [`Supervisor::ask_turn_on`] and [`Supervisor::ask_turn_off`] answer at once.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TurnAsk {
@@ -687,6 +690,11 @@ struct Inner {
     /// Who waits to hear how an app's restart to apply a turn-off ended (#1451): `true` when
     /// its new instance runs, `false` when it is stopped. Dropped unanswered with the app.
     applying: Mutex<BTreeMap<String, Vec<Sender<bool>>>>,
+    /// What [`Supervisor::turn_off_then`] runs once nothing of the app's instance runs.
+    exits: Mutex<BTreeMap<String, OnExit>>,
+    /// The apps a launch is under way for, one entry per launch: until it ends, "nothing
+    /// runs" can't be said. Lock order: `exits`, then `launching`, then `live`.
+    launching: Mutex<Vec<String>>,
     /// Lab hub only (#1096, [`lab`]): what the next `module.drain` answer of a lab module reads
     /// as, set by a lab verb; and the condvar every policy step signals, for a verb's wait.
     lab: lab::LabState,
@@ -1108,6 +1116,8 @@ impl Supervisor {
             calls: Mutex::new(BTreeMap::new()),
             next_tag: AtomicU64::new(1),
             applying: Mutex::new(BTreeMap::new()),
+            exits: Mutex::new(BTreeMap::new()),
+            launching: Mutex::new(Vec::new()),
             lab: lab::LabState::default(),
             judging: Mutex::new(()),
             catalog_view: Mutex::new(()),
@@ -1952,6 +1962,47 @@ impl Supervisor {
         let settled = self.settle_off(id, read, saved, choosing);
         self.off_settled(id, nth);
         settled
+    }
+
+    /// [`Self::turn_off`] for giving an app back to run on its own (#1705). Unlike a plain
+    /// Turn off it does nothing, and answers `Err`, unless the Off is saved. `on_exit` runs
+    /// once no instance of the app runs: at once when none does, else when the instance's
+    /// process has exited.
+    pub fn turn_off_then(&self, id: &str, on_exit: OnExit) -> Result<(), String> {
+        let choosing = self.choosing();
+        let read = list_stamp(&self.0.home);
+        if let Err(e) = self.write_off(id, None) {
+            if self.file_says_on(id) {
+                log::warn!("supervisor: {id}: off not saved, left running: {e:?}");
+                return Err(format!("{e:?}"));
+            }
+        }
+        let nth = self.choose(id, false);
+        self.mark_turned_off(id, true);
+        let settled = self.settle_off(id, read, Ok(()), choosing);
+        self.off_settled(id, nth);
+        // Registered after the stop was asked for, then looked at: an exit seen in between
+        // is found by this look.
+        self.0.exits.lock().unwrap().insert(id.into(), on_exit);
+        self.exit_seen(id);
+        settled
+    }
+
+    /// Runs what waits for `id`'s exit, if no instance of it runs or is being started.
+    fn exit_seen(&self, id: &str) {
+        let run = {
+            let mut exits = self.0.exits.lock().unwrap();
+            let busy = self.0.launching.lock().unwrap().iter().any(|l| l == id)
+                || self.0.live.lock().unwrap().contains_key(id);
+            if busy {
+                None
+            } else {
+                exits.remove(id)
+            }
+        };
+        if let Some(run) = run {
+            run();
+        }
     }
 
     /// Saves `id` as off, waiting `wait` for a held settings file (`None`: the usual time).
@@ -3231,6 +3282,7 @@ impl Supervisor {
         for c in cmds {
             match c {
                 Cmd::Launch { id } => {
+                    let _launching = Launching::new(self, &id);
                     // The pin taken before the stop is out of the map before anything can refuse
                     // this launch, and it is dropped (the file unlocked) on every path out.
                     let prepared = self.take_prepared(&id);
@@ -4249,6 +4301,31 @@ impl Child {
     }
 }
 
+/// A launch under way, from its first check until it has an instance listed or has failed.
+struct Launching<'a>(&'a Supervisor, String);
+
+impl<'a> Launching<'a> {
+    fn new(sup: &'a Supervisor, id: &str) -> Launching<'a> {
+        sup.0.launching.lock().unwrap().push(id.into());
+        Launching(sup, id.into())
+    }
+}
+
+impl Drop for Launching<'_> {
+    fn drop(&mut self) {
+        {
+            let mut launching = self.0 .0.launching.lock().unwrap();
+            if let Some(at) = launching.iter().position(|l| *l == self.1) {
+                launching.remove(at);
+            }
+        }
+        // Not while unwinding: what waits is not run for a launch that panicked.
+        if !std::thread::panicking() {
+            self.0.exit_seen(&self.1);
+        }
+    }
+}
+
 /// An instance's process ended: forget it, then tell the policy.
 fn ended(me: Weak<Inner>, id: &str, instance: u64, code: i64) {
     let Some(inner) = me.upgrade() else { return };
@@ -4296,6 +4373,7 @@ fn ended(me: Weak<Inner>, id: &str, instance: u64, code: i64) {
         instance,
         code,
     });
+    sup.exit_seen(id);
     if let Some(job) = helper_job {
         // Waits here, on the instance's own thread, only after a planned exit that left
         // something running; bounded by the policy's cap (which restarts anyway).

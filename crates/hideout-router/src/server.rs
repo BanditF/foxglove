@@ -263,7 +263,81 @@ struct PipeAcl {
     guests: Vec<String>,
     /// One per served pipe (the router pipe and its alias).
     #[cfg(windows)]
-    keepers: Vec<(foxglove_plugin::channel::ServerPipe, std::fs::File)>,
+    keepers: Vec<Keeper>,
+}
+
+/// One served pipe name: its keeper, the hub's client end on it, and who else holds it.
+#[cfg(windows)]
+struct Keeper {
+    name: String,
+    pipe: foxglove_plugin::channel::ServerPipe,
+    client: std::fs::File,
+    served: Arc<Served>,
+}
+
+/// The accept thread and connections of one served name, so [`Hub::release_pipe`] can end them
+/// and wait for the name to be free.
+#[cfg(windows)]
+#[derive(Default)]
+struct Served {
+    state: Mutex<ServedState>,
+    let_go: std::sync::Condvar,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct ServedState {
+    stopped: bool,
+    /// The accept thread and each live connection: whoever has an instance of the name.
+    holders: usize,
+    /// How to cut each live connection.
+    closers: Vec<(std::sync::Weak<Hold>, Box<dyn Fn() + Send>)>,
+}
+
+/// Counts one holder of a served name until dropped.
+#[cfg(windows)]
+struct Hold(Arc<Served>);
+
+#[cfg(windows)]
+impl Hold {
+    fn new(served: &Arc<Served>) -> Hold {
+        served.state.lock().unwrap().holders += 1;
+        Hold(served.clone())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().holders -= 1;
+        self.0.let_go.notify_all();
+    }
+}
+
+/// One end of an accepted connection. The pipe is declared first, so it is dropped before the
+/// hold: a name counted as free really is.
+#[cfg(windows)]
+struct Held {
+    pipe: foxglove_plugin::channel::PipeConn,
+    _hold: Arc<Hold>,
+}
+
+#[cfg(windows)]
+impl Read for Held {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.pipe.read(buf)
+    }
+}
+
+#[cfg(windows)]
+impl Write for Held {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.pipe.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.pipe.flush()
+    }
 }
 
 /// A router with its connections. Cheap to clone; clones share everything.
@@ -539,31 +613,47 @@ impl Hub {
     #[cfg(windows)]
     pub fn serve_pipe(&self, name: &str) -> io::Result<std::thread::JoinHandle<()>> {
         use foxglove_plugin::channel::ServerPipe;
+        let served = Arc::new(Served::default());
         {
             // The keeper takes the name first (a squatter makes this fail), then the hub
             // connects to it itself.
             let mut acl = self.0.pipe_acl.lock().unwrap();
             let keeper = ServerPipe::create_keeper(name, &acl.guests)?;
             let client = foxglove_plugin::hideout::open_pipe(name)?;
-            acl.keepers.push((keeper, client));
+            acl.keepers.push(Keeper {
+                name: name.to_string(),
+                pipe: keeper,
+                client,
+                served: served.clone(),
+            });
         }
         let first = ServerPipe::create(name, false)?;
         let hub = self.clone();
         let name = name.to_string();
+        let accepting = Hold::new(&served);
         std::thread::Builder::new()
             .name("hideout-router-accept".into())
             .spawn(move || {
+                // Declared first, dropped last: after the instances this thread holds.
+                let _accepting = accepting;
                 let mut next = Some(first);
                 loop {
                     let pipe = match next.take() {
                         Some(p) => p,
-                        None => match ServerPipe::create(&name, false) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                log::error!("router: {name}: {e}");
+                        None => {
+                            // Made under the lock: after a release no further instance appears.
+                            let state = served.state.lock().unwrap();
+                            if state.stopped {
                                 return;
                             }
-                        },
+                            match ServerPipe::create(&name, false) {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    log::error!("router: {name}: {e}");
+                                    return;
+                                }
+                            }
+                        }
                     };
                     let handle = pipe.raw_handle();
                     match pipe.accept() {
@@ -582,7 +672,25 @@ impl Hub {
                                 }
                             };
                             let sid = peer.app_container.as_deref();
-                            hub.attach_held(Origin::Pipe, pid, sid, hold, conn.clone(), conn);
+                            let counted = Arc::new(Hold::new(&served));
+                            {
+                                let mut state = served.state.lock().unwrap();
+                                if state.stopped {
+                                    return;
+                                }
+                                state.closers.retain(|(h, _)| h.strong_count() > 0);
+                                let cut = Box::new(conn.closer());
+                                state.closers.push((Arc::downgrade(&counted), cut));
+                            }
+                            let reader = Held {
+                                pipe: conn.clone(),
+                                _hold: counted.clone(),
+                            };
+                            let writer = Held {
+                                pipe: conn,
+                                _hold: counted,
+                            };
+                            hub.attach_held(Origin::Pipe, pid, sid, hold, reader, writer);
                         }
                         Err(e) => log::warn!("router: {name}: accept: {e}"),
                     }
@@ -593,6 +701,48 @@ impl Hub {
 
 #[cfg(windows)]
 impl Hub {
+    /// Stops serving `name` (§8.6: the alias is given back to a standalone app about to start):
+    /// no new client, every connection on it cut, and the call returns once no instance is left,
+    /// waiting at most `limit` for the threads to say so. True when the name was let go (also
+    /// when this hub never served it).
+    pub fn release_pipe(&self, name: &str, limit: std::time::Duration) -> bool {
+        let keeper = {
+            let mut acl = self.0.pipe_acl.lock().unwrap();
+            match acl
+                .keepers
+                .iter()
+                .position(|k| k.name.eq_ignore_ascii_case(name))
+            {
+                Some(i) => acl.keepers.remove(i),
+                None => return true,
+            }
+        };
+        let Keeper {
+            pipe,
+            client,
+            served,
+            ..
+        } = keeper;
+        let closers = {
+            let mut state = served.state.lock().unwrap();
+            state.stopped = true;
+            std::mem::take(&mut state.closers)
+        };
+        // Ends the accept thread's wait for a next client.
+        drop(foxglove_plugin::hideout::open_pipe(name));
+        for (_, cut) in &closers {
+            cut();
+        }
+        drop(client);
+        drop(pipe);
+        let state = served.state.lock().unwrap();
+        let (state, _) = served
+            .let_go
+            .wait_timeout_while(state, limit, |s| s.holders > 0)
+            .unwrap();
+        state.holders == 0
+    }
+
     /// Lets the AppContainer `sid` open the router pipe (contract §7.7), on every instance.
     /// Call before starting a contained module. Before [`Hub::serve_pipe`] it is kept for the
     /// pipe's first descriptor.
@@ -604,8 +754,8 @@ impl Hub {
         let mut guests = acl.guests.clone();
         guests.push(sid.to_string());
         let sd = hideout_acl::Descriptor::current_user_and(&guests)?;
-        for (keeper, _) in &acl.keepers {
-            hideout_acl::apply_to_handle(keeper.raw_handle(), &sd)?;
+        for keeper in &acl.keepers {
+            hideout_acl::apply_to_handle(keeper.pipe.raw_handle(), &sd)?;
         }
         acl.guests = guests;
         Ok(())
@@ -619,8 +769,8 @@ impl Hub {
         }
         let guests: Vec<String> = acl.guests.iter().filter(|g| *g != sid).cloned().collect();
         let sd = hideout_acl::Descriptor::current_user_and(&guests)?;
-        for (keeper, _) in &acl.keepers {
-            hideout_acl::apply_to_handle(keeper.raw_handle(), &sd)?;
+        for keeper in &acl.keepers {
+            hideout_acl::apply_to_handle(keeper.pipe.raw_handle(), &sd)?;
         }
         acl.guests = guests;
         Ok(())

@@ -75,6 +75,16 @@ pub trait Standalone: Send + Sync {
     /// clients (CLI and SDK tools on `foxglove-<user>`), as it does when it starts with the name
     /// free. Nothing for a fake.
     fn freed(&self, _id: &str) {}
+    /// The apps that have a copy of their own to run (#1705): the tray offers each of them,
+    /// while it is on, a way back to it. Nothing for a fake that doesn't say.
+    fn apps(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Starts app `id` on its own (#1705), after the one inside the hub has gone. The error
+    /// is for the log.
+    fn start_copy(&self, _id: &str) -> Result<(), String> {
+        Err("this app has no copy of its own".into())
+    }
     /// Whether this hub runs as administrator and the open copy is known not to, so the copy
     /// won't close for it. False when either can't be read. It picks the words shown; it
     /// decides nothing.
@@ -175,6 +185,10 @@ pub trait Open: Send + Sync + 'static {
     /// See [`Standalone::cannot_close`].
     fn cannot_close(&self) -> bool {
         false
+    }
+    /// See [`Standalone::start_copy`].
+    fn start_copy(&self) -> Result<(), String> {
+        Err("this app has no copy of its own".into())
     }
 }
 
@@ -340,10 +354,55 @@ impl<O: Open> Standalone for Wire<O> {
         self.grace
     }
 
+    fn apps(&self) -> Vec<String> {
+        vec![self.id.clone()]
+    }
+
+    fn start_copy(&self, id: &str) -> Result<(), String> {
+        if id == self.id {
+            self.open.start_copy()
+        } else {
+            Err(format!("no copy of {id} to start"))
+        }
+    }
+
     fn cannot_close(&self, id: &str) -> bool {
         id == self.id && self.open.cannot_close()
     }
 }
+
+/// How an app is started on its own (#1705, contract §8.6): its program with `--tray`, in its
+/// own folder, and none of the `HIDEOUT_` values among `env` (this process's variable names),
+/// so it can't take itself for an app inside a hub.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn standalone_command(
+    exe: &std::path::Path,
+    env: impl IntoIterator<Item = std::ffi::OsString>,
+) -> std::process::Command {
+    use std::process::Stdio;
+    let mut c = std::process::Command::new(exe);
+    c.arg("--tray")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(folder) = exe.parent().filter(|p| !p.as_os_str().is_empty()) {
+        c.current_dir(folder);
+    }
+    for name in env {
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("HIDEOUT_")
+        {
+            c.env_remove(name);
+        }
+    }
+    c
+}
+
+/// How long a start on its own waits for the hub to let go of the app's alias name.
+#[cfg(windows)]
+const RELEASE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The real pipe of a standalone app (Windows): who is on `pipe` is checked against the app's
 /// image name and the installer's records (`find_installed`), never against a reply.
@@ -372,12 +431,16 @@ pub struct PipeOpen {
 
 #[cfg(windows)]
 impl PipeOpen {
-    fn peers(&self) -> crate::find_installed::InstalledPeers {
-        let adopted = hideout_registry::Registry::open_from_env(&self.home)
+    /// The program the hub runs for this app, from its own records.
+    fn program(&self) -> Option<std::path::PathBuf> {
+        hideout_registry::Registry::open_from_env(&self.home)
             .ok()
             .and_then(|r| r.permission_view(&self.id).ok())
-            .map(|v| vec![std::path::PathBuf::from(v.listing.exe_path)])
-            .unwrap_or_default();
+            .map(|v| std::path::PathBuf::from(v.listing.exe_path))
+    }
+
+    fn peers(&self) -> crate::find_installed::InstalledPeers {
+        let adopted = self.program().into_iter().collect();
         crate::find_installed::InstalledPeers {
             found: crate::find_installed::find_all(&*crate::find_installed::machine_for(
                 &self.home,
@@ -390,6 +453,32 @@ impl PipeOpen {
 
 #[cfg(windows)]
 impl Open for PipeOpen {
+    fn start_copy(&self) -> Result<(), String> {
+        let exe = self
+            .program()
+            .filter(|p| p.is_absolute() && p.is_file())
+            .ok_or("its program isn't there")?;
+        // §8.6: a copy on its own takes the alias name for itself, and the hub can only see
+        // (and later close) it there. So the hub lets go of the name first.
+        let alias = self.hub.alias_pipe();
+        if self.pipe == alias && !self.hub.release_pipe(&alias, RELEASE_LIMIT) {
+            log::warn!("on its own: {alias} is still held; starting the copy anyway");
+        }
+        // A copy started with `--tray` may wait for Hideout's sign-in answer: this is it.
+        if self.hub.folder_suffix().is_empty() {
+            crate::signin_signal::given_back();
+        }
+        let env = std::env::vars_os().map(|(name, _)| name);
+        match hideout_supervisor::win::spawn(&mut standalone_command(&exe, env)) {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                // Nothing took the name: the hub serves it again.
+                self.freed();
+                Err(e.to_string())
+            }
+        }
+    }
+
     fn probe(&self) -> Seen {
         use foxglove_plugin::owner::{probe_with, TIMEOUT};
         seen_from(
@@ -491,6 +580,34 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_start_on_its_own_is_a_tray_start_with_no_hub_values() {
+        let env = ["HIDEOUT_PIPE", "hideout_hub_pid", "PATH", "FOXGLOVE_PIPE"];
+        let c = standalone_command(
+            std::path::Path::new("C:/apps/foxglove/foxglove.exe"),
+            env.map(std::ffi::OsString::from),
+        );
+        assert_eq!(c.get_program(), "C:/apps/foxglove/foxglove.exe");
+        let args: Vec<_> = c.get_args().collect();
+        assert_eq!(args, ["--tray"]);
+        let mut changed: Vec<_> = c
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().to_ascii_uppercase(), v.is_some()))
+            .collect();
+        changed.sort();
+        assert_eq!(
+            changed,
+            [
+                ("HIDEOUT_HUB_PID".to_string(), false),
+                ("HIDEOUT_PIPE".to_string(), false)
+            ]
+        );
+        assert_eq!(
+            c.get_current_dir(),
+            Some(std::path::Path::new("C:/apps/foxglove"))
+        );
+    }
 
     #[test]
     fn the_hubs_own_pid_on_the_pipe_is_no_copy() {
