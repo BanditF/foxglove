@@ -45,6 +45,9 @@ pub trait Page {
     /// page, on screen or not (a hand-over finishing while the user is on another page or the
     /// window is in the tray).
     fn background(&mut self) {}
+    /// The window's context, given before each [`Page::background`]: for a page whose workers
+    /// wake the hub ([`crate::wake_for_background`]) and may start before it is first drawn.
+    fn wake_with(&mut self, _ctx: &egui::Context) {}
     /// Listed at the bottom of the sidebar, after the modules' pages (Settings, #1087).
     fn at_bottom(&self) -> bool {
         false
@@ -3597,6 +3600,7 @@ impl Hub {
             }
         }
         for page in self.pages.iter_mut() {
+            page.wake_with(ctx);
             page.background();
         }
         self.capture_keys(ctx);

@@ -717,6 +717,16 @@ An app with no page in Hideout has no **Settings** there: set its secrets up aga
 
 Removing the app from Hideout deletes its saved secrets.
 
+## Hideout: when Foxglove is already open
+
+If Foxglove is on in Hideout and a Foxglove of its own is open when Hideout starts, or when you
+turn it on, Hideout asks that copy to quit and then runs Foxglove itself. The row reads
+**Closing the other copy of Foxglove…** meanwhile. If the copy stays open, Hideout starts
+nothing and says so on **Apps** (and in a notification when its window is closed): quit Foxglove
+from its tray icon, then press **Start again**. Hideout can't close a copy for you while Hideout
+runs as administrator and the copy doesn't. Foxglove's own settings and its Start with Windows
+shortcut are not changed.
+
 ## Hideout: after it restarts
 
 Hideout takes back the apps it left running, or ends them and starts them again. It ends only

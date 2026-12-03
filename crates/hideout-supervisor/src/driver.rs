@@ -36,6 +36,9 @@ use crate::words;
 /// A notification for the shell (§7.7): title, body, buttons, the module it is about.
 pub type Notifier = Box<dyn FnMut(&str, &str, &str, &[String]) + Send>;
 
+/// Whether a copy of an app is open on its own now, verified or not ([`Supervisor::start_beside`]).
+pub type CopyOpen<'a> = &'a dyn Fn(&str) -> bool;
+
 /// Fetches the catalog of a module's source now and accepts it into the hub's trust store
 /// (§12.4): one fetch, no retry loop. `Err` says why the source couldn't be reached. The
 /// catalog fetch registers one; without one, Check for updates reads "Couldn't check" (#1026).
@@ -659,6 +662,9 @@ struct Inner {
     /// what the inventory watch reads from `hideout.toml` until the hand-over ends. `true`: the
     /// user turned the app off meanwhile, so the hand-over starts nothing.
     handing: Mutex<BTreeMap<String, bool>>,
+    /// Apps the startup pass held because a copy of them was open on its own, until the window
+    /// takes them ([`Supervisor::held_at_start`]).
+    held_first: Mutex<Vec<String>>,
     /// Held through a Turn off, the saving and starting of a Turn on, the saving at the start
     /// of a hand-over, and one retry of an unsaved Off ([`Supervisor::reread_off`]), so a
     /// retry never undoes a later choice.
@@ -1052,6 +1058,14 @@ pub fn keyboard_grants(
 impl Supervisor {
     /// Takes back what still runs from the last hub (§7.9), then starts what is enabled.
     pub fn start(home: &Path, hub: Hub) -> Supervisor {
+        Self::start_beside(home, hub, None)
+    }
+
+    /// [`Supervisor::start`] in a hub that can see standalone copies: `copy_open` says whether a
+    /// copy of an app is open on its own, asked once for each app about to start. Such
+    /// an app is not started beside it: its hand-over begins ([`Supervisor::begin_hand_over`])
+    /// and it is listed in [`Supervisor::held_at_start`] for the caller to carry out.
+    pub fn start_beside(home: &Path, hub: Hub, copy_open: Option<CopyOpen>) -> Supervisor {
         let (nudge, wake) = mpsc::channel();
         let expected: Arc<Mutex<BTreeMap<String, Expected>>> = Arc::default();
         let sup = Supervisor(Arc::new(Inner {
@@ -1080,6 +1094,7 @@ impl Supervisor {
             list_busy: Mutex::new(BTreeSet::new()),
             on_busy: Mutex::new(BTreeSet::new()),
             handing: Mutex::new(BTreeMap::new()),
+            held_first: Mutex::default(),
             choosing: Mutex::new(()),
             choices: Mutex::default(),
             list_seen: Mutex::new(BTreeMap::new()),
@@ -1210,26 +1225,26 @@ impl Supervisor {
             let taken = adopted
                 .iter()
                 .any(|a| matches!(a, Ev::Adopted { id: i, .. } if *i == id));
-            if taken {
-                // Known without a start: the adopted instance is it.
-                if let Ev::Known {
+            // An app about to start beside its own standalone copy is held instead. Safe mode
+            // starts nothing, so it holds nothing either.
+            let held = !taken && !safe && copy_open.is_some_and(|open| sup.hold_if_open(&ev, open));
+            if let Ev::Known {
+                id,
+                name,
+                enabled,
+                at_enable,
+                previous,
+            } = ev
+            {
+                sup.feed(Ev::Known {
                     id,
                     name,
-                    enabled,
+                    // Held: learnt as off, so nothing starts it before the hand-over ends.
+                    enabled: enabled && !held,
+                    // Known without a start: the adopted instance is it.
+                    at_enable: at_enable && !taken,
                     previous,
-                    ..
-                } = ev
-                {
-                    sup.feed(Ev::Known {
-                        id,
-                        name,
-                        enabled,
-                        at_enable: false,
-                        previous,
-                    });
-                }
-            } else {
-                sup.feed(ev);
+                });
             }
         }
         for ev in later {
@@ -1242,6 +1257,42 @@ impl Supervisor {
         // the card, the dot and the Off row say so from the start (§12.5, #1026).
         sup.catalog_accepted();
         sup
+    }
+
+    /// For an app the startup pass is about to start: when a copy of it is open on its own, its
+    /// hand-over begins and it is listed for [`Supervisor::held_at_start`]. True: held, not to
+    /// be started. A hand-over that can't begin (the app waits for an OK, or its save was
+    /// refused) holds nothing and asks no copy to quit.
+    fn hold_if_open(&self, ev: &Ev, copy_open: CopyOpen) -> bool {
+        let Ev::Known {
+            id,
+            enabled: true,
+            at_enable: true,
+            ..
+        } = ev
+        else {
+            return false;
+        };
+        if !copy_open(id) {
+            return false;
+        }
+        match self.begin_hand_over(id) {
+            Ok(()) => {
+                log::info!("supervisor: {id}: open on its own; held for a hand-over");
+                self.0.held_first.lock().unwrap().push(id.clone());
+                true
+            }
+            Err(why) => {
+                log::warn!("supervisor: {id}: open on its own, and not held ({why})");
+                false
+            }
+        }
+    }
+
+    /// The apps the startup pass held for a hand-over, once. The caller closes each copy and
+    /// ends the hold ([`Supervisor::end_hand_over`]).
+    pub fn held_at_start(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.held_first.lock().unwrap())
     }
 
     /// Where Check for updates fetches a source's catalog (#1026). The catalog fetch sets it;

@@ -3229,6 +3229,13 @@ Rules:
   `hub.show {id: "foxglove"}` before it exits 0; a `--tray` start exits quietly. The opt-in is
   module mode itself: with it off the hub's row is not `running`, so nothing defers. "Go back to
   Foxglove" in the tray restores Foxglove's Run value and Start entry.
+  (#1703) The hub's side, when it starts while an app that is on has a standalone copy open: the
+  app is not started beside it. The row is saved on and held, then a verified copy is asked to
+  quit over that verified connection (`app.hand_over`), and the app starts once the copy has gone.
+  A copy that stays (it refused, did not answer, or its server did not check out, which is never
+  asked) gets the **Start again** note, also as a notification while the hub's window is hidden;
+  the row is saved off and nothing is started. A Turn off during the wait wins. The same step
+  runs for a Turn on while a copy is open. Neither Startup entry is read or written.
 
 ### 8.7 Versioning
 

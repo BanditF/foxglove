@@ -291,11 +291,14 @@ pub fn set_earlier_aside(hub: &Hub, id: &str, keep: &str) -> Result<(), String> 
 /// and handed to the panel host (tiles, `when`, Keys and Settings). The pipes and the modules'
 /// `HIDEOUT_PIPE` carry the folder's suffix (`HubPaths::instance_suffix`). `fresh` is the
 /// Modules page's list, which the inventory watch keeps current. `secrets` is where the apps'
-/// saved secrets live: the hub gives Windows' credential store, a test one in memory.
+/// saved secrets live: the hub gives Windows' credential store, a test one in memory. `copies`
+/// gives, for this hub's router, what it can see of standalone copies (`None`: nothing); an app
+/// about to start beside an open one is held for a hand-over instead.
 pub fn start(
     paths: &hideout_shell::paths::HubPaths,
     fresh: crate::modules_page::Fresh,
     secrets: Box<dyn hideout_router::secrets::SecretStore>,
+    copies: impl FnOnce(&Hub) -> Option<std::sync::Arc<dyn crate::handover::Standalone>>,
 ) -> (Hub, Supervisor, HubFeed) {
     let home = paths.root.as_path();
     let suffix = paths.instance_suffix();
@@ -431,7 +434,13 @@ pub fn start(
     }
     // After the pipe is served, so modules it starts or takes back can connect. Router events
     // wait in the channel until then.
-    let sup = Supervisor::start(home, hub.clone());
+    let copies = copies(&hub);
+    let copy_open = |id: &str| {
+        copies
+            .as_ref()
+            .is_some_and(|s| s.seen(id) != crate::handover::Seen::No)
+    };
+    let sup = Supervisor::start_beside(home, hub.clone(), Some(&copy_open));
     // A `launch` button on an app's page (v1.29): only the panel host's press reaches this.
     {
         let sup = sup.clone();
@@ -817,7 +826,9 @@ mod tests {
         add_vault(&home, &base.join("app"), "0.1.0");
         let paths = hideout_shell::paths::HubPaths::in_folder(&home);
         let saved = Saved::default();
-        let (hub, _sup, _feed) = start(&paths, Default::default(), Box::new(saved.clone()));
+        let (hub, _sup, _feed) = start(&paths, Default::default(), Box::new(saved.clone()), |_| {
+            None
+        });
         hub.act(|r| r.set_secret(VAULT, "token", Some("one".into()), 1));
         let suffix = paths.secrets_suffix();
         assert_eq!(suffix.len(), 17, "{suffix}");
