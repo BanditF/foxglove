@@ -690,6 +690,8 @@ fn visuals(t: &Tokens) -> egui::Visuals {
     v.panel_fill = c(t.bg);
     v.window_fill = c(t.surface);
     v.extreme_bg_color = c(t.surface);
+    // Text inputs keep this fill inside a page, where `extreme_bg_color` is the meter track.
+    v.text_edit_bg_color = Some(c(t.surface));
     v.faint_bg_color = c(t.chrome);
     v.window_stroke = egui::Stroke::new(1.0_f32, c(t.border));
     v.hyperlink_color = c(t.accent);
@@ -1101,9 +1103,10 @@ fn flyout_panel(
     t: &Tokens,
     needs: Option<&FlyoutNeeds>,
 ) -> (hideout_panels::tray::TrayReport, f32, bool) {
-    // Tracks (a meter's bar) are `extreme_bg_color`, the hub's surface: on the flyout's own
-    // surface they vanish, so here they take the page colour (the same contrast, reversed).
-    ui.visuals_mut().extreme_bg_color = c(t.bg);
+    // A meter's track is `extreme_bg_color`; here it lies on the flyout's surface.
+    ui.visuals_mut().extreme_bg_color = c(theme::meter_track(t, t.surface));
+    // A text input on the flyout's surface keeps the page colour, so it stands out.
+    ui.visuals_mut().text_edit_bg_color = Some(c(t.bg));
     let now = std::time::Instant::now();
     // Measured on a child: a panel's own rect is the whole window.
     let mut review = false;
@@ -3200,7 +3203,13 @@ impl Hub {
                     // Held while starting: the panel's own "Starting." line would be wrong.
                     let quiet = own || (starting && held.is_some());
                     // The module's tree, then the hub's Keys and Settings (4.7), scrolling as one.
-                    let report = hideout_panels::page_ui(&mut self.panels, ui, &key, quiet);
+                    // On the page a meter's track (`extreme_bg_color`) is the theme's.
+                    let report = ui
+                        .scope(|ui| {
+                            ui.visuals_mut().extreme_bg_color = c(theme::meter_track(t, t.bg));
+                            hideout_panels::page_ui(&mut self.panels, ui, &key, quiet)
+                        })
+                        .inner;
                     self.go(report.go);
                 }
             }

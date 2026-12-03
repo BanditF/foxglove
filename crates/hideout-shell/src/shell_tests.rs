@@ -7579,7 +7579,7 @@ fn a_meters_words_are_readable_over_its_fill_and_its_track() {
                 out = ctx.run(input(944.0, 700.0, vec![]), |c| hub.frame(c));
             }
             let at = format!("page, dark {dark}, {used}");
-            assert_meter_readable(&out, words, t.accent, t.surface, &at);
+            assert_meter_readable(&out, words, t.accent, theme::meter_track(&t, t.bg), &at);
             let mut layout = TrayLayout::default();
             let mut editing = false;
             for _ in 0..3 {
@@ -7592,7 +7592,8 @@ fn a_meters_words_are_readable_over_its_fill_and_its_track() {
                 });
             }
             let at = format!("tile, dark {dark}, {used}");
-            assert_meter_readable(&out, words, t.accent, t.bg, &at);
+            let track = theme::meter_track(&t, t.surface);
+            assert_meter_readable(&out, words, t.accent, track, &at);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -7692,4 +7693,26 @@ fn a_refusal_shows_on_a_page_scrolled_to_its_end() {
     let moved = end(&out) - before;
     assert!((0.0..60.0).contains(&moved), "moved {moved}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A meter's track is `extreme_bg_color` where a page or the flyout draws; text inputs keep
+/// their own fill there: the surface on a page, the page colour on the flyout (#1689).
+#[test]
+fn text_inputs_keep_their_fill_where_the_track_is_set() {
+    for t in [theme::LIGHT, theme::DARK] {
+        let mut v = visuals(&t);
+        v.extreme_bg_color = c(theme::meter_track(&t, t.bg));
+        assert_eq!(v.text_edit_bg_color(), c(t.surface));
+        let ctx = ctx();
+        let mut panels = PanelHost::default();
+        let (mut layout, mut editing) = (TrayLayout::default(), false);
+        let mut fill = None;
+        let _ = ctx.run(input(flyout::WIDTH, 360.0, vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                flyout_panel(ui, &mut panels, &mut layout, &mut editing, &t, None);
+                fill = Some(ui.visuals().text_edit_bg_color());
+            });
+        });
+        assert_eq!(fill, Some(c(t.bg)));
+    }
 }

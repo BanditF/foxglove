@@ -75,10 +75,11 @@ fn paint_chip(ui: &Ui, r: Rect, text: &str) {
     ui.painter().galley(r.min + Vec2::new(6.0, 3.0), galley, fg);
 }
 
-/// The chip's fill, which keeps words readable on any frame.
+/// The chip's fill, which keeps words readable on any frame: the text inputs' fill, since the
+/// hub gives `extreme_bg_color` the meter track's darker colour on a page (#1689).
 fn paint_backing(ui: &Ui, r: Rect) {
     ui.painter()
-        .rect_filled(r, CornerRadius::same(6), ui.visuals().extreme_bg_color);
+        .rect_filled(r, CornerRadius::same(6), ui.visuals().text_edit_bg_color());
 }
 
 /// A refused preview: the warning mark and the words on one chip backing, Open log below.
@@ -156,7 +157,7 @@ fn refusal(ui: &mut Ui, rect: Rect, words: &str) -> egui::Response {
             egui::Align2::CENTER_CENTER,
             "!",
             FontId::proportional(11.0),
-            ui.visuals().extreme_bg_color,
+            ui.visuals().text_edit_bg_color(),
         );
         // A single line sits in the middle of the mark's height.
         let y = back.top() + PAD + (MARK - galley.size().y).max(0.0) / 2.0;

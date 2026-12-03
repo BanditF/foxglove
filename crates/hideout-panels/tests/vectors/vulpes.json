@@ -49,7 +49,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -95,14 +95,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -149,7 +149,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -283,7 +283,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -329,14 +329,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -383,7 +383,7 @@
                     "props": {
                       "live": true,
                       "tone": "active",
-                      "value": "Web UI is running."
+                      "value": "Running."
                     },
                     "type": "value"
                   },
@@ -631,7 +631,7 @@
                     "props": {
                       "live": true,
                       "tone": "active",
-                      "value": "Web UI is running."
+                      "value": "Running."
                     },
                     "type": "value"
                   },
@@ -879,7 +879,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -1113,7 +1113,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -1347,7 +1347,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -1581,7 +1581,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -1774,7 +1774,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -1984,7 +1984,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -2399,7 +2399,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -2533,7 +2533,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -2579,14 +2579,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -2633,7 +2633,7 @@
                     "props": {
                       "live": true,
                       "tone": "active",
-                      "value": "Starting web UI\u2026"
+                      "value": "Starting\u2026"
                     },
                     "type": "value"
                   }
@@ -2745,7 +2745,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -2791,14 +2791,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -2845,7 +2845,7 @@
                     "props": {
                       "live": true,
                       "tone": "active",
-                      "value": "Web UI is running."
+                      "value": "Running."
                     },
                     "type": "value"
                   },
@@ -2993,7 +2993,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -3039,14 +3039,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -3093,7 +3093,7 @@
                     "props": {
                       "live": true,
                       "tone": "active",
-                      "value": "Web UI is running."
+                      "value": "Running."
                     },
                     "type": "value"
                   },
@@ -3241,7 +3241,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -3287,14 +3287,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -3341,7 +3341,7 @@
                     "props": {
                       "live": true,
                       "tone": "active",
-                      "value": "Web UI is running."
+                      "value": "Running."
                     },
                     "type": "value"
                   },
@@ -3489,7 +3489,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -3535,14 +3535,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -3589,7 +3589,7 @@
                     "props": {
                       "live": true,
                       "tone": "active",
-                      "value": "Stopping web UI\u2026"
+                      "value": "Stopping\u2026"
                     },
                     "type": "value"
                   },
@@ -3708,7 +3708,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -3754,14 +3754,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -3942,7 +3942,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -3988,14 +3988,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -4176,7 +4176,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -4222,14 +4222,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -4409,7 +4409,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -4455,14 +4455,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -4642,7 +4642,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -4688,14 +4688,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -4729,7 +4729,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -4863,7 +4863,7 @@
                 "id": "go",
                 "props": {
                   "action": "free-gpu",
-                  "label": "Free GPU"
+                  "label": "Keep GPU free"
                 },
                 "type": "button"
               }
@@ -4909,14 +4909,14 @@
                     "id": "now-go",
                     "props": {
                       "action": "free-gpu",
-                      "label": "Free GPU"
+                      "label": "Keep GPU free"
                     },
                     "type": "button"
                   },
                   {
                     "id": "now-help",
                     "props": {
-                      "text": "Unloads every model and keeps the GPU free for gaming. Nothing loads until you release it."
+                      "text": "Keeps the GPU free for gaming. Nothing loads on its own until you release it."
                     },
                     "type": "label"
                   }
@@ -4962,7 +4962,7 @@
                     "props": {
                       "live": true,
                       "tone": "active",
-                      "value": "Web UI is running."
+                      "value": "Running."
                     },
                     "type": "value"
                   },
@@ -5183,7 +5183,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },
@@ -5390,7 +5390,7 @@
                     "props": {
                       "live": true,
                       "tone": "off",
-                      "value": "Web UI isn't running."
+                      "value": "Not running."
                     },
                     "type": "value"
                   },

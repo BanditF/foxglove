@@ -240,7 +240,8 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
 }
 
 /// The colour for a `tone` (§5.2, v1.4) on the current theme; `None` for `neutral` and unknown
-/// words (the text colour). Each is at least 4.5:1 on the panel surface.
+/// words (the text colour). Each is at least 4.5:1 on the panel surface. `off` is the quiet
+/// colour of a `label`; a `value` draws it as text (#1689).
 fn tone_color(ui: &Ui, p: &Map<String, Value>) -> Option<Color32> {
     let word = s(p, "tone")?;
     if word == "off" {
@@ -250,7 +251,8 @@ fn tone_color(ui: &Ui, p: &Map<String, Value>) -> Option<Color32> {
 }
 
 /// The theme colour of a coloured `tone` word on a dark or light surface; `None` for
-/// `neutral`, `off` (the weak text colour) and unknown words.
+/// `neutral`, `off` (no colour of its own: [`off_color`] on a label, text on a value) and
+/// unknown words.
 pub fn tone_rgb(word: &str, dark: bool) -> Option<(u8, u8, u8)> {
     let pick = |d: (u8, u8, u8), l: (u8, u8, u8)| Some(if dark { d } else { l });
     match word {
@@ -585,8 +587,13 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         tone: s(&p, "tone").map(String::from),
                     });
                 }
-                let text = RichText::new(value);
-                let text = toned(ui, &p, text.strong().size(18.0));
+                let text = RichText::new(value).strong().size(18.0);
+                // The state line of an idle app is not a disabled one: `off` reads as text.
+                let text = if s(&p, "tone") == Some("off") {
+                    text
+                } else {
+                    toned(ui, &p, text)
+                };
                 // A long word (an app's name, untrusted) breaks anywhere rather than run off the page.
                 let text = {
                     use egui::text::LayoutJob;
@@ -1359,6 +1366,61 @@ mod tests {
                 assert!(r >= 4.5, "contrast {r} of {c:?} on {f:?}");
             }
             assert_ne!(c, v.text_color(), "still quieter than the text");
+        }
+    }
+
+    /// An `off` value is the app's state line and draws in the text colour, as `neutral` does;
+    /// an `off` label stays quiet (#1689).
+    #[test]
+    fn an_off_value_draws_as_text_and_an_off_label_stays_quiet() {
+        let Some(fonts) = crate::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        let mut host = PanelHost::default();
+        let tree = json!({"type": "column", "id": "c", "children": [
+            {"type": "value", "id": "off", "props": {"value": "GPU free", "tone": "off"}},
+            {"type": "value", "id": "plain", "props": {"value": "Plain", "tone": "neutral"}},
+            {"type": "label", "id": "l", "props": {"text": "Quiet", "tone": "off"}}]});
+        let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+            {"id": "p", "slot": "page", "title": "P", "icon": "x", "tree": tree}]}))
+        .unwrap();
+        assert!(host.register("m", "Example", None, &params).is_empty());
+        let key = PanelKey::new("m", "p");
+        for base in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts.clone());
+            ctx.set_visuals(base);
+            let mut visuals = egui::Visuals::default();
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    visuals = ui.visuals().clone();
+                    panel_ui(&mut host, ui, &key);
+                });
+            });
+            let colour = |words: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == words => {
+                            let own = t.galley.job.sections[0].format.color;
+                            Some(
+                                t.override_text_color
+                                    .unwrap_or(if own == Color32::PLACEHOLDER {
+                                        t.fallback_color
+                                    } else {
+                                        own
+                                    }),
+                            )
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{words} not drawn"))
+            };
+            assert_eq!(colour("GPU free"), colour("Plain"));
+            assert_eq!(colour("GPU free"), visuals.strong_text_color());
+            assert_eq!(colour("Quiet"), off_color(&visuals));
+            assert_ne!(colour("GPU free"), off_color(&visuals));
         }
     }
 
