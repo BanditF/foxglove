@@ -394,7 +394,8 @@ mod tests {
     /// an open editor never does.
     #[test]
     fn only_a_click_that_opens_the_editor_asks_for_the_focus() {
-        let source = include_str!("ui_overlay.rs");
+        // A Windows checkout may end lines with CR LF.
+        let source = include_str!("ui_overlay.rs").replace('\r', "");
         let body = &source[source.find("fn key_clicked").unwrap()..];
         let body = &body[..body
             .find(

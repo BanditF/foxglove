@@ -369,7 +369,8 @@ mod tests {
     /// whatever is open.
     #[test]
     fn the_overlay_is_never_dimmed() {
-        let source = include_str!("overlay_window.rs");
+        // A Windows checkout may end lines with CR LF.
+        let source = include_str!("overlay_window.rs").replace('\r', "");
         let from = source.find("pub fn clear_color").unwrap();
         let body = &source[from..source[from..]
             .find(
