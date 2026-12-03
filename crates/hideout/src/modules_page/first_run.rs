@@ -189,6 +189,9 @@ impl Picker for NoPicker {
     }
 }
 
+/// What a worker's own start was asked for (it runs off the page's thread).
+type StartLog = Arc<Mutex<Vec<String>>>;
+
 /// What the page asked of the supervisor. Shared so the test reads it while the page owns it.
 #[derive(Clone, Default)]
 struct Asked(
@@ -202,7 +205,7 @@ struct Asked(
     /// What the startup pass held (#1703), listed once.
     std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     /// The worker's own start: with `Some`, each `start_after_hand_over` is recorded here.
-    std::rc::Rc<std::cell::RefCell<Option<Arc<Mutex<Vec<String>>>>>>,
+    std::rc::Rc<std::cell::RefCell<Option<StartLog>>>,
 );
 
 impl Actions for Asked {

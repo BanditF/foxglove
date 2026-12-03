@@ -59,7 +59,7 @@ fn new_hub() -> (Hub, mpsc::Receiver<Out>) {
 }
 
 fn saved_on(home: &Path) -> bool {
-    Registry::open(home, true).unwrap().inventory.modules[ID].enabled
+    Registry::open(home, true).unwrap().hub.enabled(ID)
 }
 
 #[test]
