@@ -1,6 +1,7 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.31** (v1.30 plus more props on `slider` and `color` and the button
+Status: spec, contract version **1.32** (v1.31 plus the `send` prop of `text_input` and the button
+target `panel:<id>#<node id>`, #1711; v1.31 was v1.30 plus more props on `slider` and `color` and the button
 targets `apps` and `panel:<id>`, #1696, and `secret` on `text_input`, #1693; v1.30 was v1.29 plus the optional `label` of a `[[launch]]` entry and the
 hub-made cold page of an app that has not drawn its page yet, #1218; v1.29 was v1.28 plus `[[launch]]` and the button prop `launch`,
 a program an app declares that the user starts from the app's page, #1218; v1.28 was v1.27 plus a provider event sent to one lease reaching
@@ -76,6 +77,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   targets `opens: "apps"` and `opens: "panel:<id>"` (§5.2, §5.3). No message and no error id.
   Added before the first release of 1.31 (#1693): the `secret` prop of `text_input`, a masked
   field for a password or key (§5.2). No message and no error id.
+- **1.32** (#1711, send and open at a node), hub 1.9: the `send` prop of a multiline
+  `text_input`, a send button the hub draws beside it, and the button target
+  `opens: "panel:<id>#<node id>"`; a node an `opens` names is brought into view through its
+  `tabs`; a plain `text_input`'s `label` is drawn and names the field; a refused send keeps the
+  text (§5.2, §5.3). No message and no error id.
 - **1.29** (#1218, a start button for a program the app declares), hub 1.6: the manifest table
   `[[launch]]` (§4.11), the button prop `launch` on a `page` panel (§5.2), the `ui.event`
   kinds `launched` and `launch-failed` (§5.3), the error ids `manifest.launch` and `ui.launch`
@@ -1292,14 +1298,18 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   is `ui.prop`. Colour never stands alone: the text says the state.
 - **`opens` (v1.4)** on `button`: the hub navigates without a round trip to the module.
   `"page"` opens the module's first `page` panel (as a tab, §5.9), `"page#<node id>"` opens it
-  scrolled to that node (a `section` is expanded; a node that isn't there opens the page at the
-  top), `"settings"` opens the module's settings. (v1.31) `"apps"` opens the hub's Apps page at
+  scrolled to that node (a `section` is expanded, and (v1.32) the `tabs` and sections that hold
+  the node show it, once, so the user can leave them again; a node that isn't there opens the
+  page at the top), `"settings"` opens the module's settings. (v1.31) `"apps"` opens the hub's Apps page at
   the module's own row, and `"panel:<id>"` opens the module's `page` panel with that id (as a
-  tab; naming none, it opens nothing; `<id>` is `a-z`, `0-9`, `-` as for `[[launch]]`). Only
+  tab; naming none, it opens nothing; `<id>` is `a-z`, `0-9`, `-` as for `[[launch]]`), and
+  (v1.32) `"panel:<id>#<node id>"` opens that panel at the node, as `page#<node id>` does (the
+  node id is not empty, at most 128 bytes, without a second `#`). Only
   what concerns the module itself; any other value is `ui.prop`. No `ui.event` is sent. A hub of
   contract 1.4 to 1.30 refuses a panel with either v1.31 value (`ui.prop`), so a module sends
   them only to a hub of 1.8 or later (`hub` in the handshake), and a button that sends
-  `ui.event` to an older one.
+  `ui.event` to an older one. The same holds for `panel:<id>#<node id>` and a hub below 1.9
+  (`panel:<id>` is its fallback on 1.8).
 - **`action` (v1.4)** on `button`: the button is that `[[actions]]` entry. A click sends
   `action.invoke {action, source: "panel"}` (§8.8), the same call a bound key sends, and is
   queued like a key press while the module restarts (UX3). The hub shows the bound key as a chip
@@ -1355,6 +1365,20 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   its colour is the picker alone, without the `label`, and it draws a slider with no `value` **at
   `min`** and can send from there. So when a module has no reading and `hub` is below 1.8, it
   sends a `label` node in the slider's place.
+- **`label` on `text_input` (v1.32)** is drawn above the field and is its accessible name, as
+  on a `secret` field. A hub of contract 1.31 or older ignores it on a plain field, so a `hint`
+  should still make sense alone there.
+- **`send` (v1.32)** on a `text_input` with `multiline: true`: the words of a send button the hub
+  draws beside the field, or below it where they would not fit beside it (for example "Send"; the
+  module draws none). The words are the button's accessible name. The button is enabled when the
+  field holds more than blank space. A press, or Ctrl+Enter, sends the text once as the `submit`
+  value of `ui.event`; with blank text neither sends anything. Ctrl+Enter keeps working, and after
+  a press from the keyboard the focus goes back to the field. The field empties once the event
+  is queued; a send that is not queued, refused, or unanswered when the module goes away keeps the
+  text (§5.3), so the module need not put it back. A `send` that isn't a string with a
+  non-blank word, or on a field that isn't `multiline: true`, is `ui.prop`. A hub of contract
+  1.31 or older ignores the prop (Ctrl+Enter still sends there), so a module MAY send it to any
+  hub, and one that relies on the hub to keep refused text asks `hub` 1.9.
 - **`secret` (v1.31)** on `text_input`: `true` draws a masked single-line field for a password or
   key, with a **Save** button of the hub's own beside it, enabled when something is typed (the
   module draws none). `label`, drawn above it, is its accessible name; `hint` and `description`
@@ -1379,6 +1403,10 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   stream keeps appending after it (§5.4).
 - `ui.event {panel, node, kind, value}` goes to the owning module only, checked like any call.
   An error result means "refused": the hub reverts optimistic input and shows `data.reason`.
+- (v1.32) The `submit` of a field with `send` (§5.2) that is refused gets its text back: the hub
+  puts it in the field again, above anything typed since, with the caret at the end. So does one
+  still unanswered when the module goes away or registers as a new instance. A module that takes
+  the message answers `ui.event` with a result.
 - (v1.31) A `slider` with `commit: "release"` sends one `change` when the pointer lets go, none
   while it is dragged, and one for each keyboard or assistive step. Escape during a drag does not
   cancel it: the value under the pointer is sent.
@@ -1456,7 +1484,7 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
   count and table rows each have a cap, published with the schema. (v1.4) The `tone`, `opens` and
   `action` props (§5.2) are checked the same way, on the tree after a patch too; so are (v1.5) the
   box sizes, `scaling`, `mono`, `stale_after_ms` and a streamed image's `label` (§5.2, §5.4). (v1.31)
-  So are the `slider` and `color` props and `secret` (§5.2). Over a cap: that panel is
+  So are the `slider` and `color` props and `secret` (§5.2), and (v1.32) `send`. Over a cap: that panel is
   rejected (`ui.limits`), the others register.
 - **Caps (v1.1):** per panel, at most 2,000 nodes per tree, depth 32, 16 KiB (16,384 UTF-8 bytes)
   of text per node, 8 live streams, 4 MiB per stream frame and 60 frames a second per stream. A
@@ -3262,7 +3290,8 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   (v1.19 to v1.30) Spec 1.19 is `hub` 1.4 and 1.20 is `hub` 1.5 (above); spec 1.29 is `hub` 1.6
   (`[[launch]]`, the button prop `launch`, §4.11); spec 1.30 is `hub` 1.7 (the `label` of a
   `[[launch]]`, §4.11). (v1.31) Spec 1.31 is `hub` 1.8 (the button targets `apps` and
-  `panel:<id>`, the new `slider` and `color` props and `secret`, §5.2).
+  `panel:<id>`, the new `slider` and `color` props and `secret`, §5.2). (v1.32) Spec 1.32 is `hub`
+  1.9 (the `send` prop of `text_input` and the button target `panel:<id>#<node id>`, §5.2).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -3921,7 +3950,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `permission.caller` | (#1178) a grant request over the control pipe from a process that may not grant (inside a module's Job Object, or not `hideout.exe`) |
 | `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]` |
 | `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile) |
-| `ui.prop` | (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, (v1.31) a `slider` or `color` prop of the wrong shape, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.prop` | (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
 | `ui.action` | (v1.4) a button `action` that names no `[[actions]]` entry of the module |
 | `ui.launch` | (v1.29) a button `launch` that names no `[[launch]]` entry of the module |
 | `lifecycle.api` | a needed API isn't served |
@@ -3992,7 +4021,9 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `panels/invalid/button-opens-empty-panel.json`, `panels/invalid/slider-step-zero.json`,
 `panels/invalid/color-swatch-not-hex.json`, `panels/valid/secret.json`,
 `panels/invalid/secret-with-value.json`, `panels/invalid/secret-multiline.json` and
-`panels/invalid/secret-not-bool.json`). The vectors are
+`panels/invalid/secret-not-bool.json`; v1.32: `panels/valid/send.json`,
+`panels/invalid/send-single-line.json`, `panels/invalid/send-not-words.json` and
+`panels/invalid/button-opens-panel-empty-node.json`). The vectors are
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).

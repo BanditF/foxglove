@@ -75,7 +75,7 @@ fn every_panel_vector_matches_the_index() {
             other => panic!("{key}: result {other}"),
         }
     }
-    assert_eq!(checked, 66, "panel vectors in the index");
+    assert_eq!(checked, 70, "panel vectors in the index");
 }
 
 fn steps(key: &str) -> Vec<Value> {

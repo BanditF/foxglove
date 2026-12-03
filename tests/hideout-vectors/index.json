@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.31",
+  "contract": "1.32",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -574,7 +574,7 @@
       ],
       "result": "invalid",
       "id": "manifest.hub",
-      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8; v1.31: it serves 1.8, so the vector says 1.9.)"
+      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8; v1.31: it serves 1.8, so the vector says 1.9; v1.32: it serves 1.9, so the vector says 1.10.)"
     },
     "manifests/invalid/hub-newer-minor-new-key.toml": {
       "spec": [
@@ -2218,7 +2218,7 @@
         "8.7",
         "8.1"
       ],
-      "note": "A hub minor the hub does not serve (1.9 against 1.0) gets error 7 and the connection closes.",
+      "note": "A hub minor the hub does not serve (1.10 against the served minor) gets error 7 and the connection closes.",
       "result": "valid",
       "final": {
         "state": "refused",
@@ -4326,6 +4326,40 @@
       "result": "invalid",
       "id": "ui.prop",
       "note": "secret (v1.31) is true or false."
+    },
+    "panels/valid/send.json": {
+      "spec": [
+        "5.2"
+      ],
+      "result": "valid",
+      "note": "A multiline field with the hub's send button (v1.32) and a button that opens a panel at a node."
+    },
+    "panels/invalid/send-single-line.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "send (v1.32) is for a multiline field."
+    },
+    "panels/invalid/send-not-words.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "send (v1.32) is the button's words."
+    },
+    "panels/invalid/button-opens-panel-empty-node.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "panel:<id># (v1.32) names a node after the #."
     },
     "panels/invalid/button-opens-and-action.json": {
       "spec": [

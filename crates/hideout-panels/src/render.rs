@@ -5,7 +5,9 @@
 //! `canvas` draws its declared shapes, `image` and `text` show what they are bound to.
 
 use crate::assets::Assets;
-use crate::model::{binding, HostedPanel, Interaction, PanelHost, PanelKey, PanelState};
+use crate::model::{
+    binding, send_words, HostedPanel, Interaction, PanelHost, PanelKey, PanelState,
+};
 use crate::secret::{is_secret, SecretText};
 use crate::stream_view::{self, StreamDraw};
 use crate::streams::{StreamAct, StreamKey, Streams};
@@ -51,8 +53,8 @@ pub struct Glance {
 /// A button that the hub handles itself (§5.2, v1.4): no `ui.event` is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Go {
-    /// `opens`: `"page"`, `"page#<node id>"`, `"settings"`, `"apps"` or `"panel:<id>"`, about
-    /// the panel's own module.
+    /// `opens`: `"page"`, `"page#<node id>"`, `"settings"`, `"apps"`, `"panel:<id>"` or
+    /// `"panel:<id>#<node id>"`, about the panel's own module.
     Open { module: String, target: String },
     /// `action`: one of the module's `[[actions]]`.
     Action { module: String, action: String },
@@ -511,6 +513,10 @@ fn draw_panel(ui: &mut Ui, panel: &mut HostedPanel, d: &mut Draw, body: Body) {
         return;
     }
     let tree = &panel.tree;
+    // A cold page's tree is the hub's: the node a button asked for waits for the app's.
+    if !matches!(panel.state, PanelState::Cold { .. }) {
+        d.view.reveal_focus(tree);
+    }
     // A cold page's buttons carry their own `disabled`: the page itself is enabled.
     let live = panel.state == PanelState::Live || matches!(panel.state, PanelState::Cold { .. });
     ui.add_enabled_ui(live, |ui| {
@@ -820,7 +826,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         }
         "color" => color(ui, n, &p, &label, d),
         "text_input" if is_secret(n) => secret_input(ui, n, &p, &label, d),
-        "text_input" => text_input(ui, n, &p, d),
+        "text_input" => text_input(ui, n, &p, &label, d),
         "list" => {
             let items: Vec<String> = p
                 .get("items")
@@ -1293,32 +1299,101 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
     }
 }
 
-fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Draw) {
+/// A plain `text_input`: its `label` drawn above it names it, and with `send` (v1.32) the hub's
+/// own button beside a multi-line one sends what is typed.
+fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Draw) {
     let multiline = p.get("multiline").and_then(Value::as_bool).unwrap_or(false);
+    let send = send_words(p);
     let salt = d.salt(n);
+    let named = (!label.is_empty()).then(|| ui.label(label).id);
     let text = d
         .view
         .text
         .entry(n.id.clone())
         .or_insert_with(|| s(p, "value").unwrap_or_default().to_string());
-    let mut edit = if multiline {
-        egui::TextEdit::multiline(text)
-    } else {
-        egui::TextEdit::singleline(text)
+    let field = |ui: &mut Ui, text: &mut String, width: f32| {
+        let mut edit = if multiline {
+            egui::TextEdit::multiline(text)
+        } else {
+            egui::TextEdit::singleline(text)
+        };
+        if let Some(h) = s(p, "hint") {
+            edit = edit.hint_text(h);
+        }
+        let r = ui.add(edit.id_salt(salt).desired_width(width));
+        match named {
+            Some(name) => r.labelled_by(name),
+            None => r,
+        }
     };
-    if let Some(h) = s(p, "hint") {
-        edit = edit.hint_text(h);
+    let (r, button) = match send {
+        None => (field(ui, text, f32::INFINITY), None),
+        Some(words) => {
+            let galley = egui::WidgetText::from(words).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Button,
+            );
+            let wide = (galley.size().x + 2.0 * ui.spacing().button_padding.x)
+                .max(ui.spacing().interact_size.x);
+            let button = |ui: &mut Ui, text: &str| {
+                ui.add_enabled(!text.trim().is_empty(), egui::Button::new(words))
+            };
+            // Beside the field, unless the words would leave it less than half the line.
+            if wide <= ui.available_width() / 2.0 {
+                ui.horizontal_top(|ui| {
+                    // The field's frame adds its margin to the width asked for.
+                    let margin = egui::Margin::symmetric(4, 2).sum().x;
+                    let room = ui.available_width() - wide - ui.spacing().item_spacing.x - margin;
+                    let r = field(ui, text, room);
+                    let b = button(ui, text);
+                    (r, Some(b))
+                })
+                .inner
+            } else {
+                let r = field(ui, text, f32::INFINITY);
+                let b = button(ui, text);
+                (r, Some(b))
+            }
+        }
+    };
+    d.rects.insert(format!("{}#field", n.id), r.rect);
+    if let Some(b) = &button {
+        d.rects.insert(format!("{}#send", n.id), b.rect);
     }
-    let r = ui.add(edit.id_salt(salt).desired_width(f32::INFINITY));
+    if d.view.caret_end.remove(&n.id) {
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+            let end = egui::text::CCursor::new(text.chars().count());
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ui.ctx(), r.id);
+        }
+    }
     // Enter sends a single line; Ctrl+Enter sends a multi-line one.
-    let send = if multiline {
+    let enter = if multiline {
         r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter))
     } else {
         r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
-    if send {
-        let value = std::mem::take(d.view.text.get_mut(&n.id).expect("inserted above"));
-        d.emit(&n.id, "submit", Value::String(value), false);
+    match button {
+        None if enter => {
+            let value = std::mem::take(text);
+            d.emit(&n.id, "submit", Value::String(value), false);
+        }
+        // With nothing typed, a field with `send` sends nothing. It empties when the host has
+        // queued the event, and gets the text back if the app refuses it.
+        Some(b) if (enter || b.clicked()) && !text.trim().is_empty() => {
+            // Pressed from the keyboard: the button goes grey, so the focus goes to the field.
+            if b.has_focus() {
+                r.request_focus();
+            }
+            let value = text.clone();
+            ui.ctx().request_repaint();
+            d.emit(&n.id, "submit", Value::String(value), false);
+        }
+        _ => {}
     }
 }
 
