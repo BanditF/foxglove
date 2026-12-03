@@ -665,6 +665,10 @@ struct Inner {
     /// Apps the startup pass held because a copy of them was open on its own, until the window
     /// takes them ([`Supervisor::held_at_start`]).
     held_first: Mutex<Vec<String>>,
+    /// Apps the startup pass held, until their copy goes or the user chooses. One whose
+    /// hand-over fails stays listed: its row stays saved as on, so the next start tries again,
+    /// and nothing starts it in this run.
+    from_start: Mutex<BTreeSet<String>>,
     /// Held through a Turn off, the saving and starting of a Turn on, the saving at the start
     /// of a hand-over, and one retry of an unsaved Off ([`Supervisor::reread_off`]), so a
     /// retry never undoes a later choice.
@@ -1095,6 +1099,7 @@ impl Supervisor {
             on_busy: Mutex::new(BTreeSet::new()),
             handing: Mutex::new(BTreeMap::new()),
             held_first: Mutex::default(),
+            from_start: Mutex::default(),
             choosing: Mutex::new(()),
             choices: Mutex::default(),
             list_seen: Mutex::new(BTreeMap::new()),
@@ -1279,6 +1284,7 @@ impl Supervisor {
         match self.begin_hand_over(id) {
             Ok(()) => {
                 log::info!("supervisor: {id}: open on its own; held for a hand-over");
+                self.0.from_start.lock().unwrap().insert(id.clone());
                 self.0.held_first.lock().unwrap().push(id.clone());
                 true
             }
@@ -1578,7 +1584,7 @@ impl Supervisor {
                 let p = self.0.policy.lock().unwrap();
                 (p.enabled(id), p.off_is_unsaved(id))
             };
-            let on = reg.hub.enabled(id) && !unsaved && !self.hand_over_held(id);
+            let on = reg.hub.enabled(id) && !unsaved && !self.not_started_here(id);
             if held.is_some_and(|h| h != on) {
                 if let (_, Some(ev)) = known_event(reg, id, reg.manifest(id).as_ref()) {
                     log::info!(
@@ -1608,9 +1614,9 @@ impl Supervisor {
             Read::Module(m) => m,
         };
         let (entry, mut ev) = known_event(reg, id, manifest.as_ref());
-        // Saved as on for a hand-over that has not finished: learnt as off, so nothing starts
-        // beside the copy; the hand-over's own start (or its failure) settles it.
-        if self.hand_over_held(id) {
+        // Saved as on for a hand-over that has not finished, or one at this start that did not
+        // go: learnt as off, so nothing starts beside the copy.
+        if self.not_started_here(id) {
             if let Some(Ev::Known { enabled, .. }) = ev.as_mut() {
                 *enabled = false;
             }
@@ -1984,6 +1990,8 @@ impl Supervisor {
             None => Ev::Disable { id: id.into() },
         };
         self.feed_choice(ev, choosing);
+        // The user's choice: nothing is left to try again at the next start.
+        self.forget_start_hold(id);
         // An app whose manifest can't be used has nothing for the policy to stop, so what it
         // left is ended here too (#1588).
         self.end_retired(id);
@@ -2394,7 +2402,7 @@ impl Supervisor {
         // A Remove that stopped the app and then failed: while the file still says on, it
         // isn't Off (#1553).
         let stopped = self.0.policy.lock().unwrap().state(id) == Some(State::Off);
-        if done.is_err() && stopped && !self.hand_over_held(id) && self.file_says_on(id) {
+        if done.is_err() && stopped && !self.not_started_here(id) && self.file_says_on(id) {
             let why = if busy || self.0.list_busy.lock().unwrap().contains(id) {
                 words::OffUnsaved::Busy
             } else {
@@ -2431,6 +2439,9 @@ impl Supervisor {
                 format!("{e:?}")
             });
         launch_hook(&format!("removed {id}"));
+        if done.is_ok() {
+            self.forget_start_hold(id);
+        }
         // What the user stored for it goes with its record, so a later app with this id gets
         // none. The saved list decides, not `done`: the registry takes the record out first and
         // can still fail after that (a file of its copy in use), and a second Remove then finds
@@ -2867,6 +2878,7 @@ impl Supervisor {
             if c.off.contains_key(id) {
                 return false;
             }
+            self.forget_start_hold(id);
             // Turned on again while its Remove waited for it to stop: the Remove is dropped.
             let dropped = self.0.removing.lock().unwrap().remove(id).is_some();
             // The user's Turn on ends an unsaved Off, also when there was nothing to write.
@@ -2888,6 +2900,16 @@ impl Supervisor {
     /// Whether `id` is held for a hand-over that has not ended.
     pub fn hand_over_held(&self, id: &str) -> bool {
         self.0.handing.lock().unwrap().contains_key(id)
+    }
+
+    /// Whether a file that says on must not start `id` here: it is held for a hand-over, or
+    /// the one at this start did not go.
+    fn not_started_here(&self, id: &str) -> bool {
+        self.hand_over_held(id) || self.0.from_start.lock().unwrap().contains(id)
+    }
+
+    fn forget_start_hold(&self, id: &str) {
+        self.0.from_start.lock().unwrap().remove(id);
     }
 
     fn turned_off_while_held(&self, id: &str) -> bool {
@@ -2921,13 +2943,19 @@ impl Supervisor {
         let saved = self.save_on(id);
         if saved.is_err() {
             self.0.handing.lock().unwrap().remove(id);
+        } else {
+            // The user's own hand-over: one that fails is saved back as off.
+            self.forget_start_hold(id);
         }
         saved
     }
 
     /// A hand-over ended. `went`: the copy has gone, the hold is dropped and the caller starts
-    /// the app. Otherwise the copy stays: the row is saved back as off (nothing is stopped), so
-    /// the app is not started beside it at the next start or by the inventory watch.
+    /// the app. Otherwise the copy stays and nothing is started. For a hold of the startup
+    /// pass the row stays saved as on, so the next start tries again, and nothing starts the
+    /// app in this run until the user chooses. For any other the row is saved back as off
+    /// (nothing is stopped), so the app is not started beside the copy at the next start or by
+    /// the inventory watch.
     /// `false`: the user turned the app off while it was held, or an Off still waits to be
     /// saved, so the caller starts nothing.
     pub fn end_hand_over(&self, id: &str, went: bool) -> bool {
@@ -2937,7 +2965,10 @@ impl Supervisor {
         if !self.hand_over_held(id) {
             return !waits;
         }
-        if went {
+        if went || self.0.from_start.lock().unwrap().contains(id) {
+            if went {
+                self.forget_start_hold(id);
+            }
             let off = self.0.handing.lock().unwrap().remove(id) == Some(true);
             return !off && !waits;
         }

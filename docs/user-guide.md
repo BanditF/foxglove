@@ -723,9 +723,10 @@ If Foxglove is on in Hideout and a Foxglove of its own is open when Hideout star
 turn it on, Hideout asks that copy to quit and then runs Foxglove itself. The row reads
 **Closing the other copy of Foxglove…** meanwhile. If the copy stays open, Hideout starts
 nothing and says so on **Apps** (and in a notification when its window is closed): quit Foxglove
-from its tray icon, then press **Start again**. Hideout can't close a copy for you while Hideout
-runs as administrator and the copy doesn't. Foxglove's own settings and its Start with Windows
-shortcut are not changed.
+from its tray icon, then press **Start again**. If this happens as Hideout starts, Foxglove stays
+turned on in Hideout; the next time Hideout starts it tries again. Hideout can't close a copy for
+you while Hideout runs as administrator and the copy doesn't. Foxglove's own settings and its
+Start with Windows shortcut are not changed.
 
 ## Hideout: after it restarts
 

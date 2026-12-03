@@ -1060,8 +1060,8 @@ fn a_hand_over_settles_with_no_page_draw() {
     assert_eq!(fx.asked.1.borrow().len(), 2, "the hold ends once");
 }
 
-/// The copy stays: with no page draw the hold still ends as failed (the row is saved back as
-/// off by `end_hand_over`), nothing starts, and the note is waiting for the page.
+/// The copy stays: with no page draw the hold still ends as failed (`end_hand_over`), nothing
+/// starts, and the note is waiting for the page.
 #[test]
 fn a_failed_hand_over_ends_the_hold_with_no_page_draw() {
     use hideout_shell::Page;

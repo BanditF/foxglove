@@ -1275,8 +1275,8 @@ impl ModulesPage {
         while let Some((id, h)) = self.perm.as_mut().and_then(|p| p.finished_hand_over(wait)) {
             // Held at start or a plain Turn on: no Done card follows.
             let no_card = self.no_card.remove(&id);
-            // A late check holds nothing (its end is a no-op); a hand-over that failed is saved
-            // back as off before the note, so nothing starts beside the copy that stayed.
+            // A late check holds nothing (its end is a no-op); a failed hand-over is settled by
+            // the supervisor before the note, so nothing starts beside the copy that stayed.
             let wanted = self
                 .actions
                 .as_deref()
@@ -1937,8 +1937,8 @@ impl hideout_shell::Page for ModulesPage {
     }
 
     /// A finished hand-over settles on every hub frame, not only while this page is drawn: the
-    /// hold ends and a failed one is saved back as off even if the user left the page or closed
-    /// the window to the tray meanwhile.
+    /// hold ends, a failed one included, even if the user left the page or closed the window
+    /// to the tray meanwhile.
     /// The first frame also carries out the hand-overs the startup pass left: a sign-in start
     /// draws no page. A notification's Start again lands here too.
     fn background(&mut self) {

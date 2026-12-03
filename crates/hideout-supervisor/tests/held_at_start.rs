@@ -86,6 +86,63 @@ fn with_no_copy_open_it_starts_as_before() {
     assert!(sup.pid(ID).is_some());
 }
 
+fn state(hub: &Hub) -> Option<String> {
+    hub.read(|r| {
+        r.fact(&format!("module.{ID}.state"))
+            .and_then(|v| v.as_str().map(String::from))
+    })
+}
+
+/// A start whose copy of the app stayed: the hand-over has ended and nothing runs.
+fn stayed(home: &Path) -> (common::Reaped, Hub, mpsc::Receiver<Out>) {
+    let (hub, rx) = new_hub();
+    let sup = common::start_beside(home, hub.clone(), &|_| true);
+    assert_eq!(sup.held_at_start(), [ID]);
+    assert!(sup.end_hand_over(ID, false), "no Off was chosen");
+    (sup, hub, rx)
+}
+
+#[test]
+fn a_hand_over_that_fails_at_start_stays_on_and_starts_nothing() {
+    let home = home("stays");
+    let (sup, hub, _rx) = stayed(&home);
+    assert!(saved_on(&home), "the next start tries again");
+    // The inventory watch reads the row that is on.
+    assert!(sup.learn(ID).is_some());
+    assert_eq!(sup.pid(ID), None, "nothing started in this run");
+    assert_eq!(state(&hub).as_deref(), Some("off"));
+    drop(sup);
+    let (hub, _rx) = new_hub();
+    let sup = common::start_beside(&home, hub, &|_| true);
+    assert_eq!(sup.held_at_start(), [ID], "held again");
+    assert_eq!(sup.pid(ID), None);
+}
+
+#[test]
+fn the_users_choice_after_a_failed_start_applies_as_usual() {
+    // Turn on starts it.
+    let on = home("then-on");
+    let (sup, _hub, _rx) = stayed(&on);
+    sup.turn_on(ID).unwrap();
+    assert!(sup.pid(ID).is_some());
+
+    // Turn off saves off, and nothing starts it.
+    let off = home("then-off");
+    let (sup, _hub, _rx) = stayed(&off);
+    sup.turn_off(ID).unwrap();
+    assert!(!saved_on(&off));
+    assert!(sup.learn(ID).is_some());
+    assert_eq!(sup.pid(ID), None);
+
+    // Start again that fails too is saved back as off.
+    let again = home("then-again");
+    let (sup, _hub, _rx) = stayed(&again);
+    sup.begin_hand_over(ID).unwrap();
+    assert!(sup.end_hand_over(ID, false));
+    assert!(!saved_on(&again));
+    assert_eq!(sup.pid(ID), None);
+}
+
 #[test]
 fn a_turn_off_while_held_starts_nothing() {
     let home = home("off");
