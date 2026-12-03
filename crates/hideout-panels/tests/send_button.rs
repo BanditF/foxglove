@@ -443,7 +443,7 @@ fn a_panel_target_with_a_node_selects_its_tab_once() {
     assert!(page.rects.contains_key("model"), "{:?}", page.rects.keys());
     let view = page.host.view(&key()).unwrap();
     assert_eq!(view.tab["views"], "engines");
-    assert_eq!(view.open["more"], true);
+    assert!(view.open["more"]);
     // The user can leave it again, also after the app patches the page.
     page.click("views#talk");
     let patch: UiPatch = serde_json::from_value(json!({"panel": "page", "ops":
