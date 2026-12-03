@@ -48,7 +48,7 @@ pub fn device() -> Option<Arc<FoxgloveLinkDevice>> {
     if let Some(owner) = *PINNED.lock().unwrap_or_else(|e| e.into_inner()) {
         // A test's fake keyboard (#1006): its own thread sees it while it's connected, and
         // nobody rediscovers over it mid-reconnect; other tests see no keyboard.
-        if owner != std::thread::current().id() {
+        if owner != test_thread() {
             return None;
         }
         if !cached
@@ -617,6 +617,49 @@ pub(crate) static STATE_LOCK: Mutex<()> = Mutex::new(());
 /// keyboard again and replace it.
 #[cfg(test)]
 static PINNED: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// The test thread a worker it started works for.
+    static ACTS_FOR: std::cell::Cell<Option<std::thread::ThreadId>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The test thread this thread is, or works for.
+#[cfg(test)]
+pub(crate) fn test_thread() -> std::thread::ThreadId {
+    ACTS_FOR
+        .get()
+        .unwrap_or_else(|| std::thread::current().id())
+}
+
+/// This worker thread sees the fake keyboard the test thread `test` pinned.
+#[cfg(test)]
+pub(crate) fn act_for(test: std::thread::ThreadId) {
+    ACTS_FOR.set(Some(test));
+}
+
+/// A test's fake keyboard as the cached device, until dropped.
+#[cfg(test)]
+pub(crate) struct PinnedFake;
+
+/// Makes `d` the keyboard this test thread (and the workers it starts) finds. Its ids count as
+/// checked, so the ones the test gave it stay. The caller holds [`STATE_LOCK`].
+#[cfg(test)]
+pub(crate) fn pin_fake(d: Arc<FoxgloveLinkDevice>) -> PinnedFake {
+    *CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.link().state().generation);
+    *DEVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
+    *PINNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(test_thread());
+    PinnedFake
+}
+
+#[cfg(test)]
+impl Drop for PinnedFake {
+    fn drop(&mut self) {
+        *DEVICE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *PINNED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
 
 /// #633: the behavior ids follow the firmware build, against an in-memory keyboard on a real
 /// host link that can be "flashed" (reconnected with another build). Window-free; the saved

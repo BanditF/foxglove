@@ -1,13 +1,18 @@
 //! Talking to the keyboard's settings and actions off the UI thread, through its device-layer device:
-//! the RGB sync switch, both halves' lights, and invoking any action from the keymap.
+//! the RGB sync switch, both halves' lights, and invoking any action from the keymap. Commands
+//! go one at a time ([`super::lights_queue`]). Nothing here needs a window: a caller without one
+//! passes no `egui::Context`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use foxglove_devices::{Device, Value};
 use foxglove_link::protocol::RgbState;
 
 use super::devices::{describe, device};
+pub use super::lights_queue::Kind;
+use super::lights_queue::{Offer, Queue};
 
 /// What Foxglove knows about "right half's lights follow the left".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,15 +35,16 @@ pub fn rgb_sync() -> RgbSync {
     *RGB_SYNC.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Reads the setting (`set` = `None`) or changes it, in the background; `ctx` is asked to
-/// repaint when the answer is in.
-pub fn ask_rgb_sync(set: Option<bool>, ctx: egui::Context) {
+/// Reads the setting (`set` = `None`) or changes it, in the background; `ctx`, when there is
+/// one, is asked to repaint when the answer is in.
+pub fn ask_rgb_sync(set: Option<bool>, ctx: Option<egui::Context>) {
     // Paused (#404): read it, change nothing.
     let set = set.filter(|_| !super::pause::paused());
     *RGB_SYNC.lock().unwrap_or_else(|e| e.into_inner()) = RgbSync::Asking;
     let _ = super::services::spawn_supervised("keyboard-settings", move || {
         sync_now(device().as_deref(), set);
-        ctx.request_repaint();
+        repaint(ctx.as_ref());
+        tell_listeners();
     });
 }
 
@@ -103,14 +109,73 @@ fn sync_on(
 
 /// The last action invoked from the app and how it went.
 static LAST_ACTION: Mutex<Option<(String, String)>> = Mutex::new(None);
-static INVOKING: AtomicBool = AtomicBool::new(false);
+/// How the last lighting change that was sent ended.
+static LIGHTS_RESULT: Mutex<Option<(String, Outcome)>> = Mutex::new(None);
+static QUEUE: Mutex<Queue<Job>> = Mutex::new(Queue::new());
+
+/// The words of a command on its way.
+const SENDING: &str = "sending…";
+
+/// How a keyboard command ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// Foxglove is paused: nothing was sent.
+    Paused,
+    NoKeyboard,
+    /// The keyboard or its link said no, in [`describe`]'s words.
+    Failed(String),
+    /// Foxglove's own code failed while sending.
+    Crashed,
+}
+
+impl Outcome {
+    /// The words [`last_action`] reports.
+    pub fn words(&self) -> String {
+        match self {
+            Outcome::Done => "done".into(),
+            Outcome::Paused => super::pause::REFUSED.into(),
+            Outcome::NoKeyboard => "no keyboard with Foxglove's firmware found".into(),
+            Outcome::Failed(why) => why.clone(),
+            Outcome::Crashed => "failed: Foxglove hit an internal error".into(),
+        }
+    }
+}
+
+/// What became of a command as it was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sending {
+    /// It is being sent.
+    Started,
+    /// A lighting change behind another command: it is sent next, unless a newer one of its
+    /// kind takes its place.
+    Waiting,
+    /// Another command is being sent and this one can't wait: dropped.
+    Busy,
+    /// Not sent.
+    Refused(Outcome),
+}
 
 pub fn last_action() -> Option<(String, String)> {
     super::services::lock_or_reset(&LAST_ACTION).clone()
 }
 
+/// The last lighting change that went to the keyboard (its label) and how it ended.
+// The hub's Lighting page words failures from this (#1696, the next PR).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn lights_result() -> Option<(String, Outcome)> {
+    super::services::lock_or_reset(&LIGHTS_RESULT).clone()
+}
+
+/// A command is being sent.
 pub fn invoking() -> bool {
-    INVOKING.load(Ordering::Relaxed)
+    super::services::lock_or_reset(&QUEUE).busy()
+}
+
+/// When a lighting change of `kind` that had to wait its turn went out (`now` while it still
+/// waits): the keyboard can't have answered it before then.
+pub fn sent_at(kind: Kind, now: Instant) -> Option<Instant> {
+    super::services::lock_or_reset(&QUEUE).sent_at(kind, now)
 }
 
 /// Presses `binding` (behavior local id, param1, param2) on the keyboard as a key would. The
@@ -123,7 +188,7 @@ pub fn invoke(label: String, binding: (u16, u32, u32), ctx: egui::Context) {
         return;
     }
     let (id, p1, p2) = binding;
-    run(label, ctx, move |d| {
+    run(label, None, Some(ctx), move |d| {
         let behaviors = d
             .behaviors()
             .ok_or(foxglove_devices::DeviceError::Unsupported)?;
@@ -131,38 +196,141 @@ pub fn invoke(label: String, binding: (u16, u32, u32), ctx: egui::Context) {
     });
 }
 
-/// Runs one keyboard command in the background and reports it as the last action.
+type Command = Box<
+    dyn FnOnce(&foxglove_link::devices::FoxgloveLinkDevice) -> foxglove_devices::Result<()> + Send,
+>;
+
+struct Job {
+    label: String,
+    /// A lighting change's kind; `None` for any other command.
+    kind: Option<Kind>,
+    ctx: Option<egui::Context>,
+    command: Command,
+}
+
+/// Sends one keyboard command in the background and reports it as the last action. While
+/// another is being sent, a lighting change (`kind`) waits its turn and anything else is
+/// dropped.
 fn run(
     label: String,
-    ctx: egui::Context,
+    kind: Option<Kind>,
+    ctx: Option<egui::Context>,
     command: impl FnOnce(&foxglove_link::devices::FoxgloveLinkDevice) -> foxglove_devices::Result<()>
         + Send
         + 'static,
-) {
+) -> Sending {
     if super::pause::paused() {
-        *super::services::lock_or_reset(&LAST_ACTION) = Some((label, super::pause::REFUSED.into()));
-        ctx.request_repaint();
-        return;
+        *super::services::lock_or_reset(&LAST_ACTION) = Some((label, Outcome::Paused.words()));
+        repaint(ctx.as_ref());
+        return Sending::Refused(Outcome::Paused);
     }
-    if INVOKING.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    *super::services::lock_or_reset(&LAST_ACTION) = Some((label.clone(), "sending…".into()));
+    let job = Job {
+        label,
+        kind,
+        ctx,
+        command: Box::new(command),
+    };
+    let offer = super::services::lock_or_reset(&QUEUE).offer(kind, job);
+    let job = match offer {
+        Offer::Start(job) => job,
+        Offer::Waiting => return Sending::Waiting,
+        Offer::Busy => return Sending::Busy,
+    };
+    *super::services::lock_or_reset(&LAST_ACTION) = Some((job.label.clone(), SENDING.into()));
+    #[cfg(test)]
+    let test = super::devices::test_thread();
     super::services::spawn_named("keyboard-command", move || {
-        // A panic in the command still frees the next action (#587).
-        let result = super::services::guard("keyboard-command", || match device() {
-            None => "no keyboard with Foxglove's firmware found".to_string(),
-            Some(d) => match command(&d) {
-                Ok(()) => "done".to_string(),
-                Err(e) => describe(&e),
-            },
-        })
-        .unwrap_or_else(|| "failed: Foxglove hit an internal error".into());
-        *super::services::lock_or_reset(&LAST_ACTION) = Some((label, result));
-        INVOKING.store(false, Ordering::Relaxed);
-        refresh_rgb_state(); // show the effect right away
-        ctx.request_repaint();
+        #[cfg(test)]
+        super::devices::act_for(test);
+        let mut next = Some(job);
+        while let Some(job) = next {
+            next = send(job);
+        }
     });
+    Sending::Started
+}
+
+/// Sends `job` on the caller's thread and hands back the one that waited behind it.
+fn send(job: Job) -> Option<Job> {
+    let Job {
+        label,
+        kind,
+        ctx,
+        command,
+    } = job;
+    // A panic in the command still frees the next one (#587). One that waited asks about a
+    // pause again.
+    let outcome = super::services::guard("keyboard-command", || {
+        if super::pause::paused() {
+            return Outcome::Paused;
+        }
+        match device() {
+            None => Outcome::NoKeyboard,
+            Some(d) => match command(&d) {
+                Ok(()) => Outcome::Done,
+                Err(e) => Outcome::Failed(describe(&e)),
+            },
+        }
+    })
+    .unwrap_or(Outcome::Crashed);
+    *super::services::lock_or_reset(&LAST_ACTION) = Some((label.clone(), outcome.words()));
+    if kind.is_some() {
+        *super::services::lock_or_reset(&LIGHTS_RESULT) = Some((label, outcome));
+    }
+    let next = super::services::lock_or_reset(&QUEUE).next(Instant::now());
+    match &next {
+        Some(n) => {
+            *super::services::lock_or_reset(&LAST_ACTION) = Some((n.label.clone(), SENDING.into()));
+        }
+        // Show the effect right away: once, after the last of the line.
+        None => refresh_rgb_state(),
+    }
+    if kind.is_some() {
+        tell_listeners();
+    }
+    repaint(ctx.as_ref());
+    next
+}
+
+/// Draws a frame of the window that asked; without one, of the tray panel, if it is up.
+fn repaint(ctx: Option<&egui::Context>) {
+    match ctx {
+        Some(ctx) => ctx.request_repaint(),
+        None => super::tray_panel::wake(),
+    }
+}
+
+type LightsListener = (u64, Box<dyn Fn() + Send>);
+static LIGHTS_LISTENERS: Mutex<Vec<LightsListener>> = Mutex::new(Vec::new());
+static NEXT_LISTENER: AtomicU64 = AtomicU64::new(0);
+
+/// Keeps a listener of [`on_lights_changed`]; dropping it removes the listener.
+// Held by the hub link (#1696, the next PR).
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct LightsSubscription(u64);
+
+impl Drop for LightsSubscription {
+    fn drop(&mut self) {
+        super::services::lock_or_reset(&LIGHTS_LISTENERS).retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Calls `notify` when the keyboard reports its lights switching, when a lighting change has
+/// been sent (however it ended) and when the right half's sync setting has been answered, until
+/// the subscription is dropped. It runs on whichever thread noticed, with the listener list
+/// locked: only enqueue work there.
+// The hub link wakes on this (#1696, the next PR).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn on_lights_changed(notify: impl Fn() + Send + 'static) -> LightsSubscription {
+    let id = NEXT_LISTENER.fetch_add(1, Ordering::Relaxed);
+    super::services::lock_or_reset(&LIGHTS_LISTENERS).push((id, Box::new(notify)));
+    LightsSubscription(id)
+}
+
+fn tell_listeners() {
+    for (_, notify) in super::services::lock_or_reset(&LIGHTS_LISTENERS).iter() {
+        let _ = super::services::guard("lights-listener", notify);
+    }
 }
 
 /// Both halves' lights, refreshed on request and after actions.
@@ -194,6 +362,7 @@ pub fn refresh_rgb_state() {
 pub fn lights_changed() {
     refresh_rgb_state();
     super::tray_panel::wake();
+    tell_listeners();
 }
 
 /// Both halves' lights, read from the keyboard; `RIGHT_LIVE` follows the reply.
@@ -319,13 +488,14 @@ pub const STALE_AFTER_S: u8 = 3;
 /// as the case keeps the user's colours under a scene (#529).
 fn lighting(
     label: &str,
-    ctx: egui::Context,
+    kind: Kind,
+    ctx: Option<egui::Context>,
     change: impl FnOnce(&dyn foxglove_devices::Lighting) -> foxglove_devices::Result<()>
         + Send
         + 'static,
     keep: impl FnOnce(&mut foxglove_devices::LightingState) + Send + 'static,
-) {
-    run(label.into(), ctx, move |d| {
+) -> Sending {
+    run(label.into(), Some(kind), ctx, move |d| {
         // An effect a quit left running (#542) would hide the change.
         super::scene_run::release_left_effect(d);
         let lights = d
@@ -340,29 +510,37 @@ fn lighting(
         let device = d.info().id.to_string();
         super::lighting_leases::with(|a| a.user_changed(&device, keep));
         Ok(())
-    });
+    })
 }
 
 /// Lights on or off on both halves, through the keymap's `&rgb_ug`.
-pub fn set_lights(on: bool, ctx: egui::Context) {
+pub fn set_lights(on: bool, ctx: Option<egui::Context>) -> Sending {
     let label = if on { "Lights on" } else { "Lights off" };
-    lighting(label, ctx, move |l| l.set_on(on), move |s| s.on = on);
+    lighting(
+        label,
+        Kind::Lights,
+        ctx,
+        move |l| l.set_on(on),
+        move |s| s.on = on,
+    )
 }
 
 /// Colour: hue 0-359, saturation and brightness 0-100.
-pub fn set_color(hue: u16, sat: u8, brightness: u8, ctx: egui::Context) {
+pub fn set_color(hue: u16, sat: u8, brightness: u8, ctx: Option<egui::Context>) -> Sending {
     lighting(
         "Set colour",
+        Kind::Colour,
         ctx,
         move |l| l.set_color(hue, sat, brightness),
         move |s| (s.hue, s.sat, s.brightness) = (hue, sat, brightness),
-    );
+    )
 }
 
 /// Effect: 0 solid, 1 breathe, 2 spectrum, 3 swirl.
-pub fn set_effect(effect: u8, ctx: egui::Context) {
+pub fn set_effect(effect: u8, ctx: Option<egui::Context>) -> Sending {
     lighting(
         "Set effect",
+        Kind::Effect,
         ctx,
         move |l| {
             l.set_effect(foxglove_devices::Effect {
@@ -371,17 +549,18 @@ pub fn set_effect(effect: u8, ctx: egui::Context) {
             })
         },
         move |s| s.effect.id = effect.to_string(),
-    );
+    )
 }
 
 /// Effect speed 1-5 (#387). ZMK only steps it, so the device steps toward it and reads back.
-pub fn set_speed(speed: u8, ctx: egui::Context) {
+pub fn set_speed(speed: u8, ctx: Option<egui::Context>) -> Sending {
     lighting(
         "Set speed",
+        Kind::Speed,
         ctx,
         move |l| l.set_speed(speed),
         move |s| s.speed = speed,
-    );
+    )
 }
 
 /// Both halves' firmware builds (#132), read once per connection.

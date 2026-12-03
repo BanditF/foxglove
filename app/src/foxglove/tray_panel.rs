@@ -738,13 +738,19 @@ fn act(ctx: &egui::Context, intent: Intent) -> bool {
                 eprintln!("Foxglove: can't switch profile: {e}");
             }
         }
-        Intent::Lights(on) => ks::set_lights(on, ctx.clone()),
-        Intent::Effect(e) => ks::set_effect(e, ctx.clone()),
+        Intent::Lights(on) => {
+            ks::set_lights(on, Some(ctx.clone()));
+        }
+        Intent::Effect(e) => {
+            ks::set_effect(e, Some(ctx.clone()));
+        }
         Intent::Color {
             hue,
             sat,
             brightness,
-        } => ks::set_color(hue, sat, brightness, ctx.clone()),
+        } => {
+            ks::set_color(hue, sat, brightness, Some(ctx.clone()));
+        }
         Intent::PreviousArt => {
             if let Some(h) = super::art_service::handle() {
                 h.previous();
