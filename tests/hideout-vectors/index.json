@@ -2218,7 +2218,7 @@
         "8.7",
         "8.1"
       ],
-      "note": "A hub minor the hub does not serve (1.9 against 1.0) gets error 7 and the connection closes.",
+      "note": "A hub minor the hub does not serve (1.10 against the served minor) gets error 7 and the connection closes.",
       "result": "valid",
       "final": {
         "state": "refused",
