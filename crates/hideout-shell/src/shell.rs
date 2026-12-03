@@ -1619,8 +1619,8 @@ impl Hub {
         for a in frame.report.actions {
             match a {
                 TrayAction::Open { module, target } => {
-                    if let Some(page) = self.panels.navigate(&module, &target) {
-                        self.open(TabId::panel(&page.module, &page.panel));
+                    if let Some(id) = self.opens_tab(ctx, &module, &target) {
+                        self.open(id);
                     }
                     self.show_main();
                     leave = true;
@@ -2304,16 +2304,29 @@ impl Hub {
             .is_some_and(|p| p.badge == hideout_panels::Badge::Dirty)
     }
 
-    /// Buttons with `opens` (v1.4): the module's own page as a tab, scrolled to the node or to
-    /// its Settings section. `action` buttons are already queued as `action.invoke`.
-    fn go(&mut self, go: Vec<hideout_panels::Go>) {
+    /// Buttons with `opens` (v1.4): see [`Hub::opens_tab`]. `action` buttons are already queued as
+    /// `action.invoke`.
+    fn go(&mut self, ctx: &egui::Context, go: Vec<hideout_panels::Go>) {
         for g in go {
             if let hideout_panels::Go::Open { module, target } = g {
-                if let Some(page) = self.panels.navigate(&module, &target) {
-                    self.open(TabId::panel(&page.module, &page.panel));
+                if let Some(id) = self.opens_tab(ctx, &module, &target) {
+                    self.open(id);
                 }
             }
         }
+    }
+
+    /// The tab a button's `opens` names: the module's own page, scrolled to the node or to its
+    /// Settings section, or the page `panel:<id>` names; `apps` (v1.31) is the Apps page, which
+    /// is asked to give the Open button of the module's own row the keyboard focus.
+    fn opens_tab(&mut self, ctx: &egui::Context, module: &str, target: &str) -> Option<TabId> {
+        if target == "apps" {
+            let row = crate::modules_list::focus_open_id();
+            ctx.data_mut(|d| d.insert_temp(row, module.to_string()));
+            return Some(TabId::page(states::MODULES_PAGE));
+        }
+        let page = self.panels.navigate(module, target)?;
+        Some(TabId::panel(&page.module, &page.panel))
     }
 
     fn open(&mut self, id: TabId) {
@@ -2689,9 +2702,7 @@ impl Hub {
         for a in report.actions {
             match a {
                 TrayAction::Open { module, target } => {
-                    if let Some(page) = self.panels.navigate(&module, &target) {
-                        open = Some(TabId::panel(&page.module, &page.panel));
-                    }
+                    open = self.opens_tab(ui.ctx(), &module, &target).or(open);
                 }
                 TrayAction::UpdateHub => {
                     let _ = open_update_page();
@@ -3210,7 +3221,7 @@ impl Hub {
                             hideout_panels::page_ui(&mut self.panels, ui, &key, quiet)
                         })
                         .inner;
-                    self.go(report.go);
+                    self.go(ui.ctx(), report.go);
                 }
             }
             None => {}

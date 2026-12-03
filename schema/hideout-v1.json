@@ -1,5 +1,5 @@
 {
-  "hub": "1.7",
+  "hub": "1.8",
   "icons": [
     "module",
     "battery",
@@ -59,7 +59,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.30",
+  "spec": "1.31",
   "streams": {
     "nodes": [
       "canvas",

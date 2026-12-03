@@ -53,7 +53,9 @@ impl UiIn {
 pub enum Press {
     /// A declared `[[actions]]` id: the hub sends it like a key and shows the key chip.
     Action(&'static str),
-    /// `page`, `page#<node>` or `settings`: the hub opens it without a round trip.
+    /// `page`, `page#<node>`, `settings`, `apps` or `panel:<id>`: the hub opens it without a
+    /// round trip. `apps` and `panel:<id>` need `hub` 1.8; an older hub refuses the whole panel,
+    /// so send an [`Press::Event`] button there.
     Opens(&'static str),
     /// A `ui.event` click on this node id.
     Event(&'static str),
@@ -124,6 +126,73 @@ pub fn button(id: &str, b: &Button) -> Value {
 /// refuses, the hub puts it back and shows the reason (contract §2.4).
 pub fn toggle(id: &str, label: &str, on: bool) -> Value {
     json!({"type": "toggle", "id": id, "props": {"label": label, "value": on}})
+}
+
+/// A `slider` node from `min` to `max`. `None` is a value nobody has reported: the hub says so
+/// in the slider's place, never the minimum (contract §5.2, v1.31). A hub before 1.8 draws such
+/// a slider at `min`: send a [`label`] there instead. [`named`] gives it a name
+/// apart from `label`; [`stepped`], [`suffixed`] and [`on_release`] add the rest.
+pub fn slider(id: &str, label: &str, value: Option<f64>, min: f64, max: f64) -> Value {
+    let mut node = json!({"type": "slider", "id": id,
+        "props": {"label": label, "min": min, "max": max}});
+    if let Some(v) = value {
+        node["props"]["value"] = json!(v);
+    }
+    node
+}
+
+/// A `slider` that moves in steps of `step`.
+pub fn stepped(mut node: Value, step: f64) -> Value {
+    node["props"]["step"] = json!(step);
+    node
+}
+
+/// A `slider` whose value wears a unit (" %").
+pub fn suffixed(mut node: Value, suffix: &str) -> Value {
+    node["props"]["suffix"] = json!(suffix);
+    node
+}
+
+/// A `slider` that sends its value when it is let go (or at each key step), not while it is
+/// dragged.
+pub fn on_release(mut node: Value) -> Value {
+    node["props"]["commit"] = json!("release");
+    node
+}
+
+/// A `choice` node; `None` is no current value.
+pub fn choice(id: &str, label: &str, value: Option<&str>, options: &[&str]) -> Value {
+    let mut node = json!({"type": "choice", "id": id,
+        "props": {"label": label, "options": options}});
+    if let Some(v) = value {
+        node["props"]["value"] = json!(v);
+    }
+    node
+}
+
+/// A `color` node: `value` is `#rrggbb` (`None` when unknown), `swatches` are `(name, #rrggbb)`
+/// pairs drawn as buttons, and `picker` says whether the colour picker is offered beside them.
+pub fn color(
+    id: &str,
+    label: &str,
+    value: Option<&str>,
+    swatches: &[(&str, &str)],
+    picker: bool,
+) -> Value {
+    let mut node = json!({"type": "color", "id": id, "props": {"label": label}});
+    if let Some(v) = value {
+        node["props"]["value"] = json!(v);
+    }
+    if !swatches.is_empty() {
+        node["props"]["swatches"] = swatches
+            .iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect();
+    }
+    if !picker {
+        node["props"]["picker"] = json!(false);
+    }
+    node
 }
 
 /// A `button` node whose id is its own (a dynamic id, one per row) and that sends a `ui.event`
@@ -384,6 +453,42 @@ mod tests {
         assert_eq!(ops[0]["props"]["value"], false);
         let b = event_button("b:1", "Reconnect");
         assert_eq!(b["props"], json!({"label": "Reconnect"}));
+    }
+
+    #[test]
+    fn the_control_builders_omit_what_is_unknown() {
+        let known = on_release(suffixed(
+            stepped(slider("b", "Brightness", Some(68.0), 0.0, 100.0), 1.0),
+            " %",
+        ));
+        assert_eq!(
+            known["props"],
+            json!({"label": "Brightness", "value": 68.0, "min": 0.0, "max": 100.0,
+                "step": 1.0, "suffix": " %", "commit": "release"})
+        );
+        let unknown = slider("b", "Brightness", None, 0.0, 100.0);
+        assert!(unknown["props"].get("value").is_none());
+        let ops = diff(&slider("b", "Brightness", Some(1.0), 0.0, 100.0), &unknown).unwrap();
+        assert_eq!(ops[0]["props"]["value"], Value::Null);
+        assert_eq!(
+            choice("c", "Effect", None, &["Solid", "Wave"])["props"],
+            json!({"label": "Effect", "options": ["Solid", "Wave"]})
+        );
+        assert_eq!(
+            color(
+                "k",
+                "Colour",
+                Some("#ff7a00"),
+                &[("Bandit orange", "#ff7a00")],
+                false
+            )["props"],
+            json!({"label": "Colour", "value": "#ff7a00", "picker": false,
+                "swatches": [{"name": "Bandit orange", "value": "#ff7a00"}]})
+        );
+        assert_eq!(
+            color("k", "Colour", None, &[], true)["props"],
+            json!({"label": "Colour"})
+        );
     }
 
     #[test]

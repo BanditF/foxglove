@@ -3183,6 +3183,23 @@ fn set_key_takes_the_press_from_the_window_and_saves_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `opens = "apps"` (v1.31): the Apps page, asked to focus Open on the app's own row.
+#[test]
+fn an_apps_target_opens_the_apps_page_at_the_apps_row() {
+    let ctx = ctx();
+    let dir = temp_dir("opens-apps");
+    let mut hub = hub_in(&dir, None);
+    let go = hideout_panels::Go::Open {
+        module: SUP.into(),
+        target: "apps".into(),
+    };
+    hub.go(&ctx, vec![go]);
+    assert_eq!(hub.tabs.active_id(), Some(&TabId::page("hub.modules")));
+    let row = ctx.data(|d| d.get_temp::<String>(crate::modules_list::focus_open_id()));
+    assert_eq!(row.as_deref(), Some(SUP));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A module with one action, for the Set key tests.
 fn keys_manifest() -> hideout_contract::module::Module {
     let toml = format!(

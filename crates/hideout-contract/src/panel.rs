@@ -182,10 +182,15 @@ fn longest_string(v: &serde_json::Value) -> usize {
     }
 }
 
-/// Whether `opens` is a button target (spec v1.4): `page`, `page#<node id>` or `settings`.
+/// Whether `opens` is a button target: `page`, `page#<node id>` or `settings` (spec v1.4),
+/// `apps` (the Apps page, at the module's own row) or `panel:<id>` (one of the module's own
+/// `page` panels, spec v1.31).
 pub fn opens_ok(opens: &str) -> bool {
+    if let Some(panel) = opens.strip_prefix("panel:") {
+        return crate::module::item_id_ok(panel);
+    }
     match opens.split_once('#') {
-        None => matches!(opens, "page" | "settings"),
+        None => matches!(opens, "page" | "settings" | "apps"),
         Some(("page", node)) => !node.is_empty() && node.len() <= 128 && !node.contains('#'),
         Some(_) => false,
     }
@@ -233,7 +238,49 @@ fn check_stream_props(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks the v1.4, v1.5 and v1.29 props of one node (§5.2): `tone` is a string; a button's
+/// Whether `v` is a colour as a swatch writes it: `#rrggbb`.
+fn hex_colour(v: &str) -> bool {
+    v.strip_prefix('#')
+        .is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Checks the v1.31 props of a `slider` and a `color` (§5.2): a slider's `name`, `suffix` and
+/// `commit` are strings and its `step` a number above 0; a colour's `label` and `name` are
+/// strings, its `picker` a boolean and its `swatches` a list of `{name, value}`, each with a
+/// non-empty name and a `#rrggbb` value.
+fn check_control_props(node: &Node) -> Result<(), String> {
+    let strings: &[&str] = match node.kind.as_str() {
+        "slider" => &["name", "suffix", "commit"],
+        "color" => &["label", "name"],
+        _ => return Ok(()),
+    };
+    for key in strings {
+        if node.props.get(*key).is_some_and(|v| !v.is_string()) {
+            return Err(format!("{key} is a string"));
+        }
+    }
+    if node.kind == "slider" {
+        if node.props.get("step").is_some_and(|v| !positive(v)) {
+            return Err("step is a number above 0".into());
+        }
+        return Ok(());
+    }
+    if node.props.get("picker").is_some_and(|v| !v.is_boolean()) {
+        return Err("picker is true or false".into());
+    }
+    let swatch = |s: &serde_json::Value| {
+        let text = |key: &str| s.get(key).and_then(|v| v.as_str());
+        text("name").is_some_and(|n| !n.trim().is_empty()) && text("value").is_some_and(hex_colour)
+    };
+    if let Some(list) = node.props.get("swatches") {
+        if !list.as_array().is_some_and(|a| a.iter().all(swatch)) {
+            return Err("swatches is a list of {name, value} with #rrggbb values".into());
+        }
+    }
+    Ok(())
+}
+
+/// Checks the v1.4, v1.5, v1.29 and v1.31 props of one node (§5.2): `tone` is a string; a button's
 /// `disabled` is a boolean; a button has at most one of `opens` (a target of its own module),
 /// `action` (an action id) and `launch` (a `[[launch]]` id, on the `page` panel only); the stream
 /// and size props of [`check_stream_props`]. `actions` and `launches` are the module's
@@ -251,7 +298,9 @@ fn check_props(
             return bad("tone is a string".into());
         }
     }
-    check_stream_props(node).or_else(bad)?;
+    check_stream_props(node)
+        .and_then(|()| check_control_props(node))
+        .or_else(bad)?;
     if node.kind != "button" {
         return Ok(());
     }
@@ -280,7 +329,9 @@ fn check_props(
     }
     if let Some(o) = opens {
         if !o.as_str().is_some_and(opens_ok) {
-            return bad(format!("opens {o} is not page, page#<node> or settings"));
+            return bad(format!(
+                "opens {o} is not page, page#<node>, settings, apps or panel:<id>"
+            ));
         }
     }
     if let Some(a) = action {

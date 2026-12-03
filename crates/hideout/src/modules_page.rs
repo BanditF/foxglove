@@ -1973,7 +1973,7 @@ impl hideout_shell::Page for ModulesPage {
             });
         }
         // After an update: the row takes the keyboard focus once, in this frame.
-        let focus_key = hideout_shell::egui::Id::new("hub.modules.focus_row");
+        let focus_key = hideout_shell::modules_list::focus_row_id();
         if let Some(id) = self.focus_row.take() {
             ui.data_mut(|d| d.insert_temp(focus_key, id));
         }

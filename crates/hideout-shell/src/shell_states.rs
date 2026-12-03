@@ -322,8 +322,8 @@ impl Hub {
 /// A quarantined module's tab words, after its title.
 pub(super) const QUARANTINED_TAB: &str = "Its page couldn't be shown";
 
-/// The Modules page's id (the hub's own page).
-const MODULES_PAGE: &str = "hub.modules";
+/// The Apps page's id (the hub's own page).
+pub(super) const MODULES_PAGE: &str = "hub.modules";
 
 /// Updating (hot swap): one muted line, "Updating… Your place on this page is kept." (the
 /// pop-outs plan's wording), a polite live region said once.
