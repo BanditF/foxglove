@@ -221,7 +221,7 @@
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "The lights show here once the keyboard reports them."
+                  "text": "This page updates once the keyboard reports."
                 },
                 "type": "label"
               }
@@ -492,14 +492,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -766,14 +766,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -1258,14 +1258,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -1550,14 +1550,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -1842,14 +1842,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -2127,14 +2127,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -2412,14 +2412,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -2706,14 +2706,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -2991,14 +2991,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -3290,14 +3290,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -3582,14 +3582,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -3885,14 +3885,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -4204,14 +4204,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -4523,14 +4523,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -4842,14 +4842,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -5152,14 +5152,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -5462,14 +5462,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -5765,14 +5765,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -6076,14 +6076,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -6387,14 +6387,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -6697,14 +6697,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -7016,14 +7016,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -7474,14 +7474,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -7940,14 +7940,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -8399,14 +8399,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -8857,14 +8857,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -9284,14 +9284,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -9594,14 +9594,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -10045,14 +10045,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -10510,14 +10510,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -10968,14 +10968,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -11426,14 +11426,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -11884,14 +11884,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -12311,14 +12311,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },
@@ -12358,7 +12358,7 @@
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "The lights show here once the keyboard reports them."
+                  "text": "This page updates once the keyboard reports."
                 },
                 "type": "label"
               }
@@ -12648,7 +12648,7 @@
                   {
                     "id": "lt-sweep",
                     "props": {
-                      "label": "Sweep the layer's colour across the lights",
+                      "label": "Sweep on layer change",
                       "value": true
                     },
                     "type": "toggle"
@@ -12815,7 +12815,7 @@
                   {
                     "id": "lt-sweep",
                     "props": {
-                      "label": "Sweep the layer's colour across the lights",
+                      "label": "Sweep on layer change",
                       "value": true
                     },
                     "type": "toggle"
@@ -13099,6 +13099,13 @@
                       "value": 2.0
                     },
                     "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour-label",
+                    "props": {
+                      "text": "Colour"
+                    },
+                    "type": "label"
                   },
                   {
                     "id": "lt-colour",
@@ -14512,14 +14519,14 @@
                 "props": {
                   "live": true,
                   "tone": "neutral",
-                  "value": "Shown, not changed here"
+                  "value": "Not changed here"
                 },
                 "type": "value"
               },
               {
                 "id": "lt-why",
                 "props": {
-                  "text": "Foxglove can't change this keyboard's lights from Hideout yet."
+                  "text": "Foxglove can't change this keyboard's lights from Hideout yet. Open Foxglove settings to change them."
                 },
                 "type": "label"
               },

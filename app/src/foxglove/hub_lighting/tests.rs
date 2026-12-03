@@ -309,7 +309,7 @@ fn named_state(name: &str) -> LightingView {
 
 #[test]
 fn waiting_for_the_first_report() {
-    let line = "The lights show here once the keyboard reports them.";
+    let line = "This page updates once the keyboard reports.";
     only_says(
         &named_state("waiting"),
         "Waiting for the keyboard",
@@ -634,10 +634,11 @@ fn lights_nobody_reports_can_still_be_changed() {
 
 #[test]
 fn a_keyboard_foxglove_cant_change_sends_to_settings() {
-    let line = "Foxglove can't change this keyboard's lights from Hideout yet.";
+    let line = "Foxglove can't change this keyboard's lights from Hideout yet. \
+        Open Foxglove settings to change them.";
     only_says(
         &read_only(),
-        "Shown, not changed here",
+        "Not changed here",
         "neutral",
         line,
         &[OPEN_LIGHTS],
@@ -645,7 +646,7 @@ fn a_keyboard_foxglove_cant_change_sends_to_settings() {
     // What the app registers until the writes are wired.
     only_says(
         &LightingView::facts(Some(true), None),
-        "Shown, not changed here",
+        "Not changed here",
         "neutral",
         line,
         &[OPEN_LIGHTS],
@@ -735,10 +736,7 @@ fn layers_are_named_and_mark_the_one_held() {
     assert_eq!(one["name"], "Layer 1 Nav colour");
     assert_eq!(one["value"], "#508c73");
     assert!(one.get("picker").is_none(), "layer colours keep the picker");
-    assert_eq!(
-        said(&t, "lt-sweep"),
-        "Sweep the layer's colour across the lights"
-    );
+    assert_eq!(said(&t, "lt-sweep"), "Sweep on layer change");
     assert_eq!(said(&t, "lt-sweep-help"), "Shows while a scene runs.");
     let mut l = layers();
     l.current = Some(9);
@@ -774,6 +772,58 @@ fn an_older_hub_gets_nothing_it_would_refuse_or_draw_at_the_minimum() {
             }
         }
     }
+}
+
+#[test]
+fn an_older_hub_gets_every_colour_with_its_words_and_never_an_unknown_one() {
+    for (name, mut v) in states() {
+        v.hub_1_8 = false;
+        v.layers = v.layers.or_else(|| Some(layers()));
+        let t = tree(&v);
+        let all = nodes(&t);
+        for (i, n) in all.iter().enumerate() {
+            if n["type"] != "color" {
+                continue;
+            }
+            assert!(n["props"]["value"].is_string(), "{name}: {n}");
+            let id = format!("{}-label", n["id"].as_str().unwrap());
+            assert_eq!(all[i - 1]["id"], id.as_str(), "{name}");
+            assert_eq!(said(&t, &id), said(&t, n["id"].as_str().unwrap()), "{name}");
+        }
+    }
+    let mut unknown = unreadable();
+    unknown.read = true;
+    unknown.hub_1_8 = false;
+    let t = tree(&unknown);
+    assert!(find(&t, "lt-colour").is_none());
+    assert_eq!(said(&t, "lt-colour-missing"), "Colour: not reported yet");
+    // From 1.8 the control words itself.
+    unknown.hub_1_8 = true;
+    let t = tree(&unknown);
+    assert!(find(&t, "lt-colour").is_some_and(|c| c["props"].get("value").is_none()));
+    assert!(find(&t, "lt-colour-label").is_none());
+}
+
+#[test]
+fn another_try_is_offered_only_where_it_could_work() {
+    let failed = Some(Failure::Failed("the keyboard didn't answer".into()));
+    for (name, mut v) in states() {
+        v.failed.clone_from(&failed);
+        let t = tree(&v);
+        let blocked = v.paused || find(&t, "lt-effect").is_none() && find(&t, "lt-on").is_none();
+        if blocked {
+            assert!(find(&t, "lt-retry").is_none(), "{name}");
+        }
+    }
+    let t = tree(&LightingView {
+        failed,
+        ..paused(true)
+    });
+    assert_eq!(
+        said(&t, "lt-result"),
+        "Couldn't change the lights: the keyboard didn't answer."
+    );
+    assert_eq!(controls_of(&t), ["lt-resume"]);
 }
 
 #[test]

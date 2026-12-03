@@ -204,6 +204,52 @@ fn a_slider_takes_the_width_of_its_column_and_shares_a_row() {
 }
 
 #[test]
+fn sliders_in_columns_side_by_side_all_stay_on_the_page() {
+    let column = |c: &str, s: &str| {
+        let mut slider = slider(json!({"suffix": " %"}))[0].clone();
+        slider["id"] = json!(s);
+        json!({"type": "column", "id": c, "children": [slider]})
+    };
+    for kind in ["row", "grid"] {
+        let beside = json!([{"type": kind, "id": "r",
+            "children": [column("a", "s"), column("b", "s2")]}]);
+        let Some(page) = Page::new(beside) else {
+            return;
+        };
+        for id in ["s", "s2"] {
+            let r = page.rects[id];
+            assert!(r.right() <= 600.0, "{kind} {id}: {r:?}");
+        }
+        assert!(page.rail_width() < 150.0, "{kind}: {}", page.rail_width());
+    }
+}
+
+#[test]
+fn a_slider_with_no_step_keeps_room_for_its_decimals() {
+    let mut nodes = slider(json!({"max": 1, "value": 0, "suffix": " %", "commit": "release"}));
+    nodes[0]["props"].as_object_mut().unwrap().remove("step");
+    let Some(mut page) = Page::new(nodes) else {
+        return;
+    };
+    let (from, to) = (page.rail("s", 0.1), page.rail("s", 0.637));
+    page.press(from, true);
+    page.frame(vec![egui::Event::PointerMoved(to)]);
+    let said = page
+        .nodes
+        .iter()
+        .find(|n| n.role() == Role::Slider)
+        .and_then(|n| n.value())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        said.len() >= "0.63 %".len(),
+        "the drag shows decimals: {said}"
+    );
+    let right = page.rects["s"].right();
+    assert!(right <= 600.0 - 8.0, "{said}: {right}");
+}
+
+#[test]
 fn a_release_slider_sends_once_when_let_go_and_once_a_key_step() {
     let Some(mut page) = Page::new(slider(json!({"commit": "release"}))) else {
         return;

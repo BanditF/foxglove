@@ -42,7 +42,7 @@ pub const MORE: &str = "lt-more";
 pub mod words {
     pub const INTRO: &str = "Changes show on the keyboard at once.";
     pub const WAITING: &str = "Waiting for the keyboard";
-    pub const WAITING_LINE: &str = "The lights show here once the keyboard reports them.";
+    pub const WAITING_LINE: &str = "This page updates once the keyboard reports.";
     pub const NOT_CONNECTED: &str = "Not connected";
     pub const TURN_ON: &str = "Turn it on or plug it in.";
     pub const OFF: &str = "Off";
@@ -55,9 +55,9 @@ pub mod words {
     pub const NOT_REPORTED: &str = "Lights not reported";
     pub const NOT_REPORTED_LINE: &str =
         "This keyboard's firmware doesn't report its lights. Changes still go to it.";
-    pub const SHOWN_ONLY: &str = "Shown, not changed here";
-    pub const SHOWN_ONLY_LINE: &str =
-        "Foxglove can't change this keyboard's lights from Hideout yet.";
+    pub const SHOWN_ONLY: &str = "Not changed here";
+    pub const SHOWN_ONLY_LINE: &str = "Foxglove can't change this keyboard's lights from \
+         Hideout yet. Open Foxglove settings to change them.";
     pub const WINDOWS_THROUGH: &str =
         "Windows Dynamic Lighting is drawing the lights. Your changes show through it.";
     pub const WINDOWS_AFTER: &str =
@@ -92,10 +92,10 @@ pub mod words {
     pub const LAYERS: &str = "Layers";
     pub const LAYERS_HELP: &str = "Each layer's colour shows in the layer overlay and the \
          layer sweep.";
-    pub const SWEEP: &str = "Sweep the layer's colour across the lights";
+    pub const SWEEP: &str = "Sweep on layer change";
     pub const SWEEP_HELP: &str = "Shows while a scene runs.";
-    /// A slider's missing reading, as a hub before 1.8 is told it (1.8 words it itself).
-    pub const SLIDER_MISSING: &str = "not reported yet";
+    /// A missing reading, as a hub before 1.8 is told it in a control's place.
+    pub const MISSING: &str = "not reported yet";
 
     pub fn own_colours(effect: &str) -> String {
         format!("{effect} makes its own colours. Brightness and speed still apply.")
@@ -359,9 +359,9 @@ pub fn tree(v: &LightingView) -> Value {
             kids.push(live(ui::value("lt-state", &value, tone)));
             kids.push(ui::label("lt-why", &line));
             kids.extend(next);
-            // A refusal while the keyboard is there still shows.
+            // A refusal while the keyboard is there still shows; another try couldn't work.
             if v.connected == Some(true) {
-                result(v, None, &mut kids);
+                result(v, None, false, &mut kids);
             }
         }
         Body::Controls(card) => controls(v, card, &mut kids),
@@ -369,8 +369,8 @@ pub fn tree(v: &LightingView) -> Value {
     ui::column("lt-page", kids)
 }
 
-/// The last change that didn't happen, and **Try again**.
-fn result(v: &LightingView, shows: Option<String>, kids: &mut Vec<Value>) {
+/// The last change that didn't happen, and **Try again** where another try could work.
+fn result(v: &LightingView, shows: Option<String>, retry: bool, kids: &mut Vec<Value>) {
     let Some(failed) = &v.failed else {
         return;
     };
@@ -379,6 +379,9 @@ fn result(v: &LightingView, shows: Option<String>, kids: &mut Vec<Value>) {
         Failure::Failed(reason) => words::failed(reason),
     };
     kids.push(live(ui::value("lt-result", &line, "attention")));
+    if !retry {
+        return;
+    }
     let mut retry = ui::event_button("lt-retry", words::TRY_AGAIN);
     retry["props"]["focus_after"] = json!("lt-result");
     kids.push(retry);
@@ -411,7 +414,7 @@ fn controls(v: &LightingView, card: &lp::View, kids: &mut Vec<Value>) {
         } else {
             ui::label("lt-resume-help", w::RESUME_TRAY)
         });
-        result(v, shows, kids);
+        result(v, shows, false, kids);
         return;
     }
     if state.is_none() {
@@ -430,10 +433,10 @@ fn controls(v: &LightingView, card: &lp::View, kids: &mut Vec<Value>) {
         kids.push(ui::label("lt-scene", w::SCENE));
         kids.push(ui::event_button("lt-stop-scene", w::STOP_SCENE));
     }
-    result(v, shows, kids);
+    result(v, shows, true, kids);
     kids.push(keyboard(v, card));
     if let Some(layers) = &v.layers {
-        kids.push(layer_section(layers));
+        kids.push(layer_section(layers, v.hub_1_8));
     }
     kids.push(ui::event_button(MORE, w::MORE));
 }
@@ -539,13 +542,21 @@ fn colour(
             .find(|(_, c)| lp::is_swatch((h.hue, h.sat), *c))
             .map_or_else(|| hex(rgb(h.hue, h.sat)), |(_, c)| hex(*c))
     });
-    kids.push(ui::color(
-        "lt-colour",
-        w::COLOUR,
-        current.as_deref(),
-        &offered,
-        false,
-    ));
+    // A hub before 1.8 draws no words for a colour, and black for one it isn't given.
+    if v.hub_1_8 || current.is_some() {
+        if !v.hub_1_8 {
+            kids.push(ui::label("lt-colour-label", w::COLOUR));
+        }
+        kids.push(ui::color(
+            "lt-colour",
+            w::COLOUR,
+            current.as_deref(),
+            &offered,
+            false,
+        ));
+    } else {
+        kids.push(missing("lt-colour", w::COLOUR));
+    }
     kids.push(ui::toggle("lt-custom", w::CUSTOM, v.custom_open));
     if v.custom_open {
         let hue = left.map(|h| h.hue).filter(|h| *h < 360);
@@ -580,8 +591,7 @@ fn slider(
     suffix: &str,
 ) -> Value {
     if value.is_none() && !v.hub_1_8 {
-        let line = format!("{label}: {}", words::SLIDER_MISSING);
-        return ui::label(&format!("{id}-missing"), &line);
+        return missing(id, label);
     }
     ui::on_release(ui::suffixed(
         ui::stepped(ui::slider(id, label, value, min, max), 1.0),
@@ -589,8 +599,14 @@ fn slider(
     ))
 }
 
+/// "Brightness: not reported yet", in the place of the control `id`.
+fn missing(id: &str, label: &str) -> Value {
+    let line = format!("{label}: {}", words::MISSING);
+    ui::label(&format!("{id}-missing"), &line)
+}
+
 /// The layers' colours and the sweep's switch.
-fn layer_section(l: &Layers) -> Value {
+fn layer_section(l: &Layers, hub_1_8: bool) -> Value {
     use words as w;
     let mut kids = vec![ui::label("lt-layers-help", w::LAYERS_HELP)];
     for (i, colour) in l.colours.iter().enumerate() {
@@ -616,6 +632,10 @@ fn layer_section(l: &Layers) -> Value {
             .current
             .is_some_and(|c| usize::from(c) == i || (last && usize::from(c) > i));
         let words = if now { format!("{words} (now)") } else { words };
+        // A hub before 1.8 draws a colour without its words.
+        if !hub_1_8 {
+            kids.push(ui::label(&format!("lt-layer-{i}-label"), &words));
+        }
         let node = ui::color(
             &format!("lt-layer-{i}"),
             &words,
