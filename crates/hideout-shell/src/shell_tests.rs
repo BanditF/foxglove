@@ -7695,13 +7695,24 @@ fn a_refusal_shows_on_a_page_scrolled_to_its_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A meter's track is `extreme_bg_color` where a page or the flyout draws; text inputs keep the
-/// surface fill there (#1689).
+/// A meter's track is `extreme_bg_color` where a page or the flyout draws; text inputs keep
+/// their own fill there: the surface on a page, the page colour on the flyout (#1689).
 #[test]
-fn text_inputs_keep_the_surface_fill_inside_a_page() {
+fn text_inputs_keep_their_fill_where_the_track_is_set() {
     for t in [theme::LIGHT, theme::DARK] {
         let mut v = visuals(&t);
         v.extreme_bg_color = c(theme::meter_track(&t, t.bg));
         assert_eq!(v.text_edit_bg_color(), c(t.surface));
+        let ctx = ctx();
+        let mut panels = PanelHost::default();
+        let (mut layout, mut editing) = (TrayLayout::default(), false);
+        let mut fill = None;
+        let _ = ctx.run(input(flyout::WIDTH, 360.0, vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                flyout_panel(ui, &mut panels, &mut layout, &mut editing, &t, None);
+                fill = Some(ui.visuals().text_edit_bg_color());
+            });
+        });
+        assert_eq!(fill, Some(c(t.bg)));
     }
 }

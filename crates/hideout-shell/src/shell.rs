@@ -1105,6 +1105,8 @@ fn flyout_panel(
 ) -> (hideout_panels::tray::TrayReport, f32, bool) {
     // A meter's track is `extreme_bg_color`; here it lies on the flyout's surface.
     ui.visuals_mut().extreme_bg_color = c(theme::meter_track(t, t.surface));
+    // A text input on the flyout's surface keeps the page colour, so it stands out.
+    ui.visuals_mut().text_edit_bg_color = Some(c(t.bg));
     let now = std::time::Instant::now();
     // Measured on a child: a panel's own rect is the whole window.
     let mut review = false;
