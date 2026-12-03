@@ -981,14 +981,31 @@ fn locked(store: Store) -> std::sync::MutexGuard<'static, pairing::Pairing> {
     store.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The port the feed asks for. A lab or test run never takes the default port, which is the
+/// user's own Foxglove's: it asks the system for a free one (0), said in its "live feed on" log
+/// line. Any other port its settings name is kept.
+fn bind_port(lab_run: bool, saved: u16) -> u16 {
+    if lab_run && saved == DEFAULT_PORT {
+        0
+    } else {
+        saved
+    }
+}
+
 fn listen_in(s: &LiveSettings, store: Store, lookup: Arc<dyn PeerLookup>) -> Result<(), String> {
     stop();
-    let listener = TcpListener::bind(("127.0.0.1", s.port))
-        .map_err(|e| format!("Can't listen on 127.0.0.1:{}: {e}", s.port))?;
+    let asked = bind_port(super::lab_run::lab_run(), s.port);
+    let listener = TcpListener::bind(("127.0.0.1", asked))
+        .map_err(|e| format!("Can't listen on 127.0.0.1:{asked}: {e}"))?;
+    // The port it got: with `asked` 0 the system chose one.
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Can't listen on 127.0.0.1: {e}"))?
+        .port();
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
-    set_status(format!("Listening on 127.0.0.1:{}", s.port));
-    eprintln!("Foxglove: live feed on 127.0.0.1:{}", s.port);
+    set_status(format!("Listening on 127.0.0.1:{port}"));
+    eprintln!("Foxglove: live feed on 127.0.0.1:{port}");
     // A verified feed admits tickets only: the stored token is blank, and the store says so.
     let token = if s.ticket_verified {
         String::new()
@@ -1006,7 +1023,7 @@ fn listen_in(s: &LiveSettings, store: Store, lookup: Arc<dyn PeerLookup>) -> Res
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running {
         tx: tx.clone(),
         stop,
-        port: s.port,
+        port,
         accept,
         store,
     });
@@ -1022,7 +1039,7 @@ fn listen_in(s: &LiveSettings, store: Store, lookup: Arc<dyn PeerLookup>) -> Res
         let rx = rx.lock().unwrap_or_else(|e| e.into_inner());
         run(&rx, &tx, &key_generation)
     });
-    super::wallpaper_sync::live(Some(s.port));
+    super::wallpaper_sync::live(Some(port));
     Ok(())
 }
 
@@ -2562,6 +2579,16 @@ mod tests {
         let mut restarted = None;
         assert_eq!(cached(&mut restarted, load).token, token);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A normal run listens where its settings say; a lab or test run leaves the default port to
+    /// the user's own Foxglove.
+    #[test]
+    fn a_lab_run_never_asks_for_the_users_feed_port() {
+        assert_eq!(bind_port(false, DEFAULT_PORT), DEFAULT_PORT);
+        assert_eq!(bind_port(false, 9000), 9000);
+        assert_eq!(bind_port(true, DEFAULT_PORT), 0);
+        assert_eq!(bind_port(true, 9000), 9000);
     }
 
     #[test]

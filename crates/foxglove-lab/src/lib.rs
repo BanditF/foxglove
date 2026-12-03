@@ -3,6 +3,8 @@ pub mod app_api;
 pub mod appdata;
 pub mod behaviors;
 pub mod changes;
+#[cfg(windows)]
+mod desk;
 pub mod health;
 pub mod host;
 pub mod host_lights;

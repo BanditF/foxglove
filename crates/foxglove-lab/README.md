@@ -75,6 +75,10 @@ BLOCKED.
 The runner keeps this mutex open throughout the run, excluding another runner
 and preventing the desktop app from starting during the test.
 
+Keyboard runs also hold the real desktop (`Local\Foxglove.Lab.RealDesk`, shared with the lab
+scripts): a run that finds it held waits for it, then asks `scripts/ops/game-check.ps1` again
+(docs/hideout-lab.md "Three lanes").
+
 ## Behavior IDs
 
 IDs are **not constants**: they belong to the flashed keyboard's Studio build.

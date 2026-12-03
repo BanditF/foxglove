@@ -74,6 +74,7 @@ PASSES = {
     'FOXGLOVE_SLOT_READ_SLOT': "the lab tool's place for one case",
     'FOXGLOVE_LAB_CARDS': 'a folder whose files raise knob cards, in a lab build with the real-windows switch only; opens no device',
     'FOXGLOVE_LAB_INJECTIONS': "the lab's record of the input it sent itself",
+    'FOXGLOVE_LAB_REALDESK_HELD': "the ids of the lab scripts above a process: a child of the real desktop's holder works in its turn",
     'FOXGLOVE_LAB_TEST_DIR': "set by the lab tool's own tests",
     'FOXGLOVE_UPDATE_KEY': 'read by the release signer, not the app',
     'FOXGLOVE_SIGN_PASSWORD': 'read by the add-on signer, not the app',

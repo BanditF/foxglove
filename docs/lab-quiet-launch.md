@@ -31,7 +31,7 @@ Parameters: `-Exe` (absolute drive path, required), `-ArgList` (alias `-Args`) /
 (default: the exe's folder), `-Env` / `-EnvJson` (laid over the current environment, so
 `FOXGLOVE_CONFIG_DIR` isolation works; NUL in a value is refused), `-TimeoutSec` (hard limit, 1..3600,
 default 120), `-Run` (repeatable from `-Command`), `-RunTimeoutSec` (per run, default 60), `-Keep`
-(stay up after the `-Run`s until exit/stop/limit), `-AllowRunning` (see below), `-DesktopName`
+(stay up after the `-Run`s until exit/stop/limit), `-AllowRunning` and `-OwnConfig` (see below), `-DesktopName`
 (`ql-` plus 4..24 lowercase letters or digits; default random), `-ReadyEvent`
 (`Local\quiet-launch-<name>`, set once the child runs), `-OutFile` (also append the printed lines).
 
@@ -79,11 +79,17 @@ visible to UIA; only the `-Run` powershell helper gets SW_HIDE.
 
 The private desktop only isolates windows the child creates itself. These go around it:
 
-- **A copy already running.** Single-instance apps (Foxglove: `Local\Foxglove.Panel`) hand off to the
+- **A copy already running.** Single-instance apps (Foxglove: one instance per settings folder) hand off to the
   running instance, which shows itself or takes the foreground on the user's desktop. The launcher
   therefore **refuses when a process with the same image name already runs** (exact name, no
   wildcard; `-AllowRunning` overrides for programs that are not single-instance). It cannot see a
   copy that starts later, or one under another image name.
+- **`-OwnConfig`** lifts that refusal for a lab Foxglove that cannot reach the other copy: the image
+  is `foxglove.exe` and carries the lab build mark, `FOXGLOVE_CONFIG_DIR` (from `-Env`, else
+  inherited) is an existing folder that is not the user's own, and no real mic, keyboard, lights or
+  tray switch is set. Its single-instance and local API names are then its own. The launch is marked
+  as a lane (`Local\Foxglove.Lab.Lane.<pid>`), which a run on the real desktop leaves running. Anything
+  else is refused as without the switch.
 - **URLs and files opened with ShellExecute** hand off to a running browser or Explorer on the default
   desktop. Lab programs must not open links or documents.
 - **Toast notifications and DCOM out-of-process servers** are shown by the user's shell/session. A

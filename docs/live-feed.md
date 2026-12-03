@@ -37,7 +37,9 @@ program that shows the wallpaper.
   each wallpaper whose manifest supports `foxglove_live` the port as the `foxglove_live`
   property through Wallpaper Engine's command line (`wallpaper_sync`), and sends `0` when it
   stops. The wallpaper connects when that property changes, so nothing retries on a timer. A
-  client outside Wallpaper Engine uses the configured port.
+  client outside Wallpaper Engine uses the configured port. A lab or test run never takes `8768`
+  from the user's own Foxglove: with that port in its settings it listens on a free one, named in
+  its `live feed on` log line.
 - **A wrong or old token:** a browser can't see the HTTP status of a refused upgrade (its
   `onclose` only says 1006), so for a local client (Origin `null`, `file://` or none) with a
   wrong or missing token the upgrade completes, Foxglove sends `{"t":"refused","why":"token"}`

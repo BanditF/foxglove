@@ -13,7 +13,8 @@ sys.path.append(str(REPO / 'scripts'))
 import appdata_redirect  # noqa: E402  (#894, shared with the flasher)
 import foxglove_build_mark  # noqa: E402  (#1449: a lab build is never the user's app)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import lab_env  # noqa: E402  (what a lab app is started with, #1528)
+import lab_env
+import realdesk  # noqa: E402  (what a lab app is started with, #1528)
 
 # Absolute even when CARGO_TARGET_DIR is relative: it is relative to the repository root, as cargo
 # runs there (#618: a relative tool path crashed overlay_tray's lab cases).
@@ -205,13 +206,15 @@ def record_injection(start, end, before, what, path=None):
 
 @contextmanager
 def injecting(what, path=None):
-    """Records the input made inside the block as the harness's (the rule above)."""
-    before, _ = user_last_input(last_input(), injections(path))
-    start = time.time()
-    try:
-        yield
-    finally:
-        record_injection(start, time.time(), before, what, path)
+    """Records the input made inside the block as the harness's (the rule above). The block holds
+    the real desktop (realdesk): one lab run's input at a time."""
+    with realdesk.real_desktop(what):
+        before, _ = user_last_input(last_input(), injections(path))
+        start = time.time()
+        try:
+            yield
+        finally:
+            record_injection(start, time.time(), before, what, path)
 
 
 def require_user_idle(seconds):
@@ -543,8 +546,9 @@ PIPE = lab_env.own_pipe(os.environ.get('USERNAME', ''))
 
 def users_env():
     """This process's environment without any local API name: what the user's own Foxglove is
-    started again with, so it serves its own name whatever this run, or the shell, had set."""
-    return {k: v for k, v in os.environ.items() if k.upper() != 'FOXGLOVE_PIPE'}
+    started again with, so it serves its own name whatever this run, or the shell, had set. Nor
+    does it count as a child of this run where the real desktop is concerned."""
+    return {k: v for k, v in os.environ.items() if k.upper() not in ('FOXGLOVE_PIPE', realdesk.HELD)}
 
 
 def say_if_possible(line):
@@ -897,16 +901,23 @@ def start_guard(app_pid, previous):
 
 
 class App:
-    """Runs the build under test with `env`; stops the user's Foxglove for the duration. The build
-    is a lab build, unless the case says `release`: then it must be a new release build, which
-    gives an outside tool only what the user allowed (#1449)."""
+    """Runs the build under test with `env`. The build is a lab build, unless the case says
+    `release`: then it must be a new release build, which gives an outside tool only what the user
+    allowed (#1449).
+
+    A case that asks for something of the real PC (`real_keyboard=True`, ...) takes the real desktop
+    (realdesk) and stops the user's Foxglove for the duration. One that asks for nothing runs beside
+    the user's Foxglove and other lab apps: its own settings folder, local API name and feed port."""
 
     release = False
+    desk = True           # whether the case asked for something of the real PC
+    hold = lane = None    # its share of the real desktop; or what unmarks a lab app that has none
 
     def __init__(self, exe, cfg, env=None, plugins=(), real_mic=False, real_keyboard=False, real_lights=False,
                  real_windows=False, real_tray=False, release=False):
         self.exe, self.cfg, self.plugins = tool(exe, '--app'), cfg, plugins
         self.release = release
+        self.desk = bool(real_mic or real_keyboard or real_lights or real_windows or real_tray)
         # The lab's launch marker (FOXGLOVE_APP_OK=1) rides with the temp settings folder: together they
         # are a lab run to the app, and a lab build's pipe then gives the harness the free permissions
         # and LAB_PERMISSIONS without a dialog (docs/local-api.md, #1449). __enter__ refuses to start
@@ -928,13 +939,29 @@ class App:
             raise RuntimeError('a lab app of this run is still up: leave it before starting another')
         # Which build it is, before the user's app is stopped.
         (require_release_build if self.release else require_lab_build)(self.exe)
+        if not self.desk:
+            self.previous = []  # nothing of the user's is stopped, so there is nothing to give back
+            self._launch()
+            return self
+        self.hold = realdesk.acquire('a lab app on the real desktop')
+        try:
+            self._clear_the_desk()
+            self._launch()
+        except BaseException:
+            self._leave_the_desk()
+            raise
+        return self
+
+    def _clear_the_desk(self):
+        """Stops the user's Foxglove, and the add-ons the case names, keeping what to start again."""
         # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
         # sessions' work and must never be stopped.
         # Then a wait on those processes' own exit (an event, at most 20 s) in place of a fixed 2 s:
         # the test app must not start while the user's still holds the keyboard's HID handles.
-        # A lab build left running (#1449) is stopped with the rest and not kept for later.
+        # A lab build left running (#1449) is stopped with the rest and not kept for later. A lab app
+        # that uses nothing of the real PC (realdesk.mark_lane) is another lane's: it stays.
         try:
-            stopped = ps("$p = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue); "
+            stopped = ps(f"$p = @(Get-Process -Name foxglove -ErrorAction SilentlyContinue | {realdesk.NOT_A_LANE}); "
                          "$p | % { $_.Path }; $p | Stop-Process -Confirm:$false; "
                          "$p | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue")
         except subprocess.TimeoutExpired as e:
@@ -945,8 +972,11 @@ class App:
         self.previous = without_lab_builds([p for p in stopped.splitlines() if p.strip()])
         for p in self.plugins:
             kill(p)
-        self._launch()
-        return self
+
+    def _leave_the_desk(self):
+        hold, self.hold = self.hold, None
+        if hold:
+            hold.release()
 
     def _launch(self):
         """Starts the test app and its restore guard."""
@@ -958,6 +988,8 @@ class App:
         except OSError:
             self.restore()  # no test app: the user's comes straight back
             raise
+        if not self.desk:
+            self.lane = realdesk.mark_lane(self.proc.pid)
         self.stopped = False
         self.guard = start_guard(self.proc.pid, self.previous)
 
@@ -1005,7 +1037,12 @@ class App:
         except subprocess.TimeoutExpired:
             self.proc.kill()
         time.sleep(1)
-        for p in self.plugins:  # a hard-stopped app can leave its plugin until the plugin notices
+        lane, self.lane = self.lane, None
+        if lane:
+            lane()
+        # A hard-stopped app can leave its plugin until the plugin notices. By name only where this
+        # run has the desk: beside the user's Foxglove that name may be the user's add-on.
+        for p in self.plugins if self.desk else ():
             kill(p)
 
     def restore(self):
@@ -1014,13 +1051,16 @@ class App:
         previous, self.previous = self.previous, []
         if os.environ.get('FOXGLOVE_PIPE') == PIPE:
             del os.environ['FOXGLOVE_PIPE']  # the lab app is gone: clients ask the user's again
-        previous = give_back(previous)
-        if not previous:
-            return []
-        time.sleep(5)
-        alive = running_apps(previous)
-        print('restored:', alive if alive == previous else f'{alive} of {previous} (check!)', flush=True)
-        return alive
+        try:
+            previous = give_back(previous)
+            if not previous:
+                return []
+            time.sleep(5)
+            alive = running_apps(previous)
+            print('restored:', alive if alive == previous else f'{alive} of {previous} (check!)', flush=True)
+            return alive
+        finally:
+            self._leave_the_desk()  # last: the next run finds the user's app running again
 
 
 def feed_messages(port, token, seconds, alive=None):

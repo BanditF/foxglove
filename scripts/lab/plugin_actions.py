@@ -24,10 +24,12 @@ from labkit import (PIPE, REPO, TARGET, give_back, ps, said_before_timeout, ligh
                     require_real_keyboard, rgb, start_guard, temp_folder, tool_arg, underglow_way_back)  # tool_arg: absolute paths, relative ones from the repo root (#618)
 import appdata_redirect  # in scripts/, which labkit puts on the path: after labkit
 import lab_env
+import realdesk
 PLUGIN = 'org.foxglove.focus-timer'
 # Exactly the app's process name: test binaries such as foxglove_plugin_host-*.exe are other
 # sessions' work and must never be stopped.
-STOP_FOXGLOVE = "Get-Process -Name foxglove -ErrorAction SilentlyContinue | % { $_.Path; Stop-Process -Id $_.Id -Confirm:$false }"
+STOP_FOXGLOVE = (f"Get-Process -Name foxglove -ErrorAction SilentlyContinue | {realdesk.NOT_A_LANE} | "
+                 "% { $_.Path; Stop-Process -Id $_.Id -Confirm:$false }")
 KEY_CHECKS = ('keyboard taps F13 (D7 02 &kp F13) and the timer pauses', 'paused timer holds still',
               'a second F13 resumes it', 'resumed timer counts down')
 
@@ -118,6 +120,7 @@ def kill_plugin():  # a hard-stopped app leaves its plugin running until its nex
                     'Get-Process focus-timer -ErrorAction SilentlyContinue | Stop-Process -Force'], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
+desk = realdesk.acquire('the key-triggered action check')  # the real keyboard, and the user's app stopped
 original = rgb(args.lab, dict(os.environ))  # before anything is stopped: no reading, no run
 print('lights before:', original, flush=True)
 if len(original) != 2:
@@ -176,6 +179,7 @@ finally:
     finally:
         restored = give_back(previous)  # to the tray, on the user's own name; never a lab build
         print('restored:', restored, flush=True)
+        desk.release()
 failed = not results or not all(results)
 print('RESULT', 'FAIL' if failed else 'BLOCKED' if blocked_checks else 'PASS')
 sys.exit(1 if failed else 2 if blocked_checks else 0)

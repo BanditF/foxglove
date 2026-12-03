@@ -210,7 +210,8 @@ class OwnApiName(unittest.TestCase):
 
         with Shell(FOXGLOVE_PIPE=None):
             self.assertEqual(labkit.api_pipe(), labkit.USER_PIPE)
-            self.assertEqual(labkit.users_env(), dict(os.environ))
+            own = {k: v for k, v in os.environ.items() if k != 'FOXGLOVE_LAB_REALDESK_HELD'}  # this run's lab chain
+            self.assertEqual(labkit.users_env(), own)
 
     def test_every_restart_of_the_users_app_drops_the_lab_name(self):
         """The user's app is started again from its saved paths (`Popen([p`): always to the tray,

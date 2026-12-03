@@ -346,20 +346,30 @@ mod native {
     }
     /// One foxglove-lab at a time on the keyboard: two runners interleaving requests on the same
     /// link make each other's steps fail ("no reply"). A named mutex is released by Windows
-    /// when its owner exits, so a crashed run never leaves a stale lock.
-    pub struct LabLock(HANDLE);
+    /// when its owner exits, so a crashed run never leaves a stale lock. The run holds the real
+    /// desktop too ([`crate::desk`]): the keyboard, sound and lights are on it.
+    pub struct LabLock {
+        lab: HANDLE,
+        _desk: crate::desk::Desk,
+    }
     impl Drop for LabLock {
         fn drop(&mut self) {
             unsafe {
-                let _ = ReleaseMutex(self.0);
-                let _ = CloseHandle(self.0);
+                let _ = ReleaseMutex(self.lab);
+                let _ = CloseHandle(self.lab);
             }
         }
     }
     pub fn lab_lock(wait: Duration) -> Result<LabLock> {
+        // The desktop first: a script that holds it starts this tool, which must not meet a run
+        // that holds the tool's lock and waits for that script's desktop.
+        let desk = crate::desk::real_desktop(wait)?;
         unsafe {
             let h = CreateMutexW(None, false, w!("Local\\Foxglove.Lab"))?;
-            let lock = LabLock(h);
+            let lock = LabLock {
+                lab: h,
+                _desk: desk,
+            };
             let mut status = WaitForSingleObject(h, 0);
             if status.0 == 0x102 {
                 eprintln!("waiting for another foxglove-lab run to finish...");

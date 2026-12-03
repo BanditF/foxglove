@@ -1,4 +1,5 @@
-//! The local API's named pipe on Windows: `\\.\pipe\foxglove-<user>`.
+//! The local API's named pipe on Windows: `\\.\pipe\foxglove-<user>`, with a suffix for a copy
+//! that runs on another settings folder ([`name`]).
 //!
 //! - Only the current user (and SYSTEM) can open it: the pipe's DACL grants the owner, nobody
 //!   else, and remote clients are rejected.
@@ -8,6 +9,7 @@
 //!   a read is pending). Nothing polls: a waiting listener or reader sleeps in the kernel.
 
 use std::io::{self, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hideout_tool_id::{PeerLookup, SystemLookup};
@@ -28,11 +30,20 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::CreateEventW;
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-/// The pipe's name for the current user. `FOXGLOVE_PIPE` may name a lab copy's own pipe, the
-/// default name plus a folder suffix (`foxglove-<user>.<hex>`, G2): anything else is ignored, so
-/// the variable can't point a copy at another program's pipe or at the plain default.
+/// The pipe's name for this process. A normal run (no `FOXGLOVE_CONFIG_DIR`, or the user's own
+/// settings folder) has `\\.\pipe\foxglove-<user>`. A copy on any other settings folder (a lab or
+/// test copy) has that name plus `.` and 16 hex digits for the folder, so it and every client
+/// started with the same folder meet, beside the user's own and beside other copies.
+/// `FOXGLOVE_PIPE` may name a suffixed name instead (G2): anything else is ignored, so the
+/// variable can't point a copy at another program's pipe or at the plain default.
 pub fn name() -> String {
-    pick(std::env::var("FOXGLOVE_PIPE").ok().as_deref())
+    pick(
+        std::env::var("FOXGLOVE_PIPE").ok().as_deref(),
+        std::env::var_os("FOXGLOVE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .as_deref(),
+        std::env::var_os("APPDATA").map(PathBuf::from).as_deref(),
+    )
 }
 
 fn default_name() -> String {
@@ -44,17 +55,57 @@ fn default_name() -> String {
     format!(r"\\.\pipe\foxglove-{user}")
 }
 
-fn pick(asked: Option<&str>) -> String {
+/// [`name`]'s rule: what `FOXGLOVE_PIPE` asks, the settings folder the run was pointed at (if
+/// any), and the user's roaming application data folder.
+fn pick(asked: Option<&str>, config_dir: Option<&Path>, appdata: Option<&Path>) -> String {
     let default = default_name();
-    match asked {
-        Some(a) => match a.strip_prefix(&format!("{default}.")) {
-            Some(rest) if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric()) => {
-                a.to_string()
-            }
-            _ => default,
-        },
-        None => default,
+    if let Some(a) = asked {
+        let suffix = a.strip_prefix(&format!("{default}."));
+        if suffix.is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric())) {
+            return a.to_string();
+        }
     }
+    match config_dir {
+        Some(dir) if !users_own_folder(dir, appdata) => {
+            format!("{default}.{:016x}", fnv1a(folder_key(dir).as_bytes()))
+        }
+        _ => default,
+    }
+}
+
+/// `dir` is the user's settings folder (`<appdata>\Foxglove\config`) or the folder that holds it:
+/// equal, nothing wider (the app's lab rule, `lab_run`). Without `appdata` no folder is.
+fn users_own_folder(dir: &Path, appdata: Option<&Path>) -> bool {
+    appdata.is_some_and(|a| {
+        let own = a.join("Foxglove");
+        let key = folder_key(dir);
+        key == folder_key(&own) || key == folder_key(&own.join("config"))
+    })
+}
+
+/// One spelling per folder, as the hub's folder names have it: its canonical path when it exists
+/// (else the absolute path), without the `\\?\` prefix, lower case, `/` separators, no
+/// trailing `/`.
+fn folder_key(dir: &Path) -> String {
+    let full = std::fs::canonicalize(dir)
+        .or_else(|_| std::path::absolute(dir))
+        .unwrap_or_else(|_| dir.to_path_buf());
+    let s = full.to_string_lossy().replace('\\', "/");
+    let s = if let Some(unc) = s.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
+    } else if let Some(local) = s.strip_prefix("//?/") {
+        local.to_string()
+    } else {
+        s
+    };
+    s.to_lowercase().trim_end_matches('/').to_string()
+}
+
+/// FNV-1a 64: stable across builds and Rust versions, so the app and its clients agree.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -290,7 +341,7 @@ mod tests {
         assert!(!super::may_serve(true, &d, &d));
         assert!(!super::may_serve(true, &d.to_uppercase(), &d));
         let own = format!("{d}.0123abcd");
-        assert_eq!(super::pick(Some(&own)), own);
+        assert_eq!(super::pick(Some(&own), None, None), own);
         assert!(super::may_serve(true, &own, &d));
         // Asked before any pipe is made.
         let src = include_str!("pipe.rs");
@@ -302,17 +353,68 @@ mod tests {
     fn foxglove_pipe_env_takes_only_a_suffixed_own_name() {
         let d = super::default_name();
         assert!(d.starts_with(r"\\.\pipe\foxglove-"));
-        assert_eq!(super::pick(None), d);
+        assert_eq!(super::pick(None, None, None), d);
         let ok = format!("{d}.0123456789abcdef");
-        assert_eq!(super::pick(Some(&ok)), ok);
+        assert_eq!(super::pick(Some(&ok), None, None), ok);
         for bad in [
             d.clone(),
             format!("{d}."),
             r"\\.\pipe\hideout-x.1".to_string(),
             format!("{d}.a\\b"),
         ] {
-            assert_eq!(super::pick(Some(&bad)), d, "{bad}");
+            assert_eq!(super::pick(Some(&bad), None, None), d, "{bad}");
         }
+    }
+
+    /// A normal run keeps the user's name: no settings folder, the user's own, or the one that
+    /// holds it, however it is spelled.
+    #[test]
+    fn the_users_own_folder_keeps_the_users_name() {
+        let roaming = Path::new(r"C:\Lab-none\Roaming");
+        let default = default_name();
+        for own in [
+            r"C:\Lab-none\Roaming\Foxglove\config",
+            r"c:\lab-none\roaming\FOXGLOVE\Config\",
+            "C:/Lab-none/Roaming/Foxglove",
+        ] {
+            assert_eq!(
+                pick(None, Some(Path::new(own)), Some(roaming)),
+                default,
+                "{own}"
+            );
+        }
+        assert_eq!(pick(None, None, Some(roaming)), default);
+    }
+
+    /// Every other folder has a name of its own, the same for each spelling of it, so a copy and
+    /// the clients started with its folder meet and nothing else does.
+    #[test]
+    fn each_other_folder_has_its_own_name_and_its_clients_find_it() {
+        let roaming = Path::new(r"C:\Lab-none\Roaming");
+        let at = |dir: &str| pick(None, Some(Path::new(dir)), Some(roaming));
+        let a = at(r"C:\Lab-none\A\config");
+        let b = at(r"C:\Lab-none\B\config");
+        assert_ne!(a, b);
+        for name in [&a, &b] {
+            let suffix = name
+                .strip_prefix(&format!("{}.", default_name()))
+                .expect("the user's name plus a suffix");
+            assert_eq!(suffix.len(), 16);
+            assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+        assert_eq!(a, at("c:/lab-none/a/CONFIG/"));
+        // A folder inside the user's own is another folder.
+        assert_ne!(
+            at(r"C:\Lab-none\Roaming\Foxglove\config\lab"),
+            default_name()
+        );
+        // A name handed down by `FOXGLOVE_PIPE` wins; a refused one leaves the folder's.
+        let handed = format!("{}.lab1234", default_name());
+        let dir = Some(Path::new(r"C:\Lab-none\A\config"));
+        assert_eq!(pick(Some(&handed), dir, Some(roaming)), handed);
+        assert_eq!(pick(Some(&default_name()), dir, Some(roaming)), a);
+        // A lab run may serve its folder's name.
+        assert!(may_serve(true, &a, &default_name()));
     }
 
     use super::*;

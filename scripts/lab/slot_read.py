@@ -35,7 +35,7 @@ from labkit import App, Checks, REPO, TARGET, feed_messages, lights_changing, li
 
 BLOB = REPO / 'tests' / 'art' / 'ink-fixture.bin'
 SUITE = REPO / 'tests' / 'hil' / 'slot-read.toml'
-PORT = 8768
+PORT = 8770
 TOKEN = 'labslotread0000000000000'  # 24 characters, the feed's own length
 
 

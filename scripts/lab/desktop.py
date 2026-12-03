@@ -16,6 +16,7 @@ import zlib
 from pathlib import Path
 
 from labkit import injecting
+from realdesk import acquire, real_desktop
 
 # ----------------------------------------------------------------------------- pure parts
 
@@ -281,6 +282,11 @@ def monitors():
 
 def grab(rect, scale=8):
     """One capture of screen rect [l, t, r, b], shrunk `scale` times (HALFTONE): (w, h, BGRA)."""
+    with real_desktop('a capture of the screen'):
+        return _grab(rect, scale)
+
+
+def _grab(rect, scale):
     _, u, g, _ = _win()
     H, I = ctypes.c_void_p, ctypes.c_int
     u.GetDC.restype, u.GetDC.argtypes = H, [H]
@@ -338,9 +344,11 @@ class Probe:
         self._ready = threading.Event()
 
     def __enter__(self):
+        self._desk = acquire('a probe window on the desktop')
         self._thread = threading.Thread(target=self._run, name='lab-probe', daemon=True)
         self._thread.start()
         if not self._ready.wait(10):
+            self._desk.release()
             raise RuntimeError('the probe window did not open')
         return self
 
@@ -348,6 +356,7 @@ class Probe:
         if self.hwnd:
             ctypes.windll.user32.PostMessageW(ctypes.c_void_p(self.hwnd), self.WM_CLOSE, 0, 0)
         self._thread.join(10)
+        self._desk.release()
 
     def _run(self):
         wintypes, u, g, k = _win()
