@@ -17,9 +17,10 @@
 //! registry.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hideout_contract::module::{Context, Kind, Module};
+use hideout_contract::module::{Context, Head, Kind, Module};
 use hideout_registry::SetAside;
 
 use crate::find_installed::{self, Found, Machine};
@@ -74,6 +75,19 @@ pub mod words {
         format!("Hideout couldn't save {name}. Try again.")
     }
     /// The app's file changed between the look and the add.
+    /// The row line of a dev-folder app whose own file can't be used.
+    pub fn app_file_unreadable(folder: &str, why: &str) -> String {
+        format!("Its app file in {folder} can't be read: {why}. Fix it, then press Build.")
+    }
+
+    /// After a running dev-folder app was updated and started again.
+    pub fn updated_restarted(name: Option<&str>) -> String {
+        format!(
+            "{} Hideout restarted it.",
+            updated_after(name, false, false)
+        )
+    }
+
     pub fn changed(name: &str) -> String {
         format!("{name} changed while Hideout was adding it. Try again.")
     }
@@ -1048,6 +1062,110 @@ pub(crate) fn registered_matches(home: &Path, id: &str, staged: &str, fresh: boo
     same
 }
 
+/// A dev-folder app's own file, held against Hideout's copy of it ([`dev_file`]).
+#[derive(Clone, Debug)]
+pub enum DevFile {
+    /// It differs and can be added: what **Update in Hideout** registers.
+    Changed(Box<Candidate>),
+    /// It differs and can't be used: the line for the app's row, plain text.
+    Unreadable(String),
+}
+
+/// The app file of the dev-folder app `id` as it is now, when it is not Hideout's copy; `None`
+/// when it is the same, when `id` is not an app allowed from a dev folder now, or when no file
+/// is found. The file is looked for from the program's folder up to the dev folder, never above
+/// it. Reads only: nothing is registered or granted.
+pub fn dev_file(m: &dyn Machine, home: &Path, id: &str) -> Option<DevFile> {
+    let reg = hideout_registry::Registry::open_from_env(home).ok()?;
+    let e = reg.inventory.modules.get(id)?;
+    if e.source != hideout_registry::inventory::ADOPTED {
+        return None;
+    }
+    let top = PathBuf::from(reg.dev_folder_of(id)?);
+    let held = std::fs::read(reg.module_dir(id, &e.version).join("module.toml")).ok()?;
+    let program = PathBuf::from(reg.manifest(id)?.run?.into_iter().next()?);
+    if !program.is_absolute() {
+        return None;
+    }
+    let mut broken = None;
+    let folders = program.ancestors().skip(1);
+    for dir in folders.take_while(|d| inside(d, &top)) {
+        for at in [dir.to_path_buf(), dir.join("hideout")] {
+            let Some(text) = m.read_text(&at.join("module.toml")) else {
+                continue;
+            };
+            match Module::parse(&text, &Context::default()) {
+                Ok(module) if module.id == id => {
+                    return held_against(m, home, &top, &at, id, &e.version, &held);
+                }
+                Ok(_) => {}
+                // Which app a file that can't be read is for is told by its `id`, when that
+                // much can be read.
+                Err(why) => {
+                    let other = Head::parse(&text).is_ok_and(|h| h.id != id);
+                    if !other && broken.is_none() {
+                        broken = Some(unreadable(&at, &why.message));
+                    }
+                }
+            }
+        }
+    }
+    broken
+}
+
+/// [`dev_file`]'s answer for the app file in `at`: read as Add an app reads it, rewritten as
+/// an add would register it, and compared with `held`.
+fn held_against(
+    m: &dyn Machine,
+    home: &Path,
+    top: &Path,
+    at: &Path,
+    id: &str,
+    version: &str,
+    held: &[u8],
+) -> Option<DevFile> {
+    let mut c = match from_folder(m, home, at) {
+        Ok(c) => c,
+        Err(why) => return Some(unreadable(at, &why)),
+    };
+    let (Origin::Folder(folder), Some(text)) = (&c.origin, &c.text) else {
+        return None;
+    };
+    // A link that leads out of the dev folder is not this app's file.
+    if c.id != id || !inside(folder, top) {
+        return None;
+    }
+    let service = Module::parse(text, &Context::default()).is_ok_and(|x| x.kind == Kind::Service);
+    let would = match c.program.as_deref() {
+        Some(p) if service => adopted_text(text, p).ok()?,
+        _ => text.clone(),
+    };
+    if would.as_bytes() == held {
+        return None;
+    }
+    c.older = is_older(&c.version, version);
+    c.update_of = Some(clean(version));
+    Some(DevFile::Changed(Box::new(c)))
+}
+
+/// The line for an app file in `folder` that can't be used, with `why` cut to its first line.
+fn unreadable(folder: &Path, why: &str) -> DevFile {
+    let plain = |s: &str, most: usize| -> String {
+        s.chars()
+            .filter(|c| {
+                !c.is_control()
+                    && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            .take(most)
+            .collect()
+    };
+    let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    DevFile::Unreadable(words::app_file_unreadable(
+        &plain(&folder.display().to_string(), 200),
+        plain(first, 120).trim().trim_end_matches('.'),
+    ))
+}
+
 /// What the user is told after a click.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
@@ -1094,6 +1212,14 @@ pub struct AddApp {
     /// Apps the user chose Not now on, until the next start.
     pub dismissed: Vec<String>,
     scanned_for: Option<Vec<String>>,
+    /// Dev-folder apps whose own file differs from Hideout's copy, as of the last
+    /// [`look`](AddApp::look). Never on the Found card.
+    pub dev: BTreeMap<String, DevFile>,
+    /// A running dev-folder app whose Update in Hideout waits for it to be off.
+    pub update_after_off: Option<String>,
+    /// The Apps page was drawn in the frame before this one, and in this one.
+    pub on_screen: bool,
+    pub drawn: bool,
 }
 
 impl AddApp {
@@ -1110,6 +1236,28 @@ impl AddApp {
         }
         self.found = discover(m, home, installed);
         self.scanned_for = Some(installed.to_vec());
+    }
+
+    /// Reads the own file of each of `ids` again ([`dev_file`]).
+    pub fn look(&mut self, m: &dyn Machine, home: &Path, ids: &[String]) {
+        for id in ids {
+            match dev_file(m, home, id) {
+                Some(f) => self.dev.insert(id.clone(), f),
+                None => self.dev.remove(id),
+            };
+        }
+    }
+
+    /// The changed file there is to update `id` from: its own in a dev folder, else the one on
+    /// the Found card.
+    pub fn update_candidate(&self, id: &str) -> Option<&Candidate> {
+        match self.dev.get(id) {
+            Some(DevFile::Changed(c)) => Some(c),
+            _ => self
+                .found
+                .iter()
+                .find(|c| c.id == id && c.update_of.is_some()),
+        }
     }
 
     /// **Add an app…**: opens the box (and looks again, in case an app was installed since).
@@ -1175,7 +1323,10 @@ impl AddApp {
         now: &str,
         set_aside: SetAside,
     ) -> Option<String> {
-        let c = self.found.iter().find(|c| c.id == id)?.clone();
+        let c = self
+            .update_candidate(id)
+            .or_else(|| self.found.iter().find(|c| c.id == id))?
+            .clone();
         self.register(m, home, staging, &c, now, set_aside)
     }
 
@@ -1192,6 +1343,7 @@ impl AddApp {
             Ok(id) => {
                 self.adding = false;
                 self.found.retain(|f| f.id != id);
+                self.dev.remove(&id);
                 let said = if c.update_of.is_some() {
                     words::updated(&c.name)
                 } else {
@@ -1609,6 +1761,175 @@ pub(crate) mod tests {
         fn program_runs(&self, p: &Path) -> bool {
             self.running.iter().any(|r| norm(r) == norm(p))
         }
+    }
+
+    /// A machine that reads the real files of a test's own folders: no registry, no
+    /// environment, nothing outside the paths it is asked about.
+    pub(crate) struct Disk;
+
+    impl Machine for Disk {
+        fn registry_string(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn env(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn is_file(&self, p: &Path) -> bool {
+            p.is_file()
+        }
+        fn exe_version(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn read_text(&self, p: &Path) -> Option<String> {
+            let bytes = std::fs::read(p).ok()?;
+            (bytes.len() <= 256 * 1024)
+                .then(|| String::from_utf8(bytes).ok())
+                .flatten()
+        }
+        fn registry_subkeys(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn canonical(&self, p: &Path) -> Option<PathBuf> {
+            let full = std::fs::canonicalize(p).ok()?.display().to_string();
+            Some(PathBuf::from(full.strip_prefix(r"\\?\").unwrap_or(&full)))
+        }
+        fn is_local_fixed(&self, _: &Path) -> bool {
+            true
+        }
+        fn hub_exe_dir(&self) -> Option<PathBuf> {
+            None
+        }
+        fn sub_folders(&self, _: &Path) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn program_runs(&self, _: &Path) -> bool {
+            false
+        }
+    }
+
+    pub(crate) const DEV_APP: &str = "foxglove";
+
+    /// An app allowed from a dev folder, in a test's own folders: `app` is the dev folder, with
+    /// the app file in it and the program in `app\out`; `home` is Hideout's folder.
+    pub(crate) struct DevApp {
+        pub(crate) root: PathBuf,
+        pub(crate) app: PathBuf,
+        pub(crate) home: PathBuf,
+    }
+
+    impl DevApp {
+        fn text(&self, name: &str, permissions: &str) -> String {
+            let exe = self.app.join("out").join("foxglove.exe");
+            let run = exe
+                .display()
+                .to_string()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            format!(
+                "id = \"{DEV_APP}\"\nname = \"{name}\"\nversion = \"1.0.0\"\nkind = \"adopted\"\n\
+                 family = \"foxglove\"\nhub = \"1.0\"\nrun = [\"{run}\"]\n\
+                 api = {{ foxglove = \"1.0\" }}\npermissions = [{permissions}]\n"
+            )
+        }
+
+        /// Rewrites the app's own file, as a developer's edit does.
+        pub(crate) fn write(&self, name: &str, permissions: &str) {
+            std::fs::write(self.app.join("module.toml"), self.text(name, permissions)).unwrap();
+        }
+
+        pub(crate) fn registry(&self) -> hideout_registry::Registry {
+            hideout_registry::Registry::open_from_env(&self.home).unwrap()
+        }
+    }
+
+    impl Drop for DevApp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// A [`DevApp`] named Foxglove that asks for `hub.notify`, allowed and turned on or off.
+    pub(crate) fn dev_app(test: &str, on: bool) -> DevApp {
+        const NOW: &str = "2026-11-19T12:00:00Z";
+        // Under the build's target folder, not %TEMP%: a dev folder must not be writable by
+        // other accounts, and a PC's temp folder often is.
+        let root = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("hideout-dev-update-tests")
+            .join(format!("{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let d = DevApp {
+            app: root.join("app"),
+            home: root.join("home"),
+            root,
+        };
+        std::fs::create_dir_all(d.app.join("out")).unwrap();
+        std::fs::create_dir_all(&d.home).unwrap();
+        std::fs::write(d.app.join("out").join("foxglove.exe"), b"build 1").unwrap();
+        d.write("Foxglove", "\"hub.notify\"");
+        let mut reg =
+            hideout_registry::Registry::open_with(&d.home, hideout_registry::DevFlags::OFF)
+                .unwrap();
+        reg.register_adopted(&d.app, NOW, &|_, _| Ok(())).unwrap();
+        reg.set_dev_on(true).unwrap();
+        reg.add_dev_folder(&d.app.display().to_string()).unwrap();
+        let list = reg.permission_list(DEV_APP).unwrap();
+        let chosen = vec!["hub.notify".to_string()];
+        reg.approve_listed(DEV_APP, list.code(), &chosen, &[], NOW, "dialog", false)
+            .unwrap();
+        reg.set_enabled(DEV_APP, on).unwrap();
+        drop(reg);
+        assert!(d.registry().dev_folder_of(DEV_APP).is_some());
+        d
+    }
+
+    /// The compare of a dev-folder app's own file with Hideout's copy: the same is nothing, a
+    /// different one is offered, one that can't be read says what to do, and looking registers
+    /// and grants nothing.
+    #[test]
+    fn a_dev_apps_own_file_is_compared_and_nothing_is_registered() {
+        let d = dev_app("compare", true);
+        let look = || dev_file(&Disk, &d.home, DEV_APP);
+        assert!(look().is_none(), "the same file");
+        let held = || {
+            let reg = d.registry();
+            let e = &reg.inventory.modules[DEV_APP];
+            let toml = reg.module_dir(DEV_APP, &e.version).join("module.toml");
+            (
+                std::fs::read(toml).unwrap(),
+                e.granted.clone(),
+                reg.hub.enabled(DEV_APP),
+            )
+        };
+        let before = held();
+        d.write("Foxglove Two", "\"hub.notify\"");
+        let Some(DevFile::Changed(c)) = look() else {
+            panic!("not offered");
+        };
+        assert_eq!((c.id.as_str(), c.name.as_str()), (DEV_APP, "Foxglove Two"));
+        assert!(c.update_of.is_some() && !c.older);
+        assert_eq!(held(), before);
+        std::fs::write(
+            d.app.join("module.toml"),
+            format!("id = \"{DEV_APP}\"\nname = 5\n"),
+        )
+        .unwrap();
+        let Some(DevFile::Unreadable(line)) = look() else {
+            panic!("no line");
+        };
+        let start = format!("Its app file in {} can't be read: ", d.app.display());
+        assert!(line.starts_with(&start), "{line}");
+        assert!(line.ends_with(". Fix it, then press Build."), "{line}");
+        assert_eq!(line.lines().count(), 1);
+        assert_eq!(held(), before);
+        // Another app's file in the folder says nothing about this one.
+        std::fs::write(d.app.join("module.toml"), "id = \"other\"\n").unwrap();
+        assert!(look().is_none());
+        // With Use dev folders off the app is not a dev-folder app now: nothing is read for it.
+        d.write("Foxglove Two", "\"hub.notify\"");
+        d.registry().set_dev_on(false).unwrap();
+        assert!(look().is_none());
     }
 
     pub(crate) struct Pick(pub(crate) Option<PathBuf>);

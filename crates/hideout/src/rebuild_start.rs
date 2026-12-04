@@ -8,11 +8,27 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hideout_registry::Registry;
 use hideout_supervisor::driver::{program_of, Supervisor};
 
 use crate::rebuild_watch::{self as watch, Outcome};
+
+/// Told an app's id each time a rebuild of it settles, after the gate has it: the Apps page
+/// then reads the app's own file again.
+pub type Settled = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// What one watch outcome of the app `id` does: `rebuilt` gets the new program's hash.
+fn outcome(id: &str, o: Outcome, rebuilt: impl FnOnce(&str, &str), settled: &Settled) {
+    match o {
+        Outcome::Settled { exe_sha256, .. } => {
+            rebuilt(id, &exe_sha256);
+            settled(id);
+        }
+        Outcome::GaveUp(why) => log::info!("rebuild {id}: not taken up: {why:?}"),
+    }
+}
 
 /// The running watches, by app id. Dropping one stops its thread. `H` is the watch handle
 /// (another type only in tests).
@@ -54,22 +70,17 @@ fn wanted(reg: &Registry) -> HashMap<String, PathBuf> {
 impl Watches {
     /// Brings the watches in line with the registry: one per enrolled app, none for the rest.
     /// Cheap to repeat; a watch whose program path is unchanged is kept.
-    pub fn sync(&mut self, reg: &Registry, sup: &Supervisor) {
+    pub fn sync(&mut self, reg: &Registry, sup: &Supervisor, settled: &Settled) {
         self.reconcile(wanted(reg), |id, exe| {
             let target = watch::Target {
                 id: id.to_string(),
                 exe: exe.to_path_buf(),
                 manifest: exe.to_path_buf(),
             };
-            let (s, name) = (sup.clone(), id.to_string());
+            let (s, name, settled) = (sup.clone(), id.to_string(), settled.clone());
             watch::spawn(
                 target,
-                Box::new(move |o| match o {
-                    Outcome::Settled { exe_sha256, .. } => s.rebuilt(&name, &exe_sha256),
-                    Outcome::GaveUp(why) => {
-                        log::info!("rebuild {name}: not taken up: {why:?}");
-                    }
-                }),
+                Box::new(move |o| outcome(&name, o, |id, hash| s.rebuilt(id, hash), &settled)),
             )
         });
     }
@@ -174,6 +185,27 @@ permissions = [\"hub.notify\"]
         assert!(wanted(&open()).is_empty());
         drop((reg, stale));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A settled rebuild goes to the gate, then says the app's own file may be read again; a
+    /// rebuild given up on says nothing.
+    #[test]
+    fn only_a_settled_rebuild_asks_for_the_app_file_again() {
+        let said = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let settled: Settled = {
+            let said = said.clone();
+            Arc::new(move |id: &str| said.lock().unwrap().push(format!("look {id}")))
+        };
+        let gate = |id: &str, hash: &str| said.lock().unwrap().push(format!("gate {id} {hash}"));
+        let done = Outcome::Settled {
+            exe_sha256: "aa".into(),
+            manifest_sha256: "bb".into(),
+            size: 1,
+        };
+        outcome("a", done, gate, &settled);
+        let gave_up = Outcome::GaveUp(watch::GaveUp::Unreadable);
+        outcome("a", gave_up, |_, _| panic!("no gate"), &settled);
+        assert_eq!(*said.lock().unwrap(), ["gate a aa", "look a"]);
     }
 
     /// A watch handle that says when it is dropped (a real one stops its thread then).

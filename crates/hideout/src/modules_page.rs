@@ -443,6 +443,8 @@ struct FreshInner {
     stored: Vec<(String, Option<bool>)>,
     /// Answers to a Turn on or Turn off that waited for the settings file (#1553).
     turned: Vec<Answer>,
+    /// Apps whose own file is to be read again: a rebuild settled, or its page came on screen.
+    looks: Vec<String>,
     /// Asks for a frame after an answer arrived from another thread.
     waker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
@@ -518,6 +520,22 @@ impl Fresh {
     /// How the page is woken for an answer put from a thread that has no way to.
     pub fn set_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
         self.0.lock().unwrap().waker = Some(std::sync::Arc::new(wake));
+    }
+
+    /// The own file of the app `id` is to be read again; wakes the page.
+    pub(crate) fn put_look(&self, id: &str) {
+        let wake = {
+            let mut f = self.0.lock().unwrap();
+            f.looks.push(id.into());
+            f.waker.clone()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    fn take_looks(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap().looks)
     }
 
     /// Whether a secret is saved for `id`, as far as that could be told; wakes the page.
@@ -740,6 +758,9 @@ impl ModulesPage {
                 (does @ (Does::TurnOff | Does::TurnOn | Does::StartAgainOn), Some(a)) => {
                     // The next try: the row's earlier line goes, however this one ends.
                     self.ask.clear_turn_on_failed(&id);
+                    if let Some(d) = self.discover.as_mut() {
+                        d.state.update_after_off.take_if(|p| *p == id);
+                    }
                     let done: TurnDone = match &self.fresh {
                         Some(fresh) => fresh.turned_done(&id, does),
                         None => counted(|_, _| {}),
@@ -1335,14 +1356,81 @@ impl ModulesPage {
         });
     }
 
-    /// Whether the Found card holds a changed file for `id` (an update to offer).
+    /// Whether there is a changed file for `id` (an update to offer).
     fn has_update(&self, id: &str) -> bool {
-        self.discover.as_ref().is_some_and(|d| {
-            d.state
-                .found
-                .iter()
-                .any(|c| c.id == id && c.update_of.is_some())
-        })
+        self.discover
+            .as_ref()
+            .is_some_and(|d| d.state.update_candidate(id).is_some())
+    }
+
+    /// The listed apps that run from a dev folder.
+    fn dev_apps(&self) -> Vec<String> {
+        let dev = self.installed.iter().filter(|m| m.dev && m.adopted);
+        dev.map(|m| m.id.clone()).collect()
+    }
+
+    /// Reads the own file of each of `ids` that runs from a dev folder again. Only the three
+    /// events call it (a rebuild settled, the Apps page opened, the app's page shown) and an
+    /// update that just ran: nothing watches or times these files.
+    fn look(&mut self, ids: &[String]) {
+        let dev = self.dev_apps();
+        let ids: Vec<String> = ids.iter().filter(|i| dev.contains(i)).cloned().collect();
+        if let Some(d) = self.discover.as_mut() {
+            d.state.look(d.machine.as_ref(), &d.home, &ids);
+        }
+    }
+
+    /// The reads asked for from outside the page: a settled rebuild, an app's page shown.
+    fn look_asked(&mut self) {
+        let asked = self
+            .fresh
+            .as_ref()
+            .map(Fresh::take_looks)
+            .unwrap_or_default();
+        if !asked.is_empty() {
+            self.take_news();
+            self.look(&asked);
+        }
+    }
+
+    /// **Update in Hideout** on a dev-folder app that runs: it is turned off first, with the
+    /// row's own Turn off, and updated once it is off ([`update_when_off`]).
+    ///
+    /// [`update_when_off`]: ModulesPage::update_when_off
+    fn turn_off_to_update(&mut self, id: &str) {
+        use hideout_shell::modules_list::{Click, Does};
+        self.on_click(Click::Primary(id.to_string(), Does::TurnOff));
+        if let Some(d) = self.discover.as_mut() {
+            d.state.update_after_off = Some(id.to_string());
+        }
+        self.update_when_off();
+    }
+
+    /// Goes on with a waiting update when the facts say the app is off, or says why it can't.
+    /// It waits while the stop is under way, and ends quietly when the app runs after all (the
+    /// stop was refused: the row says so). Runs on a frame, which a fact's change asks for.
+    fn update_when_off(&mut self) {
+        use crate::discover::Gate;
+        let waiting = self
+            .discover
+            .as_ref()
+            .and_then(|d| d.state.update_after_off.clone());
+        let Some(id) = waiting else {
+            return;
+        };
+        self.take_news();
+        let gate = self.gate(&id);
+        if matches!(gate, Gate::Busy(..)) {
+            return;
+        }
+        if let Some(d) = self.discover.as_mut() {
+            d.state.update_after_off = None;
+        }
+        if gate == Gate::Running {
+            self.off_for_update.remove(&id);
+        } else {
+            self.update_in_hideout(&id);
+        }
     }
 
     /// Whether an app may be updated now, from the facts alone (#1439): `module.<id>.state`,
@@ -1414,13 +1502,12 @@ impl ModulesPage {
         let candidate = self
             .discover
             .as_ref()
-            .and_then(|d| {
-                d.state
-                    .found
-                    .iter()
-                    .find(|c| c.id == id && c.update_of.is_some())
-            })
+            .and_then(|d| d.state.update_candidate(id))
             .cloned();
+        let dev = self
+            .discover
+            .as_ref()
+            .is_some_and(|d| d.state.dev.contains_key(id));
         let older = candidate.as_ref().is_some_and(|c| c.older);
         let version = candidate
             .as_ref()
@@ -1428,7 +1515,12 @@ impl ModulesPage {
             .unwrap_or_default();
         let name_now = self.name_of(id).unwrap_or_else(|| "the app".to_string());
         // The gate again, from the facts.
-        let refused = match self.gate(id) {
+        let gate = self.gate(id);
+        if dev && candidate.is_some() && gate == Gate::Running {
+            self.turn_off_to_update(id);
+            return;
+        }
+        let refused = match gate {
             Gate::Off { .. } => None,
             Gate::Running => {
                 // Nothing of this flow is pending: the flag ends with the refusal.
@@ -1493,6 +1585,8 @@ impl ModulesPage {
             .is_some_and(|m| !m.secrets.is_empty());
         let updated = self.discover.as_mut().and_then(|d| d.set_up(id, &ids));
         let Some(updated) = updated else {
+            // The file may no longer be the one that was offered: the row says what it is now.
+            self.look(&[id.to_string()]);
             if self.done.module() == Some(id) {
                 self.done.hide();
             }
@@ -1507,6 +1601,7 @@ impl ModulesPage {
             return;
         };
         self.list_after_add(&updated);
+        self.look(std::slice::from_ref(&updated));
         // Something waits for a choice: grants the update voided, or a permission the new file
         // asks for and nobody granted (both are pending in the record now).
         let waits = self.discover.as_ref().is_some_and(|d| {
@@ -1554,6 +1649,8 @@ impl ModulesPage {
             use crate::discover::words as found;
             let mut said = if older {
                 found::went_back_after(name, &version, was_running && !restarted, waits)
+            } else if dev && restarted {
+                found::updated_restarted(name)
             } else {
                 found::updated_after(name, was_running && !restarted, waits)
             };
@@ -1680,15 +1777,19 @@ impl ModulesPage {
         }
     }
 
-    /// The rows for this frame, in the page's order, and whether a countdown is running
-    /// (repaint in a second).
-    fn rows(&mut self) -> (Vec<hideout_shell::modules_list::Row>, bool) {
-        use hideout_shell::modules_list::row_changed_older;
+    /// Takes what other threads put since the last look: a new list, and answers.
+    fn take_news(&mut self) {
         if let Some(list) = self.fresh.as_ref().and_then(Fresh::take) {
             self.installed = list;
             let listed = &self.installed;
             self.ask
                 .retain_listed(|id| listed.iter().any(|m| m.id == id));
+            // What was read of an app's own file ends when it stops running from a dev folder.
+            if let Some(d) = self.discover.as_mut() {
+                d.state
+                    .dev
+                    .retain(|id, _| listed.iter().any(|m| m.id == *id && m.dev));
+            }
             if let Some(g) = self.grant.as_mut() {
                 g.refresh();
             }
@@ -1724,6 +1825,13 @@ impl ModulesPage {
         {
             self.remove_failed(&id);
         }
+    }
+
+    /// The rows for this frame, in the page's order, and whether a countdown is running
+    /// (repaint in a second).
+    fn rows(&mut self) -> (Vec<hideout_shell::modules_list::Row>, bool) {
+        use hideout_shell::modules_list::row_changed_older;
+        self.take_news();
         let none = |_: &str| None;
         let facts: &dyn Fn(&str) -> Option<serde_json::Value> = match &self.facts {
             Some(f) => f.as_ref(),
@@ -1731,31 +1839,25 @@ impl ModulesPage {
         };
         // Apps whose file next to Hideout differs from the registered one, from the last scan
         // (not the Found card's Not now: that only hides the card).
+        // A dev-folder app's own file counts the same way.
         let changed: std::collections::HashSet<&str> = self
-            .discover
-            .as_ref()
-            .map(|d| {
-                d.state
-                    .found
-                    .iter()
-                    .filter(|c| c.update_of.is_some())
-                    .map(|c| c.id.as_str())
-                    .collect()
+            .installed
+            .iter()
+            .map(|m| m.id.as_str())
+            .filter(|id| {
+                self.discover
+                    .as_ref()
+                    .is_some_and(|d| d.state.update_candidate(id).is_some())
             })
-            .unwrap_or_default();
+            .collect();
         // Of those, the ones whose file is an older version than the one held: go-back words.
-        let older: std::collections::HashMap<&str, &str> = self
-            .discover
-            .as_ref()
-            .map(|d| {
-                d.state
-                    .found
-                    .iter()
-                    .filter(|c| c.update_of.is_some() && c.older && !c.version.is_empty())
-                    .map(|c| (c.id.as_str(), c.version.as_str()))
-                    .collect()
+        let older: std::collections::HashMap<&str, &str> = changed
+            .iter()
+            .filter_map(|id| {
+                let c = self.discover.as_ref()?.state.update_candidate(id)?;
+                (c.older && !c.version.is_empty()).then_some((*id, c.version.as_str()))
             })
-            .unwrap_or_default();
+            .collect();
         let now = std::time::Instant::now();
         let mut counting = false;
         let mut rows: Vec<_> = self
@@ -1841,6 +1943,17 @@ impl ModulesPage {
         }
         for r in &mut rows {
             r.removal = self.ask.state(&r.id);
+            let own_file = self.discover.as_ref().and_then(|d| d.state.dev.get(&r.id));
+            match own_file {
+                Some(crate::discover::DevFile::Changed(c)) => {
+                    let older = Some(c.version.as_str()).filter(|v| c.older && !v.is_empty());
+                    hideout_shell::modules_list::app_file_changed_words(r, older);
+                }
+                Some(crate::discover::DevFile::Unreadable(line)) => {
+                    hideout_shell::modules_list::app_file_unreadable_words(r, line);
+                }
+                None => {}
+            }
             // A refused Start again says nothing once the Off is saved or the app runs; a
             // refused Turn on, once the app is on, however it got there.
             use hideout_supervisor::words::{START_AGAIN_BUSY, TURN_ON_BUSY};
@@ -1959,6 +2072,11 @@ impl hideout_shell::Page for ModulesPage {
     /// The first frame also carries out the hand-overs the startup pass left: a sign-in start
     /// draws no page. A notification's Start again lands here too.
     fn background(&mut self) {
+        if let Some(d) = self.discover.as_mut() {
+            d.state.on_screen = std::mem::take(&mut d.state.drawn);
+        }
+        self.look_asked();
+        self.update_when_off();
         self.hand_over_held_at_start();
         self.start_again_pending();
         self.settle_hand_over(false);
@@ -1997,6 +2115,16 @@ impl hideout_shell::Page for ModulesPage {
 
     fn ui(&mut self, ui: &mut hideout_shell::egui::Ui, t: &hideout_shell::theme::Tokens) {
         use hideout_shell::modules_list::{page_ui_with_head, Banner, Click, Find, Top};
+        // The Apps page opening: not drawn in the frame before.
+        let opening = self.discover.as_mut().is_some_and(|d| {
+            d.state.drawn = true;
+            !std::mem::replace(&mut d.state.on_screen, true)
+        });
+        if opening {
+            self.take_news();
+            let ids = self.dev_apps();
+            self.look(&ids);
+        }
         let (rows, counting) = self.rows();
         // Review... / Set up... pressed on Settings > Developer, or Start again on a tab card:
         // open that app's dialog (the user's own click made the request; Allow is still theirs).
@@ -3702,6 +3830,204 @@ mod tests {
             .flat_map(|(_, n)| n.label().into_iter().chain(n.value()))
             .map(str::to_string)
             .collect()
+    }
+
+    /// The Apps page over a [`crate::discover::tests::DevApp`], window-free, with the list
+    /// updates another thread puts.
+    fn dev_update_page(d: &crate::discover::tests::DevApp) -> (ModulesPage, Fresh, CallLog) {
+        use crate::discover::tests::{Disk, Pick};
+        let home = d.home.clone();
+        let router = hideout_router::Router::new(
+            hideout_router::Settings::default(),
+            Box::new(|_, asked| asked.to_vec()),
+        );
+        let (events, _rx) = std::sync::mpsc::channel();
+        let hub = hideout_router::server::Hub::new(router, events);
+        let log: CallLog = Default::default();
+        let fresh = Fresh::default();
+        let page = ModulesPage {
+            installed: read_installed(&home).unwrap(),
+            facts: None,
+            actions: Some(Box::new(Probe {
+                home: home.clone(),
+                log: log.clone(),
+            })),
+            safe_by_closes: false,
+            finder: None,
+            fresh: Some(fresh.clone()),
+            grant: None,
+            perm: Some(crate::permission_actions::PermUi::new(&home, hub)),
+            discover: Some(crate::discover::DiscoverUi {
+                machine: Box::new(Disk),
+                picker: Box::new(Pick(None)),
+                home,
+                state: Default::default(),
+                quiet: false,
+                update_wanted: None,
+                turn_off_wanted: None,
+                set_aside: Box::new(|_: &str, _: &str| Ok(())),
+            }),
+            restarts: Default::default(),
+            done: Default::default(),
+            ask: Default::default(),
+            told: Default::default(),
+            off_for_update: Default::default(),
+            focus_row: None,
+            no_card: Default::default(),
+        };
+        assert!(page.installed[0].dev && page.installed[0].adopted);
+        (page, fresh, log)
+    }
+
+    fn press_update(page: &mut ModulesPage) {
+        page.on_click(hideout_shell::modules_list::Click::Primary(
+            crate::discover::tests::DEV_APP.into(),
+            hideout_shell::modules_list::Does::UpdateInHideout,
+        ));
+    }
+
+    const FILE_CHANGED: &str = "Its app file changed. Press Update in Hideout to use it.";
+
+    fn line_of(page: &mut ModulesPage) -> Option<String> {
+        page.rows().0[0].check_note.clone()
+    }
+
+    /// A dev-folder app's file is read on three events and no other: a rebuild settled or its
+    /// page shown (both put a look), and the Apps page opening. A page that stays open, and
+    /// frames and background work with no event, read nothing.
+    #[test]
+    fn a_dev_apps_file_is_read_on_the_three_events_only() {
+        use crate::discover::tests::{dev_app, DEV_APP};
+        use hideout_shell::modules_list::Does;
+        use hideout_shell::Page;
+        let d = dev_app("events", false);
+        let (mut page, fresh, _log) = dev_update_page(&d);
+        let frame = |page: &mut ModulesPage| {
+            page.background();
+            frame_texts(page)
+        };
+        // The page opens on an unchanged file: no line.
+        frame(&mut page);
+        assert_eq!(line_of(&mut page), None);
+        d.write("Foxglove Two", "\"hub.notify\"");
+        // It stays open: nothing reads.
+        for _ in 0..3 {
+            frame(&mut page);
+        }
+        assert_eq!(line_of(&mut page), None);
+        // A settled rebuild, or the app's page shown: a look is put.
+        fresh.put_look(DEV_APP);
+        page.background();
+        let row = page.rows().0.remove(0);
+        assert_eq!(row.check_note.as_deref(), Some(FILE_CHANGED));
+        assert_eq!(row.state, "Off");
+        let primary = row.primary.unwrap();
+        assert_eq!(primary.label, "Update in Hideout");
+        assert_eq!(primary.does, Does::UpdateInHideout);
+        assert_eq!(
+            row.label,
+            hideout_supervisor::words::row_label(&row.name, "Off")
+        );
+        // The file is put back: the line stays until the page opens again.
+        d.write("Foxglove", "\"hub.notify\"");
+        frame(&mut page);
+        assert!(line_of(&mut page).is_some());
+        page.background();
+        page.background();
+        frame_texts(&mut page);
+        assert_eq!(line_of(&mut page), None);
+        // A file that can't be read says so under the row, in one line.
+        std::fs::write(d.app.join("module.toml"), "name = 5\n").unwrap();
+        fresh.put_look(DEV_APP);
+        page.background();
+        let line = line_of(&mut page).unwrap();
+        assert!(line.ends_with("Fix it, then press Build."), "{line}");
+    }
+
+    /// Update in Hideout on a running dev-folder app: turned off, the new file staged and
+    /// registered, and, with nothing new asked for, started again with no dialog.
+    #[test]
+    fn update_on_a_running_dev_app_registers_and_restarts_it() {
+        use crate::discover::tests::{dev_app, DEV_APP};
+        use hideout_shell::modules_list::Does;
+        let d = dev_app("restart", true);
+        let (mut page, fresh, log) = dev_update_page(&d);
+        d.write("Foxglove Two", "\"hub.notify\"");
+        fresh.put_look(DEV_APP);
+        page.background();
+        let row = page.rows().0.remove(0);
+        assert_eq!(row.state, "On");
+        assert_eq!(row.check_note.as_deref(), Some(FILE_CHANGED));
+        assert_eq!(row.primary.unwrap().does, Does::UpdateInHideout);
+        press_update(&mut page);
+        let reg = d.registry();
+        assert_eq!(
+            reg.module_name(DEV_APP),
+            "Foxglove Two",
+            "{:?}",
+            note_of(&page)
+        );
+        assert!(page.installed[0].enabled);
+        assert_eq!(reg.inventory.modules[DEV_APP].granted, ["hub.notify"]);
+        assert!(reg.dev_folder_of(DEV_APP).is_some());
+        assert!(page.perm.as_ref().unwrap().dialog.is_none());
+        assert_eq!(
+            note_of(&page).as_deref(),
+            Some("Updated Foxglove Two. Hideout restarted it.")
+        );
+        let calls = log.borrow();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].starts_with("turn-off foxglove"), "{calls:?}");
+        assert_eq!(calls[1], "turn-on foxglove");
+        drop(calls);
+        assert_eq!(line_of(&mut page), None);
+    }
+
+    /// A new permission in the file opens the Allow dialog; until the user allows it, it is
+    /// not granted and a running app is not started again.
+    #[test]
+    fn a_new_permission_in_a_dev_apps_file_asks_first() {
+        use crate::discover::tests::{dev_app, DEV_APP};
+        let d = dev_app("asks", true);
+        let (mut page, fresh, log) = dev_update_page(&d);
+        d.write("Foxglove", "\"hub.notify\", \"ui.window\"");
+        fresh.put_look(DEV_APP);
+        page.background();
+        press_update(&mut page);
+        assert!(
+            page.perm.as_ref().unwrap().dialog.is_some(),
+            "{:?}",
+            note_of(&page)
+        );
+        let reg = d.registry();
+        let granted = &reg.inventory.modules[DEV_APP].granted;
+        assert!(!granted.iter().any(|g| g == "ui.window"), "{granted:?}");
+        assert!(!reg.hub.enabled(DEV_APP));
+        let calls = log.borrow();
+        assert!(!calls.iter().any(|c| c.starts_with("turn-on")), "{calls:?}");
+    }
+
+    /// The file changes again between the look and the press: refused with today's words,
+    /// nothing registered, the app that ran runs again, and the row offers the newer file.
+    #[test]
+    fn a_dev_apps_file_swapped_before_the_press_is_refused() {
+        use crate::discover::tests::{dev_app, DEV_APP};
+        let d = dev_app("swapped", true);
+        let (mut page, fresh, log) = dev_update_page(&d);
+        d.write("Foxglove Two", "\"hub.notify\"");
+        fresh.put_look(DEV_APP);
+        page.background();
+        d.write("Foxglove Three", "\"hub.notify\"");
+        press_update(&mut page);
+        let reg = d.registry();
+        assert_eq!(reg.module_name(DEV_APP), "Foxglove");
+        assert!(page.installed[0].enabled);
+        assert!(page.perm.as_ref().unwrap().dialog.is_none());
+        let note = page.discover.as_ref().unwrap().state.note.clone().unwrap();
+        assert!(note.error, "{note:?}");
+        assert!(note.text.contains("changed"), "{note:?}");
+        assert!(log.borrow().iter().any(|c| c == "turn-on foxglove"));
+        assert_eq!(line_of(&mut page).as_deref(), Some(FILE_CHANGED));
     }
 
     /// Takes Gadget off the hub folder's list outside the page, and hands the page the list
