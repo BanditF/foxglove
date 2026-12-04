@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use hideout_contract::messages::ChildOpened;
 use hideout_contract::panel::Register;
 use hideout_panels::{egui, page_ui, PanelHost, PanelKey};
 use serde_json::{json, Value};
@@ -61,6 +62,8 @@ struct Window {
     ctx: egui::Context,
     host: PanelHost,
     now: Instant,
+    /// The page on screen.
+    page: PanelKey,
 }
 
 impl Window {
@@ -72,6 +75,7 @@ impl Window {
             ctx,
             host: PanelHost::default(),
             now: Instant::now(),
+            page: key(),
         };
         w.register("inst-1", shaped(shape, children));
         w.settle();
@@ -95,10 +99,10 @@ impl Window {
             events,
             ..Default::default()
         };
-        let host = &mut self.host;
+        let (host, page) = (&mut self.host, &self.page);
         let _ = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                page_ui(host, ui, &key(), false);
+                page_ui(host, ui, page, false);
             });
         });
     }
@@ -145,7 +149,7 @@ impl Window {
     /// Where the node `id` is drawn.
     fn rect(&mut self, id: &str) -> egui::Rect {
         let mut report = None;
-        let host = &mut self.host;
+        let (host, page) = (&mut self.host, &self.page);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -155,7 +159,7 @@ impl Window {
         };
         let _ = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                report = Some(page_ui(host, ui, &key(), false));
+                report = Some(page_ui(host, ui, page, false));
             });
         });
         report.unwrap().rects[id]
@@ -186,7 +190,7 @@ impl Window {
 
     fn patch(&mut self, ops: Value) {
         self.now += Duration::from_secs(1);
-        let patch = serde_json::from_value(json!({"panel": "main", "ops": ops})).unwrap();
+        let patch = serde_json::from_value(json!({"panel": self.page.panel, "ops": ops})).unwrap();
         self.host.patch(M, &patch, self.now).unwrap();
     }
 }
@@ -365,4 +369,140 @@ fn a_card_registered_again_keeps_the_focus() {
         w.press(egui::Key::Enter);
         assert_eq!(w.clicked(), ["a-allow"], "{shape:?}");
     }
+}
+
+/// A window on a child page of `main`, open with `children`.
+fn child_page(shape: Area, children: Vec<Value>) -> Option<Window> {
+    let mut w = Window::new(shape, vec![])?;
+    w.page = PanelKey::new(M, "main.one");
+    assert!(w.host.open_child(&w.page, "One"));
+    w.answer(shaped(shape, children));
+    Some(w)
+}
+
+impl Window {
+    /// Answers the `ui.child.open` the host sent last with `tree`.
+    fn answer(&mut self, tree: Value) {
+        let call = self.host.take_child_calls().pop().unwrap();
+        let opened = ChildOpened {
+            child: None,
+            title: "One".into(),
+            tree,
+        };
+        self.host.child_result(M, call.seq, Ok(opened));
+        self.settle();
+    }
+
+    /// `ui.child.set` of the page on screen.
+    fn set(&mut self, tree: Value) {
+        let set = serde_json::from_value(json!({"panel": self.page.panel, "tree": tree})).unwrap();
+        self.host.set_child(M, &set);
+    }
+}
+
+macro_rules! child {
+    ($shape:expr, $children:expr) => {
+        match child_page($shape, $children) {
+            Some(w) => w,
+            None => {
+                eprintln!("no system font; render test skipped");
+                return;
+            }
+        }
+    };
+}
+
+/// A card under the first one's button ids, and one whose buttons moved under another parent.
+fn reused() -> [Value; 2] {
+    let moved = json!({"type": "column", "id": "a", "children": [
+        label("a-heading", "Run this one?"),
+        {"type": "row", "id": "other-answers", "children": [
+            {"type": "button", "id": "a-allow", "props": {"label": "Allow"}},
+            {"type": "button", "id": "a-deny", "props": {"label": "Deny"}}]}]});
+    [card("b", "a-allow", "a-deny"), moved]
+}
+
+#[test]
+fn a_child_page_set_with_a_new_card_gives_it_no_focus() {
+    for new in reused() {
+        for shape in ALL {
+            for press in KEYS {
+                let mut w = child!(shape, vec![first()]);
+                w.tab_to("a-allow");
+                w.down(press);
+                assert_eq!(w.clicked(), ["a-allow"]);
+                w.set(shaped(shape, vec![new.clone()]));
+                w.frame(vec![Window::event(press, true, true)]);
+                w.up(press);
+                w.press(press);
+                let sent = w.clicked();
+                assert!(sent.is_empty(), "{shape:?} {press:?}: {sent:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_child_page_set_with_the_same_card_keeps_the_focus() {
+    for shape in ALL {
+        let mut w = child!(shape, vec![first()]);
+        w.tab_to("a-allow");
+        w.set(shaped(shape, vec![first(), next()]));
+        w.settle();
+        w.press(egui::Key::Enter);
+        assert_eq!(w.clicked(), ["a-allow"], "{shape:?}");
+    }
+}
+
+#[test]
+fn a_new_instances_child_page_gets_no_focus() {
+    for shape in ALL {
+        let mut w = child!(shape, vec![first()]);
+        w.tab_to("a-allow");
+        // No frame between: nothing but the new tree itself can end the focus.
+        w.host.module_gone(M, "restarting");
+        w.register("inst-2", shaped(shape, vec![]));
+        let call = w.host.take_child_calls().pop().unwrap();
+        let opened = ChildOpened {
+            child: None,
+            title: "One".into(),
+            tree: shaped(shape, vec![first()]),
+        };
+        w.host.child_result(M, call.seq, Ok(opened));
+        w.press(egui::Key::Enter);
+        let sent = w.clicked();
+        assert!(sent.is_empty(), "{shape:?}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_refused_queued_insert_leaves_the_focus_where_it_is() {
+    let mut w = window!(Area::Page, vec![first()]);
+    w.tab_to("a-allow");
+    w.patch(json!([{"op": "set", "node": "a-heading", "props": {"text": "Still waiting"}}]));
+    // The same moment: held back, and refused when its turn comes, as the card is there.
+    let again = serde_json::from_value(json!({"panel": "main", "ops": [
+        {"op": "insert", "node": "talk", "tree": first()}]}))
+    .unwrap();
+    w.host.patch(M, &again, w.now).unwrap();
+    w.now += Duration::from_secs(1);
+    w.host.flush(w.now);
+    w.settle();
+    w.press(egui::Key::Enter);
+    assert_eq!(w.clicked(), ["a-allow"]);
+}
+
+#[test]
+fn a_registration_after_a_refused_one_gives_no_focus() {
+    let mut w = window!(Area::Page, vec![first()]);
+    w.tab_to("a-allow");
+    let twice: Register = serde_json::from_value(json!({"instance": "inst-2", "panels": [
+        {"id": "main", "slot": "page", "title": "Main", "icon": "image",
+         "tree": shaped(Area::Page, vec![first(), first()])}]}))
+    .unwrap();
+    assert!(!w.host.register(M, "Example", None, &twice).is_empty());
+    w.register("inst-2", shaped(Area::Page, vec![first()]));
+    w.press(egui::Key::Enter);
+    let sent = w.clicked();
+    assert!(sent.is_empty(), "{sent:?}");
 }

@@ -59,6 +59,9 @@ pub struct ChildPage {
     phase: ChildPhase,
     /// The tree is the app's (possibly of an earlier instance), not the empty one.
     has_tree: bool,
+    /// The instance that sent the held tree; the panel's own moves on as soon as another is
+    /// asked.
+    from: String,
     /// The `ui.child.open` in flight for it, 0 when none.
     call: u64,
     /// When it was last opened or shown, for the open cap.
@@ -500,6 +503,7 @@ impl PanelHost {
                 parent: parent.to_string(),
                 phase: ChildPhase::Waiting,
                 has_tree: false,
+                from: String::new(),
                 call: 0,
                 used,
             }),
@@ -668,9 +672,17 @@ impl PanelHost {
     /// The page takes `tree`, keeping its view state by node id (§5.6).
     fn put_child_tree(&mut self, i: usize, title: Option<&str>, tree: Node) {
         let key = self.panels[i].key.clone();
-        self.views.entry(key.clone()).or_default().rebuilt(&tree);
-        self.secrets_typed.drop_panel(&key);
         let p = &mut self.panels[i];
+        // Nodes stay only in a tree the same instance replaces with another of its own.
+        let old = p
+            .child
+            .as_ref()
+            .filter(|c| c.has_tree && c.from == p.instance)
+            .map(|_| &p.tree);
+        let view = self.views.entry(key.clone()).or_default();
+        view.registered(old, &tree);
+        view.rebuilt(&tree);
+        self.secrets_typed.drop_panel(&key);
         if let Some(title) = title.and_then(|t| clean_line(t, TITLE_CHARS)) {
             p.title = title;
         }
@@ -680,6 +692,7 @@ impl PanelHost {
         if let Some(c) = p.child.as_mut() {
             c.phase = ChildPhase::Ready;
             c.has_tree = true;
+            c.from.clone_from(&p.instance);
             c.call = 0;
         }
         self.settle_child(i, None);

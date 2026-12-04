@@ -3,6 +3,7 @@
 //! tree, so a new registration of the same panel finds it again.
 
 pub use crate::split::SplitView;
+use hideout_contract::messages::{PatchOp, PatchOpKind};
 use hideout_contract::panel::Node;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -115,6 +116,17 @@ impl ViewState {
         self.born.retain(|k, _| ids.contains(k.as_str()));
     }
 
+    /// Notes what the `insert`s of an applied patch brought: new, also under an id the patch
+    /// removed just before.
+    pub(crate) fn inserted(&mut self, ops: &[PatchOp]) {
+        for op in ops.iter().filter(|o| o.op == PatchOpKind::Insert) {
+            let sub = op.tree.clone().map(serde_json::from_value::<Node>);
+            if let Some(Ok(sub)) = sub {
+                self.arrived(&sub);
+            }
+        }
+    }
+
     /// Notes that `sub` came into the tree: its nodes are new, whatever ids they carry.
     pub(crate) fn arrived(&mut self, sub: &Node) {
         self.births += 1;
@@ -123,7 +135,7 @@ impl ViewState {
         }
     }
 
-    /// Notes what a new registration brought: a node is new when `old` has no node of its id
+    /// Notes what a whole new tree (a registration, or a child page's) brought: a node is new when `old` has no node of its id
     /// under the same parent, or its parent is new. With no `old`, all of it is.
     pub(crate) fn registered(&mut self, old: Option<&Node>, tree: &Node) {
         let Some(old) = old else {

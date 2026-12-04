@@ -1377,9 +1377,10 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - **`bind`:** points a prop at a fact (`fact:keyboard.layer`). The hub fills it from its cache and
   redraws only on change.
 - `id` MUST be unique in the panel and stable across registrations (view state is keyed by it).
-- A `button` that a patch inserts, or that a registration brings from a new `instance` or under
-  another parent, is a new button, also under an id used before: neither the keyboard focus nor
-  a press under way passes to it from another button.
+- A `button` that a patch inserts, or that a whole new tree (a registration, `ui.child.set` or
+  the answer to `ui.child.open`) brings from a new `instance` or under another parent, is a new
+  button, also under an id used before: neither the keyboard focus nor a press under way passes
+  to it from another button.
 - The vocabulary is versioned with `hub`. An unknown node type draws as "needs a newer Hideout".
 - **`tone` (v1.4)** on `value` and `label`: what the text means, so the hub can colour it without
   knowing the domain. One of `neutral` (text colour, the default), `active` (following,
