@@ -151,12 +151,8 @@ fn lights_off_are_dark_keys_not_outlines() {
 fn a_moving_effect_is_one_still_picture_and_says_so() {
     let still = sample(Some(both(half(0, 68))));
     let breathe = sample(Some(both(half(1, 68))));
-    // Breathe is drawn at its brightest, as bright as the still colour, not on its way down.
-    let (peak, solid) = (
-        breathe.keys[0].colour.unwrap(),
-        still.keys[0].colour.unwrap(),
-    );
-    assert_eq!(peak.r(), solid.r(), "{peak:?} {solid:?}");
+    // Breathe is drawn at its brightest: the same colour as Solid with the same pick.
+    assert_eq!(breathe.keys[0].colour, still.keys[0].colour);
     assert_eq!(breathe.line, format!("{}{}", words::READ, words::MOVING));
     assert_eq!(breathe, sample(Some(both(half(1, 68)))), "no clock in it");
     let swirl = sample(Some(both(half(3, 68))));
