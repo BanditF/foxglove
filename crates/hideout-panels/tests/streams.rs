@@ -798,6 +798,50 @@ fn a_status_line_stands_level_with_its_label() {
     assert!((middle("Reply") - middle("Reply finished")).abs() < 2.0);
 }
 
+/// A reply with no words yet (one that is only a tool call) draws no box and no Copy; both come
+/// with its first words (#1695).
+#[test]
+fn a_reply_with_no_words_draws_nothing() {
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        return;
+    };
+    let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "room", "slot": "page", "title": "Room", "icon": "x", "tree":
+            {"type": "markdown", "id": "reply", "props": {"stream": "reply"}}}]}))
+    .unwrap();
+    let mut h = PanelHost::default();
+    assert!(h.register(M, "Room", None, &params).is_empty());
+    let room = PanelKey::new(M, "room");
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let reply = key(&room, "reply");
+    let g = gen_of(&grant_all(&mut h), &reply);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    ctx.enable_accesskit();
+    let copy = |h: &mut PanelHost| {
+        let mut out = egui::FullOutput::default();
+        for _ in 0..3 {
+            out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page_ui(h, ui, &room, false);
+                });
+            });
+        }
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        nodes.iter().any(|(_, n)| n.label() == Some("Copy"))
+    };
+    assert!(!copy(&mut h), "no box before the first words");
+    h.streams.frame(&reply, g, &text("\n"), t0);
+    h.streams.present(t0);
+    assert!(!copy(&mut h), "a blank line is no words");
+    h.streams.frame(&reply, g, &text("Done."), t0);
+    h.streams.present(t0);
+    assert!(copy(&mut h));
+}
+
 /// Scrolled up, a streamed text offers "Jump to latest", and pressing it brings the end back
 /// (UX17).
 #[test]

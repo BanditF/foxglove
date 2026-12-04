@@ -395,9 +395,12 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
     let look = d.look(&k);
     let muted = matches!(look, Look::LastSeen(_) | Look::Stopped);
     let trimmed = s.is_some_and(|s| s.trimmed);
+    // A reply with no words yet (one that is only a tool call) draws no box and no Copy; what
+    // its stream has to say about itself still shows.
+    let empty = all.trim().is_empty() && !trimmed && look_words(look).is_none();
     let frame = egui::Frame::group(ui.style()).inner_margin(8.0);
-    let node = frame
-        .show(ui, |ui| {
+    let node = (!empty).then(|| {
+        let shown = frame.show(ui, |ui| {
             // The long refusal lines wrap on a line of their own, above Copy.
             let long = matches!(look, Look::NotAllowed | Look::TooMuch);
             if let Some(words) = look_words(look).filter(|_| long) {
@@ -474,15 +477,19 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
                     }
                 });
             });
-        })
-        .response;
+        });
+        shown.response
+    });
     // One polite "New text in <label>" after a run of text ends (at most every 10 s, never
     // while focus is inside the node): a status node whose value changes, never the text.
     let inside = ui
         .ctx()
         .memory(|m| m.focused())
         .and_then(|f| ui.ctx().read_response(f))
-        .is_some_and(|r| node.rect.contains(r.rect.center()));
+        .is_some_and(|r| {
+            node.as_ref()
+                .is_some_and(|n| n.rect.contains(r.rect.center()))
+        });
     if inside {
         d.acts.push(StreamAct::FocusInside(k.clone()));
     }

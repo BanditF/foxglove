@@ -345,6 +345,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             running,
             now: std::time::Instant::now(),
             beside: false,
+            cell: None,
             sliders: SliderColumns::default(),
             pick: &mut pick,
         };
@@ -522,6 +523,8 @@ struct Draw<'a> {
     now: std::time::Instant,
     /// Inside a `row` or a `grid`, however deep: what is drawn shares its line.
     beside: bool,
+    /// Inside a `grid`: the widest one cell's words may run.
+    cell: Option<f32>,
     /// The widths this panel's sliders in columns share.
     sliders: SliderColumns,
     /// A `pick` button the user pressed (v1.34), with its `pick_title`: the picker opens once
@@ -733,6 +736,66 @@ fn children(ui: &mut Ui, n: &Node, d: &mut Draw) {
     }
 }
 
+/// A button's or a section title's words, wrapped to `room` so the control stays inside its pane.
+/// A screen reader still hears them whole.
+fn wrapped(ui: &Ui, words: impl Into<egui::WidgetText>, room: f32) -> egui::WidgetText {
+    let wrap = Some(egui::TextWrapMode::Wrap);
+    let font = egui::TextStyle::Button;
+    words
+        .into()
+        .into_galley(ui, wrap, room.max(1.0), font)
+        .into()
+}
+
+/// What a bound key's chip takes beside its button.
+fn chip_room(ui: &Ui, key: Option<&str>) -> f32 {
+    key.map_or(0.0, |key| {
+        let words = RichText::new(key).small().monospace();
+        // Its words, margins and outline, and the gap before it.
+        text_width(ui, words.into(), egui::TextStyle::Small) + 12.0 + ui.spacing().item_spacing.x
+    })
+}
+
+/// How wide `words` are on one line.
+fn text_width(ui: &Ui, words: egui::WidgetText, font: egui::TextStyle) -> f32 {
+    let one_line = Some(egui::TextWrapMode::Extend);
+    words
+        .into_galley(ui, one_line, f32::INFINITY, font)
+        .size()
+        .x
+}
+
+/// Before a button or a section in a `row`: starts a new line when its words don't fit on what is
+/// left of this one, so they aren't squeezed into a sliver.
+fn line_for(ui: &mut Ui, n: &Node, d: &Draw) {
+    let left = ui.available_size_before_wrap().x;
+    if d.cell.is_some() || left >= ui.max_rect().width() - 0.5 {
+        return;
+    }
+    let p = d.props(n);
+    let pad = ui.spacing().button_padding.x;
+    let (words, around) = match n.kind.as_str() {
+        "button" => {
+            let key =
+                s(&p, "action").and_then(|a| d.keys.get(&(d.key.module.clone(), a.to_string())));
+            (
+                s(&p, "label"),
+                2.0 * pad + chip_room(ui, key.map(|k| k.as_str())),
+            )
+        }
+        "section" => (s(&p, "title").or(s(&p, "label")), ui.spacing().indent + pad),
+        _ => return,
+    };
+    let width = text_width(
+        ui,
+        words.unwrap_or_default().into(),
+        egui::TextStyle::Button,
+    );
+    if width + around > left {
+        ui.end_row();
+    }
+}
+
 fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
     let p = d.props(n);
     let label = s(&p, "label").unwrap_or_default().to_string();
@@ -742,12 +805,20 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         }
         "row" => {
             let outer = std::mem::replace(&mut d.beside, true);
-            ui.horizontal_wrapped(|ui| children(ui, n, d));
+            ui.horizontal_wrapped(|ui| {
+                for c in &n.children {
+                    line_for(ui, c, d);
+                    node(ui, c, d);
+                }
+            });
             d.beside = outer;
         }
         "grid" => {
             let cols = f(&p, "columns").unwrap_or(2.0).clamp(1.0, 64.0) as usize;
             let outer = std::mem::replace(&mut d.beside, true);
+            let gaps = ui.spacing().item_spacing.x * (cols - 1) as f32;
+            let cell = (ui.available_width() - gaps) / cols as f32;
+            let outer_cell = d.cell.replace(d.cell.map_or(cell, |c| c / cols as f32));
             egui::Grid::new(d.salt(n)).show(ui, |ui| {
                 for (i, c) in n.children.iter().enumerate() {
                     node(ui, c, d);
@@ -757,6 +828,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 }
             });
             d.beside = outer;
+            d.cell = outer_cell;
         }
         "section" => {
             let title = s(&p, "title").unwrap_or(&label).to_string();
@@ -765,6 +837,13 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 d.view.open.insert(n.id.clone(), true);
             }
             let open = *d.view.open.get(&n.id).unwrap_or(&default);
+            // The header never wraps words of its own accord, so it is given them wrapped.
+            let around = ui.spacing().indent + ui.spacing().button_padding.x;
+            let title = wrapped(
+                ui,
+                title,
+                d.cell.unwrap_or_else(|| ui.available_width()) - around,
+            );
             let r = egui::CollapsingHeader::new(title)
                 .id_salt(d.salt(n))
                 .open(Some(open))
@@ -819,7 +898,8 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 } else {
                     toned(ui, &p, text)
                 };
-                // A long word (an app's name, untrusted) breaks anywhere rather than run off the page.
+                // Words stay whole: only one wider than a whole line (an app's name, untrusted) is
+                // broken, so none runs off the page.
                 let text = {
                     use egui::text::LayoutJob;
                     let mut job = LayoutJob::default();
@@ -829,7 +909,6 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         egui::FontSelection::Default,
                         egui::Align::LEFT,
                     );
-                    job.wrap.break_anywhere = true;
                     job
                 };
                 // A named value is reachable by a screen reader (focusable, not clickable);
@@ -881,15 +960,18 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 let bound = action
                     .as_ref()
                     .and_then(|a| keys.get(&(d.key.module.clone(), a.clone())));
+                let room = d.cell.unwrap_or_else(|| ui.available_width())
+                    - 2.0 * ui.spacing().button_padding.x
+                    - chip_room(ui, bound.map(|k| k.as_str()));
                 let button = if off {
                     // Drawn quiet but readable (4.5:1), hover-only so it never clicks.
                     let (fill, text) = disabled_button_colors(ui.visuals());
-                    let b = egui::Button::new(RichText::new(&label).color(text))
+                    let b = egui::Button::new(wrapped(ui, RichText::new(&label).color(text), room))
                         .fill(fill)
                         .sense(egui::Sense::hover());
                     ui.add(b)
                 } else {
-                    ui.add(egui::Button::new(&label))
+                    ui.add(egui::Button::new(wrapped(ui, &label, room)))
                 };
                 if let Some(l) = &launch {
                     if n.id.starts_with("cold-launch-") {
