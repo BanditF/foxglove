@@ -13,7 +13,7 @@ use hideout_panels::streams::{
     accessible_description, look_words, Look, Phase, StreamAct, StreamCommand, StreamKey, Streams,
     TRIMMED_LINE,
 };
-use hideout_panels::{PanelHost, PanelKey};
+use hideout_panels::{egui, page_ui, PanelHost, PanelKey};
 use serde_json::{json, Value};
 
 const M: &str = "example.room";
@@ -697,4 +697,177 @@ fn text_is_announced_once_after_a_run_ends_at_most_every_10_s() {
     h.streams.act(&StreamAct::FocusInside(l.clone()), later);
     h.streams.present(later);
     assert!(!said(&h, later + Duration::from_secs(3)));
+}
+
+/// A streamed `markdown` node reads while it is written as it will when it is done, with Copy at
+/// the top of the text and no empty row above it (#1694).
+#[test]
+fn a_reply_being_written_shows_bullets_with_copy_beside_them() {
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        return;
+    };
+    let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "room", "slot": "page", "title": "Room", "icon": "x", "tree":
+            {"type": "markdown", "id": "reply", "props": {"stream": "reply"}}}]}))
+    .unwrap();
+    let mut h = PanelHost::default();
+    assert!(h.register(M, "Room", None, &params).is_empty());
+    let room = PanelKey::new(M, "room");
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let reply = key(&room, "reply");
+    let g = gen_of(&grant_all(&mut h), &reply);
+    h.streams.frame(&reply, g, &text("- one\n- two"), t0);
+    h.streams.present(t0);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    ctx.enable_accesskit();
+    let mut out = egui::FullOutput::default();
+    for _ in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page_ui(&mut h, ui, &room, false);
+            });
+        });
+    }
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let top = |words: &str| {
+        nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(words) || n.value() == Some(words))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("no {words:?}"))
+            .y0
+    };
+    assert!(top("\u{2022} two") > top("\u{2022} one"));
+    assert!((top("\u{2022} one") - top("Copy")).abs() < 8.0);
+}
+
+/// A status line stands level with its label, whatever height the theme gives controls (#1694).
+#[test]
+fn a_status_line_stands_level_with_its_label() {
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        return;
+    };
+    let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "room", "slot": "page", "title": "Room", "icon": "x", "tree":
+            {"type": "value", "id": "state",
+             "props": {"label": "Reply", "value": "Reply finished", "live": true}}}]}))
+    .unwrap();
+    let mut h = PanelHost::default();
+    assert!(h.register(M, "Room", None, &params).is_empty());
+    let room = PanelKey::new(M, "room");
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    ctx.style_mut(|s| s.spacing.interact_size.y = 32.0);
+    ctx.enable_accesskit();
+    let mut out = egui::FullOutput::default();
+    for _ in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page_ui(&mut h, ui, &room, false);
+            });
+        });
+    }
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let middle = |words: &str| {
+        let r = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(words) || n.value() == Some(words))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("no {words:?}"));
+        (r.y0 + r.y1) / 2.0
+    };
+    assert!((middle("Reply") - middle("Reply finished")).abs() < 2.0);
+}
+
+/// Scrolled up, a streamed text offers "Jump to latest", and pressing it brings the end back
+/// (UX17).
+#[test]
+fn jump_to_latest_shows_when_scrolled_up_and_brings_the_end_back() {
+    use egui::accesskit::{Action, ActionRequest, NodeId};
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        return;
+    };
+    let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "room", "slot": "page", "title": "Room", "icon": "x", "tree":
+            {"type": "text", "id": "log", "props": {"stream": "log"}}}]}))
+    .unwrap();
+    let mut h = PanelHost::default();
+    assert!(h.register(M, "Room", None, &params).is_empty());
+    let room = PanelKey::new(M, "room");
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let log = key(&room, "log");
+    let g = gen_of(&grant_all(&mut h), &log);
+    let lines: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    h.streams.frame(&log, g, &text(&lines), t0);
+    h.streams.present(t0);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    ctx.enable_accesskit();
+    // Runs `events`, then lets the scrolling come to rest; returns "Jump to latest" if drawn.
+    let mut settle = |events: Vec<egui::Event>| -> Option<NodeId> {
+        let mut events = Some(events);
+        let mut jump = None;
+        for _ in 0..60 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                events: events.take().unwrap_or_default(),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page_ui(&mut h, ui, &room, false);
+                });
+            });
+            jump = out
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Jump to latest"))
+                .map(|(id, _)| *id);
+        }
+        jump
+    };
+    assert_eq!(settle(Vec::new()), None, "a new reply follows its end");
+    let up = settle(vec![
+        egui::Event::PointerMoved(egui::pos2(100.0, 120.0)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 300.0),
+            modifiers: Default::default(),
+        },
+    ]);
+    let jump = up.expect("scrolled up offers Jump to latest");
+    let press = egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::Click,
+        target: jump,
+        data: None,
+    });
+    assert_eq!(settle(vec![press]), None, "the end is back");
 }

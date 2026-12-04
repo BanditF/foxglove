@@ -788,6 +788,13 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             ui.label(toned(ui, &p, RichText::new(text)));
         }
         "value" => {
+            // `live`: a status line, polite, announced when its words change (#1142).
+            let live = p.get("live").and_then(Value::as_bool).unwrap_or(false);
+            // A status line is one line of text: its row takes no control's height, so its
+            // words stand level with the label.
+            if live {
+                ui.spacing_mut().interact_size.y = 0.0;
+            }
             ui.horizontal_wrapped(|ui| {
                 if !label.is_empty() {
                     ui.label(RichText::new(&label).weak());
@@ -800,7 +807,12 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         tone: s(&p, "tone").map(String::from),
                     });
                 }
-                let text = RichText::new(value).strong().size(18.0);
+                // A reading is drawn large; a status line is a sentence, at the text's size.
+                let text = if live {
+                    RichText::new(value)
+                } else {
+                    RichText::new(value).strong().size(18.0)
+                };
                 // The state line of an idle app is not a disabled one: `off` reads as text.
                 let text = if s(&p, "tone") == Some("off") {
                     text
@@ -822,8 +834,6 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 };
                 // A named value is reachable by a screen reader (focusable, not clickable);
                 // an unnamed one stays plain text.
-                // `live`: a status line, polite, announced when its words change (#1142).
-                let live = p.get("live").and_then(Value::as_bool).unwrap_or(false);
                 let r = if s(&p, "name").is_some() || live {
                     ui.add(
                         egui::Label::new(text)
@@ -1694,7 +1704,7 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
 
 /// The safe markdown subset (§5.2): headings, bullets, code blocks and bold lines; no HTML,
 /// no links, no images. Everything is drawn as text.
-fn markdown(ui: &mut Ui, text: &str) {
+pub(crate) fn markdown(ui: &mut Ui, text: &str) {
     let mut code = false;
     for line in text.lines() {
         if line.trim_start().starts_with("```") {
