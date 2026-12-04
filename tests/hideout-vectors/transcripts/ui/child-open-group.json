@@ -1,0 +1,77 @@
+{
+  "name": "child-open-group",
+  "module": "foxglove.example-art",
+  "spec": [
+    "5.10",
+    "8.8"
+  ],
+  "description": "ui.child.open (v1.34): the New button on a group's header asks with new: true and the group's id; the answer names the child.",
+  "steps": [
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.children",
+        "params": {
+          "panel": "art",
+          "groups": [
+            {
+              "id": "blue",
+              "title": "Blue",
+              "new": "New blue study",
+              "rows": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "event": "user presses New blue study on the Blue header"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "method": "ui.child.open",
+        "params": {
+          "panel": "art",
+          "new": true,
+          "group": "blue"
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "result": {
+          "child": "study-5",
+          "title": "New blue study",
+          "tree": {
+            "type": "column",
+            "id": "root",
+            "children": [
+              {
+                "type": "text",
+                "id": "words",
+                "props": {
+                  "text": "Nothing here yet"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "page": "art.study-5"
+      }
+    }
+  ]
+}

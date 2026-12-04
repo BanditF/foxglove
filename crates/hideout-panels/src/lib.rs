@@ -13,6 +13,8 @@
 //!   in-process channel pair.
 //! - [`render`]: draws a panel in egui, each one in its own guarded scope (§5.5). Live streams
 //!   (`canvas`, `image`, `text`, `markdown` with a `stream`) draw from [`streams`].
+//! - A page laid out as a `split`, the `diff` node and a field's `home` (v1.34) have modules of
+//!   their own.
 //! - [`streams`]: live streams (§5.4, H2.9): visible only, at most 30 frames a second, reopen
 //!   and text rules; [`stream_io`] reads the channels.
 //! - [`tray`]: the tray panel's tile grid in the hub's frame (v1.4), with Edit tiles.
@@ -23,12 +25,15 @@
 //! in `crates/`. It knows no module ids and no device code.
 
 pub mod assets;
+mod diff;
 pub mod feed;
+mod home;
 pub mod keys;
 pub mod model;
 pub mod render;
 mod secret;
 pub mod sections;
+mod split;
 #[cfg(windows)]
 pub mod stream_io;
 mod stream_view;
@@ -48,9 +53,10 @@ pub use model::{
 };
 pub use render::{key_chip, page_ui, panel_ui, DrawReport, Glance, Go};
 pub use sections::page_sections_ui;
+pub use split::FIRST_MIN;
 pub use streams::{Look, StreamAct, StreamCommand, StreamKey, Streams};
 pub use tray::{
     tile_ui, tile_ui_at, tiles_grid_ui, tray_panel_ui, TileAnnouncer, TilePhase, TileReport,
     TrayAction, TrayLayout,
 };
-pub use view::ViewState;
+pub use view::{SplitView, ViewState};

@@ -1,5 +1,5 @@
 {
-  "hub": "1.10",
+  "hub": "1.11",
   "icons": [
     "module",
     "battery",
@@ -38,6 +38,7 @@
   "limits": {
     "canvas_shapes": 1000,
     "depth": 32,
+    "diff_lines": 400,
     "frame_bytes": 4194304,
     "frames_per_s": 60,
     "message_nesting": 128,
@@ -59,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.33",
+  "spec": "1.34",
   "streams": {
     "nodes": [
       "canvas",
@@ -1195,6 +1196,13 @@
     "messages.UiChildOpen": {
       "description": "`ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`\n(`<parent>.<child>`), or with `new: true` a new child of the page `panel`.",
       "properties": {
+        "group": {
+          "description": "The group whose New button was pressed (v1.34), with `new: true` only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "new": {
           "type": [
             "boolean",
@@ -1239,6 +1247,13 @@
           "properties": {
             "id": {
               "type": "string"
+            },
+            "new": {
+              "description": "The words of a New button on this group's header (v1.34); absent: no button.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "note": {
               "type": [

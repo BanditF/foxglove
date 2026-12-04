@@ -352,6 +352,18 @@ fn rasterise_in(
     theme: ThemeChoice,
     w: u32,
     h: u32,
+    events: Vec<Vec<Event>>,
+    draw: impl FnMut(&egui::Context),
+) -> Option<Vec<u8>> {
+    rasterise_scaled(theme, 1.0, (w, h), events, draw)
+}
+
+/// [`rasterise_in`] at a display scale: a window of `size` pixels, laid out in `size / scale`
+/// points.
+fn rasterise_scaled(
+    theme: ThemeChoice,
+    scale: f32,
+    (w, h): (u32, u32),
     mut events: Vec<Vec<Event>>,
     mut draw: impl FnMut(&egui::Context),
 ) -> Option<Vec<u8>> {
@@ -365,7 +377,12 @@ fn rasterise_in(
     let n = events.len().max(3);
     events.resize(n, Vec::new());
     for ev in events {
-        let out = ctx.run(input(w as f32, h as f32, ev), &mut draw);
+        let mut raw = input(w as f32 / scale, h as f32 / scale, ev);
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(scale);
+        let out = ctx.run(raw, &mut draw);
         for (id, delta) in &out.textures_delta.set {
             let epaint::ImageData::Color(img) = &delta.image;
             match delta.pos {
@@ -388,13 +405,17 @@ fn rasterise_in(
     }
     let mut px = vec![[0f32; 4]; (w * h) as usize];
     for prim in last? {
-        let epaint::Primitive::Mesh(mesh) = prim.primitive else {
+        let epaint::Primitive::Mesh(mut mesh) = prim.primitive else {
             continue;
         };
         let Some(tex) = textures.get(&mesh.texture_id) else {
             continue;
         };
-        let clip = prim.clip_rect;
+        // Shapes are in points; the image is in pixels.
+        let clip = prim.clip_rect * scale;
+        for v in &mut mesh.vertices {
+            v.pos = (v.pos.to_vec2() * scale).to_pos2();
+        }
         for tri in mesh.indices.chunks(3) {
             let v = [
                 &mesh.vertices[tri[0] as usize],

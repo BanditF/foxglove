@@ -69,6 +69,21 @@ pub enum Go {
     },
 }
 
+impl DrawReport {
+    /// Adds what another part of the same page saw.
+    pub(crate) fn merge(&mut self, part: DrawReport) {
+        for (id, rect) in part.rects {
+            self.rects.entry(id).or_insert(rect);
+        }
+        self.panicked |= part.panicked;
+        self.stream_acts.extend(part.stream_acts);
+        self.go.extend(part.go);
+        self.texts.extend(part.texts);
+        self.glance = self.glance.take().or(part.glance);
+        self.sub = self.sub.take().or(part.sub);
+    }
+}
+
 /// Draws the panel `key` into `ui`. Unknown keys draw nothing.
 pub fn panel_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawReport {
     panel_body(host, ui, key, Body::PAGE)
@@ -80,7 +95,17 @@ pub fn panel_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawReport
 /// out the state line: the hub drew the crash bar or the stopped card above the page
 /// (docs/hideout-supervisor-ux.md), which already say the state. The offset is kept in the view
 /// state under the tree's root, as the tree's own area keeps it (§5.6).
+/// A page laid out as a `split` (v1.34) fills the room instead, and its panes scroll on their
+/// own ([`crate::split`]).
 pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> DrawReport {
+    let all = ui.available_rect_before_wrap();
+    crate::home::before(host, ui.ctx(), key);
+    let report = page_tree(host, ui, key, quiet);
+    crate::home::after(host, ui.ctx(), key, ui.layer_id(), all);
+    report
+}
+
+fn page_tree(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> DrawReport {
     let Some(root) = host.panel(key).map(|p| p.tree.id.clone()) else {
         return DrawReport::default();
     };
@@ -95,48 +120,64 @@ pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -
                 || p.child.as_ref().is_some_and(ChildPage::bare)
         })
     };
+    if !stopped(host) && crate::split::is_split(host, key) {
+        let mut report = crate::split::page(host, ui, key);
+        report.panicked |= header_panicked;
+        return report;
+    }
     let follow = host.panel(key).is_some_and(|p| follows_end(&p.tree));
     let area = egui::ScrollArea::vertical()
         .id_salt(node_salt(key, &root))
         .auto_shrink([false, true]);
-    let view = host.view(key).filter(|_| !stopped(host));
-    let area = placed(area, view, &root, follow);
-    let body = Body {
-        header: false,
-        banner: false,
-        scroll: false,
-        press: false,
-    };
+    let kept = host
+        .view(key)
+        .filter(|v| !stopped(host) && v.restore && !(follow && v.at_end))
+        .and_then(|v| v.scroll.get(&root));
+    let area = placed(area, kept, follow);
+    let body = Body::INSIDE;
     let output = area.show(ui, |ui| {
         let report = panel_body(host, ui, key, body);
         crate::sections::page_sections_ui(host, ui, key);
         report
     });
     if !stopped(host) {
-        keep_place(ui, host.view_mut(key), &root, follow, &output);
+        let view = host.view_mut(key);
+        keep_place(
+            ui,
+            &mut view.scroll,
+            &mut view.at_end,
+            &root,
+            follow,
+            &output,
+        );
     }
     let mut report = output.inner;
     report.panicked |= header_panicked;
     report
 }
 
-/// Whether a page's root asks to stay at its end (`follow_end`, v1.33).
-fn follows_end(n: &Node) -> bool {
+/// Pane `i` of a split page, for [`crate::split`], which brings its scroll area.
+pub(crate) fn pane_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, i: usize) -> DrawReport {
+    let body = Body {
+        part: Some(i),
+        ..Body::INSIDE
+    };
+    panel_body(host, ui, key, body)
+}
+
+/// Whether a node asks to stay at its end (`follow_end`, v1.33).
+pub(crate) fn follows_end(n: &Node) -> bool {
     n.props.get("follow_end") == Some(&Value::Bool(true))
 }
 
-/// A scroll area that takes its kept place back after a rebuild (§5.6). With `follow` (v1.33)
+/// A scroll area that takes its `kept` place back after a rebuild (§5.6). With `follow` (v1.33)
 /// it opens at the end and stays there while its content grows, until the user scrolls up; a
-/// page left at its end comes back at the new one.
-fn placed(
+/// page left at its end comes back at the new one, so it has nothing `kept`.
+pub(crate) fn placed(
     area: egui::ScrollArea,
-    view: Option<&ViewState>,
-    id: &str,
+    kept: Option<&[f32; 2]>,
     follow: bool,
 ) -> egui::ScrollArea {
-    let kept = view
-        .filter(|v| v.restore && !(follow && v.at_end))
-        .and_then(|v| v.scroll.get(id));
     match kept {
         // For this draw the area doesn't stick: egui would take a fresh one to its end.
         Some([x, y]) => area.scroll_offset(Vec2::new(*x, *y)),
@@ -144,20 +185,21 @@ fn placed(
     }
 }
 
-/// Keeps a scroll area's offset in the view state, and for a `follow` area whether it is at its
-/// end.
-fn keep_place<R>(
+/// Keeps a scroll area's offset under `id` in `places`, and for a `follow` area whether it is at
+/// its end.
+pub(crate) fn keep_place<R>(
     ui: &Ui,
-    view: &mut ViewState,
+    places: &mut HashMap<String, [f32; 2]>,
+    at_end: &mut bool,
     id: &str,
     follow: bool,
     output: &egui::scroll_area::ScrollAreaOutput<R>,
 ) {
     let o = output.state.offset;
-    let before = view.scroll.insert(id.to_string(), [o.x, o.y]);
+    let before = places.insert(id.to_string(), [o.x, o.y]);
     if follow {
         let end = (output.content_size.y - output.inner_rect.height()).max(0.0);
-        view.at_end = o.y >= end - 0.5;
+        *at_end = o.y >= end - 0.5;
         // egui moves to the end after it has drawn: one more frame shows it.
         if before != Some([o.x, o.y]) {
             ui.ctx().request_repaint();
@@ -229,6 +271,8 @@ struct Body {
     scroll: bool,
     /// Press the body's button this draw (Space on a focused tile).
     press: bool,
+    /// Only this pane of the page's `split` (v1.34).
+    part: Option<usize>,
 }
 
 impl Body {
@@ -237,6 +281,15 @@ impl Body {
         banner: true,
         scroll: true,
         press: false,
+        part: None,
+    };
+    /// Inside a scroll area of [`page_ui`]'s, under the lines it drew itself.
+    const INSIDE: Body = Body {
+        header: false,
+        banner: false,
+        scroll: false,
+        press: false,
+        part: None,
     };
 }
 
@@ -249,6 +302,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     let mut acts = Vec::new();
     host.breadcrumb = Some(key.clone());
     let mut child_press = None;
+    let mut pick = None;
     // A hot swap keeps its streams' last frames at full colour for up to 2 s (UX).
     let swap_grace = host
         .last_seen(&key.module, std::time::Instant::now())
@@ -292,6 +346,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             now: std::time::Instant::now(),
             beside: false,
             sliders: SliderColumns::default(),
+            pick: &mut pick,
         };
         match catch_unwind(AssertUnwindSafe(|| draw_panel(ui, panel, &mut d, body))) {
             Ok(press) => child_press = press,
@@ -310,6 +365,9 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     }
     for i in out {
         host.emit(i);
+    }
+    if let Some((node, title)) = pick {
+        host.pick_press(key, &node, title.as_deref());
     }
     for g in &go {
         match g {
@@ -436,7 +494,7 @@ pub fn ellipsize(text: &str, max: usize) -> String {
     out
 }
 
-fn node_salt(key: &PanelKey, node: &str) -> egui::Id {
+pub(crate) fn node_salt(key: &PanelKey, node: &str) -> egui::Id {
     egui::Id::new(("hideout.panel", &key.module, &key.panel, node))
 }
 
@@ -466,6 +524,9 @@ struct Draw<'a> {
     beside: bool,
     /// The widths this panel's sliders in columns share.
     sliders: SliderColumns,
+    /// A `pick` button the user pressed (v1.34), with its `pick_title`: the picker opens once
+    /// the panel has drawn.
+    pick: &'a mut Option<(String, Option<String>)>,
 }
 
 impl Draw<'_> {
@@ -501,6 +562,15 @@ impl Draw<'_> {
         p
     }
 
+    /// Gives the field of `node` the focus when **Esc** asked for it (`home`, v1.34).
+    fn go_home(&mut self, node: &str, field: &egui::Response) {
+        if self.view.go_home.as_deref() == Some(node) {
+            field.request_focus();
+            field.scroll_to_me(None);
+            self.view.go_home = None;
+        }
+    }
+
     fn salt(&self, n: &Node) -> egui::Id {
         node_salt(self.key, &n.id)
     }
@@ -518,9 +588,22 @@ impl Draw<'_> {
             .id_salt(self.salt(n))
             .max_height(max_h)
             .auto_shrink([false, true]);
-        let area = placed(area, Some(&*self.view), &n.id, follow);
+        let view = &*self.view;
+        let kept = view
+            .scroll
+            .get(&n.id)
+            .filter(|_| view.restore && !(follow && view.at_end));
+        let area = placed(area, kept, follow);
         let output = area.show(ui, |ui| body(ui, self));
-        keep_place(ui, self.view, &n.id, follow, &output);
+        let view = &mut *self.view;
+        keep_place(
+            ui,
+            &mut view.scroll,
+            &mut view.at_end,
+            &n.id,
+            follow,
+            &output,
+        );
     }
 }
 
@@ -606,24 +689,32 @@ fn draw_panel(
         return child_words(ui, panel, d.rects);
     }
     let tree = &panel.tree;
+    // One pane of a split page draws that part of the tree; the whole of it holds the ids.
+    let shown = match body.part {
+        Some(i) => hideout_contract::panel::page_split(tree)?.children.get(i)?,
+        None => tree,
+    };
     // A cold page's tree is the hub's: the node a button asked for waits for the app's.
     if !matches!(panel.state, PanelState::Cold { .. }) {
         d.view.reveal_focus(tree);
     }
     let mut columns = SliderColumns::default();
-    slider_columns(ui, tree, d, &mut columns);
+    slider_columns(ui, shown, d, &mut columns);
     d.sliders = columns;
     // A cold page's buttons carry their own `disabled`: the page itself is enabled.
     let live = panel.state == PanelState::Live || matches!(panel.state, PanelState::Cold { .. });
     ui.add_enabled_ui(live, |ui| {
         if body.scroll {
-            d.scrolled(ui, tree, f32::INFINITY, |ui, d| node(ui, tree, d));
+            d.scrolled(ui, shown, f32::INFINITY, |ui, d| node(ui, shown, d));
         } else {
-            node(ui, tree, d);
+            node(ui, shown, d);
         }
     });
-    d.view.restore = false;
-    d.view.compose = false;
+    // A split page takes both panes' places back before it forgets the rebuild or New.
+    if body.part.is_none() {
+        d.view.restore = false;
+        d.view.compose = false;
+    }
     None
 }
 
@@ -683,6 +774,11 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             }
         }
         "tabs" => tabs(ui, n, d),
+        // Anywhere but a page's own layout ([`crate::split`]) the panes stack.
+        "split" => {
+            ui.vertical(|ui| children(ui, n, d));
+        }
+        "diff" => crate::diff::draw(ui, &p),
         "label" => {
             let text = text_of(p.get("value").or(p.get("text")).unwrap_or(&Value::Null));
             d.texts.push(text.clone());
@@ -767,6 +863,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             let action = s(&p, "action").map(String::from);
             let opens = s(&p, "opens").map(String::from);
             let launch = s(&p, "launch").map(String::from);
+            let pick = s(&p, "pick") == Some("folder");
             // `disabled` (#1117): drawn greyed, never clicked, never sends. The module says why beside it.
             let off = p.get("disabled").and_then(Value::as_bool).unwrap_or(false);
             ui.horizontal(|ui| {
@@ -852,6 +949,19 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         panel: d.key.panel.clone(),
                         node: n.id.clone(),
                     });
+                    return;
+                }
+                if pick {
+                    // As with `launch`: only the user's own press on the app's page opens the
+                    // picker, and there is no `click` event.
+                    if d.page && button.clicked() && !off && ui.is_enabled() {
+                        if let Some(to) = refocus {
+                            d.view.refocus = Some(to.to_string());
+                            d.view.refocus_frame = ui.ctx().cumulative_frame_nr();
+                        }
+                        let title = s(&p, "pick_title").map(String::from);
+                        *d.pick = Some((n.id.clone(), title));
+                    }
                     return;
                 }
                 match (action, opens) {
@@ -1062,7 +1172,11 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         }
         "markdown" => markdown(ui, s(&p, "text").unwrap_or_default()),
         "text" => {
-            ui.label(s(&p, "text").unwrap_or_default());
+            let mut text = RichText::new(s(&p, "text").unwrap_or_default());
+            if p.get("mono").and_then(Value::as_bool) == Some(true) {
+                text = text.monospace();
+            }
+            ui.label(text);
         }
         "canvas" => canvas(ui, n, &p, d),
         #[cfg(test)]
@@ -1376,6 +1490,7 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
         .and_then(|id| n.children.iter().position(|c| &c.id == id))
         .unwrap_or(0);
     let mut pick = chosen;
+    let mut clicked = false;
     ui.horizontal(|ui| {
         for (i, c) in n.children.iter().enumerate() {
             let name = s(&c.props, "title")
@@ -1386,11 +1501,27 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
             d.rects.insert(format!("{}#{}", n.id, c.id), r.rect);
             if r.clicked() {
                 pick = i;
+                clicked = true;
             }
         }
     });
     if pick != chosen || !d.view.tab.contains_key(&n.id) {
         d.view.tab.insert(n.id.clone(), n.children[pick].id.clone());
+    }
+    // `report` (v1.34): the app is told the user's pick, and the tab on screen once each time
+    // the page comes into sight.
+    if n.props.get("report") == Some(&Value::Bool(true)) && ui.is_enabled() {
+        let appeared = d.view.appeared;
+        let due = d.view.on_screen && d.view.reported.get(&n.id) != Some(&appeared);
+        if (clicked && pick != chosen) || due {
+            d.view.reported.insert(n.id.clone(), appeared);
+            d.emit(
+                &n.id,
+                "tab",
+                Value::String(n.children[pick].id.clone()),
+                false,
+            );
+        }
     }
     ui.separator();
     node(ui, &n.children[pick], d);
@@ -1434,6 +1565,7 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
         ui.ctx()
             .accesskit_node_builder(r.id, |a| a.set_description(words));
     }
+    d.go_home(&n.id, &r);
     d.rects.insert(format!("{}#field", n.id), r.rect);
     d.rects.insert(format!("{}#save", n.id), save.rect);
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1509,6 +1641,14 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
             }
         }
     };
+    // **Esc** asked for this field (`home`): it takes the focus, with the caret at the end.
+    // (`text` borrows the view, so this is not `Draw::go_home`.)
+    if d.view.go_home.as_deref() == Some(n.id.as_str()) {
+        d.view.go_home = None;
+        d.view.caret_end.insert(n.id.clone());
+        r.request_focus();
+        r.scroll_to_me(None);
+    }
     d.rects.insert(format!("{}#field", n.id), r.rect);
     if let Some(b) = &button {
         d.rects.insert(format!("{}#send", n.id), b.rect);
@@ -1744,6 +1884,7 @@ pub(crate) fn tile_body(
             banner: false,
             scroll: false,
             press,
+            part: None,
         },
     )
 }

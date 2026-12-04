@@ -667,6 +667,12 @@ pub fn pick_file(filter: Option<&str>) -> Option<String> {
 /// The Windows folder picker (Add an app…), modal to the hub window. The chosen full path, or
 /// `None` when cancelled or the picker failed (logged).
 pub fn pick_folder() -> Option<String> {
+    pick_folder_titled(None)
+}
+
+/// [`pick_folder`] with a title: an app's `pick_title` on a `pick` button (§5.2, v1.34),
+/// already cleaned to one line. `None` keeps the picker's own.
+pub fn pick_folder_titled(title: Option<&str>) -> Option<String> {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
@@ -681,6 +687,9 @@ pub fn pick_folder() -> Option<String> {
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+            if let Some(title) = title {
+                dialog.SetTitle(&windows::core::HSTRING::from(title))?;
+            }
             if dialog.Show(main_window()).is_err() {
                 return Ok(None); // cancelled
             }

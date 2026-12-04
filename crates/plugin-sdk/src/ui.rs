@@ -55,6 +55,70 @@ pub fn follow_end(mut root: Value) -> Value {
     root
 }
 
+/// A `split` (§5.2, v1.34, `hub` 1.11): a page in two panes that scroll on their own. It is
+/// the root of a `page` tree or the root's only child. `hide` is the words of the hub's button
+/// that hides the second pane ("side panes").
+pub fn split(id: &str, hide: &str, first: Value, second: Value) -> Value {
+    json!({"type": "split", "id": id, "props": {"hide": hide}, "children": [first, second]})
+}
+
+/// What one line of a [`diff_lines`] node is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Add,
+    Del,
+    Same,
+    /// Lines left out; its text may say how many.
+    Gap,
+}
+
+/// A `diff` node (§5.2, v1.34, `hub` 1.11): `name` is its accessible name, `start` the first
+/// line's numbers in the old and new file. At most 400 lines and the node text cap.
+pub fn diff_lines(
+    id: &str,
+    name: &str,
+    start: Option<(u32, u32)>,
+    lines: &[(Line, &str)],
+) -> Value {
+    let lines: Vec<Value> = lines
+        .iter()
+        .map(|(kind, text)| {
+            let kind = match kind {
+                Line::Add => "add",
+                Line::Del => "del",
+                Line::Same => "same",
+                Line::Gap => "gap",
+            };
+            json!([kind, text])
+        })
+        .collect();
+    let mut node = json!({"type": "diff", "id": id, "props": {"name": name, "lines": lines}});
+    if let Some((old, new)) = start {
+        node["props"]["start"] = json!([old, new]);
+    }
+    node
+}
+
+/// A `button` whose press opens the hub's folder dialog (§5.2, v1.34, `hub` 1.11): a chosen
+/// folder comes back as a `ui.event` of kind `picked`.
+pub fn pick_folder(id: &str, label: &str, title: &str) -> Value {
+    json!({"type": "button", "id": id,
+        "props": {"label": label, "pick": "folder", "pick_title": title}})
+}
+
+/// A `tabs` node that tells the module the tab on screen (§5.2, v1.34): a `ui.event` of kind
+/// `tab`.
+pub fn reporting(mut tabs: Value) -> Value {
+    tabs["props"]["report"] = Value::Bool(true);
+    tabs
+}
+
+/// The `text_input` **Esc** goes to (§5.2, v1.34); one per panel.
+pub fn home(mut field: Value) -> Value {
+    field["props"]["home"] = Value::Bool(true);
+    field
+}
+
 /// The data of a refused `ui.child.open` that says the thing is gone (§5.10): the hub shows
 /// `reason` on the page with its own **Close tab** button.
 pub fn child_gone(reason: &str) -> Value {
@@ -503,6 +567,36 @@ mod tests {
             color("k", "Colour", None, &[], true)["props"],
             json!({"label": "Colour"})
         );
+    }
+
+    #[test]
+    fn the_hub_accepts_the_two_pane_builders() {
+        let tree = split(
+            "s",
+            "side panes",
+            follow_end(column(
+                "talk",
+                vec![home(
+                    json!({"type": "text_input", "id": "say", "props": {}}),
+                )],
+            )),
+            column(
+                "side",
+                vec![
+                    pick_folder("pick", "Choose folder", "Choose a project folder"),
+                    diff_lines(
+                        "d",
+                        "Changes to list.py",
+                        Some((4, 4)),
+                        &[(Line::Same, "a"), (Line::Add, "b"), (Line::Gap, "")],
+                    ),
+                ],
+            ),
+        );
+        let whole = panel("page", "page", "Page", "folder", tree);
+        use foxglove_plugin_api::hideout::panel as contract;
+        let whole: contract::Panel = serde_json::from_value(whole).unwrap();
+        contract::validate(&whole, &contract::LIMITS).unwrap();
     }
 
     #[test]

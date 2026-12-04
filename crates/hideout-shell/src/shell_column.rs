@@ -29,6 +29,8 @@ const CHILD_TARGET: &str = "hub.child:";
 /// A row's height, and a marked row's with its second line.
 const ROW_H: f32 = 32.0;
 const MARKED_H: f32 = 46.0;
+/// The height of a group header's New button.
+const GROUP_NEW_H: f32 = 24.0;
 /// The room left of a row's title for its mark, and right of it for its close button.
 const MARK_W: f32 = 22.0;
 const CLOSE_W: f32 = 24.0;
@@ -156,7 +158,8 @@ pub(super) fn row_name(row: &ChildRow) -> String {
 enum Pick {
     Row(String, String),
     Close(String),
-    New,
+    /// New, on the list or on the header of this group.
+    New(Option<String>),
     Hide,
     Fold(String),
 }
@@ -300,9 +303,9 @@ impl Hub {
         self.column.overlay = None;
     }
 
-    /// New on the entry's list.
-    pub(super) fn press_new(&mut self, entry: &PanelKey) {
-        self.panels.new_child(entry);
+    /// New on the entry's list, or on the header of its group `group`.
+    pub(super) fn press_new(&mut self, entry: &PanelKey, group: Option<&str>) {
+        self.panels.new_child_in(entry, group);
         if self.panels.panel(entry).is_some_and(|p| p.notice.is_some()) {
             self.reveal_notice(entry);
         } else {
@@ -320,7 +323,7 @@ impl Hub {
             return;
         };
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
-            self.press_new(&entry);
+            self.press_new(&entry, None);
         }
     }
 
@@ -527,7 +530,7 @@ impl Hub {
                     self.apply(Action::Close(i));
                 }
             }
-            Some(Pick::New) => self.press_new(entry),
+            Some(Pick::New(group)) => self.press_new(entry, group.as_deref()),
             Some(Pick::Hide) => self.hide_column(entry),
             Some(Pick::Fold(group)) => {
                 let k = format!("{}/{group}", entry_id(entry));
@@ -580,7 +583,7 @@ impl Hub {
             let button = egui::Button::new(format!("+ {words}"))
                 .min_size(egui::vec2(ui.available_width(), crate::kit::CONTROL));
             if ui.add(button).clicked() {
-                pick = Some(Pick::New);
+                pick = Some(Pick::New(None));
             }
         }
         // The entry's page shows its own notice; elsewhere the column does.
@@ -627,18 +630,8 @@ impl Hub {
         let key = format!("{}/{}", entry_id(entry), group.id);
         let folded = self.column.prefs.folded.contains(&key);
         ui.add_space(crate::kit::GAP);
-        let glyph = if folded { FOLDED_GLYPH } else { OPEN_GLYPH };
-        let words = egui::RichText::new(format!("{glyph} {}", group.title))
-            .size(crate::kit::SMALL)
-            .color(c(t.text_muted));
-        let head = ui.add(egui::Button::new(words).frame(false).truncate());
-        let title = group.title.clone();
-        ui.ctx().accesskit_node_builder(head.id, |n| {
-            n.set_label(title);
-            n.set_expanded(!folded);
-        });
-        if head.clicked() {
-            pick = Some(Pick::Fold(group.id.clone()));
+        if let Some(p) = group_header(ui, t, group, folded) {
+            pick = Some(p);
         }
         if folded {
             return pick;
@@ -697,6 +690,70 @@ impl Hub {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// A group's header: its title, which folds it, and its own New button when it has one. The
+/// button stands right of the title when both fit whole, and on its own line under it when not.
+fn group_header(ui: &mut egui::Ui, t: &Tokens, group: &ChildGroup, folded: bool) -> Option<Pick> {
+    let mut pick = None;
+    let glyph = if folded { FOLDED_GLYPH } else { OPEN_GLYPH };
+    let line = format!("{glyph} {}", group.title);
+    let new = group.new.as_ref().map(|words| format!("+ {words}"));
+    let width = ui.available_width();
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    let wide = |text: &str| {
+        let (galley, _) = one_line(ui, text, crate::kit::SMALL, c(t.text), f32::INFINITY);
+        galley.size().x + pad
+    };
+    let beside = new
+        .as_deref()
+        .map(|new| wide(&line) + ui.spacing().item_spacing.x + wide(new))
+        .is_some_and(|both| both <= width);
+    let small = |text: &str, color: Color32| {
+        egui::RichText::new(text)
+            .size(crate::kit::SMALL)
+            .color(color)
+    };
+    let mut fold = |ui: &mut egui::Ui| {
+        let words = small(&line, c(t.text_muted));
+        let head = ui.add(egui::Button::new(words).frame(false).truncate());
+        let title = group.title.clone();
+        ui.ctx().accesskit_node_builder(head.id, |n| {
+            n.set_label(title);
+            n.set_expanded(!folded);
+        });
+        if head.clicked() {
+            pick = Some(Pick::Fold(group.id.clone()));
+        }
+    };
+    let mut pressed = false;
+    let mut button = |ui: &mut egui::Ui, new: &str| {
+        let words = small(new, c(t.text));
+        // Lower than the list's own New.
+        ui.spacing_mut().interact_size.y = GROUP_NEW_H;
+        pressed = ui.add(egui::Button::new(words).truncate()).clicked();
+    };
+    match &new {
+        Some(new) if beside => {
+            ui.horizontal(|ui| {
+                fold(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    button(ui, new);
+                });
+            });
+        }
+        Some(new) => {
+            fold(ui);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                button(ui, new);
+            });
+        }
+        None => fold(ui),
+    }
+    if pressed {
+        pick = Some(Pick::New(Some(group.id.clone())));
+    }
+    pick
 }
 
 /// `text` on one line of at most `width`, cut with "…". Returns whether it was cut.

@@ -42,6 +42,18 @@ pub const TILE_LIMITS: Limits = Limits {
 /// Most `button` nodes a tile may hold (spec v1.4).
 pub const TILE_BUTTONS: usize = 1;
 
+/// The kinds of a `diff` line (§5.2, spec v1.34).
+pub const DIFF_KINDS: &[&str] = &["add", "del", "same", "gap"];
+/// Most lines in one `diff` node (§5.5, spec v1.34). Their text together is held to the node
+/// text cap.
+pub const DIFF_LINES: usize = 400;
+/// Most characters of a split's `hide` words and of a button's `pick_title` (spec v1.34).
+pub const SPLIT_HIDE_CHARS: usize = 30;
+pub const PICK_TITLE_CHARS: usize = 60;
+/// A split's `ratio` (the first pane's share): its bounds, and the share without one.
+pub const SPLIT_RATIO: (f64, f64) = (0.2, 0.8);
+pub const SPLIT_RATIO_DEFAULT: f64 = 0.6;
+
 /// The `tone` words of a `value` or `label` (§5.2, spec v1.4). The hub maps each to a theme
 /// colour; any other string draws as `neutral`.
 pub const TONES: &[&str] = &["neutral", "active", "live", "ok", "attention", "off"];
@@ -127,6 +139,8 @@ pub const NODE_TYPES: &[&str] = &[
     "markdown",
     "text",
     "canvas",
+    "split",
+    "diff",
 ];
 /// Shapes inside a `canvas` (§5.2).
 pub const SHAPE_TYPES: &[&str] = &["rect", "key", "circle", "text"];
@@ -322,27 +336,174 @@ fn check_send_props(node: &Node) -> Result<(), String> {
     }
 }
 
-/// Checks the v1.33 `follow_end` prop (§5.2): a boolean, on the root of a `page` panel's tree.
-fn check_follow_end(slot: Slot, root: bool, node: &Node) -> Result<(), String> {
+/// Where a node stands in its panel's tree, for the props that care.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    /// The root.
+    root: bool,
+    /// The root or the root's only child: where a `split` may be.
+    top: bool,
+    /// The first child of that `split`.
+    pane: bool,
+}
+
+/// The `split` of a page tree, where one may be (§5.2, spec v1.34): the root, or its only child.
+pub fn page_split(root: &Node) -> Option<&Node> {
+    match &root.children[..] {
+        _ if root.kind == "split" => Some(root),
+        [only] if only.kind == "split" => Some(only),
+        _ => None,
+    }
+}
+
+/// Checks the v1.33 `follow_end` prop (§5.2): a boolean, on the root of a `page` panel's tree
+/// or (v1.34) on the first child of its `split`.
+fn check_follow_end(slot: Slot, place: Place, node: &Node) -> Result<(), String> {
     match node.props.get("follow_end") {
         None => Ok(()),
-        Some(_) if !root || slot != Slot::Page => {
-            Err("follow_end is for the root of a page panel".into())
+        Some(_) if !(place.root || place.pane) || slot != Slot::Page => {
+            Err("follow_end is for the root of a page panel or the first pane of its split".into())
         }
         Some(v) if !v.is_boolean() => Err("follow_end is true or false".into()),
         Some(_) => Ok(()),
     }
 }
 
-/// Checks the v1.4, v1.5, v1.29, v1.31, v1.32 and v1.33 props of one node (§5.2): `tone` is a string; a
+/// Whether `v` is a string of `max` characters at most with something in it.
+fn short_words(v: &serde_json::Value, max: usize) -> bool {
+    v.as_str()
+        .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= max)
+}
+
+/// Checks the v1.34 `split` node (§5.2): two children, at the top of a `page` tree; `ratio` is a
+/// number from 0.2 to 0.8, `name` a string and `hide` short words.
+fn check_split(slot: Slot, place: Place, node: &Node) -> Result<(), String> {
+    if node.kind != "split" {
+        return Ok(());
+    }
+    if slot != Slot::Page || !place.top {
+        return Err("a split is the root of a page panel or the root's only child".into());
+    }
+    if node.children.len() != 2 {
+        return Err("a split has two children".into());
+    }
+    let (low, high) = SPLIT_RATIO;
+    if node
+        .props
+        .get("ratio")
+        .is_some_and(|r| !r.as_f64().is_some_and(|r| (low..=high).contains(&r)))
+    {
+        return Err(format!("ratio is a number from {low} to {high}"));
+    }
+    if node.props.get("name").is_some_and(|v| !v.is_string()) {
+        return Err("name is a string".into());
+    }
+    if node
+        .props
+        .get("hide")
+        .is_some_and(|v| !short_words(v, SPLIT_HIDE_CHARS))
+    {
+        return Err(format!(
+            "hide is up to {SPLIT_HIDE_CHARS} characters of words"
+        ));
+    }
+    Ok(())
+}
+
+/// Checks the v1.34 `diff` node (§5.2): `lines` is a list of `[kind, text]`, `start` two whole
+/// numbers and `name` a string. The line and text caps are `ui.limits` ([`diff_over`]).
+fn check_diff(node: &Node) -> Result<(), String> {
+    if node.kind != "diff" {
+        return Ok(());
+    }
+    let line = |l: &serde_json::Value| {
+        l.as_array().is_some_and(|p| {
+            p.len() == 2
+                && p[0].as_str().is_some_and(|k| DIFF_KINDS.contains(&k))
+                && p[1].is_string()
+        })
+    };
+    if !node
+        .props
+        .get("lines")
+        .and_then(|l| l.as_array())
+        .is_some_and(|l| l.iter().all(line))
+    {
+        return Err("lines is a list of [kind, text] with kind add, del, same or gap".into());
+    }
+    let number = |n: &serde_json::Value| n.as_u64().is_some_and(|n| n <= u64::from(u32::MAX));
+    if node.props.get("start").is_some_and(|s| {
+        !s.as_array()
+            .is_some_and(|s| s.len() == 2 && s.iter().all(number))
+    }) {
+        return Err("start is [old, new] line numbers".into());
+    }
+    if node.props.get("name").is_some_and(|v| !v.is_string()) {
+        return Err("name is a string".into());
+    }
+    Ok(())
+}
+
+/// Which cap a `diff` node is over (§5.5, spec v1.34), if any: its lines, or their text together.
+fn diff_over(node: &Node, limits: &Limits) -> Option<&'static str> {
+    let lines = node.props.get("lines")?.as_array()?;
+    if lines.len() > DIFF_LINES {
+        return Some("diff lines");
+    }
+    let text: usize = lines
+        .iter()
+        .filter_map(|l| l.get(1).and_then(|t| t.as_str()))
+        .map(str::len)
+        .sum();
+    (text > limits.text_bytes).then_some("diff text")
+}
+
+/// Checks the v1.34 `report` prop of `tabs` and `home` prop of `text_input` (§5.2): booleans.
+fn check_marks(node: &Node) -> Result<(), String> {
+    let key = match node.kind.as_str() {
+        "tabs" => "report",
+        "text_input" => "home",
+        _ => return Ok(()),
+    };
+    if node.props.get(key).is_some_and(|v| !v.is_boolean()) {
+        return Err(format!("{key} is true or false"));
+    }
+    Ok(())
+}
+
+/// Checks the v1.34 `pick` and `pick_title` props of a `button` (§5.2): `pick` is `"folder"`, on
+/// a `page` panel; `pick_title` is short words.
+fn check_pick(slot: Slot, node: &Node) -> Result<(), String> {
+    if let Some(pick) = node.props.get("pick") {
+        if slot != Slot::Page {
+            return Err("pick is for a page panel".into());
+        }
+        if pick.as_str() != Some("folder") {
+            return Err("pick is \"folder\"".into());
+        }
+    }
+    if node
+        .props
+        .get("pick_title")
+        .is_some_and(|v| !short_words(v, PICK_TITLE_CHARS))
+    {
+        return Err(format!(
+            "pick_title is up to {PICK_TITLE_CHARS} characters of words"
+        ));
+    }
+    Ok(())
+}
+
+/// Checks the v1.4, v1.5, v1.29 and v1.31 to v1.34 props of one node (§5.2): `tone` is a string; a
 /// button's `disabled` is a boolean; a button has at most one of `opens` (a target of its own
-/// module), `action` (an action id) and `launch` (a `[[launch]]` id, on the `page` panel only);
+/// module), `action` (an action id), `launch` (a `[[launch]]` id, on the `page` panel only) and
+/// `pick`; the v1.34 nodes and props;
 /// the stream and size props of [`check_stream_props`]. `actions` and `launches` are the module's
 /// `[[actions]]` and `[[launch]]` ids, when known; an unknown one is `ui.action` or `ui.launch`.
 fn check_props(
     panel: &str,
     slot: Slot,
-    root: bool,
+    place: Place,
     node: &Node,
     actions: Option<&[String]>,
     launches: Option<&[String]>,
@@ -354,7 +515,10 @@ fn check_props(
         }
     }
     check_stream_props(node)
-        .and_then(|()| check_follow_end(slot, root, node))
+        .and_then(|()| check_follow_end(slot, place, node))
+        .and_then(|()| check_split(slot, place, node))
+        .and_then(|()| check_diff(node))
+        .and_then(|()| check_marks(node))
         .and_then(|()| check_control_props(node))
         .and_then(|()| check_secret_props(node))
         .and_then(|()| check_send_props(node))
@@ -368,9 +532,11 @@ fn check_props(
     let opens = node.props.get("opens");
     let action = node.props.get("action");
     let launch = node.props.get("launch");
-    if [opens, action, launch].iter().flatten().count() > 1 {
-        return bad("a button has one of opens, action and launch".into());
+    let pick = node.props.get("pick");
+    if [opens, action, launch, pick].iter().flatten().count() > 1 {
+        return bad("a button has one of opens, action, launch and pick".into());
     }
+    check_pick(slot, node).or_else(bad)?;
     if let Some(l) = launch {
         if slot != Slot::Page {
             return bad("launch is for a page panel".into());
@@ -447,6 +613,9 @@ pub fn validate_known(
     let mut nodes = 0;
     let mut streams = 0;
     let mut buttons = 0;
+    let mut homes = 0;
+    let split = page_split(&panel.tree);
+    let pane = split.and_then(|s| s.children.first());
     let mut stack = vec![(&panel.tree, 1usize)];
     while let Some((node, depth)) = stack.pop() {
         nodes += 1;
@@ -491,7 +660,26 @@ pub fn validate_known(
                 return over("tile buttons");
             }
         }
-        check_props(&panel.id, panel.slot, depth == 1, node, actions, launches)?;
+        if node.kind == "diff" {
+            if let Some(what) = diff_over(node, limits) {
+                return over(what);
+            }
+        }
+        let place = Place {
+            root: depth == 1,
+            top: split.is_some_and(|s| std::ptr::eq(s, node)),
+            pane: pane.is_some_and(|p| std::ptr::eq(p, node)),
+        };
+        check_props(&panel.id, panel.slot, place, node, actions, launches)?;
+        if node.kind == "text_input" && node.props.get("home") == Some(&true.into()) {
+            homes += 1;
+            if homes > 1 {
+                return fail(
+                    ErrorId::UiProp,
+                    format!("{}/{}: one field of a panel is home", panel.id, node.id),
+                );
+            }
+        }
         stack.extend(node.children.iter().map(|c| (c, depth + 1)));
     }
     Ok(())

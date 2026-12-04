@@ -137,11 +137,11 @@ pub struct UiEvent {
 }
 
 /// A `submit` value is what a person typed, and from a `secret` field it is a password or key
-/// (§5.2, v1.31): it is never printed.
+/// (§5.2, v1.31): it is never printed. Nor is a `picked` one (v1.34), a path on the user's disk.
 impl std::fmt::Debug for UiEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let hidden = serde_json::Value::from("<not shown>");
-        let value = if self.kind == "submit" {
+        let value = if matches!(self.kind.as_str(), "submit" | "picked") {
             &hidden
         } else {
             &self.value
@@ -243,6 +243,9 @@ pub struct ChildGroup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub rows: Vec<ChildRow>,
+    /// The words of a New button on this group's header (v1.34); absent: no button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
 }
 
 /// `ui.children` (M → H, notification, v1.33, §5.10): the list under one of the module's `page`
@@ -266,6 +269,9 @@ pub struct UiChildOpen {
     pub panel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new: Option<bool>,
+    /// The group whose New button was pressed (v1.34), with `new: true` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// The result of [`UiChildOpen`]. `child` names the new child, with `new: true` only.

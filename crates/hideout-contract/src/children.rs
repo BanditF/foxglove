@@ -91,6 +91,7 @@ pub fn accept(mut list: UiChildren) -> Result<UiChildren, Error> {
         }
         group.title = words("a group's title", &group.title, TITLE_CHARS)?;
         group.note = maybe(group.note.take(), NOTE_CHARS);
+        group.new = maybe(group.new.take(), BUTTON_CHARS);
         let mut rows = BTreeSet::new();
         for row in &mut group.rows {
             check_id("row", &row.id)?;
@@ -132,6 +133,7 @@ mod tests {
                 title: "Recent".into(),
                 note: None,
                 rows,
+                new: None,
             }],
             more: None,
         }
@@ -157,6 +159,12 @@ mod tests {
         .unwrap();
         assert_eq!(kept.groups[0].rows[0].title, "one two");
         assert_eq!(kept.groups[0].rows[1].title.chars().count(), TITLE_CHARS);
+        let mut grouped = list(vec![row("a", "A")]);
+        grouped.groups[0].new = Some("New\u{202e} here".into());
+        assert_eq!(
+            accept(grouped).unwrap().groups[0].new.as_deref(),
+            Some("New here")
+        );
     }
 
     #[test]
