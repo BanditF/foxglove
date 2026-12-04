@@ -14,7 +14,7 @@ const WIDE: f32 = 1100.0;
 const NARROW: f32 = 700.0;
 
 fn child(id: &str) -> TabId {
-    TabId::panel(M, &format!("chat.{id}"))
+    TabId::panel(M, format!("chat.{id}"))
 }
 
 fn list(value: Value) -> Inbound {
@@ -477,5 +477,32 @@ fn a_removed_apps_choices_go_with_it() {
     w.hub.keep_column();
     let p = w.hub.shared.prefs.lock().unwrap().column.clone();
     assert!(p.folded.is_empty() && p.last.is_empty(), "{p:?}");
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+/// Frames enough for the overlay to have faded in.
+fn settled() -> Vec<Vec<Event>> {
+    vec![Vec::new(); 20]
+}
+
+/// Headless pictures of the column (`HIDEOUT_REVIEW_DIR`, files `built-column-*.png`).
+#[test]
+fn renders_the_column_for_review() {
+    let mut w = Win::listed("column-png");
+    w.open_row(MENU, "Weekend menu plan");
+    w.open_row(TAX, "Tax notes");
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (width, kind) in [(1100, "wide"), (700, "narrow")] {
+            if let Some(rgba) = rasterise_in(theme, width, 520, settled(), |c| w.hub.frame(c)) {
+                save_png(&format!("built-column-{kind}-{tag}.png"), width, 520, rgba);
+            }
+            if kind == "narrow" {
+                w.hub.show_column(&PanelKey::new(M, "chat"));
+                if let Some(rgba) = rasterise_in(theme, width, 520, settled(), |c| w.hub.frame(c)) {
+                    save_png(&format!("built-column-over-{tag}.png"), width, 520, rgba);
+                }
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&w.dir);
 }
