@@ -287,15 +287,40 @@ fn a_waiting_cards_buttons_are_on_screen() {
         "long_waiting",
     ] {
         for (size, tag) in [(WIDE, "wide"), (NARROW, "narrow")] {
-            let b = shown(&format!("card-{name}-{tag}"), name, size);
-            assert!(b.button_on_screen("Deny"), "{name} {tag}: {:?}", b.said());
+            let mut b = shown(&format!("card-{name}-{tag}"), name, size);
+            // A card the window can't hold opens at its start, its buttons further down.
+            let tree = b.v["pages"][name]["tree"].clone();
+            let title = card_title(&tree).unwrap_or_else(|| panic!("{name}: no card"));
+            let at = b.words_at(&title).unwrap_or_else(|| panic!("{name} {tag}"));
+            assert!(b.painted(&title), "{name} {tag}: the start, {at:?}");
+            let whole = b.in_area("Deny");
+            println!("{name} {tag}: whole {whole}");
+            match name {
+                "waiting_cant_show" => assert!(whole, "{tag}"),
+                "waiting_long" | "waiting_partial" => assert!(!whole, "{name} {tag}"),
+                _ => {}
+            }
+            if !whole {
+                assert!(!b.in_area("Allow"), "{name} {tag}");
+                b.scroll_down((at.0 as f32 + 5.0, at.3 as f32 + 40.0));
+            }
+            assert!(b.in_area("Deny"), "{name} {tag}: {:?}", b.said());
             assert_eq!(
-                b.button_on_screen("Allow"),
+                b.in_area("Allow"),
                 name != "waiting_cant_show",
                 "{name} {tag}"
             );
         }
     }
+}
+
+/// The first words of the card that waits: a `column` whose title starts "Claude wants".
+fn card_title(node: &Value) -> Option<String> {
+    let text = node["props"]["text"].as_str();
+    if let Some(t) = text.filter(|t| node["type"] == "label" && t.starts_with("Claude wants")) {
+        return Some(t.to_string());
+    }
+    node["children"].as_array()?.iter().find_map(card_title)
 }
 
 /// What a Hideout older than 1.11 is sent: no split and no diff.

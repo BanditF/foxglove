@@ -63,6 +63,10 @@ struct Window {
     now: Instant,
     /// The words on screen in the last frame.
     seen: Vec<String>,
+    /// Those words with their place and their rows.
+    placed: Vec<(String, egui::Rect, usize)>,
+    /// The last frame's accessibility tree.
+    out: Option<egui::accesskit::TreeUpdate>,
     /// Whether the last frame asked for another one.
     again: bool,
 }
@@ -72,6 +76,7 @@ impl Window {
         let fonts = hideout_panels::render::test_fonts()?;
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts);
+        ctx.enable_accesskit();
         let mut host = PanelHost::default();
         let params: Register = serde_json::from_value(json!({"instance": "inst-1", "panels": [
             {"id": "main", "slot": "page", "title": "Main", "icon": "image",
@@ -83,6 +88,8 @@ impl Window {
             host,
             now: Instant::now(),
             seen: Vec::new(),
+            placed: Vec::new(),
+            out: None,
             again: false,
         };
         w.settle();
@@ -105,14 +112,73 @@ impl Window {
                 page_ui(host, ui, &key(), false);
             });
         });
-        self.seen.clear();
+        self.placed.clear();
         for clipped in &out.shapes {
-            words(&clipped.shape, clipped.clip_rect, &mut self.seen);
+            words(&clipped.shape, clipped.clip_rect, &mut self.placed);
         }
+        self.seen = self.placed.iter().map(|p| p.0.clone()).collect();
+        self.out = out.platform_output.accesskit_update.or(self.out.take());
         self.again = out
             .viewport_output
             .values()
             .any(|v| v.repaint_delay < Duration::from_secs(1));
+    }
+
+    /// Where the words `text` are painted, in the last frame.
+    fn find(&self, text: &str) -> egui::Pos2 {
+        self.painted(text)
+            .unwrap_or_else(|| panic!("no {text:?}: {:?}", self.seen))
+            .0
+            .center()
+    }
+
+    fn painted(&self, text: &str) -> Option<(egui::Rect, usize)> {
+        self.placed
+            .iter()
+            .find(|(t, ..)| t == text)
+            .map(|(_, r, rows)| (*r, *rows))
+    }
+
+    fn rows(&self, text: &str) -> Option<usize> {
+        self.painted(text).map(|p| p.1)
+    }
+
+    fn right(&self, text: &str) -> f32 {
+        self.painted(text).unwrap().0.right()
+    }
+
+    /// Where the one text field is.
+    fn field(&self) -> egui::Pos2 {
+        let update = self.out.as_ref().unwrap();
+        let b = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::TextInput)
+            .and_then(|(_, n)| n.bounds())
+            .expect("a text field");
+        egui::pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0)
+    }
+
+    /// The frames of a click at `at`.
+    fn click_events(&mut self, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![egui::Event::PointerMoved(at), button(true)]);
+        self.frame(vec![button(false)]);
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        self.click_events(at);
+        self.settle();
+    }
+
+    fn press(&mut self, text: &str) {
+        let at = self.find(text);
+        self.click(at);
     }
 
     fn settle(&mut self) {
@@ -164,13 +230,13 @@ impl Window {
 }
 
 /// The texts that are wholly inside their clip, so on screen.
-fn words(shape: &Shape, clip: egui::Rect, out: &mut Vec<String>) {
+fn words(shape: &Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, usize)>) {
     match shape {
         Shape::Vec(all) => all.iter().for_each(|s| words(s, clip, out)),
         Shape::Text(t) => {
             let r = t.galley.rect.translate(t.pos.to_vec2());
             if clip.expand(1.0).contains_rect(r) {
-                out.push(t.galley.text().to_string());
+                out.push((t.galley.text().to_string(), r, t.galley.rows.len()));
             }
         }
         _ => {}
@@ -187,6 +253,16 @@ macro_rules! window {
             }
         }
     };
+}
+
+fn key_down(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
 }
 
 fn history_and(card: Value) -> Vec<Value> {
@@ -351,16 +427,141 @@ fn a_node_asked_for_wins_over_a_card_that_comes_with_it() {
 }
 
 #[test]
-fn a_proposed_change_keeps_its_buttons_in_view() {
-    let mut w = window!(Area::Page, lines("h", 40));
-    let changed: Vec<Value> = (0..60)
-        .map(|i| json!(["add", format!("line {i}")]))
-        .collect();
-    let mut change = card(2);
-    change["children"][1] = json!({"type": "diff", "id": "command",
-        "props": {"name": "Changes", "lines": changed}});
-    w.add(change);
-    assert!(w.shows("Allow") && w.at_end(), "{:?}", w.seen);
+fn a_long_proposed_change_opens_at_its_start() {
+    for shape in [Area::Page, Area::Pane] {
+        let mut w = window!(shape, lines("h", 40));
+        let changed: Vec<Value> = (0..60)
+            .map(|i| json!(["add", format!("line {i}")]))
+            .collect();
+        let mut change = card(2);
+        change["children"][1] = json!({"type": "diff", "id": "command",
+            "props": {"name": "Changes", "lines": changed}});
+        w.add(change);
+        assert!(w.shows("Run this command?"), "{:?}", w.seen);
+        assert!(!w.shows("Allow") && !w.at_end() && !w.again);
+        w.wheel(-5000.0);
+        assert!(w.shows("Allow") && w.at_end());
+    }
+}
+
+const JUMP: &str = "Jump to latest";
+
+#[test]
+fn an_area_away_from_its_end_offers_the_way_there() {
+    for shape in [Area::Page, Area::Pane] {
+        let mut w = window!(shape, lines("h", 40));
+        assert!(!w.shows(JUMP), "at the end");
+        w.add(card(60));
+        assert!(w.shows(JUMP) && !w.shows("Allow"), "{:?}", w.seen);
+        w.press(JUMP);
+        assert!(w.shows("Allow") && w.at_end(), "{:?}", w.seen);
+        assert!(!w.shows(JUMP) && !w.again);
+        // It follows again.
+        w.add(label("after", "More"));
+        assert!(w.shows("More") && w.at_end(), "{:?}", w.seen);
+        w.wheel(600.0);
+        assert!(w.shows(JUMP), "scrolled up");
+    }
+}
+
+#[test]
+fn a_jump_reaches_content_that_grew_with_it() {
+    let mut w = window!(Area::Page, lines("h", 80));
+    w.wheel(600.0);
+    let at = w.find(JUMP);
+    w.click_events(at);
+    // Grows between the press and the draw that moves.
+    let patch = serde_json::from_value(json!({"panel": "main", "ops":
+        [{"op": "insert", "node": "talk",
+          "tree": {"type": "column", "id": "grown", "children": lines("g", 30)}}]}))
+    .unwrap();
+    w.host.patch(M, &patch, w.now).unwrap();
+    w.settle();
+    assert!(w.at_end() && w.shows("Line 29"), "{:?}", w.seen);
+    w.add(label("after", "More"));
+    assert!(w.shows("More") && w.at_end(), "{:?}", w.seen);
+}
+
+fn field() -> Value {
+    json!({"type": "text_input", "id": "message", "props": {"label": "Message"}})
+}
+
+#[test]
+fn a_card_waits_while_the_user_types_below_it() {
+    for shape in [Area::Page, Area::Pane] {
+        for escape in [true, false] {
+            let mut w = window!(shape, {
+                let mut all = lines("h", 40);
+                all.push(field());
+                all
+            });
+            // A blinking caret asks for frames of its own.
+            w.ctx.style_mut(|s| s.visuals.text_cursor.blink = false);
+            let at = w.field();
+            w.click(at);
+            assert!(w.ctx.memory(|m| m.focused()).is_some());
+            // Before the field, as an approval comes above the composer.
+            w.patch(json!([{"op": "insert", "node": "talk", "index": 40, "tree": card(60)}]));
+            assert!(w.at_end() && !w.shows("Run this command?"), "{:?}", w.seen);
+            assert!(!w.again);
+            if escape {
+                w.frame(vec![key_down(egui::Key::Escape)]);
+                w.settle();
+            } else {
+                w.click(egui::pos2(WIDE / 4.0, 30.0));
+            }
+            assert!(w.shows("Run this command?"), "{escape}: {:?}", w.seen);
+            assert!(!w.shows("Allow") && !w.again);
+        }
+    }
+}
+
+#[test]
+fn a_field_outside_the_area_does_not_hold_a_card_back() {
+    let mut w = window!(Area::Pane, lines("h", 40));
+    w.patch(json!([{"op": "insert", "node": "side", "tree": field()}]));
+    let at = w.field();
+    w.click(at);
+    assert!(w.ctx.memory(|m| m.focused()).is_some());
+    w.add(card(60));
+    assert!(w.shows("Run this command?"), "{:?}", w.seen);
+}
+
+/// How many rows end with the mark of a line that goes on.
+fn marks(w: &Window) -> usize {
+    w.seen.iter().filter(|t| *t == "\u{21a9}").count()
+}
+
+#[test]
+fn only_mono_text_that_wraps_gives_up_room_for_the_mark() {
+    let mut w = window!(Area::Page, vec![]);
+    // The widest line of one glyph that fits the whole width.
+    let mut fits = 0;
+    for n in 50..250 {
+        w.patch(json!([{"op": "insert", "node": "talk", "tree":
+            {"type": "text", "id": "wide", "props": {"text": "m".repeat(n), "mono": true}}}]));
+        let whole = w.shows(&"m".repeat(n));
+        let rows = w.rows(&"m".repeat(n));
+        w.remove("wide");
+        if rows != Some(1) {
+            break;
+        }
+        assert!(whole && marks(&w) == 0);
+        fits = n;
+    }
+    assert!(fits > 0);
+    // The last one that fits used the room a mark would take.
+    let right = {
+        w.patch(json!([{"op": "insert", "node": "talk", "tree":
+            {"type": "text", "id": "wide", "props": {"text": "m".repeat(fits), "mono": true}}}]));
+        w.right(&"m".repeat(fits))
+    };
+    let glyph = right / fits as f32;
+    assert!(WIDE - right < glyph + 24.0, "{fits}: {right}");
+    w.remove("wide");
+    w.add(json!({"type": "text", "id": "long",
+        "props": {"text": "m".repeat(fits * 2), "mono": true}}));
+    assert!(marks(&w) >= 1, "{:?}", w.seen);
 }
 
 #[test]
