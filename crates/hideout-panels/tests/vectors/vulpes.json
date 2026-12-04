@@ -989,7 +989,7 @@
                 "id": "glance",
                 "props": {
                   "tone": "active",
-                  "value": "LM Studio"
+                  "value": "Model server"
                 },
                 "type": "value"
               },
@@ -1035,7 +1035,7 @@
                     "id": "now-value",
                     "props": {
                       "tone": "active",
-                      "value": "LM Studio"
+                      "value": "Model server"
                     },
                     "type": "value"
                   },

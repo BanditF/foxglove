@@ -885,9 +885,24 @@ fn text_width(ui: &Ui, words: egui::WidgetText, font: egui::TextStyle) -> f32 {
         .x
 }
 
-/// Before words in a `row` (a button, a section title, a label, a value or a text): starts a new
-/// line when they don't fit on what is left of this one, so they aren't squeezed into a sliver. A
-/// long text before them can leave next to nothing, and words drawn there widen the whole column.
+/// How wide a `choice` is on one line: its words, if it has any, then the box showing `shown`.
+fn choice_room(ui: &Ui, label: &str, shown: &str) -> f32 {
+    let spacing = ui.spacing();
+    let chosen = text_width(ui, shown.into(), egui::TextStyle::Button)
+        + spacing.icon_spacing
+        + spacing.icon_width
+        + 2.0 * spacing.button_padding.x;
+    let words = if label.is_empty() {
+        0.0
+    } else {
+        text_width(ui, label.into(), egui::TextStyle::Body) + spacing.item_spacing.x
+    };
+    words + chosen.max(CHOICE_WIDTH)
+}
+
+/// Before words in a `row` (a button, a choice, a section title, a label, a value or a text): starts
+/// a new line when they don't fit on what is left of this one, so they aren't squeezed into a sliver.
+/// A long text before them can leave next to nothing, and words drawn there widen the whole column.
 fn line_for(ui: &mut Ui, n: &Node, d: &Draw) {
     let left = ui.available_size_before_wrap().x;
     if d.cell.is_some() || left >= ui.max_rect().width() - 0.5 {
@@ -913,6 +928,11 @@ fn words_room(ui: &Ui, n: &Node, p: &Map<String, Value>, d: &Draw) -> Option<f32
             text_width(ui, words.into(), button)
                 + 2.0 * pad
                 + chip_room(ui, key.map(|k| k.as_str()))
+        }
+        "choice" => {
+            let current = s(p, "value").unwrap_or_default();
+            let label = s(p, "label").unwrap_or_default();
+            choice_room(ui, label, &ellipsize(current, CHOICE_CHARS))
         }
         "section" => {
             let words = s(p, "title").or(s(p, "label")).unwrap_or_default();
@@ -1256,14 +1276,18 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 .map(|a| a.iter().map(text_of).collect())
                 .unwrap_or_default();
             let current = s(&p, "value").unwrap_or_default().to_string();
-            // The declared label is drawn left of the box and is its accessible name with
-            // the current value: "Chat profile, daily" (#1216).
-            ui.horizontal(|ui| {
+            // Capped width; a long name is cut with an ellipsis and the full name is the tooltip.
+            let shown = ellipsize(&current, CHOICE_CHARS);
+            // The declared label is drawn left of the box, or above it where the two don't fit
+            // beside each other, and is its accessible name with the current value:
+            // "Chat profile, daily" (#1216). A box past the edge would widen the whole column.
+            let above = !label.is_empty()
+                && d.cell.is_none()
+                && choice_room(ui, &label, &shown) > ui.available_width();
+            let draw = |ui: &mut Ui| {
                 if !label.is_empty() {
                     ui.label(&label);
                 }
-                // Capped width; a long name is cut with an ellipsis and the full name is the tooltip.
-                let shown = ellipsize(&current, CHOICE_CHARS);
                 let combo = egui::ComboBox::from_id_salt(d.salt(n))
                     .width(CHOICE_WIDTH)
                     .selected_text(&shown);
@@ -1288,7 +1312,12 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 r.response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, enabled, &name)
                 });
-            });
+            };
+            if above {
+                ui.vertical(draw);
+            } else {
+                ui.horizontal(draw);
+            }
         }
         "color" => color(ui, n, &p, &label, d),
         "text_input" if is_secret(n) => secret_input(ui, n, &p, &label, d),

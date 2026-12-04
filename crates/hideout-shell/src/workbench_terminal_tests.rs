@@ -9,13 +9,13 @@ use super::*;
 use egui::accesskit::{Action, ActionRequest, Role};
 use hideout_panels::PanelKey;
 
-const WIDE: (u32, u32) = (1280, 800);
+pub(super) const WIDE: (u32, u32) = (1280, 800);
 /// A window whose page is under 720 points: one pane at a time.
-const NARROW: (u32, u32) = (760, 600);
+pub(super) const NARROW: (u32, u32) = (760, 600);
 /// Room for a whole pane, so that nothing is left out for being scrolled away.
-const TALL: (u32, u32) = (1280, 4000);
+pub(super) const TALL: (u32, u32) = (1280, 4000);
 /// The Terminal pane with its earlier runs.
-const LONG: (u32, u32) = (1280, 1500);
+pub(super) const LONG: (u32, u32) = (1280, 1500);
 
 fn vectors() -> Value {
     let terminal: Value = serde_json::from_str(include_str!(
@@ -81,7 +81,11 @@ impl PanelFeed for Output {
 
 /// A hub of `size` with the captured page `name` open and on screen.
 fn shown(tag: &str, name: &str, size: (u32, u32)) -> Bench {
-    let v = vectors();
+    shown_in(vectors(), tag, name, size)
+}
+
+/// [`shown`] for a page of the vectors `v`.
+pub(super) fn shown_in(v: Value, tag: &str, name: &str, size: (u32, u32)) -> Bench {
     let page = &v["pages"][name];
     let stream = page
         .get("stream")
@@ -116,7 +120,7 @@ fn shown(tag: &str, name: &str, size: (u32, u32)) -> Bench {
     b
 }
 
-type Control = (egui::accesskit::NodeId, egui::accesskit::Node);
+pub(super) type Control = (egui::accesskit::NodeId, egui::accesskit::Node);
 
 impl Bench {
     fn page_key(&self, name: &str) -> PanelKey {
@@ -124,7 +128,7 @@ impl Bench {
         PanelKey::new(M, format!("{PAGE}.{child}"))
     }
 
-    fn controls(&self, label: &str) -> Vec<Control> {
+    pub(super) fn controls(&self, label: &str) -> Vec<Control> {
         let Some(update) = self.out.platform_output.accesskit_update.as_ref() else {
             return Vec::new();
         };
@@ -137,7 +141,7 @@ impl Bench {
     }
 
     /// Presses the first control named `label`, as a screen reader would.
-    fn click(&mut self, label: &str) {
+    pub(super) fn click(&mut self, label: &str) {
         let (target, _) = self
             .controls(label)
             .into_iter()
@@ -156,7 +160,7 @@ impl Bench {
     }
 
     /// The Terminal tab, whatever it is called now; in a narrow window the side panes first.
-    fn terminal(&mut self) {
+    pub(super) fn terminal(&mut self) {
         if self.controls("Terminal").is_empty() && self.controls("Terminal ●").is_empty() {
             self.click("Side panes");
         }
@@ -169,13 +173,13 @@ impl Bench {
     }
 
     /// `(left, top, right, bottom)` of the first control named `label`.
-    fn bounds(&self, label: &str) -> Option<(f64, f64, f64, f64)> {
+    pub(super) fn bounds(&self, label: &str) -> Option<(f64, f64, f64, f64)> {
         let b = self.controls(label).into_iter().next()?.1.bounds()?;
         Some((b.x0, b.y0, b.x1, b.y1))
     }
 
     /// `(left, top, right, bottom)` of the first node that reads `words`.
-    fn words_at(&self, words: &str) -> Option<(f64, f64, f64, f64)> {
+    pub(super) fn words_at(&self, words: &str) -> Option<(f64, f64, f64, f64)> {
         let update = self.out.platform_output.accesskit_update.as_ref()?;
         let b = update
             .nodes
@@ -186,7 +190,7 @@ impl Bench {
     }
 
     /// Turns the wheel to the end with the pointer at `at`, and lets the scroll come to rest.
-    fn scroll_down(&mut self, at: (f32, f32)) {
+    pub(super) fn scroll_down(&mut self, at: (f32, f32)) {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let events = vec![
             Event::PointerMoved(egui::pos2(at.0, at.1)),
@@ -202,14 +206,14 @@ impl Bench {
         }
     }
 
-    fn inside(&self, label: &str) -> bool {
+    pub(super) fn inside(&self, label: &str) -> bool {
         self.bounds(label).is_some_and(|(x0, y0, x1, y1)| {
             x0 >= 0.0 && y0 >= 0.0 && x1 <= f64::from(self.size.0) && y1 <= f64::from(self.size.1)
         })
     }
 
     /// Whether the words `text` are painted, wholly inside the clip they are painted in.
-    fn painted(&self, text: &str) -> bool {
+    pub(super) fn painted(&self, text: &str) -> bool {
         self.clips(text)
             .into_iter()
             .any(|(clip, words)| clip.expand(1.0).contains_rect(words))
@@ -217,7 +221,7 @@ impl Bench {
 
     /// Whether the control `label` is wholly inside the clip of the area its words are painted
     /// in: on screen where the area scrolls, not just within the window.
-    fn in_area(&self, label: &str) -> bool {
+    pub(super) fn in_area(&self, label: &str) -> bool {
         self.bounds(label).is_some_and(|(x0, y0, x1, y1)| {
             let control = egui::Rect::from_min_max(
                 egui::pos2(x0 as f32, y0 as f32),
@@ -230,7 +234,7 @@ impl Bench {
     }
 
     /// The clip and the place of each painting of exactly `text` in the last frame.
-    fn clips(&self, text: &str) -> Vec<(egui::Rect, egui::Rect)> {
+    pub(super) fn clips(&self, text: &str) -> Vec<(egui::Rect, egui::Rect)> {
         fn walk(
             shape: &egui::Shape,
             clip: egui::Rect,
@@ -369,8 +373,8 @@ fn field_beside_run(b: &Bench) -> Option<f64> {
 
 /// A window whose side pane holds 360 points beside the conversation, and a narrow one whose
 /// only pane does.
-const SPLIT_360: (u32, u32) = (1252, 800);
-const ONE_360: (u32, u32) = (464, 800);
+pub(super) const SPLIT_360: (u32, u32) = (1252, 800);
+pub(super) const ONE_360: (u32, u32) = (464, 800);
 
 #[test]
 fn the_command_field_and_run_share_a_line_down_to_360_points() {
