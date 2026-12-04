@@ -1,0 +1,4965 @@
+{
+ "engine_pages": {
+  "first_run": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "e-card-title",
+     "props": {
+      "text": "**Add a Claude API key to start**"
+     }
+    },
+    {
+     "type": "markdown",
+     "id": "e-card-text",
+     "props": {
+      "text": "Paste a key from your Anthropic account. It is saved in Windows Credential Manager on this PC and never shown again. You pay Anthropic for what you use."
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-field",
+     "props": {
+      "label": "Claude API key",
+      "hint": "Paste your key",
+      "description": "Saved in Windows Credential Manager. Never shown again.",
+      "secret": true,
+      "focus_after": "e-status"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-card-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-get",
+       "props": {
+        "label": "Get a key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "No key yet.",
+      "tone": "off",
+      "live": true
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Add the address of an OpenAI-compatible server running on this PC.",
+      "tone": "off",
+      "live": true
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Check.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    }
+   ]
+  },
+  "key_testing": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change",
+        "disabled": true
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key",
+        "disabled": true
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Checking the key…",
+      "tone": "active",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status",
+        "disabled": true
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "claude-sonnet-5-5",
+       "claude-opus-5-5"
+      ],
+      "value": "claude-opus-5-5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Add the address of an OpenAI-compatible server running on this PC.",
+      "tone": "off",
+      "live": true
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Check.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  },
+  "key_saved": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Key works. 2 models.",
+      "tone": "ok",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Sonnet 5.5",
+       "Claude Opus 5.5"
+      ],
+      "value": "Claude Opus 5.5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Add the address of an OpenAI-compatible server running on this PC.",
+      "tone": "off",
+      "live": true
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Check.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  },
+  "key_refused": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Anthropic didn't accept this key. Press Change in Engines to enter another.",
+      "tone": "attention",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Sonnet 5.5",
+       "Claude Opus 5.5"
+      ],
+      "value": "Claude Opus 5.5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Add the address of an OpenAI-compatible server running on this PC.",
+      "tone": "off",
+      "live": true
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Check.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  },
+  "found_switch_off": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Key works. 2 models.",
+      "tone": "ok",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Sonnet 5.5",
+       "Claude Opus 5.5"
+      ],
+      "value": "Claude Opus 5.5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models",
+      "value": "http://127.0.0.1:1234/v1"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Server found. 2 models.",
+      "tone": "ok",
+      "live": true
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-local-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "gemma-4-12b",
+       "qwen3.6-27b"
+      ],
+      "value": "gemma-4-12b"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Claude Code 2.1.310 found.",
+      "tone": "ok",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key",
+       "Local · on this PC"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  },
+  "all_found": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Key works. 2 models.",
+      "tone": "ok",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Sonnet 5.5",
+       "Claude Opus 5.5"
+      ],
+      "value": "Claude Opus 5.5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models",
+      "value": "http://127.0.0.1:1234/v1"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Server found. 2 models.",
+      "tone": "ok",
+      "live": true
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-local-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "gemma-4-12b",
+       "qwen3.6-27b"
+      ],
+      "value": "gemma-4-12b"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Claude Code 2.1.310 found.",
+      "tone": "ok",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "On"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key",
+       "Local · on this PC",
+       "Claude Code · own sign-in"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  },
+  "only_local": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "No key yet.",
+      "tone": "off",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-add-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-add",
+       "props": {
+        "label": "Add a Claude API key",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models",
+      "value": "http://127.0.0.1:1234/v1"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Server found. 2 models.",
+      "tone": "ok",
+      "live": true
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-local-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "gemma-4-12b",
+       "qwen3.6-27b"
+      ],
+      "value": "gemma-4-12b"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Check.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Local · on this PC"
+      ],
+      "value": "Local · on this PC"
+     }
+    }
+   ]
+  },
+  "all_missing": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Can't reach Anthropic. Check the internet connection, then press Test in Engines.",
+      "tone": "attention",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "claude-sonnet-5-5",
+       "claude-opus-5-5"
+      ],
+      "value": "claude-opus-5-5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models",
+      "value": "http://127.0.0.1:1234/v1"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Nothing answers at 127.0.0.1:1234. Start the server on this PC, then press Find models.",
+      "tone": "attention",
+      "live": true
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-local-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "qwen"
+      ],
+      "value": "qwen"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Claude Code isn't installed on this PC. Install it, sign in there, then press Check.",
+      "tone": "attention",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-cc-install",
+       "props": {
+        "label": "How to install",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key",
+       "Local · on this PC"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  },
+  "cc_old": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Test in Engines.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "claude-sonnet-5-5",
+       "claude-opus-5-5"
+      ],
+      "value": "claude-opus-5-5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Add the address of an OpenAI-compatible server running on this PC.",
+      "tone": "off",
+      "live": true
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "This Claude Code is too old for the Workbench. Update it (run claude update in a terminal), then press Check.",
+      "tone": "attention",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  },
+  "address_refused": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Test in Engines.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "claude-sonnet-5-5",
+       "claude-opus-5-5"
+      ],
+      "value": "claude-opus-5-5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-0",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "Only a server on this PC can be used here. Use an address that starts with http://127.0.0.1 or http://localhost.",
+      "tone": "attention",
+      "live": true
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Check.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  },
+  "reserved": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-title",
+     "props": {
+      "text": "Claude · API key"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-saved",
+     "props": {
+      "label": "Key",
+      "value": "Saved"
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-key-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-change",
+       "props": {
+        "label": "Change"
+       }
+      },
+      {
+       "type": "button",
+       "id": "e-remove",
+       "props": {
+        "label": "Remove key"
+       }
+      }
+     ]
+    },
+    {
+     "type": "value",
+     "id": "e-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Test in Engines.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-test-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-test",
+       "props": {
+        "label": "Test",
+        "focus_after": "e-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "claude-sonnet-5-5",
+       "claude-opus-5-5"
+      ],
+      "value": "claude-opus-5-5"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-thinking",
+     "props": {
+      "label": "Thinking for new conversations",
+      "options": [
+       "Light",
+       "Normal",
+       "Deep"
+      ],
+      "value": "Normal"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-fallback",
+     "props": {
+      "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-title",
+     "props": {
+      "text": "Local · on this PC"
+     }
+    },
+    {
+     "type": "text_input",
+     "id": "e-address-1",
+     "props": {
+      "label": "Server address",
+      "hint": "http://127.0.0.1:1234/v1",
+      "focus_after": "e-local-status",
+      "multiline": true,
+      "send": "Find models",
+      "value": "http://127.0.0.1:1234/v1"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-local-status",
+     "props": {
+      "label": "Status",
+      "value": "The GPU is set aside for a game, so local models wait. Use another engine for now, or end the game reservation on the AI page.",
+      "tone": "attention",
+      "live": true
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-local-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "qwen"
+      ],
+      "value": "qwen"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-local-note",
+     "props": {
+      "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-title",
+     "props": {
+      "text": "Claude Code · own sign-in"
+     }
+    },
+    {
+     "type": "value",
+     "id": "e-cc-status",
+     "props": {
+      "label": "Status",
+      "value": "Not checked yet. Press Check.",
+      "tone": "neutral",
+      "live": true
+     }
+    },
+    {
+     "type": "row",
+     "id": "e-cc-buttons",
+     "children": [
+      {
+       "type": "button",
+       "id": "e-cc-check",
+       "props": {
+        "label": "Check",
+        "focus_after": "e-cc-status"
+       }
+      }
+     ]
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-switch",
+     "props": {
+      "label": "Use Claude Code in the Workbench",
+      "options": [
+       "On",
+       "Off"
+      ],
+      "value": "Off"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-off",
+     "props": {
+      "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-cc-model",
+     "props": {
+      "label": "Model for new conversations",
+      "options": [
+       "Claude Code's default",
+       "Opus",
+       "Sonnet",
+       "Haiku"
+      ],
+      "value": "Claude Code's default"
+     }
+    },
+    {
+     "type": "label",
+     "id": "e-cc-note",
+     "props": {
+      "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key",
+       "Local · on this PC"
+      ],
+      "value": "Claude · API key"
+     }
+    }
+   ]
+  }
+ },
+ "pages": {
+  "chip_api": {
+   "child": "c-engine-01",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Pick a folder and Claude can read and change files in it, with your OK."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude · API key"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Sonnet 5.5",
+        "Claude Opus 5.5"
+       ],
+       "value": "Claude Opus 5.5"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-thinking",
+      "props": {
+       "label": "Thinking",
+       "options": [
+        "Light",
+        "Normal",
+        "Deep"
+       ],
+       "value": "Normal"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-fec69b69-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-fec69b69-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-fec69b69-1-who",
+      "props": {
+       "text": "Claude"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-fec69b69-1-p0",
+      "props": {
+       "text": "Curled up, nose under the tail."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Reply finished",
+       "tone": "ok",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-fec69b69-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     }
+    ]
+   }
+  },
+  "local_new": {
+   "child": "c-engine-02",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Pick a folder and the model can read and change files in it, with your OK."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Local · on this PC"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "gemma-4-12b",
+        "qwen3.6-27b"
+       ],
+       "value": "gemma-4-12b"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-empty",
+      "props": {
+       "text": "Ask the model anything."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Ready",
+       "tone": "neutral",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-5c883d72-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message the model. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     }
+    ]
+   }
+  },
+  "chip_local": {
+   "child": "c-engine-02",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Pick a folder and the model can read and change files in it, with your OK."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Local · on this PC"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "gemma-4-12b",
+        "qwen3.6-27b"
+       ],
+       "value": "gemma-4-12b"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-5c883d72-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-5c883d72-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-5c883d72-1-who",
+      "props": {
+       "text": "Reply"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-5c883d72-1-p0",
+      "props": {
+       "text": "Curled up, nose under the tail."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Reply finished",
+       "tone": "ok",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-5c883d72-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message the model. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     }
+    ]
+   }
+  },
+  "cc_new": {
+   "child": "c-engine-03",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Claude Code can't use files in this conversation yet."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude Code · own sign-in"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Code's default",
+        "Opus",
+        "Sonnet",
+        "Haiku"
+       ],
+       "value": "Claude Code's default"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-empty",
+      "props": {
+       "text": "Claude Code answers with your own sign-in and your plan's limits."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Ready",
+       "tone": "neutral",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-7f6fe5b9-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude Code. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     }
+    ]
+   }
+  },
+  "chip_cc": {
+   "child": "c-engine-03",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Claude Code can't use files in this conversation yet."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude Code · own sign-in"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Code's default",
+        "Opus",
+        "Sonnet",
+        "Haiku"
+       ],
+       "value": "Claude Code's default"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-tokens",
+      "props": {
+       "text": "12 in · 5 out"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-7f6fe5b9-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-7f6fe5b9-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-7f6fe5b9-1-who",
+      "props": {
+       "text": "Claude Code"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-7f6fe5b9-1-p0",
+      "props": {
+       "text": "Curled up, nose under the tail."
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-7f6fe5b9-1-n0",
+      "props": {
+       "text": "Not allowed in the Workbench: Claude Code can't use files here yet. Claude Code was told."
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-7f6fe5b9-1-n1",
+      "props": {
+       "text": "Not allowed in the Workbench: Claude Code can't run commands here yet. Claude Code was told."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Reply finished",
+       "tone": "ok",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-7f6fe5b9-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude Code. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     }
+    ]
+   }
+  },
+  "cc_starting": {
+   "child": "c-engine-04",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Claude Code can't use files in this conversation yet."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude Code · own sign-in"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Code's default",
+        "Opus",
+        "Sonnet",
+        "Haiku"
+       ],
+       "value": "Claude Code's default"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-empty",
+      "props": {
+       "text": "Claude Code answers with your own sign-in and your plan's limits."
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-reply-4-who",
+      "props": {
+       "text": "Claude Code"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "wb-reply-4",
+      "props": {
+       "text": "",
+       "stream": "reply"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Starting Claude Code…",
+       "tone": "active",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-a8c52918-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude Code. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-stop",
+        "props": {
+         "label": "Stop",
+         "focus_after": "wb-state"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "cc_writing": {
+   "child": "c-engine-05",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Claude Code can't use files in this conversation yet."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude Code · own sign-in"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Code's default",
+        "Opus",
+        "Sonnet",
+        "Haiku"
+       ],
+       "value": "Claude Code's default"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-empty",
+      "props": {
+       "text": "Claude Code answers with your own sign-in and your plan's limits."
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-reply-5-who",
+      "props": {
+       "text": "Claude Code"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "wb-reply-5",
+      "props": {
+       "text": "",
+       "stream": "reply"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Claude Code is writing",
+       "tone": "active",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-58c664a4-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude Code. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-stop",
+        "props": {
+         "label": "Stop",
+         "focus_after": "wb-state"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "cc_writing_again": {
+   "child": "c-engine-05",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Claude Code can't use files in this conversation yet."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude Code · own sign-in"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Code's default",
+        "Opus",
+        "Sonnet",
+        "Haiku"
+       ],
+       "value": "Claude Code's default"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-58c664a4-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-58c664a4-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-reply-5-who",
+      "props": {
+       "text": "Claude Code"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "wb-reply-5",
+      "props": {
+       "text": "",
+       "stream": "reply"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Claude Code is writing",
+       "tone": "active",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-58c664a4-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude Code. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-stop",
+        "props": {
+         "label": "Stop",
+         "focus_after": "wb-state"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "cc_stopped": {
+   "child": "c-engine-05",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Claude Code can't use files in this conversation yet."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude Code · own sign-in"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Code's default",
+        "Opus",
+        "Sonnet",
+        "Haiku"
+       ],
+       "value": "Claude Code's default"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-58c664a4-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-58c664a4-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-58c664a4-1-who",
+      "props": {
+       "text": "Claude Code"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-58c664a4-1-p0",
+      "props": {
+       "text": "Foxes curl up"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Stopped. What was written is kept.",
+       "tone": "neutral",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-58c664a4-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude Code. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     }
+    ]
+   }
+  },
+  "cc_signed_out": {
+   "child": "c-engine-06",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Claude Code can't use files in this conversation yet."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude Code · own sign-in"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Code's default",
+        "Opus",
+        "Sonnet",
+        "Haiku"
+       ],
+       "value": "Claude Code's default"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-3db9ebd7-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-3db9ebd7-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Claude Code isn't signed in. Open a terminal, run claude, sign in there, then press Try again.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-3db9ebd7-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude Code. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-again",
+        "props": {
+         "label": "Try again"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "cc_project": {
+   "child": "c-engine-07",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "children": [
+     {
+      "type": "split",
+      "id": "wb-split",
+      "props": {
+       "hide": "side panes"
+      },
+      "children": [
+       {
+        "type": "column",
+        "id": "wb-main",
+        "props": {
+         "title": "Conversation",
+         "follow_end": true
+        },
+        "children": [
+         {
+          "type": "value",
+          "id": "wb-project",
+          "props": {
+           "label": "Project",
+           "value": "fox-den"
+          }
+         },
+         {
+          "type": "text",
+          "id": "wb-project-path",
+          "props": {
+           "text": "C:\\dev\\fox-den"
+          }
+         },
+         {
+          "type": "row",
+          "id": "wb-project-buttons",
+          "children": [
+           {
+            "type": "button",
+            "id": "wb-open-folder",
+            "props": {
+             "label": "Open folder"
+            }
+           },
+           {
+            "type": "button",
+            "id": "wb-change",
+            "props": {
+             "label": "Change",
+             "focus_after": "wb-state",
+             "pick": "folder",
+             "pick_title": "Choose a project folder"
+            }
+           }
+          ]
+         },
+         {
+          "type": "label",
+          "id": "wb-project-note",
+          "props": {
+           "text": "Claude Code can't use files in this conversation yet."
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-edits",
+          "props": {
+           "label": "Edits",
+           "options": [
+            "Ask first",
+            "Allow edits",
+            "Read only"
+           ],
+           "value": "Ask first"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-engine",
+          "props": {
+           "label": "Engine",
+           "options": [
+            "Claude · API key",
+            "Local · on this PC",
+            "Claude Code · own sign-in"
+           ],
+           "value": "Claude Code · own sign-in"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+           "label": "Model",
+           "options": [
+            "Claude Code's default",
+            "Opus",
+            "Sonnet",
+            "Haiku"
+           ],
+           "value": "Claude Code's default"
+          }
+         },
+         {
+          "type": "label",
+          "id": "wb-empty",
+          "props": {
+           "text": "Claude Code answers with your own sign-in and your plan's limits."
+          }
+         },
+         {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+           "label": "Reply",
+           "value": "Ready",
+           "tone": "neutral",
+           "live": true
+          }
+         },
+         {
+          "type": "text_input",
+          "id": "wb-composer-136e59f5-0",
+          "props": {
+           "label": "Message",
+           "hint": "Message Claude Code. Ctrl+Enter sends.",
+           "multiline": true,
+           "send": "Send",
+           "home": true
+          }
+         }
+        ]
+       },
+       {
+        "type": "tabs",
+        "id": "wb-side",
+        "props": {
+         "report": true,
+         "title": "Side panes"
+        },
+        "children": [
+         {
+          "type": "column",
+          "id": "wb-changes",
+          "props": {
+           "title": "Changes"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wc-empty",
+            "props": {
+             "text": "No changes yet. Files Claude Code changes in this conversation show here."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-files",
+          "props": {
+           "title": "Files"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wf-reading",
+            "props": {
+             "text": "Reading the folder."
+            }
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "cc_switched_off": {
+   "child": "c-engine-08",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Claude Code can't use files in this conversation yet."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC",
+        "Claude Code · own sign-in"
+       ],
+       "value": "Claude Code · own sign-in"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "Claude Code's default",
+        "Opus",
+        "Sonnet",
+        "Haiku"
+       ],
+       "value": "Claude Code's default"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-tokens",
+      "props": {
+       "text": "12 in · 5 out"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-ee0ac82a-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-ee0ac82a-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-ee0ac82a-1-who",
+      "props": {
+       "text": "Claude Code"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-ee0ac82a-1-p0",
+      "props": {
+       "text": "Curled up."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-ee0ac82a-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude Code. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-engines",
+        "props": {
+         "label": "Open Engines",
+         "opens": "panel:workbench#e-status"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "local_reserved": {
+   "child": "c-engine-09",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Pick a folder and the model can read and change files in it, with your OK."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC"
+       ],
+       "value": "Local · on this PC"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "gemma-4-12b",
+        "qwen3.6-27b"
+       ],
+       "value": "gemma-4-12b"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-35cb6575-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-35cb6575-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "The GPU is set aside for a game, so local models wait. Use another engine for now, or end the game reservation on the AI page.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-35cb6575-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message the model. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-page",
+        "props": {
+         "label": "Open AI page",
+         "opens": "panel:page"
+        }
+       },
+       {
+        "type": "button",
+        "id": "wb-again",
+        "props": {
+         "label": "Try again"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "local_silent": {
+   "child": "c-engine-10",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Pick a folder and the model can read and change files in it, with your OK."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC"
+       ],
+       "value": "Local · on this PC"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "gemma-4-12b",
+        "qwen3.6-27b"
+       ],
+       "value": "gemma-4-12b"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-b9f61acd-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-b9f61acd-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "The server on this PC isn't answering. Start it, then press Try again.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-b9f61acd-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message the model. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-again",
+        "props": {
+         "label": "Try again"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "local_long": {
+   "child": "c-engine-11",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Pick a folder and the model can read and change files in it, with your OK."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC"
+       ],
+       "value": "Local · on this PC"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "gemma-4-12b",
+        "qwen3.6-27b"
+       ],
+       "value": "gemma-4-12b"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-368ceef2-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-368ceef2-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "This conversation is too long for this model. Start a new conversation, or pick another engine.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-368ceef2-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message the model. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     }
+    ]
+   }
+  },
+  "local_failed": {
+   "child": "c-engine-12",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Pick a folder and the model can read and change files in it, with your OK."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC"
+       ],
+       "value": "Local · on this PC"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "gemma-4-12b",
+        "qwen3.6-27b"
+       ],
+       "value": "gemma-4-12b"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-31baccb9-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-31baccb9-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "The server on this PC had a problem. Look at its window, then press Try again.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-31baccb9-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message the model. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-again",
+        "props": {
+         "label": "Try again"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "local_unlisted": {
+   "child": "c-engine-13",
+   "title": "How do foxes sleep?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "value",
+      "id": "wb-project",
+      "props": {
+       "label": "Project",
+       "value": "None"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-project-pick",
+      "props": {
+       "text": "Pick a folder and the model can read and change files in it, with your OK."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-choose",
+      "props": {
+       "label": "Choose folder…",
+       "focus_after": "wb-state",
+       "pick": "folder",
+       "pick_title": "Choose a project folder"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key",
+        "Local · on this PC"
+       ],
+       "value": "Local · on this PC"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "another-model",
+        "gemma-4-12b"
+       ],
+       "value": "gemma-4-12b"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-41bfc759-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-41bfc759-0-p0",
+      "props": {
+       "text": "How do foxes sleep?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-41bfc759-1-who",
+      "props": {
+       "text": "Reply"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-41bfc759-1-p0",
+      "props": {
+       "text": "Curled up, nose under the tail."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "gemma-4-12b isn't on the server any more. Load it there or pick another model.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-41bfc759-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message the model. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send",
+       "home": true
+      }
+     }
+    ]
+   }
+  },
+  "local_project": {
+   "child": "c-engine-14",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "children": [
+     {
+      "type": "split",
+      "id": "wb-split",
+      "props": {
+       "hide": "side panes"
+      },
+      "children": [
+       {
+        "type": "column",
+        "id": "wb-main",
+        "props": {
+         "title": "Conversation",
+         "follow_end": true
+        },
+        "children": [
+         {
+          "type": "value",
+          "id": "wb-project",
+          "props": {
+           "label": "Project",
+           "value": "fox-den"
+          }
+         },
+         {
+          "type": "text",
+          "id": "wb-project-path",
+          "props": {
+           "text": "C:\\dev\\fox-den"
+          }
+         },
+         {
+          "type": "row",
+          "id": "wb-project-buttons",
+          "children": [
+           {
+            "type": "button",
+            "id": "wb-open-folder",
+            "props": {
+             "label": "Open folder"
+            }
+           },
+           {
+            "type": "button",
+            "id": "wb-change",
+            "props": {
+             "label": "Change",
+             "focus_after": "wb-state",
+             "pick": "folder",
+             "pick_title": "Choose a project folder"
+            }
+           }
+          ]
+         },
+         {
+          "type": "label",
+          "id": "wb-project-note",
+          "props": {
+           "text": "The model can read every file in this folder. Nothing leaves this PC. Changes wait for your OK unless Edits is set to Allow edits."
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-edits",
+          "props": {
+           "label": "Edits",
+           "options": [
+            "Ask first",
+            "Allow edits",
+            "Read only"
+           ],
+           "value": "Ask first"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-engine",
+          "props": {
+           "label": "Engine",
+           "options": [
+            "Claude · API key",
+            "Local · on this PC"
+           ],
+           "value": "Local · on this PC"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+           "label": "Model",
+           "options": [
+            "gemma-4-12b",
+            "qwen3.6-27b"
+           ],
+           "value": "gemma-4-12b"
+          }
+         },
+         {
+          "type": "label",
+          "id": "wb-empty",
+          "props": {
+           "text": "Ask the model anything."
+          }
+         },
+         {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+           "label": "Reply",
+           "value": "Ready",
+           "tone": "neutral",
+           "live": true
+          }
+         },
+         {
+          "type": "text_input",
+          "id": "wb-composer-e3b23d82-0",
+          "props": {
+           "label": "Message",
+           "hint": "Message the model. Ctrl+Enter sends.",
+           "multiline": true,
+           "send": "Send",
+           "home": true
+          }
+         }
+        ]
+       },
+       {
+        "type": "tabs",
+        "id": "wb-side",
+        "props": {
+         "report": true,
+         "title": "Side panes"
+        },
+        "children": [
+         {
+          "type": "column",
+          "id": "wb-changes",
+          "props": {
+           "title": "Changes"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wc-empty",
+            "props": {
+             "text": "No changes yet. Files the model changes in this conversation show here."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-files",
+          "props": {
+           "title": "Files"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wf-reading",
+            "props": {
+             "text": "Reading the folder."
+            }
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "local_no_files": {
+   "child": "c-engine-14",
+   "title": "What is in notes.txt?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "children": [
+     {
+      "type": "split",
+      "id": "wb-split",
+      "props": {
+       "hide": "side panes"
+      },
+      "children": [
+       {
+        "type": "column",
+        "id": "wb-main",
+        "props": {
+         "title": "Conversation",
+         "follow_end": true
+        },
+        "children": [
+         {
+          "type": "value",
+          "id": "wb-project",
+          "props": {
+           "label": "Project",
+           "value": "fox-den"
+          }
+         },
+         {
+          "type": "text",
+          "id": "wb-project-path",
+          "props": {
+           "text": "C:\\dev\\fox-den"
+          }
+         },
+         {
+          "type": "row",
+          "id": "wb-project-buttons",
+          "children": [
+           {
+            "type": "button",
+            "id": "wb-open-folder",
+            "props": {
+             "label": "Open folder"
+            }
+           },
+           {
+            "type": "button",
+            "id": "wb-change",
+            "props": {
+             "label": "Change",
+             "focus_after": "wb-state",
+             "pick": "folder",
+             "pick_title": "Choose a project folder"
+            }
+           }
+          ]
+         },
+         {
+          "type": "label",
+          "id": "wb-project-note",
+          "props": {
+           "text": "The model can read every file in this folder. Nothing leaves this PC. Changes wait for your OK unless Edits is set to Allow edits."
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-edits",
+          "props": {
+           "label": "Edits",
+           "options": [
+            "Ask first",
+            "Allow edits",
+            "Read only"
+           ],
+           "value": "Ask first"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-engine",
+          "props": {
+           "label": "Engine",
+           "options": [
+            "Claude · API key",
+            "Local · on this PC"
+           ],
+           "value": "Local · on this PC"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+           "label": "Model",
+           "options": [
+            "gemma-4-12b",
+            "qwen3.6-27b"
+           ],
+           "value": "gemma-4-12b"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-e3b23d82-0-who",
+          "props": {
+           "text": "You"
+          }
+         },
+         {
+          "type": "text",
+          "id": "m-e3b23d82-0-p0",
+          "props": {
+           "text": "What is in notes.txt?"
+          }
+         },
+         {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+           "label": "Reply",
+           "value": "This model can't work with files. Pick another model, or start a new conversation.",
+           "tone": "attention",
+           "live": true
+          }
+         },
+         {
+          "type": "text_input",
+          "id": "wb-composer-e3b23d82-0",
+          "props": {
+           "label": "Message",
+           "hint": "Message the model. Ctrl+Enter sends.",
+           "multiline": true,
+           "send": "Send",
+           "home": true
+          }
+         }
+        ]
+       },
+       {
+        "type": "tabs",
+        "id": "wb-side",
+        "props": {
+         "report": true,
+         "title": "Side panes"
+        },
+        "children": [
+         {
+          "type": "column",
+          "id": "wb-changes",
+          "props": {
+           "title": "Changes"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wc-empty",
+            "props": {
+             "text": "No changes yet. Files the model changes in this conversation show here."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-files",
+          "props": {
+           "title": "Files"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wf-reading",
+            "props": {
+             "text": "Reading the folder."
+            }
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "lists": {
+  "first_run": {
+   "panel": "workbench",
+   "groups": [
+    {
+     "id": "conversations",
+     "title": "Conversations",
+     "note": "Set up an engine on the Workbench page first.",
+     "rows": []
+    }
+   ]
+  },
+  "full": {
+   "panel": "workbench",
+   "new": "New conversation",
+   "groups": [
+    {
+     "id": "noproject",
+     "title": "No project",
+     "note": "No conversations yet.",
+     "rows": []
+    }
+   ]
+  },
+  "chats": {
+   "panel": "workbench",
+   "new": "New conversation",
+   "groups": [
+    {
+     "id": "recent",
+     "title": "Recent",
+     "rows": [
+      {
+       "id": "c-engine-07",
+       "title": "New conversation"
+      },
+      {
+       "id": "c-engine-06",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-05",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-08",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-04",
+       "title": "How do foxes sleep?"
+      }
+     ]
+    },
+    {
+     "id": "p-engine-01",
+     "title": "fox-den",
+     "note": "C:\\dev\\fox-den",
+     "new": "New conversation",
+     "rows": [
+      {
+       "id": "c-engine-07",
+       "title": "New conversation"
+      }
+     ]
+    },
+    {
+     "id": "noproject",
+     "title": "No project",
+     "rows": [
+      {
+       "id": "c-engine-06",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-05",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-08",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-04",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-03",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-02",
+       "title": "How do foxes sleep?"
+      },
+      {
+       "id": "c-engine-01",
+       "title": "How do foxes sleep?"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "refusals": {
+  "address": {
+   "typed": "http://workshop-desktop-in-the-other-room.example-home-network.test:1234/v1/chat/completions",
+   "code": -32602,
+   "message": "Invalid params",
+   "data": {
+    "reason": "Use an address like http://127.0.0.1:1234 on this PC."
+   }
+  }
+ },
+ "reply": {
+  "panel": "workbench.c-engine-05",
+  "text": "Foxes curl up"
+ }
+}

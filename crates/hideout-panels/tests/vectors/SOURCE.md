@@ -22,13 +22,28 @@ capture it again if the commit changed.
 Arete#750) really sends for conversations with a project: `pages` for hub 1.11 (no
 project, a refused folder, approval cards waiting, answered, long, partly shown and not showable,
 Changes with its states, Files, long and crafted names) and one, `hub110_waiting`, for hub 1.10;
-two `ui.children` lists; one reply's panel and text so far. It was captured by driving the module
+three `ui.children` lists; one reply's panel and text so far. It was captured by driving the module
 with that commit's own test rig (`tests/test_hideout_panes.py` and the rigs it builds on): a mock
 model, a made-up key in memory, temporary folders. Folder paths are replaced by `C:\dev\...`, and
 random conversation, approval, project and snapshot ids by counted ones. The not-showable card was
 reached by letting the page's own send offer commands, which it doesn't; `pages.answered` is taken
 between the verdict and the call's result. `vulpes.json` and `vulpes.module.toml` were compared
 with `3961ee6` and are unchanged.
+
+`workbench-engines.json` is what Thicket at `a8c74ed` (Arete#752; includes Arete#746, the
+server on this PC, and #752, Claude Code as plain chat) really sends for the engines, hub 1.11:
+`engine_pages` (the Engines content with no key, a key being checked, saved and refused, all
+three sections found and not found, a refused address, the GPU set aside for a game), `pages`
+(conversations on each engine and their failures; with a project on the server on this PC and on
+Claude Code), three `ui.children` lists, the refused address's error and one reply's text so far.
+It was captured by driving the module with that commit's own test rigs
+(`tests/test_hideout_local_engine.py`, `tests/test_hideout_claude_code.py` and the rigs they
+build on): a made-up key in memory, a mock Anthropic, a mock server on this PC, a Python
+stand-in for the program, temporary folders. Folder paths are replaced by `C:\dev\fox-den` and
+random conversation and project ids by counted ones. `pages.cc_writing` is the page as first sent after a
+message (it still shows the empty conversation's line); `pages.cc_writing_again` is the same
+reply after the page came on screen again. No approval card for Claude Code: that is not built.
+`vulpes.json` and `vulpes.module.toml` were compared with `a8c74ed` and are unchanged.
 
 The file names keep `vulpes`. The manifest's id is `thicket`; the vector's `module` field is still
 `vulpes`. Tests use `thicket` and cover the old id `vulpes`, which Hideout still accepts.

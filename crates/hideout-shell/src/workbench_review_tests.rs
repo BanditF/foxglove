@@ -465,5 +465,7 @@ fn renders_the_workbench_for_review() {
     }
 }
 
+#[path = "workbench_engines_tests.rs"]
+mod engines;
 #[path = "workbench_projects_tests.rs"]
 mod projects;

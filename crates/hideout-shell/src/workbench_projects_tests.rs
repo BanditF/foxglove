@@ -77,7 +77,10 @@ impl Bench {
         self.frames();
     }
 
-    fn control(&self, label: &str) -> Option<(egui::accesskit::NodeId, egui::accesskit::Node)> {
+    pub(super) fn control(
+        &self,
+        label: &str,
+    ) -> Option<(egui::accesskit::NodeId, egui::accesskit::Node)> {
         let update = self.out.platform_output.accesskit_update.as_ref()?;
         update
             .nodes
@@ -87,7 +90,7 @@ impl Bench {
     }
 
     /// Presses the control named `label`, as a screen reader would.
-    fn press(&mut self, label: &str) {
+    pub(super) fn press(&mut self, label: &str) {
         let (target, _) = self
             .control(label)
             .unwrap_or_else(|| panic!("no control {label:?}: {:?}", self.said()));
@@ -103,7 +106,7 @@ impl Bench {
     }
 
     /// The `(kind, node, value)` of the events sent since the last call, each accepted.
-    fn events(&mut self) -> Vec<(String, String, Value)> {
+    pub(super) fn events(&mut self) -> Vec<(String, String, Value)> {
         self.frames();
         let sent: Vec<_> = self
             .router
@@ -129,7 +132,7 @@ impl Bench {
     }
 
     /// The whole of the button `label` is inside the window.
-    fn button_on_screen(&self, label: &str) -> bool {
+    pub(super) fn button_on_screen(&self, label: &str) -> bool {
         let Some(bounds) = self.control(label).and_then(|(_, n)| n.bounds()) else {
             return false;
         };
@@ -142,7 +145,7 @@ impl Bench {
 
 /// What a project page must put in front of the reader: as [`must_say`], and each line of a
 /// `diff`. A closed section shows its title only, and `tabs` their names and the first one.
-fn must_draw(node: &Value, out: &mut Vec<String>) {
+pub(super) fn must_draw(node: &Value, out: &mut Vec<String>) {
     let props = &node["props"];
     let kids = node["children"].as_array().cloned().unwrap_or_default();
     match node["type"].as_str().unwrap_or_default() {
