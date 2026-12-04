@@ -951,6 +951,7 @@
       "required": [
         "state",
         "since",
+        "exit",
         "by"
       ],
       "title": "LaunchFact",

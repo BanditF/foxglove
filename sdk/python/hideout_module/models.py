@@ -523,7 +523,7 @@ once there is nothing to say of the entry. Every field is there; `exit` is `null
 program is `stopped` and its exit code is known."""
 
     by: LaunchBy
-    exit: Optional[int] = None
+    exit: Optional[int]
     since: str
     state: LaunchState
 

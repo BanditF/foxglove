@@ -5181,6 +5181,27 @@
       },
       "note": "In a service app file, an entry's run[0] is the same text as the file's own run[0]; another spelling is refused. (v1.37)"
     },
+    "manifests/invalid/launch-service-app-file-hub-1-13.toml": {
+      "spec": [
+        "3",
+        "4.2",
+        "8.7"
+      ],
+      "result": "invalid",
+      "id": "manifest.hub",
+      "context": {
+        "app_file": true
+      },
+      "note": "Any [[launch]] in a service app file being added needs hub 1.14, one without hosted or address too. (v1.37)"
+    },
+    "manifests/invalid/launch-address-double-slash.toml": {
+      "spec": [
+        "4.11"
+      ],
+      "result": "invalid",
+      "id": "manifest.launch",
+      "note": "A [[launch]] address path does not start with two slashes. (v1.37)"
+    },
     "manifests/invalid/launch-address-not-this-pc.toml": {
       "spec": [
         "4.11"

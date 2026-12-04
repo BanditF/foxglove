@@ -442,6 +442,7 @@ pub enum LaunchBy {
 /// program is `stopped` and its exit code is known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["state", "since", "exit", "by"]))]
 pub struct LaunchFact {
     pub state: LaunchState,
     /// The local time of day it entered `state`, as text.

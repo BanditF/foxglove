@@ -416,7 +416,8 @@ pub struct LaunchAddress {
 impl LaunchAddress {
     /// `http://<this PC>:<port>/<path>`, spelled exactly so, at most
     /// [`LAUNCH_ADDRESS_MAX_BYTES`] bytes. The port is 1024 to 65535 in digits with no leading
-    /// zero; the path is ASCII letters, digits and `/-._~?=&#`. Anything else is `None`.
+    /// zero; the path starts with one `/` and is ASCII letters, digits and `/-._~?=&#`.
+    /// Anything else is `None`.
     pub fn parse(text: &str) -> Option<LaunchAddress> {
         if text.len() > LAUNCH_ADDRESS_MAX_BYTES {
             return None;
@@ -431,7 +432,8 @@ impl LaunchAddress {
         }
         let port: u16 = port.parse().ok().filter(|p| *p >= 1024)?;
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"/-._~?=&#".contains(&b);
-        path.bytes().all(plain).then(|| LaunchAddress {
+        // A path starting `//` would name another host if it were ever joined to a base URL.
+        (!path.starts_with("//") && path.bytes().all(plain)).then(|| LaunchAddress {
             host,
             port,
             path: path.to_string(),
@@ -1418,6 +1420,18 @@ impl Module {
                 "a launch's hosted and address need hub = \"1.14\"",
             );
         }
+        // So is any `[[launch]]` of a `service` app file being added (§3): an older reader
+        // is told the file is too new for it. Anywhere else such a file stays `manifest.launch`.
+        if kind == Kind::Service
+            && ctx.app_file
+            && !launches.is_empty()
+            && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_14)
+        {
+            return fail(
+                ManifestHub,
+                "[[launch]] in a service app file needs hub = \"1.14\"",
+            );
+        }
         check_launches(kind, ctx.app_file, raw.run.as_deref(), &launches)?;
         whens(
             panels
@@ -2120,6 +2134,8 @@ mod hosted_launch_tests {
             "http://127.0.0.1:+43000/",
             "http://127.0.0.1:43000x/",
             "http://127.0.0.1:43000/%00",
+            "http://127.0.0.1:43000//",
+            "http://localhost:43000//example.com/",
             "http://127.0.0.1:43000/a b",
             "http://127.0.0.1:43000/a\\b",
             "http://127.0.0.1:43000/a@b",
@@ -2183,6 +2199,17 @@ mod hosted_launch_tests {
             let e = Module::parse(&file("service", other), &Context::app_file()).unwrap_err();
             assert_eq!(e.id, ErrorId::ManifestLaunch, "{other}: {e}");
         }
+        // Any entry in such a file, a plain one too, needs hub 1.14; elsewhere the file is
+        // refused for the entry itself.
+        for hub in ["1.6", "1.13"] {
+            let plain = text("service", hub, "web.exe", "").replace(OWN, "web.exe");
+            let e = Module::parse(&plain, &Context::app_file()).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestHub, "{hub}: {e}");
+            let e = Module::parse(&plain, &Context::default()).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestLaunch, "{hub}: {e}");
+        }
+        let plain = text("service", "1.14", "web.exe", "").replace(OWN, "web.exe");
+        assert!(Module::parse(&plain, &Context::app_file()).is_ok());
         // Being an app file opens it to a `service` app and no other kind.
         for kind in ["module", "tool"] {
             assert!(Module::parse(&file(kind, "web.exe"), &Context::app_file()).is_err());

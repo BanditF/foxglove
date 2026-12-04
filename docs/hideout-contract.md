@@ -825,11 +825,14 @@ plug-ins** (no dylibs, no scripts in the hub).
   drive) and registers the app as `adopted` with that absolute path: the staged file is the
   original text with only `kind` and `run[0]` changed. A folder inside the hub's own folder,
   or a program inside it, is refused. Nothing is granted at add; the first-run OK asks for the permissions.
-  (v1.37) Such a file may declare `[[launch]]` (§4.11) when every entry's `run[0]` is the same
+  (v1.37) Such a file may declare `[[launch]]` (§4.11) under `hub = "1.14"` or later
+  (`manifest.hub` below it) when every entry's `run[0]` is the same
   text as the file's own `run[0]` (the same characters: another spelling or letter case is
   `manifest.launch`). The staged file then also has each entry's `run[0]` changed to the resolved
-  program, and nothing else of an entry changed. A `service` app that arrives any other way (a
-  catalog, a sideload folder, a lab folder) may not declare one.
+  program, and nothing else of an entry changed. This holds for every way the user adds an app
+  from a folder: **Add an app...**, a folder an app registered for itself and an app beside
+  `hideout.exe` (below), each read again when the user presses Add. A `service` app that arrives
+  any other way (a catalog, a sideload folder, a lab folder) may not declare one.
 - **Apps next to Hideout.** The Found card also lists apps shipped beside `hideout.exe`: each
   `<folder of hideout.exe>\apps\<x>\module.toml`, one level, read-only, at most 32 folders (by
   name). Each file goes through the same checks as a browsed one (`adopted` or `service`), and its
@@ -946,7 +949,7 @@ Checks every reader MUST make (error ids in §15):
   `file` settings only and follows §4.7 (`manifest.settings`).
 - (v1.29) `[[launch]]` needs `hub = "1.6"` or later (`manifest.hub`) and follows §4.11
   (`manifest.launch`). (v1.37) An entry with `hosted` or `address` needs `hub = "1.14"` or later
-  (`manifest.hub`).
+  (`manifest.hub`), and so does any `[[launch]]` in a `service` app file being added (§3).
 
 Example, a public first-party service module (from the design's inventory, §2):
 
@@ -1271,7 +1274,7 @@ button reads "Start" and the app's name. A `label` in a manifest that says a `hu
   and restart it, read what it says and let it start with Hideout.
 - `address` (string, only with `hosted = true`): where the program serves its page on this PC.
   Exactly `http://`, then `127.0.0.1`, `localhost` or `[::1]`, then `:` and a port from 1024 to
-  65535 written in digits with no leading zero, then a path that starts with `/` and holds only
+  65535 written in digits with no leading zero, then a path that starts with one `/` (not `//`) and holds only
   ASCII letters, digits and `/-._~?=&#`. At most 200 bytes. Anything else, and an `address`
   without `hosted = true`, is `manifest.launch`.
 
@@ -4316,6 +4319,8 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `panels/invalid/button-opens-here-empty-node.json`; v1.37: `manifests/valid/launch-hosted.toml`,
 `manifests/valid/launch-service-app-file.toml`,
 `manifests/invalid/launch-service-app-file-other-program.toml`,
+`manifests/invalid/launch-service-app-file-hub-1-13.toml`,
+`manifests/invalid/launch-address-double-slash.toml`,
 `manifests/invalid/launch-address-not-this-pc.toml`,
 `manifests/invalid/launch-address-low-port.toml`,
 `manifests/invalid/launch-address-without-hosted.toml`,
