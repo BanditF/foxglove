@@ -54,6 +54,7 @@ struct Page {
     width: f32,
     rects: HashMap<String, egui::Rect>,
     nodes: Vec<Node>,
+    shapes: Vec<egui::epaint::ClippedShape>,
     time: f64,
     /// A dialog of the hub's own is up, drawn after the page.
     dialog: bool,
@@ -77,6 +78,7 @@ impl Page {
             width,
             rects: HashMap::new(),
             nodes: Vec::new(),
+            shapes: Vec::new(),
             time: 0.0,
             dialog: false,
         };
@@ -109,6 +111,7 @@ impl Page {
         let report = report.unwrap();
         assert!(!report.panicked);
         self.rects = report.rects;
+        self.shapes = out.shapes;
         if let Some(update) = out.platform_output.accesskit_update {
             self.nodes = update.nodes.into_iter().map(|(_, n)| n).collect();
         }
@@ -211,6 +214,26 @@ impl Page {
         self.nodes
             .iter()
             .any(|n| n.label() == Some(words) || n.value() == Some(words))
+    }
+
+    /// Every drawn text, with what it is clipped to.
+    fn texts(&self) -> Vec<(egui::Rect, &egui::epaint::TextShape)> {
+        fn add<'a>(
+            clip: egui::Rect,
+            shape: &'a egui::Shape,
+            out: &mut Vec<(egui::Rect, &'a egui::epaint::TextShape)>,
+        ) {
+            match shape {
+                egui::Shape::Text(t) => out.push((clip, t)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| add(clip, s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for s in &self.shapes {
+            add(s.clip_rect, &s.shape, &mut out);
+        }
+        out
     }
 
     fn named(&self, role: Role, words: &str) -> bool {
@@ -573,4 +596,127 @@ fn esc_brings_the_pane_with_the_home_field() {
     page.settle();
     page.type_text("back");
     assert_eq!(page.typed("say"), "back");
+}
+
+// ---- everything stays in its pane ----
+
+const TITLE: &str = "Planting plan for the north beds, the greenhouse and the long herb border";
+const PRESS: &str = "Put every changed file back the way it was before this reply";
+const SOLID: &str = "allotment-planner/beds/north/greenhouse/seedlings/tomatoes.toml";
+const OFF: &str = "Keep these changes and start the next part of the plan";
+
+fn button(id: &str, label: &str) -> Value {
+    json!({"type": "button", "id": id, "props": {"label": label}})
+}
+
+fn section(id: &str, title: &str, children: Vec<Value>) -> Value {
+    json!({"type": "section", "id": id, "props": {"title": title}, "children": children})
+}
+
+fn crowded() -> Value {
+    let mut off = button("off", OFF);
+    off["props"]["disabled"] = json!(true);
+    let mut keyed = button("keyed", PRESS);
+    keyed["props"]["action"] = json!("undo");
+    let row = json!({"type": "row", "id": "row", "children": [
+        button("r0", "Show the whole file"), button("r1", "Open the folder"),
+        button("r2", "Put this file back"), section("r3", "More about this file", vec![])]});
+    let grid = json!({"type": "grid", "id": "grid", "props": {"columns": 2},
+        "children": [button("g0", PRESS), button("g1", SOLID)]});
+    let diff = json!({"type": "diff", "id": "change", "props": {
+        "name": "Changes", "lines": [["add", "word ".repeat(60)]]}});
+    let value = json!({"type": "value", "id": "where",
+        "props": {"label": "File", "value": SOLID.repeat(2)}});
+    split(
+        column("talk", "Conversation", lines("a", 3)),
+        column(
+            "side",
+            "Changes",
+            vec![section(
+                "outer",
+                TITLE,
+                vec![
+                    section("inner", SOLID, vec![button("solid", SOLID), diff]),
+                    value,
+                    keyed,
+                    off,
+                    row,
+                    grid,
+                ],
+            )],
+        ),
+    )
+}
+
+#[test]
+fn every_control_stays_inside_its_pane() {
+    // Wide, the usual share, and the side pane at its narrowest.
+    for (width, drag) in [(1400.0, false), (1000.0, false), (1000.0, true)] {
+        let Some(mut page) = Page::new(width, crowded()) else {
+            return;
+        };
+        page.host.set_key(M, "undo", Some("Ctrl+Shift+F13".into()));
+        page.settle();
+        if drag {
+            page.drag("panes#handle", width);
+        }
+        let handle = page.rects["panes#handle"];
+        let right = page.rects["panes"].right();
+        for id in [
+            "outer", "inner", "solid", "change", "where", "keyed", "off", "row", "r0", "r1", "r2",
+            "r3", "grid", "g0", "g1",
+        ] {
+            let r = page.rects[id];
+            assert!(
+                r.left() >= handle.right() - 0.5 && r.right() <= right + 0.5,
+                "{id} at {width}: {r:?} is outside {}..{right}",
+                handle.right()
+            );
+        }
+        for (clip, t) in page.texts() {
+            let r = t.galley.rect.translate(t.pos.to_vec2());
+            assert!(
+                r.right() <= clip.right() + 0.5,
+                "at {width}, {:?} is cut at {}: {r:?}",
+                t.galley.text(),
+                clip.right()
+            );
+        }
+        // Wrapped on screen, whole for a screen reader.
+        for words in [PRESS, SOLID, OFF] {
+            assert!(page.named(Role::Button, words), "{words} at {width}");
+        }
+        assert!(page.said(TITLE), "the section title at {width}");
+        assert!(page.named(Role::Button, &format!("{PRESS}, Ctrl+Shift+F13")));
+    }
+}
+
+#[test]
+fn a_value_breaks_between_words() {
+    let words = "seedlings tomatoes cucumbers marigolds ".repeat(6);
+    let value = json!({"type": "value", "id": "crop",
+        "props": {"label": "Growing", "value": words}});
+    for width in [760.0, 800.0, 840.0] {
+        let tree = split(
+            column("talk", "Conversation", lines("a", 3)),
+            column("side", "Changes", vec![value.clone()]),
+        );
+        let Some(page) = Page::new(width, tree) else {
+            return;
+        };
+        let texts = page.texts();
+        let (_, t) = texts
+            .iter()
+            .find(|(_, t)| t.galley.text() == words)
+            .expect("the value is drawn");
+        let rows = &t.galley.rows;
+        assert!(rows.len() > 1);
+        for row in &rows[..rows.len() - 1] {
+            let row = row.text();
+            assert!(
+                row.is_empty() || row.ends_with(' '),
+                "a word is cut at {width}: {row:?}"
+            );
+        }
+    }
 }
