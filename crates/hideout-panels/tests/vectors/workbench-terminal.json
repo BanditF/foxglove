@@ -226,13 +226,6 @@
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
             }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
-            }
            }
           ]
          }
@@ -467,7 +460,7 @@
             "type": "button",
             "id": "term-stop",
             "props": {
-             "label": "Stop",
+             "label": "Stop command",
              "focus_after": "term-state"
             }
            },
@@ -490,6 +483,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -724,7 +724,7 @@
             "type": "button",
             "id": "term-stop",
             "props": {
-             "label": "Stop",
+             "label": "Stop command",
              "focus_after": "term-state"
             }
            },
@@ -750,6 +750,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -988,7 +995,7 @@
             "type": "button",
             "id": "term-stop",
             "props": {
-             "label": "Stop",
+             "label": "Stop command",
              "focus_after": "term-state"
             }
            },
@@ -1014,6 +1021,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -1291,6 +1305,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -1564,6 +1585,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -1837,6 +1865,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -2110,6 +2145,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -2380,7 +2422,7 @@
             "type": "button",
             "id": "term-stop",
             "props": {
-             "label": "Stop",
+             "label": "Stop command",
              "focus_after": "term-state"
             }
            },
@@ -2406,6 +2448,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -2547,19 +2596,25 @@
           }
          },
          {
-          "type": "label",
-          "id": "m-00000009-1-l0",
-          "props": {
-           "text": "Stopped npm run dev after 2 minutes"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000007",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-out"
-          }
+          "type": "row",
+          "id": "m-00000009-1-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000009-1-l0",
+            "props": {
+             "text": "Stopped npm run dev after 2 minutes"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000007",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-out"
+            }
+           }
+          ]
          },
          {
           "type": "label",
@@ -2708,6 +2763,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -2849,19 +2911,25 @@
           }
          },
          {
-          "type": "label",
-          "id": "m-0000000a-1-l0",
-          "props": {
-           "text": "Ran git status: exit code 0 (1 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000008",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000008-show"
-          }
+          "type": "row",
+          "id": "m-0000000a-1-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-0000000a-1-l0",
+            "props": {
+             "text": "Ran git status: exit code 0 (1 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000008",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-000000000008-show"
+            }
+           }
+          ]
          },
          {
           "type": "label",
@@ -3020,6 +3088,13 @@
            },
            {
             "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
             "id": "term-earlier",
             "props": {
              "text": "Earlier runs"
@@ -3030,10 +3105,18 @@
             "id": "term-r-00000000000a",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-00000000000a-command",
+              "props": {
+               "text": "npm run lint",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-00000000000a-line",
               "props": {
-               "text": "npm run lint, ended with exit code 1, 6 seconds"
+               "text": "Ended with exit code 1 · 6 s"
               }
              },
              {
@@ -3072,10 +3155,18 @@
             "id": "term-r-00000000000b",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-00000000000b-command",
+              "props": {
+               "text": "python tools/convert.py --input=C:/dev/recipe-box/data/exports/2026-11-30_ful…",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-00000000000b-line",
               "props": {
-               "text": "python tools/convert.py --input=C:/dev/recipe-box/data/exports/2026-11-30_ful…, ended with exit code 2, 1 minute 15 seconds"
+               "text": "Ended with exit code 2 · 1 min 15 s"
               }
              },
              {
@@ -3114,10 +3205,18 @@
             "id": "term-r-00000000000c",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-00000000000c-command",
+              "props": {
+               "text": "Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt…",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-00000000000c-line",
               "props": {
-               "text": "Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt…, finished, exit code 0, 3 seconds"
+               "text": "Finished · exit code 0 · 3 s"
               }
              },
              {
@@ -3156,10 +3255,18 @@
             "id": "term-r-000000000008",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-000000000008-command",
+              "props": {
+               "text": "git status",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-000000000008-line",
               "props": {
-               "text": "git status, finished, exit code 0, 1 second, run by Claude"
+               "text": "Finished · exit code 0 · 1 s · Claude"
               }
              },
              {
@@ -3326,19 +3433,25 @@
           }
          },
          {
-          "type": "label",
-          "id": "m-0000000a-1-l0",
-          "props": {
-           "text": "Ran git status: exit code 0 (1 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000008",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000008-show"
-          }
+          "type": "row",
+          "id": "m-0000000a-1-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-0000000a-1-l0",
+            "props": {
+             "text": "Ran git status: exit code 0 (1 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000008",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-000000000008-show"
+            }
+           }
+          ]
          },
          {
           "type": "label",
@@ -3452,21 +3565,6 @@
             }
            },
            {
-            "type": "label",
-            "id": "term-going",
-            "props": {
-             "text": "npm run dev is still running."
-            }
-           },
-           {
-            "type": "button",
-            "id": "term-stop",
-            "props": {
-             "label": "Stop",
-             "focus_after": "term-state"
-            }
-           },
-           {
             "type": "row",
             "id": "term-actions",
             "children": [
@@ -3512,6 +3610,13 @@
            },
            {
             "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
             "id": "term-earlier",
             "props": {
              "text": "Earlier runs"
@@ -3522,10 +3627,18 @@
             "id": "term-r-00000000000d",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-00000000000d-command",
+              "props": {
+               "text": "npm run dev",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-00000000000d-line",
               "props": {
-               "text": "npm run dev, running"
+               "text": "Running since 14:03"
               }
              },
              {
@@ -3539,6 +3652,14 @@
                  "label": "Show",
                  "focus_after": "term-state"
                 }
+               },
+               {
+                "type": "button",
+                "id": "term-stop",
+                "props": {
+                 "label": "Stop command",
+                 "focus_after": "term-state"
+                }
                }
               ]
              }
@@ -3549,10 +3670,18 @@
             "id": "term-r-00000000000a",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-00000000000a-command",
+              "props": {
+               "text": "npm run lint",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-00000000000a-line",
               "props": {
-               "text": "npm run lint, ended with exit code 1, 6 seconds"
+               "text": "Ended with exit code 1 · 6 s"
               }
              },
              {
@@ -3591,10 +3720,18 @@
             "id": "term-r-00000000000b",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-00000000000b-command",
+              "props": {
+               "text": "python tools/convert.py --input=C:/dev/recipe-box/data/exports/2026-11-30_ful…",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-00000000000b-line",
               "props": {
-               "text": "python tools/convert.py --input=C:/dev/recipe-box/data/exports/2026-11-30_ful…, ended with exit code 2, 1 minute 15 seconds"
+               "text": "Ended with exit code 2 · 1 min 15 s"
               }
              },
              {
@@ -3633,10 +3770,18 @@
             "id": "term-r-00000000000c",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-00000000000c-command",
+              "props": {
+               "text": "Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt…",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-00000000000c-line",
               "props": {
-               "text": "Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt…, finished, exit code 0, 3 seconds"
+               "text": "Finished · exit code 0 · 3 s"
               }
              },
              {
@@ -3675,10 +3820,18 @@
             "id": "term-r-000000000008",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-000000000008-command",
+              "props": {
+               "text": "git status",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-000000000008-line",
               "props": {
-               "text": "git status, finished, exit code 0, 1 second, run by Claude"
+               "text": "Finished · exit code 0 · 1 s · Claude"
               }
              },
              {
@@ -3938,7 +4091,7 @@
             "type": "button",
             "id": "term-stop",
             "props": {
-             "label": "Stop",
+             "label": "Stop command",
              "focus_after": "term-state"
             }
            },
@@ -3964,6 +4117,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -4189,7 +4349,7 @@
             "id": "term-state",
             "props": {
              "label": "Status",
-             "value": "Four commands are running in other conversations. Wait for one to end.",
+             "value": "Four commands are running in other conversations. Open one (its row says Running a command) and press Stop command, or wait for one to end.",
              "tone": "attention",
              "live": true
             }
@@ -4199,13 +4359,6 @@
             "id": "term-empty",
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
-            }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
             }
            }
           ]
@@ -4432,9 +4585,17 @@
             "id": "term-state",
             "props": {
              "label": "Status",
-             "value": "Couldn't start: PowerShell wasn't found on this PC. Install PowerShell, then press Run again.",
+             "value": "Couldn't start npm test: PowerShell wasn't found on this PC. Install PowerShell, then press Run again.",
              "tone": "attention",
              "live": true
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-again",
+            "props": {
+             "label": "Run again",
+             "focus_after": "term-state"
             }
            },
            {
@@ -4442,13 +4603,6 @@
             "id": "term-empty",
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
-            }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
             }
            }
           ]
@@ -4675,9 +4829,17 @@
             "id": "term-state",
             "props": {
              "label": "Status",
-             "value": "Couldn't start the command. Press Run again.",
+             "value": "Couldn't start npm test. Press Run again.",
              "tone": "attention",
              "live": true
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-again",
+            "props": {
+             "label": "Run again",
+             "focus_after": "term-state"
             }
            },
            {
@@ -4685,13 +4847,6 @@
             "id": "term-empty",
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
-            }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
             }
            }
           ]
@@ -4907,7 +5062,7 @@
             "id": "term-state",
             "props": {
              "label": "Status",
-             "value": "The project folder isn't there any more. Choose it again or pick another.",
+             "value": "Can't run commands: the project folder isn't there any more.",
              "tone": "attention",
              "live": true
             }
@@ -4926,14 +5081,6 @@
             "type": "row",
             "id": "term-actions",
             "children": [
-             {
-              "type": "button",
-              "id": "term-r-00000000000f-again",
-              "props": {
-               "label": "Run again",
-               "focus_after": "term-state"
-              }
-             },
              {
               "type": "button",
               "id": "term-r-00000000000f-claude",
@@ -4965,6 +5112,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -5238,6 +5392,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -5401,14 +5562,7 @@
             "type": "label",
             "id": "ap-000000000011-in",
             "props": {
-             "text": "In recipe-box"
-            }
-           },
-           {
-            "type": "text",
-            "id": "ap-000000000011-folder",
-            "props": {
-             "text": "C:\\dev\\recipe-box"
+             "text": "In recipe-box · C:\\dev\\recipe-box"
             }
            },
            {
@@ -5462,13 +5616,6 @@
               }
              }
             ]
-           },
-           {
-            "type": "label",
-            "id": "ap-000000000011-wait",
-            "props": {
-             "text": "Waiting for you"
-            }
            }
           ]
          },
@@ -5588,13 +5735,6 @@
             "id": "term-empty",
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
-            }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
             }
            }
           ]
@@ -5859,13 +5999,6 @@
             "id": "term-empty",
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
-            }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
             }
            }
           ]
@@ -6137,7 +6270,7 @@
             "type": "button",
             "id": "term-stop",
             "props": {
-             "label": "Stop",
+             "label": "Stop command",
              "focus_after": "term-state"
             }
            },
@@ -6163,6 +6296,13 @@
               }
              }
             ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
            }
           ]
          }
@@ -6173,7 +6313,7 @@
     ]
    }
   },
-  "card_4k": {
+  "card_long": {
    "child": "00000013000000000000000000000000",
    "title": "Gather the recipe batches into a report",
    "tree": {
@@ -6326,21 +6466,14 @@
             "type": "label",
             "id": "ap-000000000013-in",
             "props": {
-             "text": "In recipe-box"
-            }
-           },
-           {
-            "type": "text",
-            "id": "ap-000000000013-folder",
-            "props": {
-             "text": "C:\\dev\\recipe-box"
+             "text": "In recipe-box · C:\\dev\\recipe-box"
             }
            },
            {
             "type": "text",
             "id": "ap-000000000013-c0",
             "props": {
-             "text": "$ErrorActionPreference = 'Stop'\n$out = Join-Path $PWD 'build/report'\nNew-Item -ItemType Directory -Force $out | Out-Null\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-001.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-002.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-003.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-004.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-005.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-006.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-007.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-008.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-009.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-010.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-011.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-012.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-013.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-014.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-015.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-016.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-017.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-018.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-019.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-020.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-021.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-022.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-023.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-024.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-025.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-026.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-027.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-028.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-029.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-030.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-031.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-032.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-033.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-034.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-035.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-036.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-037.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-038.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-039.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-040.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-041.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-042.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-043.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-044.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-045.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-046.j",
+             "text": "$ErrorActionPreference = 'Stop'\n$out = Join-Path $PWD 'build/report'\nNew-Item -ItemType Directory -Force $out | Out-Null\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-001.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-002.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-003.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-004.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-005.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-006.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-007.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-008.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-009.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-010.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-011.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-012.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-013.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-014.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-015.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-016.json') -Destination $out -Force\nCopy-Item -Path (Jo",
              "mono": true
             }
            },
@@ -6356,6 +6489,13 @@
             "id": "ap-000000000013-note",
             "props": {
              "text": "A command runs as you and can change files anywhere you can. Undo doesn't cover what it changes."
+            }
+           },
+           {
+            "type": "label",
+            "id": "ap-000000000013-above",
+            "props": {
+             "text": "This command is long and starts above. Scroll up and read all of it before you allow it."
             }
            },
            {
@@ -6387,13 +6527,6 @@
               }
              }
             ]
-           },
-           {
-            "type": "label",
-            "id": "ap-000000000013-wait",
-            "props": {
-             "text": "Waiting for you"
-            }
            }
           ]
          },
@@ -6514,13 +6647,6 @@
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
             }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
-            }
            }
           ]
          }
@@ -6531,7 +6657,7 @@
     ]
    }
   },
-  "card_too_long": {
+  "card_4k": {
    "child": "00000014000000000000000000000000",
    "title": "Gather the recipe batches into a report",
    "tree": {
@@ -6684,38 +6810,15 @@
             "type": "label",
             "id": "ap-000000000014-in",
             "props": {
-             "text": "In recipe-box"
-            }
-           },
-           {
-            "type": "text",
-            "id": "ap-000000000014-folder",
-            "props": {
-             "text": "C:\\dev\\recipe-box"
+             "text": "In recipe-box · C:\\dev\\recipe-box"
             }
            },
            {
             "type": "text",
             "id": "ap-000000000014-c0",
             "props": {
-             "text": "$ErrorActionPreference = 'Stop'\n$out = Join-Path $PWD 'build/report'\nNew-Item -ItemType Directory -Force $out | Out-Null\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-001.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-002.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-003.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-004.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-005.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-006.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-007.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-008.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-009.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-010.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-011.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-012.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-013.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-014.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-015.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-016.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-017.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-018.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-019.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-020.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-021.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-022.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-023.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-024.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-025.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-026.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-027.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-028.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-029.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-030.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-031.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-032.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-033.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-034.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-035.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-036.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-037.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-038.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-039.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-040.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-041.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-042.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-043.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-044.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-045.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-046.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-047.json') -Dest",
+             "text": "$ErrorActionPreference = 'Stop'\n$out = Join-Path $PWD 'build/report'\nNew-Item -ItemType Directory -Force $out | Out-Null\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-001.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-002.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-003.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-004.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-005.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-006.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-007.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-008.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-009.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-010.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-011.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-012.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-013.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-014.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-015.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-016.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-017.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-018.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-019.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-020.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-021.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-022.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-023.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-024.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-025.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-026.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-027.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-028.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-029.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-030.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-031.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-032.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-033.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-034.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-035.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-036.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-037.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-038.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-039.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-040.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-041.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-042.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-043.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-044.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-045.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-046.j",
              "mono": true
-            }
-           },
-           {
-            "type": "label",
-            "id": "ap-000000000014-more",
-            "props": {
-             "text": "…and 2,310 more characters."
-            }
-           },
-           {
-            "type": "value",
-            "id": "ap-000000000014-partial",
-            "props": {
-             "label": "Command",
-             "value": "Too long to show whole, so it can't be allowed. Press Deny: Claude is told to use a script file.",
-             "tone": "attention"
             }
            },
            {
@@ -6733,9 +6836,32 @@
             }
            },
            {
+            "type": "label",
+            "id": "ap-000000000014-above",
+            "props": {
+             "text": "This command is long and starts above. Scroll up and read all of it before you allow it."
+            }
+           },
+           {
             "type": "row",
             "id": "ap-000000000014-buttons",
             "children": [
+             {
+              "type": "button",
+              "id": "ap-000000000014-allow",
+              "props": {
+               "label": "Allow",
+               "focus_after": "wb-state"
+              }
+             },
+             {
+              "type": "button",
+              "id": "ap-000000000014-always",
+              "props": {
+               "label": "Always allow this command",
+               "focus_after": "wb-state"
+              }
+             },
              {
               "type": "button",
               "id": "ap-000000000014-deny",
@@ -6745,13 +6871,6 @@
               }
              }
             ]
-           },
-           {
-            "type": "label",
-            "id": "ap-000000000014-wait",
-            "props": {
-             "text": "Waiting for you"
-            }
            }
           ]
          },
@@ -6872,13 +6991,6 @@
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
             }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
-            }
            }
           ]
          }
@@ -6889,280 +7001,9 @@
     ]
    }
   },
-  "too_long_denied": {
-   "child": "00000014000000000000000000000000",
-   "title": "Gather the recipe batches into a report",
-   "tree": {
-    "type": "column",
-    "id": "conversation",
-    "children": [
-     {
-      "type": "split",
-      "id": "wb-split",
-      "props": {
-       "hide": "side panes"
-      },
-      "children": [
-       {
-        "type": "column",
-        "id": "wb-main",
-        "props": {
-         "title": "Conversation",
-         "follow_end": true
-        },
-        "children": [
-         {
-          "type": "value",
-          "id": "wb-project",
-          "props": {
-           "label": "Project",
-           "value": "recipe-box"
-          }
-         },
-         {
-          "type": "text",
-          "id": "wb-project-path",
-          "props": {
-           "text": "C:\\dev\\recipe-box"
-          }
-         },
-         {
-          "type": "row",
-          "id": "wb-project-buttons",
-          "children": [
-           {
-            "type": "button",
-            "id": "wb-open-folder",
-            "props": {
-             "label": "Open folder"
-            }
-           },
-           {
-            "type": "button",
-            "id": "wb-change",
-            "props": {
-             "label": "Change",
-             "focus_after": "wb-state",
-             "pick": "folder",
-             "pick_title": "Choose a project folder"
-            }
-           }
-          ]
-         },
-         {
-          "type": "choice",
-          "id": "wb-edits",
-          "props": {
-           "label": "Edits",
-           "options": [
-            "Ask first",
-            "Allow edits",
-            "Read only"
-           ],
-           "value": "Ask first"
-          }
-         },
-         {
-          "type": "choice",
-          "id": "wb-engine",
-          "props": {
-           "label": "Engine",
-           "options": [
-            "Claude · API key"
-           ],
-           "value": "Claude · API key"
-          }
-         },
-         {
-          "type": "choice",
-          "id": "wb-model",
-          "props": {
-           "label": "Model",
-           "options": [
-            "claude-sonnet-5-5",
-            "claude-opus-5-5"
-           ],
-           "value": "claude-opus-5-5"
-          }
-         },
-         {
-          "type": "choice",
-          "id": "wb-thinking",
-          "props": {
-           "label": "Thinking",
-           "options": [
-            "Light",
-            "Normal",
-            "Deep"
-           ],
-           "value": "Normal"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000014-0-who",
-          "props": {
-           "text": "You"
-          }
-         },
-         {
-          "type": "text",
-          "id": "m-00000014-0-p0",
-          "props": {
-           "text": "Gather the recipe batches into a report"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000014-1-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000014-1-l0",
-          "props": {
-           "text": "Not run: it was too long to show whole. Claude was told to put it in a script file."
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000014-3-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "markdown",
-          "id": "m-00000014-3-p0",
-          "props": {
-           "text": "I'll put it in a script file instead."
-          }
-         },
-         {
-          "type": "value",
-          "id": "wb-state",
-          "props": {
-           "label": "Reply",
-           "value": "Reply finished",
-           "tone": "ok",
-           "live": true
-          }
-         },
-         {
-          "type": "text_input",
-          "id": "wb-composer-00000014-0",
-          "props": {
-           "label": "Message",
-           "hint": "Message Claude. Ctrl+Enter sends.",
-           "multiline": true,
-           "send": "Send",
-           "home": true
-          }
-         }
-        ]
-       },
-       {
-        "type": "tabs",
-        "id": "wb-side",
-        "props": {
-         "report": true,
-         "title": "Side panes",
-         "keys": true
-        },
-        "children": [
-         {
-          "type": "column",
-          "id": "wb-changes",
-          "props": {
-           "title": "Changes"
-          },
-          "children": [
-           {
-            "type": "label",
-            "id": "wc-empty",
-            "props": {
-             "text": "No changes yet. Files Claude changes in this conversation show here."
-            }
-           }
-          ]
-         },
-         {
-          "type": "column",
-          "id": "wb-files",
-          "props": {
-           "title": "Files"
-          },
-          "children": [
-           {
-            "type": "label",
-            "id": "wf-reading",
-            "props": {
-             "text": "Reading the folder."
-            }
-           }
-          ]
-         },
-         {
-          "type": "column",
-          "id": "wb-terminal",
-          "props": {
-           "title": "Terminal"
-          },
-          "children": [
-           {
-            "type": "label",
-            "id": "term-where",
-            "props": {
-             "text": "PowerShell 7 · in recipe-box"
-            }
-           },
-           {
-            "type": "text_input",
-            "id": "term-cmd",
-            "props": {
-             "label": "Command",
-             "hint": "A PowerShell command, e.g. npm test",
-             "send": "Run"
-            }
-           },
-           {
-            "type": "value",
-            "id": "term-state",
-            "props": {
-             "label": "Status",
-             "value": "Ready",
-             "tone": "neutral",
-             "live": true
-            }
-           },
-           {
-            "type": "label",
-            "id": "term-empty",
-            "props": {
-             "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
-            }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
-            }
-           }
-          ]
-         }
-        ]
-       }
-      ]
-     }
-    ]
-   }
-  },
-  "card_unbroken": {
+  "card_too_long": {
    "child": "00000015000000000000000000000000",
-   "title": "Convert the backup",
+   "title": "Gather the recipe batches into a report",
    "tree": {
     "type": "column",
     "id": "conversation",
@@ -7280,7 +7121,7 @@
           "type": "text",
           "id": "m-00000015-0-p0",
           "props": {
-           "text": "Convert the backup"
+           "text": "Gather the recipe batches into a report"
           }
          },
          {
@@ -7313,22 +7154,30 @@
             "type": "label",
             "id": "ap-000000000015-in",
             "props": {
-             "text": "In recipe-box"
-            }
-           },
-           {
-            "type": "text",
-            "id": "ap-000000000015-folder",
-            "props": {
-             "text": "C:\\dev\\recipe-box"
+             "text": "In recipe-box · C:\\dev\\recipe-box"
             }
            },
            {
             "type": "text",
             "id": "ap-000000000015-c0",
             "props": {
-             "text": "python tools/convert.py --input=C:/dev/recipe-box/data/exports/2026-11-30_full_backup_2026-11-30_full_backup_2026-11-30_full_backup_2026-11-30_full_backup_2026-11-30_full_backup_.json --check ⟨U+202E⟩gnp.exe",
+             "text": "$ErrorActionPreference = 'Stop'\n$out = Join-Path $PWD 'build/report'\nNew-Item -ItemType Directory -Force $out | Out-Null\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-001.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-002.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-003.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-004.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-005.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-006.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-007.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-008.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-009.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-010.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-011.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-012.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-013.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-014.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-015.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-016.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-017.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-018.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-019.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-020.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-021.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-022.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-023.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-024.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-025.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-026.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-027.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-028.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-029.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-030.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-031.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-032.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-033.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-034.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-035.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-036.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-037.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-038.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-039.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-040.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-041.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-042.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-043.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-044.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-045.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-046.json') -Destination $out -Force\nCopy-Item -Path (Join-Path 'data/recipes' 'batch-047.json') -Dest",
              "mono": true
+            }
+           },
+           {
+            "type": "label",
+            "id": "ap-000000000015-more",
+            "props": {
+             "text": "…and 2,310 more characters."
+            }
+           },
+           {
+            "type": "label",
+            "id": "ap-000000000015-partial",
+            "props": {
+             "text": "Too long to show whole, so it can't be allowed. Press Deny and Claude is told to put it in a script file.",
+             "tone": "attention"
             }
            },
            {
@@ -7346,25 +7195,16 @@
             }
            },
            {
+            "type": "label",
+            "id": "ap-000000000015-above",
+            "props": {
+             "text": "This command is long and starts above. Scroll up to read what was shown."
+            }
+           },
+           {
             "type": "row",
             "id": "ap-000000000015-buttons",
             "children": [
-             {
-              "type": "button",
-              "id": "ap-000000000015-allow",
-              "props": {
-               "label": "Allow",
-               "focus_after": "wb-state"
-              }
-             },
-             {
-              "type": "button",
-              "id": "ap-000000000015-always",
-              "props": {
-               "label": "Always allow this command",
-               "focus_after": "wb-state"
-              }
-             },
              {
               "type": "button",
               "id": "ap-000000000015-deny",
@@ -7374,13 +7214,6 @@
               }
              }
             ]
-           },
-           {
-            "type": "label",
-            "id": "ap-000000000015-wait",
-            "props": {
-             "text": "Waiting for you"
-            }
            }
           ]
          },
@@ -7501,13 +7334,6 @@
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
             }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
-            }
            }
           ]
          }
@@ -7518,9 +7344,9 @@
     ]
    }
   },
-  "tool_lines": {
-   "child": "00000016000000000000000000000000",
-   "title": "Check the project",
+  "too_long_denied": {
+   "child": "00000015000000000000000000000000",
+   "title": "Gather the recipe batches into a report",
    "tree": {
     "type": "column",
     "id": "conversation",
@@ -7629,97 +7455,44 @@
          },
          {
           "type": "label",
-          "id": "m-00000016-0-who",
+          "id": "m-00000015-0-who",
           "props": {
            "text": "You"
           }
          },
          {
           "type": "text",
-          "id": "m-00000016-0-p0",
+          "id": "m-00000015-0-p0",
           "props": {
-           "text": "Check the project"
+           "text": "Gather the recipe batches into a report"
           }
          },
          {
           "type": "label",
-          "id": "m-00000016-1-who",
+          "id": "m-00000015-1-who",
           "props": {
            "text": "Claude"
           }
          },
          {
           "type": "label",
-          "id": "m-00000016-1-l0",
+          "id": "m-00000015-1-l0",
           "props": {
-           "text": "Ran npm test: exit code 0 (12 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000016",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000016-show"
+           "text": "Not run: it was too long to show whole. Claude was told to put it in a script file."
           }
          },
          {
           "type": "label",
-          "id": "m-00000016-3-l0",
-          "props": {
-           "text": "Ran npm run lint: exit code 1 (6 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000017",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000017-show"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-5-l0",
-          "props": {
-           "text": "Stopped npm run dev: you pressed Stop"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000018",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000018-show"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-7-l0",
-          "props": {
-           "text": "Stopped npm run serve after 2 minutes"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000019",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-out"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-9-who",
+          "id": "m-00000015-3-who",
           "props": {
            "text": "Claude"
           }
          },
          {
           "type": "markdown",
-          "id": "m-00000016-9-p0",
+          "id": "m-00000015-3-p0",
           "props": {
-           "text": "The tests pass; lint has two errors."
+           "text": "I'll put it in a script file instead."
           }
          },
          {
@@ -7734,7 +7507,7 @@
          },
          {
           "type": "text_input",
-          "id": "wb-composer-00000016-0",
+          "id": "wb-composer-00000015-0",
           "props": {
            "label": "Message",
            "hint": "Message Claude. Ctrl+Enter sends.",
@@ -7814,156 +7587,17 @@
             "id": "term-state",
             "props": {
              "label": "Status",
-             "value": "Stopped after 2 minutes, the limit Claude asked for.",
-             "tone": "attention",
+             "value": "Ready",
+             "tone": "neutral",
              "live": true
             }
            },
            {
-            "type": "row",
-            "id": "term-actions",
-            "children": [
-             {
-              "type": "button",
-              "id": "term-r-000000000019-again",
-              "props": {
-               "label": "Run again",
-               "focus_after": "term-state"
-              }
-             }
-            ]
-           },
-           {
-            "type": "column",
-            "id": "term-out",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-name",
-              "props": {
-               "text": "Output of npm run serve"
-              }
-             },
-             {
-              "type": "label",
-              "id": "term-none",
-              "props": {
-               "text": "No output."
-              }
-             }
-            ]
-           },
-           {
             "type": "label",
-            "id": "term-earlier",
+            "id": "term-empty",
             "props": {
-             "text": "Earlier runs"
+             "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
             }
-           },
-           {
-            "type": "column",
-            "id": "term-r-000000000018",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-000000000018-line",
-              "props": {
-               "text": "npm run dev, stopped by you, 20 seconds, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-000000000018-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-000000000018-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-000000000018-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               }
-              ]
-             }
-            ]
-           },
-           {
-            "type": "column",
-            "id": "term-r-000000000017",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-000000000017-line",
-              "props": {
-               "text": "npm run lint, ended with exit code 1, 6 seconds, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-000000000017-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-000000000017-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-000000000017-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               }
-              ]
-             }
-            ]
-           },
-           {
-            "type": "column",
-            "id": "term-r-000000000016",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-000000000016-line",
-              "props": {
-               "text": "npm test, finished, exit code 0, 12 seconds, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-000000000016-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-000000000016-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-000000000016-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               }
-              ]
-             }
-            ]
            }
           ]
          }
@@ -7974,9 +7608,9 @@
     ]
    }
   },
-  "tool_lines_refused": {
+  "card_unbroken": {
    "child": "00000016000000000000000000000000",
-   "title": "Check the project",
+   "title": "Convert the backup",
    "tree": {
     "type": "column",
     "id": "conversation",
@@ -8094,181 +7728,103 @@
           "type": "text",
           "id": "m-00000016-0-p0",
           "props": {
-           "text": "Check the project"
+           "text": "Convert the backup"
           }
          },
          {
           "type": "label",
-          "id": "m-00000016-1-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-1-l0",
-          "props": {
-           "text": "Ran npm test: exit code 0 (12 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000016",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000016-show"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-3-l0",
-          "props": {
-           "text": "Ran npm run lint: exit code 1 (6 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000017",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000017-show"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-5-l0",
-          "props": {
-           "text": "Stopped npm run dev: you pressed Stop"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000018",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000018-show"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-7-l0",
-          "props": {
-           "text": "Stopped npm run serve after 2 minutes"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-000000000019",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-000000000019-show"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-9-who",
+          "id": "wb-reply-1-who",
           "props": {
            "text": "Claude"
           }
          },
          {
           "type": "markdown",
-          "id": "m-00000016-9-p0",
+          "id": "wb-reply-1",
           "props": {
-           "text": "The tests pass; lint has two errors."
+           "text": "",
+           "stream": "reply"
           }
          },
          {
-          "type": "label",
-          "id": "m-00000016-10-who",
-          "props": {
-           "text": "You"
-          }
-         },
-         {
-          "type": "text",
-          "id": "m-00000016-10-p0",
-          "props": {
-           "text": "Build it"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-11-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-11-l0",
-          "props": {
-           "text": "Not allowed in Read only: commands. Claude was told."
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-13-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "markdown",
-          "id": "m-00000016-13-p0",
-          "props": {
-           "text": "I can't run commands in Read only."
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-14-who",
-          "props": {
-           "text": "You"
-          }
-         },
-         {
-          "type": "text",
-          "id": "m-00000016-14-p0",
-          "props": {
-           "text": "Run the tests again"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-15-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-15-l0",
-          "props": {
-           "text": "Couldn't run the command: a command of yours was running. Claude was told."
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000016-17-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "markdown",
-          "id": "m-00000016-17-p0",
-          "props": {
-           "text": "Your command is still running."
-          }
+          "type": "column",
+          "id": "ap-000000000016",
+          "children": [
+           {
+            "type": "label",
+            "id": "ap-000000000016-title",
+            "props": {
+             "text": "Claude wants to run a command"
+            }
+           },
+           {
+            "type": "label",
+            "id": "ap-000000000016-in",
+            "props": {
+             "text": "In recipe-box · C:\\dev\\recipe-box"
+            }
+           },
+           {
+            "type": "text",
+            "id": "ap-000000000016-c0",
+            "props": {
+             "text": "python tools/convert.py --input=C:/dev/recipe-box/data/exports/2026-11-30_full_backup_2026-11-30_full_backup_2026-11-30_full_backup_2026-11-30_full_backup_2026-11-30_full_backup_.json --check ⟨U+202E⟩gnp.exe",
+             "mono": true
+            }
+           },
+           {
+            "type": "label",
+            "id": "ap-000000000016-why",
+            "props": {
+             "text": "Commands always ask first."
+            }
+           },
+           {
+            "type": "label",
+            "id": "ap-000000000016-note",
+            "props": {
+             "text": "A command runs as you and can change files anywhere you can. Undo doesn't cover what it changes."
+            }
+           },
+           {
+            "type": "row",
+            "id": "ap-000000000016-buttons",
+            "children": [
+             {
+              "type": "button",
+              "id": "ap-000000000016-allow",
+              "props": {
+               "label": "Allow",
+               "focus_after": "wb-state"
+              }
+             },
+             {
+              "type": "button",
+              "id": "ap-000000000016-always",
+              "props": {
+               "label": "Always allow this command",
+               "focus_after": "wb-state"
+              }
+             },
+             {
+              "type": "button",
+              "id": "ap-000000000016-deny",
+              "props": {
+               "label": "Deny",
+               "focus_after": "wb-state"
+              }
+             }
+            ]
+           }
+          ]
          },
          {
           "type": "value",
           "id": "wb-state",
           "props": {
            "label": "Reply",
-           "value": "Reply finished",
-           "tone": "ok",
+           "value": "Waiting for you",
+           "tone": "attention",
            "live": true
           }
          },
@@ -8282,6 +7838,20 @@
            "send": "Send",
            "home": true
           }
+         },
+         {
+          "type": "row",
+          "id": "wb-buttons",
+          "children": [
+           {
+            "type": "button",
+            "id": "wb-stop",
+            "props": {
+             "label": "Stop",
+             "focus_after": "wb-state"
+            }
+           }
+          ]
          }
         ]
        },
@@ -8330,7 +7900,7 @@
           "type": "column",
           "id": "wb-terminal",
           "props": {
-           "title": "Terminal ●"
+           "title": "Terminal"
           },
           "children": [
            {
@@ -8354,185 +7924,17 @@
             "id": "term-state",
             "props": {
              "label": "Status",
-             "value": "Running since 14:04 · npm run watch",
-             "tone": "active",
+             "value": "Ready",
+             "tone": "neutral",
              "live": true
             }
            },
            {
-            "type": "button",
-            "id": "term-stop",
-            "props": {
-             "label": "Stop",
-             "focus_after": "term-state"
-            }
-           },
-           {
-            "type": "column",
-            "id": "term-out",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-name",
-              "props": {
-               "text": "Output of npm run watch"
-              }
-             },
-             {
-              "type": "label",
-              "id": "term-none",
-              "props": {
-               "text": "No output yet."
-              }
-             }
-            ]
-           },
-           {
             "type": "label",
-            "id": "term-earlier",
+            "id": "term-empty",
             "props": {
-             "text": "Earlier runs"
+             "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
             }
-           },
-           {
-            "type": "column",
-            "id": "term-r-000000000019",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-000000000019-line",
-              "props": {
-               "text": "npm run serve, stopped at the time limit, 2 minutes, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-000000000019-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-000000000019-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-000000000019-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               }
-              ]
-             }
-            ]
-           },
-           {
-            "type": "column",
-            "id": "term-r-000000000018",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-000000000018-line",
-              "props": {
-               "text": "npm run dev, stopped by you, 20 seconds, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-000000000018-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-000000000018-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-000000000018-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               }
-              ]
-             }
-            ]
-           },
-           {
-            "type": "column",
-            "id": "term-r-000000000017",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-000000000017-line",
-              "props": {
-               "text": "npm run lint, ended with exit code 1, 6 seconds, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-000000000017-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-000000000017-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-000000000017-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               }
-              ]
-             }
-            ]
-           },
-           {
-            "type": "column",
-            "id": "term-r-000000000016",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-000000000016-line",
-              "props": {
-               "text": "npm test, finished, exit code 0, 12 seconds, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-000000000016-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-000000000016-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-000000000016-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               }
-              ]
-             }
-            ]
            }
           ]
          }
@@ -8543,9 +7945,9 @@
     ]
    }
   },
-  "changes_ran": {
+  "tool_lines": {
    "child": "00000017000000000000000000000000",
-   "title": "Add new.txt and check the project",
+   "title": "Check the project",
    "tree": {
     "type": "column",
     "id": "conversation",
@@ -8663,7 +8065,7 @@
           "type": "text",
           "id": "m-00000017-0-p0",
           "props": {
-           "text": "Add new.txt and check the project"
+           "text": "Check the project"
           }
          },
          {
@@ -8674,62 +8076,101 @@
           }
          },
          {
+          "type": "row",
+          "id": "m-00000017-1-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000017-1-l0",
+            "props": {
+             "text": "Ran npm test: exit code 0 (12 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000017",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-000000000017-show"
+            }
+           }
+          ]
+         },
+         {
+          "type": "row",
+          "id": "m-00000017-3-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000017-3-l0",
+            "props": {
+             "text": "Ran npm run lint: exit code 1 (6 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000018",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-000000000018-show"
+            }
+           }
+          ]
+         },
+         {
+          "type": "row",
+          "id": "m-00000017-5-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000017-5-l0",
+            "props": {
+             "text": "Stopped npm run dev: you pressed Stop"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000019",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-000000000019-show"
+            }
+           }
+          ]
+         },
+         {
+          "type": "row",
+          "id": "m-00000017-7-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000017-7-l0",
+            "props": {
+             "text": "Stopped npm run serve after 2 minutes"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-00000000001a",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-out"
+            }
+           }
+          ]
+         },
+         {
           "type": "label",
-          "id": "m-00000017-1-l0",
-          "props": {
-           "text": "Created new.txt (+1)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "m-00000017-2-undo",
-          "props": {
-           "label": "Undo",
-           "focus_after": "wb-state"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000017-3-l0",
-          "props": {
-           "text": "Ran npm test: exit code 0 (2 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-00000000001a",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-r-00000000001a-show"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000017-5-l0",
-          "props": {
-           "text": "Ran npm run lint: exit code 0 (2 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-00000000001b",
-          "props": {
-           "label": "Show in Terminal",
-           "opens": "here#term-out"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-00000017-7-who",
+          "id": "m-00000017-9-who",
           "props": {
            "text": "Claude"
           }
          },
          {
           "type": "markdown",
-          "id": "m-00000017-7-p0",
+          "id": "m-00000017-9-p0",
           "props": {
-           "text": "Added the file and ran both checks."
+           "text": "The tests pass; lint has two errors."
           }
          },
          {
@@ -8768,6 +8209,1122 @@
           "type": "column",
           "id": "wb-changes",
           "props": {
+           "title": "Changes"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wc-empty",
+            "props": {
+             "text": "No changes yet. Files Claude changes in this conversation show here."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-files",
+          "props": {
+           "title": "Files"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wf-reading",
+            "props": {
+             "text": "Reading the folder."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-terminal",
+          "props": {
+           "title": "Terminal"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "term-where",
+            "props": {
+             "text": "PowerShell 7 · in recipe-box"
+            }
+           },
+           {
+            "type": "text_input",
+            "id": "term-cmd",
+            "props": {
+             "label": "Command",
+             "hint": "A PowerShell command, e.g. npm test",
+             "send": "Run"
+            }
+           },
+           {
+            "type": "value",
+            "id": "term-state",
+            "props": {
+             "label": "Status",
+             "value": "Stopped after 2 minutes, the limit Claude asked for.",
+             "tone": "attention",
+             "live": true
+            }
+           },
+           {
+            "type": "row",
+            "id": "term-actions",
+            "children": [
+             {
+              "type": "button",
+              "id": "term-r-00000000001a-again",
+              "props": {
+               "label": "Run again",
+               "focus_after": "term-state"
+              }
+             }
+            ]
+           },
+           {
+            "type": "column",
+            "id": "term-out",
+            "children": [
+             {
+              "type": "label",
+              "id": "term-name",
+              "props": {
+               "text": "Output of npm run serve"
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-none",
+              "props": {
+               "text": "No output."
+              }
+             }
+            ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
+            "id": "term-earlier",
+            "props": {
+             "text": "Earlier runs"
+            }
+           },
+           {
+            "type": "column",
+            "id": "term-r-000000000019",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-000000000019-command",
+              "props": {
+               "text": "npm run dev",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-000000000019-line",
+              "props": {
+               "text": "Stopped by you · 20 s · Claude"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-000000000019-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-000000000019-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000019-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "column",
+            "id": "term-r-000000000018",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-000000000018-command",
+              "props": {
+               "text": "npm run lint",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-000000000018-line",
+              "props": {
+               "text": "Ended with exit code 1 · 6 s · Claude"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-000000000018-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-000000000018-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000018-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "column",
+            "id": "term-r-000000000017",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-000000000017-command",
+              "props": {
+               "text": "npm test",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-000000000017-line",
+              "props": {
+               "text": "Finished · exit code 0 · 12 s · Claude"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-000000000017-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-000000000017-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000017-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "tool_lines_refused": {
+   "child": "00000017000000000000000000000000",
+   "title": "Check the project",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "children": [
+     {
+      "type": "split",
+      "id": "wb-split",
+      "props": {
+       "hide": "side panes"
+      },
+      "children": [
+       {
+        "type": "column",
+        "id": "wb-main",
+        "props": {
+         "title": "Conversation",
+         "follow_end": true
+        },
+        "children": [
+         {
+          "type": "value",
+          "id": "wb-project",
+          "props": {
+           "label": "Project",
+           "value": "recipe-box"
+          }
+         },
+         {
+          "type": "text",
+          "id": "wb-project-path",
+          "props": {
+           "text": "C:\\dev\\recipe-box"
+          }
+         },
+         {
+          "type": "row",
+          "id": "wb-project-buttons",
+          "children": [
+           {
+            "type": "button",
+            "id": "wb-open-folder",
+            "props": {
+             "label": "Open folder"
+            }
+           },
+           {
+            "type": "button",
+            "id": "wb-change",
+            "props": {
+             "label": "Change",
+             "focus_after": "wb-state",
+             "pick": "folder",
+             "pick_title": "Choose a project folder"
+            }
+           }
+          ]
+         },
+         {
+          "type": "choice",
+          "id": "wb-edits",
+          "props": {
+           "label": "Edits",
+           "options": [
+            "Ask first",
+            "Allow edits",
+            "Read only"
+           ],
+           "value": "Ask first"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-engine",
+          "props": {
+           "label": "Engine",
+           "options": [
+            "Claude · API key"
+           ],
+           "value": "Claude · API key"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+           "label": "Model",
+           "options": [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5"
+           ],
+           "value": "claude-opus-5-5"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-thinking",
+          "props": {
+           "label": "Thinking",
+           "options": [
+            "Light",
+            "Normal",
+            "Deep"
+           ],
+           "value": "Normal"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-0-who",
+          "props": {
+           "text": "You"
+          }
+         },
+         {
+          "type": "text",
+          "id": "m-00000017-0-p0",
+          "props": {
+           "text": "Check the project"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-1-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "row",
+          "id": "m-00000017-1-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000017-1-l0",
+            "props": {
+             "text": "Ran npm test: exit code 0 (12 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000017",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-000000000017-show"
+            }
+           }
+          ]
+         },
+         {
+          "type": "row",
+          "id": "m-00000017-3-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000017-3-l0",
+            "props": {
+             "text": "Ran npm run lint: exit code 1 (6 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000018",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-000000000018-show"
+            }
+           }
+          ]
+         },
+         {
+          "type": "row",
+          "id": "m-00000017-5-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000017-5-l0",
+            "props": {
+             "text": "Stopped npm run dev: you pressed Stop"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-000000000019",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-000000000019-show"
+            }
+           }
+          ]
+         },
+         {
+          "type": "row",
+          "id": "m-00000017-7-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000017-7-l0",
+            "props": {
+             "text": "Stopped npm run serve after 2 minutes"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-00000000001a",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-00000000001a-show"
+            }
+           }
+          ]
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-9-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "markdown",
+          "id": "m-00000017-9-p0",
+          "props": {
+           "text": "The tests pass; lint has two errors."
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-10-who",
+          "props": {
+           "text": "You"
+          }
+         },
+         {
+          "type": "text",
+          "id": "m-00000017-10-p0",
+          "props": {
+           "text": "Build it"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-11-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-11-l0",
+          "props": {
+           "text": "Not run: Edits is set to Read only. Set Edits to Ask first to let Claude run commands. Claude was told."
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-13-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "markdown",
+          "id": "m-00000017-13-p0",
+          "props": {
+           "text": "I can't run commands in Read only."
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-14-who",
+          "props": {
+           "text": "You"
+          }
+         },
+         {
+          "type": "text",
+          "id": "m-00000017-14-p0",
+          "props": {
+           "text": "Run the tests again"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-15-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-15-l0",
+          "props": {
+           "text": "Not run: your own command was running. Ask Claude again when it ends. Claude was told."
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000017-17-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "markdown",
+          "id": "m-00000017-17-p0",
+          "props": {
+           "text": "Your command is still running."
+          }
+         },
+         {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+           "label": "Reply",
+           "value": "Reply finished",
+           "tone": "ok",
+           "live": true
+          }
+         },
+         {
+          "type": "text_input",
+          "id": "wb-composer-00000017-0",
+          "props": {
+           "label": "Message",
+           "hint": "Message Claude. Ctrl+Enter sends.",
+           "multiline": true,
+           "send": "Send",
+           "home": true
+          }
+         }
+        ]
+       },
+       {
+        "type": "tabs",
+        "id": "wb-side",
+        "props": {
+         "report": true,
+         "title": "Side panes",
+         "keys": true
+        },
+        "children": [
+         {
+          "type": "column",
+          "id": "wb-changes",
+          "props": {
+           "title": "Changes"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wc-empty",
+            "props": {
+             "text": "No changes yet. Files Claude changes in this conversation show here."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-files",
+          "props": {
+           "title": "Files"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wf-reading",
+            "props": {
+             "text": "Reading the folder."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-terminal",
+          "props": {
+           "title": "Terminal ●"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "term-where",
+            "props": {
+             "text": "PowerShell 7 · in recipe-box"
+            }
+           },
+           {
+            "type": "text_input",
+            "id": "term-cmd",
+            "props": {
+             "label": "Command",
+             "hint": "A PowerShell command, e.g. npm test",
+             "send": "Run"
+            }
+           },
+           {
+            "type": "value",
+            "id": "term-state",
+            "props": {
+             "label": "Status",
+             "value": "Running since 14:04 · npm run watch",
+             "tone": "active",
+             "live": true
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-stop",
+            "props": {
+             "label": "Stop command",
+             "focus_after": "term-state"
+            }
+           },
+           {
+            "type": "column",
+            "id": "term-out",
+            "children": [
+             {
+              "type": "label",
+              "id": "term-name",
+              "props": {
+               "text": "Output of npm run watch"
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-none",
+              "props": {
+               "text": "No output yet."
+              }
+             }
+            ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
+            "id": "term-earlier",
+            "props": {
+             "text": "Earlier runs"
+            }
+           },
+           {
+            "type": "column",
+            "id": "term-r-00000000001a",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-00000000001a-command",
+              "props": {
+               "text": "npm run serve",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-00000000001a-line",
+              "props": {
+               "text": "Stopped at the time limit · 2 min · Claude"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-00000000001a-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-00000000001a-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-00000000001a-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "column",
+            "id": "term-r-000000000019",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-000000000019-command",
+              "props": {
+               "text": "npm run dev",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-000000000019-line",
+              "props": {
+               "text": "Stopped by you · 20 s · Claude"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-000000000019-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-000000000019-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000019-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "column",
+            "id": "term-r-000000000018",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-000000000018-command",
+              "props": {
+               "text": "npm run lint",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-000000000018-line",
+              "props": {
+               "text": "Ended with exit code 1 · 6 s · Claude"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-000000000018-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-000000000018-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000018-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "column",
+            "id": "term-r-000000000017",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-000000000017-command",
+              "props": {
+               "text": "npm test",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-000000000017-line",
+              "props": {
+               "text": "Finished · exit code 0 · 12 s · Claude"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-000000000017-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-000000000017-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000017-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "changes_ran": {
+   "child": "00000018000000000000000000000000",
+   "title": "Add new.txt and check the project",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "children": [
+     {
+      "type": "split",
+      "id": "wb-split",
+      "props": {
+       "hide": "side panes"
+      },
+      "children": [
+       {
+        "type": "column",
+        "id": "wb-main",
+        "props": {
+         "title": "Conversation",
+         "follow_end": true
+        },
+        "children": [
+         {
+          "type": "value",
+          "id": "wb-project",
+          "props": {
+           "label": "Project",
+           "value": "recipe-box"
+          }
+         },
+         {
+          "type": "text",
+          "id": "wb-project-path",
+          "props": {
+           "text": "C:\\dev\\recipe-box"
+          }
+         },
+         {
+          "type": "row",
+          "id": "wb-project-buttons",
+          "children": [
+           {
+            "type": "button",
+            "id": "wb-open-folder",
+            "props": {
+             "label": "Open folder"
+            }
+           },
+           {
+            "type": "button",
+            "id": "wb-change",
+            "props": {
+             "label": "Change",
+             "focus_after": "wb-state",
+             "pick": "folder",
+             "pick_title": "Choose a project folder"
+            }
+           }
+          ]
+         },
+         {
+          "type": "choice",
+          "id": "wb-edits",
+          "props": {
+           "label": "Edits",
+           "options": [
+            "Ask first",
+            "Allow edits",
+            "Read only"
+           ],
+           "value": "Ask first"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-engine",
+          "props": {
+           "label": "Engine",
+           "options": [
+            "Claude · API key"
+           ],
+           "value": "Claude · API key"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+           "label": "Model",
+           "options": [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5"
+           ],
+           "value": "claude-opus-5-5"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-thinking",
+          "props": {
+           "label": "Thinking",
+           "options": [
+            "Light",
+            "Normal",
+            "Deep"
+           ],
+           "value": "Normal"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000018-0-who",
+          "props": {
+           "text": "You"
+          }
+         },
+         {
+          "type": "text",
+          "id": "m-00000018-0-p0",
+          "props": {
+           "text": "Add new.txt and check the project"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000018-1-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-00000018-1-l0",
+          "props": {
+           "text": "Created new.txt (+1)"
+          }
+         },
+         {
+          "type": "button",
+          "id": "m-00000018-2-undo",
+          "props": {
+           "label": "Undo",
+           "focus_after": "wb-state"
+          }
+         },
+         {
+          "type": "row",
+          "id": "m-00000018-3-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000018-3-l0",
+            "props": {
+             "text": "Ran npm test: exit code 0 (2 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-00000000001b",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-r-00000000001b-show"
+            }
+           }
+          ]
+         },
+         {
+          "type": "row",
+          "id": "m-00000018-5-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-00000018-5-l0",
+            "props": {
+             "text": "Ran npm run lint: exit code 0 (2 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-00000000001c",
+            "props": {
+             "label": "Show in Terminal",
+             "opens": "here#term-out"
+            }
+           }
+          ]
+         },
+         {
+          "type": "label",
+          "id": "m-00000018-7-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "markdown",
+          "id": "m-00000018-7-p0",
+          "props": {
+           "text": "Added the file and ran both checks."
+          }
+         },
+         {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+           "label": "Reply",
+           "value": "Reply finished",
+           "tone": "ok",
+           "live": true
+          }
+         },
+         {
+          "type": "text_input",
+          "id": "wb-composer-00000018-0",
+          "props": {
+           "label": "Message",
+           "hint": "Message Claude. Ctrl+Enter sends.",
+           "multiline": true,
+           "send": "Send",
+           "home": true
+          }
+         }
+        ]
+       },
+       {
+        "type": "tabs",
+        "id": "wb-side",
+        "props": {
+         "report": true,
+         "title": "Side panes",
+         "keys": true
+        },
+        "children": [
+         {
+          "type": "column",
+          "id": "wb-changes",
+          "props": {
            "title": "Changes (1)"
           },
           "children": [
@@ -8783,7 +9340,7 @@
            },
            {
             "type": "section",
-            "id": "wc-20261203-213746-7880b6",
+            "id": "wc-20261203-221409-e81afb",
             "props": {
              "title": "Reply 1 · Add new.txt and check the project",
              "open": true
@@ -8791,32 +9348,32 @@
             "children": [
              {
               "type": "label",
-              "id": "wc-20261203-213746-7880b6-ran",
+              "id": "wc-20261203-221409-e81afb-ran",
               "props": {
                "text": "This reply also ran 2 commands. Undo doesn't cover what they changed."
               }
              },
              {
               "type": "row",
-              "id": "wc-20261203-213746-7880b6-0-head",
+              "id": "wc-20261203-221409-e81afb-0-head",
               "children": [
                {
                 "type": "text",
-                "id": "wc-20261203-213746-7880b6-0-path",
+                "id": "wc-20261203-221409-e81afb-0-path",
                 "props": {
                  "text": "new.txt"
                 }
                },
                {
                 "type": "label",
-                "id": "wc-20261203-213746-7880b6-0-state",
+                "id": "wc-20261203-221409-e81afb-0-state",
                 "props": {
                  "text": "+1 −0"
                 }
                },
                {
                 "type": "button",
-                "id": "wc-20261203-213746-7880b6-0-undo",
+                "id": "wc-20261203-221409-e81afb-0-undo",
                 "props": {
                  "label": "Undo",
                  "focus_after": "wb-outcome"
@@ -8826,7 +9383,7 @@
              },
              {
               "type": "diff",
-              "id": "wc-20261203-213746-7880b6-0-d0",
+              "id": "wc-20261203-221409-e81afb-0-d0",
               "props": {
                "lines": [
                 [
@@ -8843,7 +9400,7 @@
              },
              {
               "type": "button",
-              "id": "wc-20261203-213746-7880b6-all-undo",
+              "id": "wc-20261203-221409-e81afb-all-undo",
               "props": {
                "label": "Undo all from this reply",
                "focus_after": "wb-outcome"
@@ -8908,7 +9465,7 @@
             "children": [
              {
               "type": "button",
-              "id": "term-r-00000000001b-again",
+              "id": "term-r-00000000001c-again",
               "props": {
                "label": "Run again",
                "focus_after": "term-state"
@@ -8929,7 +9486,7 @@
              },
              {
               "type": "text",
-              "id": "term-out-00000000001b",
+              "id": "term-out-00000000001c",
               "props": {
                "text": "ok\n",
                "mono": true,
@@ -8941,6 +9498,13 @@
            },
            {
             "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
             "id": "term-earlier",
             "props": {
              "text": "Earlier runs"
@@ -8948,22 +9512,30 @@
            },
            {
             "type": "column",
-            "id": "term-r-00000000001a",
+            "id": "term-r-00000000001b",
             "children": [
              {
-              "type": "label",
-              "id": "term-r-00000000001a-line",
+              "type": "text",
+              "id": "term-r-00000000001b-command",
               "props": {
-               "text": "npm test, finished, exit code 0, 2 seconds, run by Claude"
+               "text": "npm test",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-00000000001b-line",
+              "props": {
+               "text": "Finished · exit code 0 · 2 s · Claude"
               }
              },
              {
               "type": "row",
-              "id": "term-r-00000000001a-buttons",
+              "id": "term-r-00000000001b-buttons",
               "children": [
                {
                 "type": "button",
-                "id": "term-r-00000000001a-show",
+                "id": "term-r-00000000001b-show",
                 "props": {
                  "label": "Show",
                  "focus_after": "term-state"
@@ -8971,7 +9543,7 @@
                },
                {
                 "type": "button",
-                "id": "term-r-00000000001a-again",
+                "id": "term-r-00000000001b-again",
                 "props": {
                  "label": "Run again",
                  "focus_after": "term-state"
@@ -8991,7 +9563,7 @@
    }
   },
   "show_claude": {
-   "child": "00000018000000000000000000000000",
+   "child": "00000019000000000000000000000000",
    "title": "hello",
    "tree": {
     "type": "column",
@@ -9101,28 +9673,28 @@
          },
          {
           "type": "label",
-          "id": "m-00000018-0-who",
+          "id": "m-00000019-0-who",
           "props": {
            "text": "You"
           }
          },
          {
           "type": "text",
-          "id": "m-00000018-0-p0",
+          "id": "m-00000019-0-p0",
           "props": {
            "text": "hello"
           }
          },
          {
           "type": "label",
-          "id": "m-00000018-1-who",
+          "id": "m-00000019-1-who",
           "props": {
            "text": "Claude"
           }
          },
          {
           "type": "markdown",
-          "id": "m-00000018-1-p0",
+          "id": "m-00000019-1-p0",
           "props": {
            "text": "Hi. Ask me about the project."
           }
@@ -9138,22 +9710,28 @@
           }
          },
          {
-          "type": "label",
-          "id": "term-shown-00000000001c",
-          "props": {
-           "text": "Claude will see: npm run lint (exit code 1, last 200 lines)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-shown-00000000001c-remove",
-          "props": {
-           "label": "Remove"
-          }
+          "type": "row",
+          "id": "term-shown-00000000001d-row",
+          "children": [
+           {
+            "type": "label",
+            "id": "term-shown-00000000001d",
+            "props": {
+             "text": "Claude will see: npm run lint (exit code 1, last 200 lines)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-shown-00000000001d-remove",
+            "props": {
+             "label": "Remove"
+            }
+           }
+          ]
          },
          {
           "type": "text_input",
-          "id": "wb-composer-00000018-0",
+          "id": "wb-composer-00000019-0",
           "props": {
            "label": "Message",
            "hint": "Message Claude. Ctrl+Enter sends.",
@@ -9244,7 +9822,7 @@
             "children": [
              {
               "type": "button",
-              "id": "term-r-00000000001c-again",
+              "id": "term-r-00000000001d-again",
               "props": {
                "label": "Run again",
                "focus_after": "term-state"
@@ -9252,9 +9830,10 @@
              },
              {
               "type": "button",
-              "id": "term-r-00000000001c-claude",
+              "id": "term-r-00000000001d-claude",
               "props": {
-               "label": "Show Claude"
+               "label": "Added for Claude",
+               "disabled": true
               }
              }
             ]
@@ -9272,7 +9851,7 @@
              },
              {
               "type": "text",
-              "id": "term-out-00000000001c",
+              "id": "term-out-00000000001d",
               "props": {
                "text": "\n> recipe-box@1.0.0 lint\n> eslint src\n\nC:/dev/recipe-box/src/export.js\n  12:7   error  'title' is assigned a value but never used  no-unused-vars\n  40:15  error  Missing semicolon                           semi\n\n2 problems (2 errors, 0 warnings)\n",
                "mono": true,
@@ -9284,6 +9863,13 @@
            },
            {
             "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
             "id": "term-earlier",
             "props": {
              "text": "Earlier runs"
@@ -9291,22 +9877,30 @@
            },
            {
             "type": "column",
-            "id": "term-r-00000000001d",
+            "id": "term-r-00000000001e",
             "children": [
              {
-              "type": "label",
-              "id": "term-r-00000000001d-line",
+              "type": "text",
+              "id": "term-r-00000000001e-command",
               "props": {
-               "text": "Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt…, finished, exit code 0, 3 seconds"
+               "text": "Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt…",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-00000000001e-line",
+              "props": {
+               "text": "Finished · exit code 0 · 3 s"
               }
              },
              {
               "type": "row",
-              "id": "term-r-00000000001d-buttons",
+              "id": "term-r-00000000001e-buttons",
               "children": [
                {
                 "type": "button",
-                "id": "term-r-00000000001d-show",
+                "id": "term-r-00000000001e-show",
                 "props": {
                  "label": "Show",
                  "focus_after": "term-state"
@@ -9314,7 +9908,7 @@
                },
                {
                 "type": "button",
-                "id": "term-r-00000000001d-again",
+                "id": "term-r-00000000001e-again",
                 "props": {
                  "label": "Run again",
                  "focus_after": "term-state"
@@ -9322,7 +9916,7 @@
                },
                {
                 "type": "button",
-                "id": "term-r-00000000001d-claude",
+                "id": "term-r-00000000001e-claude",
                 "props": {
                  "label": "Show Claude"
                 }
@@ -9341,7 +9935,7 @@
    }
   },
   "show_claude_two": {
-   "child": "00000018000000000000000000000000",
+   "child": "00000019000000000000000000000000",
    "title": "hello",
    "tree": {
     "type": "column",
@@ -9451,28 +10045,28 @@
          },
          {
           "type": "label",
-          "id": "m-00000018-0-who",
+          "id": "m-00000019-0-who",
           "props": {
            "text": "You"
           }
          },
          {
           "type": "text",
-          "id": "m-00000018-0-p0",
+          "id": "m-00000019-0-p0",
           "props": {
            "text": "hello"
           }
          },
          {
           "type": "label",
-          "id": "m-00000018-1-who",
+          "id": "m-00000019-1-who",
           "props": {
            "text": "Claude"
           }
          },
          {
           "type": "markdown",
-          "id": "m-00000018-1-p0",
+          "id": "m-00000019-1-p0",
           "props": {
            "text": "Hi. Ask me about the project."
           }
@@ -9488,36 +10082,48 @@
           }
          },
          {
-          "type": "label",
-          "id": "term-shown-00000000001c",
-          "props": {
-           "text": "Claude will see: npm run lint (exit code 1, last 200 lines)"
-          }
+          "type": "row",
+          "id": "term-shown-00000000001d-row",
+          "children": [
+           {
+            "type": "label",
+            "id": "term-shown-00000000001d",
+            "props": {
+             "text": "Claude will see: npm run lint (exit code 1, last 200 lines)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-shown-00000000001d-remove",
+            "props": {
+             "label": "Remove"
+            }
+           }
+          ]
          },
          {
-          "type": "button",
-          "id": "term-shown-00000000001c-remove",
-          "props": {
-           "label": "Remove"
-          }
-         },
-         {
-          "type": "label",
-          "id": "term-shown-00000000001d",
-          "props": {
-           "text": "Claude will see: Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt 10… (exit code 0, last 200 lines)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-shown-00000000001d-remove",
-          "props": {
-           "label": "Remove"
-          }
+          "type": "row",
+          "id": "term-shown-00000000001e-row",
+          "children": [
+           {
+            "type": "label",
+            "id": "term-shown-00000000001e",
+            "props": {
+             "text": "Claude will see: Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt 10… (exit code 0, last 200 lines)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-shown-00000000001e-remove",
+            "props": {
+             "label": "Remove"
+            }
+           }
+          ]
          },
          {
           "type": "text_input",
-          "id": "wb-composer-00000018-0",
+          "id": "wb-composer-00000019-0",
           "props": {
            "label": "Message",
            "hint": "Message Claude. Ctrl+Enter sends.",
@@ -9608,7 +10214,7 @@
             "children": [
              {
               "type": "button",
-              "id": "term-r-00000000001c-again",
+              "id": "term-r-00000000001d-again",
               "props": {
                "label": "Run again",
                "focus_after": "term-state"
@@ -9616,9 +10222,10 @@
              },
              {
               "type": "button",
-              "id": "term-r-00000000001c-claude",
+              "id": "term-r-00000000001d-claude",
               "props": {
-               "label": "Show Claude"
+               "label": "Added for Claude",
+               "disabled": true
               }
              }
             ]
@@ -9636,7 +10243,7 @@
              },
              {
               "type": "text",
-              "id": "term-out-00000000001c",
+              "id": "term-out-00000000001d",
               "props": {
                "text": "\n> recipe-box@1.0.0 lint\n> eslint src\n\nC:/dev/recipe-box/src/export.js\n  12:7   error  'title' is assigned a value but never used  no-unused-vars\n  40:15  error  Missing semicolon                           semi\n\n2 problems (2 errors, 0 warnings)\n",
                "mono": true,
@@ -9648,6 +10255,13 @@
            },
            {
             "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
             "id": "term-earlier",
             "props": {
              "text": "Earlier runs"
@@ -9655,22 +10269,30 @@
            },
            {
             "type": "column",
-            "id": "term-r-00000000001d",
+            "id": "term-r-00000000001e",
             "children": [
              {
-              "type": "label",
-              "id": "term-r-00000000001d-line",
+              "type": "text",
+              "id": "term-r-00000000001e-command",
               "props": {
-               "text": "Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt…, finished, exit code 0, 3 seconds"
+               "text": "Get-ChildItem -Recurse -File -Path src, tests | Where-Object { $_.Length -gt…",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-00000000001e-line",
+              "props": {
+               "text": "Finished · exit code 0 · 3 s"
               }
              },
              {
               "type": "row",
-              "id": "term-r-00000000001d-buttons",
+              "id": "term-r-00000000001e-buttons",
               "children": [
                {
                 "type": "button",
-                "id": "term-r-00000000001d-show",
+                "id": "term-r-00000000001e-show",
                 "props": {
                  "label": "Show",
                  "focus_after": "term-state"
@@ -9678,7 +10300,7 @@
                },
                {
                 "type": "button",
-                "id": "term-r-00000000001d-again",
+                "id": "term-r-00000000001e-again",
                 "props": {
                  "label": "Run again",
                  "focus_after": "term-state"
@@ -9686,9 +10308,10 @@
                },
                {
                 "type": "button",
-                "id": "term-r-00000000001d-claude",
+                "id": "term-r-00000000001e-claude",
                 "props": {
-                 "label": "Show Claude"
+                 "label": "Added for Claude",
+                 "disabled": true
                 }
                }
               ]
@@ -9705,7 +10328,7 @@
    }
   },
   "hub111_empty": {
-   "child": "00000019000000000000000000000000",
+   "child": "0000001a000000000000000000000000",
    "title": "New conversation",
    "tree": {
     "type": "column",
@@ -9839,7 +10462,7 @@
          },
          {
           "type": "text_input",
-          "id": "wb-composer-00000019-0",
+          "id": "wb-composer-0000001a-0",
           "props": {
            "label": "Message",
            "hint": "Message Claude. Ctrl+Enter sends.",
@@ -9909,7 +10532,7 @@
             "id": "term-cmd",
             "props": {
              "label": "Command",
-             "hint": "A PowerShell command, e.g. npm test"
+             "hint": "A PowerShell command, e.g. npm test. Enter runs it."
             }
            },
            {
@@ -9928,13 +10551,6 @@
             "props": {
              "text": "Run a command in recipe-box. Commands run as you: they can change any file you can, and Undo doesn't cover what they change."
             }
-           },
-           {
-            "type": "label",
-            "id": "term-cant",
-            "props": {
-             "text": "Programs that need a window or ask you to type can't run here. Press Stop if one seems stuck."
-            }
            }
           ]
          }
@@ -9946,7 +10562,7 @@
    }
   },
   "hub111": {
-   "child": "0000001a000000000000000000000000",
+   "child": "0000001b000000000000000000000000",
    "title": "Do the tests pass?",
    "tree": {
     "type": "column",
@@ -10056,49 +10672,55 @@
          },
          {
           "type": "label",
-          "id": "m-0000001a-0-who",
+          "id": "m-0000001b-0-who",
           "props": {
            "text": "You"
           }
          },
          {
           "type": "text",
-          "id": "m-0000001a-0-p0",
+          "id": "m-0000001b-0-p0",
           "props": {
            "text": "Do the tests pass?"
           }
          },
          {
           "type": "label",
-          "id": "m-0000001a-1-who",
+          "id": "m-0000001b-1-who",
           "props": {
            "text": "Claude"
           }
          },
          {
-          "type": "label",
-          "id": "m-0000001a-1-l0",
-          "props": {
-           "text": "Ran npm test: exit code 0 (12 s)"
-          }
+          "type": "row",
+          "id": "m-0000001b-1-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-0000001b-1-l0",
+            "props": {
+             "text": "Ran npm test: exit code 0 (12 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-00000000001f",
+            "props": {
+             "label": "Show in Terminal"
+            }
+           }
+          ]
          },
          {
-          "type": "button",
-          "id": "term-line-00000000001e",
-          "props": {
-           "label": "Show in Terminal"
-          }
-         },
-         {
           "type": "label",
-          "id": "m-0000001a-3-who",
+          "id": "m-0000001b-3-who",
           "props": {
            "text": "Claude"
           }
          },
          {
           "type": "markdown",
-          "id": "m-0000001a-3-p0",
+          "id": "m-0000001b-3-p0",
           "props": {
            "text": "The tests pass."
           }
@@ -10115,7 +10737,7 @@
          },
          {
           "type": "text_input",
-          "id": "wb-composer-0000001a-0",
+          "id": "wb-composer-0000001b-0",
           "props": {
            "label": "Message",
            "hint": "Message Claude. Ctrl+Enter sends.",
@@ -10185,7 +10807,7 @@
             "id": "term-cmd",
             "props": {
              "label": "Command",
-             "hint": "A PowerShell command, e.g. npm test"
+             "hint": "A PowerShell command, e.g. npm test. Enter runs it."
             }
            },
            {
@@ -10204,7 +10826,7 @@
             "children": [
              {
               "type": "button",
-              "id": "term-r-00000000001f-again",
+              "id": "term-r-000000000020-again",
               "props": {
                "label": "Run again",
                "focus_after": "term-state"
@@ -10212,7 +10834,7 @@
              },
              {
               "type": "button",
-              "id": "term-r-00000000001f-claude",
+              "id": "term-r-000000000020-claude",
               "props": {
                "label": "Show Claude"
               }
@@ -10232,7 +10854,7 @@
              },
              {
               "type": "text",
-              "id": "term-out-00000000001f",
+              "id": "term-out-000000000020",
               "props": {
                "text": "\n> recipe-box@1.0.0 lint\n> eslint src\n\nC:/dev/recipe-box/src/export.js\n  12:7   error  'title' is assigned a value but never used  no-unused-vars\n  40:15  error  Missing semicolon                           semi\n\n2 problems (2 errors, 0 warnings)\n",
                "mono": true,
@@ -10243,353 +10865,10 @@
            },
            {
             "type": "label",
-            "id": "term-earlier",
+            "id": "term-cant",
             "props": {
-             "text": "Earlier runs"
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
             }
-           },
-           {
-            "type": "column",
-            "id": "term-r-00000000001e",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-00000000001e-line",
-              "props": {
-               "text": "npm test, finished, exit code 0, 12 seconds, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-00000000001e-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-00000000001e-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-00000000001e-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               }
-              ]
-             }
-            ]
-           }
-          ]
-         }
-        ]
-       }
-      ]
-     }
-    ]
-   }
-  },
-  "hub111_shown": {
-   "child": "0000001a000000000000000000000000",
-   "title": "Do the tests pass?",
-   "tree": {
-    "type": "column",
-    "id": "conversation",
-    "children": [
-     {
-      "type": "split",
-      "id": "wb-split",
-      "props": {
-       "hide": "side panes"
-      },
-      "children": [
-       {
-        "type": "column",
-        "id": "wb-main",
-        "props": {
-         "title": "Conversation",
-         "follow_end": true
-        },
-        "children": [
-         {
-          "type": "value",
-          "id": "wb-project",
-          "props": {
-           "label": "Project",
-           "value": "recipe-box"
-          }
-         },
-         {
-          "type": "text",
-          "id": "wb-project-path",
-          "props": {
-           "text": "C:\\dev\\recipe-box"
-          }
-         },
-         {
-          "type": "row",
-          "id": "wb-project-buttons",
-          "children": [
-           {
-            "type": "button",
-            "id": "wb-open-folder",
-            "props": {
-             "label": "Open folder"
-            }
-           },
-           {
-            "type": "button",
-            "id": "wb-change",
-            "props": {
-             "label": "Change",
-             "focus_after": "wb-state",
-             "pick": "folder",
-             "pick_title": "Choose a project folder"
-            }
-           }
-          ]
-         },
-         {
-          "type": "choice",
-          "id": "wb-edits",
-          "props": {
-           "label": "Edits",
-           "options": [
-            "Ask first",
-            "Allow edits",
-            "Read only"
-           ],
-           "value": "Ask first"
-          }
-         },
-         {
-          "type": "choice",
-          "id": "wb-engine",
-          "props": {
-           "label": "Engine",
-           "options": [
-            "Claude · API key"
-           ],
-           "value": "Claude · API key"
-          }
-         },
-         {
-          "type": "choice",
-          "id": "wb-model",
-          "props": {
-           "label": "Model",
-           "options": [
-            "claude-sonnet-5-5",
-            "claude-opus-5-5"
-           ],
-           "value": "claude-opus-5-5"
-          }
-         },
-         {
-          "type": "choice",
-          "id": "wb-thinking",
-          "props": {
-           "label": "Thinking",
-           "options": [
-            "Light",
-            "Normal",
-            "Deep"
-           ],
-           "value": "Normal"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-0000001a-0-who",
-          "props": {
-           "text": "You"
-          }
-         },
-         {
-          "type": "text",
-          "id": "m-0000001a-0-p0",
-          "props": {
-           "text": "Do the tests pass?"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-0000001a-1-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-0000001a-1-l0",
-          "props": {
-           "text": "Ran npm test: exit code 0 (12 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-00000000001e",
-          "props": {
-           "label": "Show in Terminal"
-          }
-         },
-         {
-          "type": "value",
-          "id": "term-line-00000000001e-at",
-          "props": {
-           "label": "Terminal",
-           "value": "Its output is in the Terminal tab.",
-           "tone": "neutral",
-           "live": true
-          }
-         },
-         {
-          "type": "label",
-          "id": "m-0000001a-3-who",
-          "props": {
-           "text": "Claude"
-          }
-         },
-         {
-          "type": "markdown",
-          "id": "m-0000001a-3-p0",
-          "props": {
-           "text": "The tests pass."
-          }
-         },
-         {
-          "type": "value",
-          "id": "wb-state",
-          "props": {
-           "label": "Reply",
-           "value": "Reply finished",
-           "tone": "ok",
-           "live": true
-          }
-         },
-         {
-          "type": "text_input",
-          "id": "wb-composer-0000001a-0",
-          "props": {
-           "label": "Message",
-           "hint": "Message Claude. Ctrl+Enter sends.",
-           "multiline": true,
-           "send": "Send",
-           "home": true
-          }
-         }
-        ]
-       },
-       {
-        "type": "tabs",
-        "id": "wb-side",
-        "props": {
-         "report": true,
-         "title": "Side panes"
-        },
-        "children": [
-         {
-          "type": "column",
-          "id": "wb-changes",
-          "props": {
-           "title": "Changes"
-          },
-          "children": [
-           {
-            "type": "label",
-            "id": "wc-empty",
-            "props": {
-             "text": "No changes yet. Files Claude changes in this conversation show here."
-            }
-           }
-          ]
-         },
-         {
-          "type": "column",
-          "id": "wb-files",
-          "props": {
-           "title": "Files"
-          },
-          "children": [
-           {
-            "type": "label",
-            "id": "wf-reading",
-            "props": {
-             "text": "Reading the folder."
-            }
-           }
-          ]
-         },
-         {
-          "type": "column",
-          "id": "wb-terminal",
-          "props": {
-           "title": "Terminal"
-          },
-          "children": [
-           {
-            "type": "label",
-            "id": "term-where",
-            "props": {
-             "text": "PowerShell 7 · in recipe-box"
-            }
-           },
-           {
-            "type": "text_input",
-            "id": "term-cmd",
-            "props": {
-             "label": "Command",
-             "hint": "A PowerShell command, e.g. npm test"
-            }
-           },
-           {
-            "type": "value",
-            "id": "term-state",
-            "props": {
-             "label": "Status",
-             "value": "Finished · exit code 0 · 12 s",
-             "tone": "ok",
-             "live": true
-            }
-           },
-           {
-            "type": "row",
-            "id": "term-actions",
-            "children": [
-             {
-              "type": "button",
-              "id": "term-r-00000000001e-again",
-              "props": {
-               "label": "Run again",
-               "focus_after": "term-state"
-              }
-             }
-            ]
-           },
-           {
-            "type": "column",
-            "id": "term-out",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-name",
-              "props": {
-               "text": "Output of npm test"
-              }
-             },
-             {
-              "type": "text",
-              "id": "term-out-00000000001e",
-              "props": {
-               "text": "\n> recipe-box@1.0.0 test\n> jest\n\n PASS  tests/export.test.js (4 tests)\n PASS  tests/import.test.js (7 tests)\n",
-               "mono": true,
-               "stream": "reply"
-              }
-             }
-            ]
            },
            {
             "type": "label",
@@ -10603,10 +10882,18 @@
             "id": "term-r-00000000001f",
             "children": [
              {
+              "type": "text",
+              "id": "term-r-00000000001f-command",
+              "props": {
+               "text": "npm test",
+               "mono": true
+              }
+             },
+             {
               "type": "label",
               "id": "term-r-00000000001f-line",
               "props": {
-               "text": "npm run lint, ended with exit code 1, 6 seconds"
+               "text": "Finished · exit code 0 · 12 s · Claude"
               }
              },
              {
@@ -10628,13 +10915,6 @@
                  "label": "Run again",
                  "focus_after": "term-state"
                 }
-               },
-               {
-                "type": "button",
-                "id": "term-r-00000000001f-claude",
-                "props": {
-                 "label": "Show Claude"
-                }
                }
               ]
              }
@@ -10649,8 +10929,8 @@
     ]
    }
   },
-  "hub111_running": {
-   "child": "0000001a000000000000000000000000",
+  "hub111_shown": {
+   "child": "0000001b000000000000000000000000",
    "title": "Do the tests pass?",
    "tree": {
     "type": "column",
@@ -10760,42 +11040,48 @@
          },
          {
           "type": "label",
-          "id": "m-0000001a-0-who",
+          "id": "m-0000001b-0-who",
           "props": {
            "text": "You"
           }
          },
          {
           "type": "text",
-          "id": "m-0000001a-0-p0",
+          "id": "m-0000001b-0-p0",
           "props": {
            "text": "Do the tests pass?"
           }
          },
          {
           "type": "label",
-          "id": "m-0000001a-1-who",
+          "id": "m-0000001b-1-who",
           "props": {
            "text": "Claude"
           }
          },
          {
-          "type": "label",
-          "id": "m-0000001a-1-l0",
-          "props": {
-           "text": "Ran npm test: exit code 0 (12 s)"
-          }
-         },
-         {
-          "type": "button",
-          "id": "term-line-00000000001e",
-          "props": {
-           "label": "Show in Terminal"
-          }
+          "type": "row",
+          "id": "m-0000001b-1-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-0000001b-1-l0",
+            "props": {
+             "text": "Ran npm test: exit code 0 (12 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-00000000001f",
+            "props": {
+             "label": "Show in Terminal"
+            }
+           }
+          ]
          },
          {
           "type": "value",
-          "id": "term-line-00000000001e-at",
+          "id": "term-line-00000000001f-at",
           "props": {
            "label": "Terminal",
            "value": "Its output is in the Terminal tab.",
@@ -10805,14 +11091,14 @@
          },
          {
           "type": "label",
-          "id": "m-0000001a-3-who",
+          "id": "m-0000001b-3-who",
           "props": {
            "text": "Claude"
           }
          },
          {
           "type": "markdown",
-          "id": "m-0000001a-3-p0",
+          "id": "m-0000001b-3-p0",
           "props": {
            "text": "The tests pass."
           }
@@ -10829,7 +11115,385 @@
          },
          {
           "type": "text_input",
-          "id": "wb-composer-0000001a-0",
+          "id": "wb-composer-0000001b-0",
+          "props": {
+           "label": "Message",
+           "hint": "Message Claude. Ctrl+Enter sends.",
+           "multiline": true,
+           "send": "Send",
+           "home": true
+          }
+         }
+        ]
+       },
+       {
+        "type": "tabs",
+        "id": "wb-side",
+        "props": {
+         "report": true,
+         "title": "Side panes"
+        },
+        "children": [
+         {
+          "type": "column",
+          "id": "wb-changes",
+          "props": {
+           "title": "Changes"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wc-empty",
+            "props": {
+             "text": "No changes yet. Files Claude changes in this conversation show here."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-files",
+          "props": {
+           "title": "Files"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "wf-reading",
+            "props": {
+             "text": "Reading the folder."
+            }
+           }
+          ]
+         },
+         {
+          "type": "column",
+          "id": "wb-terminal",
+          "props": {
+           "title": "Terminal"
+          },
+          "children": [
+           {
+            "type": "label",
+            "id": "term-where",
+            "props": {
+             "text": "PowerShell 7 · in recipe-box"
+            }
+           },
+           {
+            "type": "text_input",
+            "id": "term-cmd",
+            "props": {
+             "label": "Command",
+             "hint": "A PowerShell command, e.g. npm test. Enter runs it."
+            }
+           },
+           {
+            "type": "value",
+            "id": "term-state",
+            "props": {
+             "label": "Status",
+             "value": "Finished · exit code 0 · 12 s",
+             "tone": "ok",
+             "live": true
+            }
+           },
+           {
+            "type": "row",
+            "id": "term-actions",
+            "children": [
+             {
+              "type": "button",
+              "id": "term-r-00000000001f-again",
+              "props": {
+               "label": "Run again",
+               "focus_after": "term-state"
+              }
+             }
+            ]
+           },
+           {
+            "type": "column",
+            "id": "term-out",
+            "children": [
+             {
+              "type": "label",
+              "id": "term-name",
+              "props": {
+               "text": "Output of npm test"
+              }
+             },
+             {
+              "type": "text",
+              "id": "term-out-00000000001f",
+              "props": {
+               "text": "\n> recipe-box@1.0.0 test\n> jest\n\n PASS  tests/export.test.js (4 tests)\n PASS  tests/import.test.js (7 tests)\n",
+               "mono": true,
+               "stream": "reply"
+              }
+             }
+            ]
+           },
+           {
+            "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
+            "id": "term-earlier",
+            "props": {
+             "text": "Earlier runs"
+            }
+           },
+           {
+            "type": "column",
+            "id": "term-r-000000000020",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-000000000020-command",
+              "props": {
+               "text": "npm run lint",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-000000000020-line",
+              "props": {
+               "text": "Ended with exit code 1 · 6 s"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-000000000020-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-000000000020-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000020-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000020-claude",
+                "props": {
+                 "label": "Show Claude"
+                }
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "hub111_running": {
+   "child": "0000001b000000000000000000000000",
+   "title": "Do the tests pass?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "children": [
+     {
+      "type": "split",
+      "id": "wb-split",
+      "props": {
+       "hide": "side panes"
+      },
+      "children": [
+       {
+        "type": "column",
+        "id": "wb-main",
+        "props": {
+         "title": "Conversation",
+         "follow_end": true
+        },
+        "children": [
+         {
+          "type": "value",
+          "id": "wb-project",
+          "props": {
+           "label": "Project",
+           "value": "recipe-box"
+          }
+         },
+         {
+          "type": "text",
+          "id": "wb-project-path",
+          "props": {
+           "text": "C:\\dev\\recipe-box"
+          }
+         },
+         {
+          "type": "row",
+          "id": "wb-project-buttons",
+          "children": [
+           {
+            "type": "button",
+            "id": "wb-open-folder",
+            "props": {
+             "label": "Open folder"
+            }
+           },
+           {
+            "type": "button",
+            "id": "wb-change",
+            "props": {
+             "label": "Change",
+             "focus_after": "wb-state",
+             "pick": "folder",
+             "pick_title": "Choose a project folder"
+            }
+           }
+          ]
+         },
+         {
+          "type": "choice",
+          "id": "wb-edits",
+          "props": {
+           "label": "Edits",
+           "options": [
+            "Ask first",
+            "Allow edits",
+            "Read only"
+           ],
+           "value": "Ask first"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-engine",
+          "props": {
+           "label": "Engine",
+           "options": [
+            "Claude · API key"
+           ],
+           "value": "Claude · API key"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+           "label": "Model",
+           "options": [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5"
+           ],
+           "value": "claude-opus-5-5"
+          }
+         },
+         {
+          "type": "choice",
+          "id": "wb-thinking",
+          "props": {
+           "label": "Thinking",
+           "options": [
+            "Light",
+            "Normal",
+            "Deep"
+           ],
+           "value": "Normal"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-0000001b-0-who",
+          "props": {
+           "text": "You"
+          }
+         },
+         {
+          "type": "text",
+          "id": "m-0000001b-0-p0",
+          "props": {
+           "text": "Do the tests pass?"
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-0000001b-1-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "row",
+          "id": "m-0000001b-1-row0",
+          "children": [
+           {
+            "type": "label",
+            "id": "m-0000001b-1-l0",
+            "props": {
+             "text": "Ran npm test: exit code 0 (12 s)"
+            }
+           },
+           {
+            "type": "button",
+            "id": "term-line-00000000001f",
+            "props": {
+             "label": "Show in Terminal"
+            }
+           }
+          ]
+         },
+         {
+          "type": "value",
+          "id": "term-line-00000000001f-at",
+          "props": {
+           "label": "Terminal",
+           "value": "Its output is under Earlier runs in the Terminal tab.",
+           "tone": "neutral",
+           "live": true
+          }
+         },
+         {
+          "type": "label",
+          "id": "m-0000001b-3-who",
+          "props": {
+           "text": "Claude"
+          }
+         },
+         {
+          "type": "markdown",
+          "id": "m-0000001b-3-p0",
+          "props": {
+           "text": "The tests pass."
+          }
+         },
+         {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+           "label": "Reply",
+           "value": "Reply finished",
+           "tone": "ok",
+           "live": true
+          }
+         },
+         {
+          "type": "text_input",
+          "id": "wb-composer-0000001b-0",
           "props": {
            "label": "Message",
            "hint": "Message Claude. Ctrl+Enter sends.",
@@ -10899,7 +11563,7 @@
             "id": "term-cmd",
             "props": {
              "label": "Command",
-             "hint": "A PowerShell command, e.g. npm test"
+             "hint": "A PowerShell command, e.g. npm test. Enter runs it."
             }
            },
            {
@@ -10916,7 +11580,7 @@
             "type": "button",
             "id": "term-stop",
             "props": {
-             "label": "Stop",
+             "label": "Stop command",
              "focus_after": "term-state"
             }
            },
@@ -10933,7 +11597,7 @@
              },
              {
               "type": "text",
-              "id": "term-out-000000000020",
+              "id": "term-out-000000000021",
               "props": {
                "text": "\n> recipe-box@1.0.0 test\n> jest\n\n PASS  tests/export.test.js (4 tests)\n PASS  tests/import.test.js (7 tests)\n  at Object.<anonymous> (C:/dev/recipe-box/node_modules/@recipe-box/exporter/dist/formats/markdown/transforms/ingredient-quantities.js:1184:27) sha256-9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b9f2c4e7a1b\n",
                "mono": true,
@@ -10944,6 +11608,13 @@
            },
            {
             "type": "label",
+            "id": "term-cant",
+            "props": {
+             "text": "Programs that need a window or ask you to type can't run here. Press Stop command if one seems stuck."
+            }
+           },
+           {
+            "type": "label",
             "id": "term-earlier",
             "props": {
              "text": "Earlier runs"
@@ -10951,13 +11622,71 @@
            },
            {
             "type": "column",
+            "id": "term-r-000000000020",
+            "children": [
+             {
+              "type": "text",
+              "id": "term-r-000000000020-command",
+              "props": {
+               "text": "npm run lint",
+               "mono": true
+              }
+             },
+             {
+              "type": "label",
+              "id": "term-r-000000000020-line",
+              "props": {
+               "text": "Ended with exit code 1 · 6 s"
+              }
+             },
+             {
+              "type": "row",
+              "id": "term-r-000000000020-buttons",
+              "children": [
+               {
+                "type": "button",
+                "id": "term-r-000000000020-show",
+                "props": {
+                 "label": "Show",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000020-again",
+                "props": {
+                 "label": "Run again",
+                 "focus_after": "term-state"
+                }
+               },
+               {
+                "type": "button",
+                "id": "term-r-000000000020-claude",
+                "props": {
+                 "label": "Show Claude"
+                }
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "column",
             "id": "term-r-00000000001f",
             "children": [
+             {
+              "type": "text",
+              "id": "term-r-00000000001f-command",
+              "props": {
+               "text": "npm test",
+               "mono": true
+              }
+             },
              {
               "type": "label",
               "id": "term-r-00000000001f-line",
               "props": {
-               "text": "npm run lint, ended with exit code 1, 6 seconds"
+               "text": "Finished · exit code 0 · 12 s · Claude"
               }
              },
              {
@@ -10975,48 +11704,6 @@
                {
                 "type": "button",
                 "id": "term-r-00000000001f-again",
-                "props": {
-                 "label": "Run again",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-00000000001f-claude",
-                "props": {
-                 "label": "Show Claude"
-                }
-               }
-              ]
-             }
-            ]
-           },
-           {
-            "type": "column",
-            "id": "term-r-00000000001e",
-            "children": [
-             {
-              "type": "label",
-              "id": "term-r-00000000001e-line",
-              "props": {
-               "text": "npm test, finished, exit code 0, 12 seconds, run by Claude"
-              }
-             },
-             {
-              "type": "row",
-              "id": "term-r-00000000001e-buttons",
-              "children": [
-               {
-                "type": "button",
-                "id": "term-r-00000000001e-show",
-                "props": {
-                 "label": "Show",
-                 "focus_after": "term-state"
-                }
-               },
-               {
-                "type": "button",
-                "id": "term-r-00000000001e-again",
                 "props": {
                  "label": "Run again",
                  "focus_after": "term-state"
@@ -11052,7 +11739,7 @@
      ]
     },
     {
-     "id": "p-000000000021",
+     "id": "p-000000000022",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11082,7 +11769,7 @@
      ]
     },
     {
-     "id": "p-000000000022",
+     "id": "p-000000000023",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11114,7 +11801,7 @@
      ]
     },
     {
-     "id": "p-000000000023",
+     "id": "p-000000000024",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11146,7 +11833,7 @@
      ]
     },
     {
-     "id": "p-000000000024",
+     "id": "p-000000000025",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11176,7 +11863,7 @@
      ]
     },
     {
-     "id": "p-000000000025",
+     "id": "p-000000000026",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11204,7 +11891,7 @@
      ]
     },
     {
-     "id": "p-000000000026",
+     "id": "p-000000000027",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11232,7 +11919,7 @@
      ]
     },
     {
-     "id": "p-000000000027",
+     "id": "p-000000000028",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11260,7 +11947,7 @@
      ]
     },
     {
-     "id": "p-000000000028",
+     "id": "p-000000000029",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11290,7 +11977,7 @@
      ]
     },
     {
-     "id": "p-000000000029",
+     "id": "p-00000000002a",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11320,7 +12007,7 @@
      ]
     },
     {
-     "id": "p-000000000029",
+     "id": "p-00000000002a",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11348,7 +12035,7 @@
      ]
     },
     {
-     "id": "p-00000000002a",
+     "id": "p-00000000002b",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11378,7 +12065,7 @@
      ]
     },
     {
-     "id": "p-00000000002a",
+     "id": "p-00000000002b",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11410,7 +12097,7 @@
      ]
     },
     {
-     "id": "p-00000000002b",
+     "id": "p-00000000002c",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11440,7 +12127,7 @@
      ]
     },
     {
-     "id": "p-00000000002c",
+     "id": "p-00000000002d",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11468,7 +12155,7 @@
      ]
     },
     {
-     "id": "p-00000000002d",
+     "id": "p-00000000002e",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11496,7 +12183,7 @@
      ]
     },
     {
-     "id": "p-00000000002e",
+     "id": "p-00000000002f",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11524,7 +12211,7 @@
      ]
     },
     {
-     "id": "p-00000000002f",
+     "id": "p-000000000030",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11552,7 +12239,7 @@
      ]
     },
     {
-     "id": "p-000000000030",
+     "id": "p-000000000031",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11582,7 +12269,7 @@
      ]
     },
     {
-     "id": "p-000000000031",
+     "id": "p-000000000032",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11612,7 +12299,7 @@
      ]
     },
     {
-     "id": "p-000000000031",
+     "id": "p-000000000032",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11642,7 +12329,7 @@
      ]
     },
     {
-     "id": "p-000000000032",
+     "id": "p-000000000033",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
@@ -11657,7 +12344,7 @@
     }
    ]
   },
-  "card_4k": {
+  "card_long": {
    "panel": "workbench",
    "new": "New conversation",
    "groups": [
@@ -11674,13 +12361,45 @@
      ]
     },
     {
-     "id": "p-000000000033",
+     "id": "p-000000000034",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
        "id": "00000013000000000000000000000000",
+       "title": "Gather the recipe batches into a report",
+       "mark": "attention",
+       "said": "Waits for you"
+      }
+     ]
+    }
+   ]
+  },
+  "card_4k": {
+   "panel": "workbench",
+   "new": "New conversation",
+   "groups": [
+    {
+     "id": "recent",
+     "title": "Recent",
+     "rows": [
+      {
+       "id": "00000014000000000000000000000000",
+       "title": "Gather the recipe batches into a report",
+       "mark": "attention",
+       "said": "Waits for you"
+      }
+     ]
+    },
+    {
+     "id": "p-000000000035",
+     "title": "recipe-box",
+     "note": "C:\\dev\\recipe-box",
+     "new": "New conversation",
+     "rows": [
+      {
+       "id": "00000014000000000000000000000000",
        "title": "Gather the recipe batches into a report",
        "mark": "attention",
        "said": "Waits for you"
@@ -11698,7 +12417,7 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000014000000000000000000000000",
+       "id": "00000015000000000000000000000000",
        "title": "Gather the recipe batches into a report",
        "mark": "attention",
        "said": "Waits for you"
@@ -11706,13 +12425,13 @@
      ]
     },
     {
-     "id": "p-000000000034",
+     "id": "p-000000000036",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000014000000000000000000000000",
+       "id": "00000015000000000000000000000000",
        "title": "Gather the recipe batches into a report",
        "mark": "attention",
        "said": "Waits for you"
@@ -11730,19 +12449,19 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000014000000000000000000000000",
+       "id": "00000015000000000000000000000000",
        "title": "Gather the recipe batches into a report"
       }
      ]
     },
     {
-     "id": "p-000000000034",
+     "id": "p-000000000036",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000014000000000000000000000000",
+       "id": "00000015000000000000000000000000",
        "title": "Gather the recipe batches into a report"
       }
      ]
@@ -11758,7 +12477,7 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000015000000000000000000000000",
+       "id": "00000016000000000000000000000000",
        "title": "Convert the backup",
        "mark": "attention",
        "said": "Waits for you"
@@ -11766,13 +12485,13 @@
      ]
     },
     {
-     "id": "p-000000000035",
+     "id": "p-000000000037",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000015000000000000000000000000",
+       "id": "00000016000000000000000000000000",
        "title": "Convert the backup",
        "mark": "attention",
        "said": "Waits for you"
@@ -11790,19 +12509,19 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000016000000000000000000000000",
+       "id": "00000017000000000000000000000000",
        "title": "Check the project"
       }
      ]
     },
     {
-     "id": "p-000000000036",
+     "id": "p-000000000038",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000016000000000000000000000000",
+       "id": "00000017000000000000000000000000",
        "title": "Check the project"
       }
      ]
@@ -11818,7 +12537,7 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000016000000000000000000000000",
+       "id": "00000017000000000000000000000000",
        "title": "Check the project",
        "mark": "running",
        "said": "Running a command"
@@ -11826,13 +12545,13 @@
      ]
     },
     {
-     "id": "p-000000000036",
+     "id": "p-000000000038",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000016000000000000000000000000",
+       "id": "00000017000000000000000000000000",
        "title": "Check the project",
        "mark": "running",
        "said": "Running a command"
@@ -11850,19 +12569,19 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000017000000000000000000000000",
+       "id": "00000018000000000000000000000000",
        "title": "Add new.txt and check the project"
       }
      ]
     },
     {
-     "id": "p-000000000037",
+     "id": "p-000000000039",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000017000000000000000000000000",
+       "id": "00000018000000000000000000000000",
        "title": "Add new.txt and check the project"
       }
      ]
@@ -11878,19 +12597,19 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000018000000000000000000000000",
+       "id": "00000019000000000000000000000000",
        "title": "hello"
       }
      ]
     },
     {
-     "id": "p-000000000038",
+     "id": "p-00000000003a",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000018000000000000000000000000",
+       "id": "00000019000000000000000000000000",
        "title": "hello"
       }
      ]
@@ -11906,19 +12625,19 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000018000000000000000000000000",
+       "id": "00000019000000000000000000000000",
        "title": "hello"
       }
      ]
     },
     {
-     "id": "p-000000000038",
+     "id": "p-00000000003a",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000018000000000000000000000000",
+       "id": "00000019000000000000000000000000",
        "title": "hello"
       }
      ]
@@ -11934,19 +12653,19 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "00000019000000000000000000000000",
+       "id": "0000001a000000000000000000000000",
        "title": "New conversation"
       }
      ]
     },
     {
-     "id": "p-000000000039",
+     "id": "p-00000000003b",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "00000019000000000000000000000000",
+       "id": "0000001a000000000000000000000000",
        "title": "New conversation"
       }
      ]
@@ -11962,19 +12681,19 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "0000001a000000000000000000000000",
+       "id": "0000001b000000000000000000000000",
        "title": "Do the tests pass?"
       }
      ]
     },
     {
-     "id": "p-00000000003a",
+     "id": "p-00000000003c",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "0000001a000000000000000000000000",
+       "id": "0000001b000000000000000000000000",
        "title": "Do the tests pass?"
       }
      ]
@@ -11990,19 +12709,19 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "0000001a000000000000000000000000",
+       "id": "0000001b000000000000000000000000",
        "title": "Do the tests pass?"
       }
      ]
     },
     {
-     "id": "p-00000000003a",
+     "id": "p-00000000003c",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "0000001a000000000000000000000000",
+       "id": "0000001b000000000000000000000000",
        "title": "Do the tests pass?"
       }
      ]
@@ -12018,7 +12737,7 @@
      "title": "Recent",
      "rows": [
       {
-       "id": "0000001a000000000000000000000000",
+       "id": "0000001b000000000000000000000000",
        "title": "Do the tests pass?",
        "mark": "running",
        "said": "Running a command"
@@ -12026,13 +12745,13 @@
      ]
     },
     {
-     "id": "p-00000000003a",
+     "id": "p-00000000003c",
      "title": "recipe-box",
      "note": "C:\\dev\\recipe-box",
      "new": "New conversation",
      "rows": [
       {
-       "id": "0000001a000000000000000000000000",
+       "id": "0000001b000000000000000000000000",
        "title": "Do the tests pass?",
        "mark": "running",
        "said": "Running a command"

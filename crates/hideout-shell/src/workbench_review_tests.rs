@@ -469,6 +469,5 @@ fn renders_the_workbench_for_review() {
 mod engines;
 #[path = "workbench_projects_tests.rs"]
 mod projects;
-
 #[path = "workbench_terminal_tests.rs"]
 mod terminal;

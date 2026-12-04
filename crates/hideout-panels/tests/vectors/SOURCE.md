@@ -45,5 +45,9 @@ message (it still shows the empty conversation's line); `pages.cc_writing_again`
 reply after the page came on screen again. No approval card for Claude Code: that is not built.
 `vulpes.json` and `vulpes.module.toml` were compared with `a8c74ed` and are unchanged.
 
+`workbench-terminal.json` is what Thicket at `df74c73` (Arete#753 as merged) really sends for the
+Terminal pane and command cards; see `SOURCE-terminal.md`. `vulpes.json` and `vulpes.module.toml`
+were compared with `df74c73` and are the same.
+
 The file names keep `vulpes`. The manifest's id is `thicket`; the vector's `module` field is still
 `vulpes`. Tests use `thicket` and cover the old id `vulpes`, which Hideout still accepts.

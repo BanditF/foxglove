@@ -217,7 +217,7 @@ fn thickets_terminal_pages_are_taken_as_sent() {
     }
 }
 
-const PAGES: usize = 34;
+const PAGES: usize = 35;
 
 #[test]
 fn stop_run_and_the_cards_buttons_are_inside_the_window() {
@@ -225,10 +225,17 @@ fn stop_run_and_the_cards_buttons_are_inside_the_window() {
         for name in ["running", "running_long", "busy", "claude_running"] {
             let mut b = shown(&format!("stop-{name}-{tag}"), name, size);
             b.terminal();
-            assert!(b.inside("Stop"), "{name} {tag}: {:?}", b.bounds("Stop"));
+            let stop = "Stop command";
+            assert!(b.inside(stop), "{name} {tag}: {:?}", b.bounds(stop));
             assert!(b.inside("Run"), "{name} {tag}: {:?}", b.bounds("Run"));
         }
-        for name in ["card_short", "card_4k", "card_too_long", "card_unbroken"] {
+        for name in [
+            "card_short",
+            "card_long",
+            "card_4k",
+            "card_too_long",
+            "card_unbroken",
+        ] {
             let b = shown(&format!("card-{name}-{tag}"), name, size);
             assert!(b.inside("Deny"), "{name} {tag}: {:?}", b.bounds("Deny"));
             assert_eq!(
@@ -241,6 +248,18 @@ fn stop_run_and_the_cards_buttons_are_inside_the_window() {
                 assert!(b.controls("Allow").is_empty());
                 assert!(b.controls("Always allow this command").is_empty());
             }
+        }
+    }
+}
+
+#[test]
+fn a_command_that_did_not_start_can_be_run_again_from_the_window() {
+    for (size, tag) in [(WIDE, "wide"), (NARROW, "narrow")] {
+        for name in ["no_powershell", "wont_start"] {
+            let mut b = shown(&format!("again-{name}-{tag}"), name, size);
+            b.terminal();
+            let again = "Run again";
+            assert!(b.inside(again), "{name} {tag}: {:?}", b.bounds(again));
         }
     }
 }
@@ -280,7 +299,7 @@ fn the_command_field_and_run_share_a_line_down_to_360_points() {
         println!("{tag}: field {width:?}, Run {:?}", b.bounds("Run"));
         assert!(width.is_some_and(|w| w >= 120.0), "{tag}: {width:?}");
         assert!(b.inside("Run"), "{tag}");
-        assert!(b.inside("Stop"), "{tag}");
+        assert!(b.inside("Stop command"), "{tag}");
     }
 }
 
@@ -348,6 +367,8 @@ const SCENES: &[Scene] = &[
     ("wont-start", "wont_start", WIDE, &[T]),
     ("folder-gone", "folder_gone", WIDE, &[T]),
     ("card-short", "card_short", WIDE, &[T]),
+    ("card-long", "card_long", WIDE, &[T]),
+    ("card-long-whole", "card_long", LONG, &[T]),
     ("card-4k", "card_4k", WIDE, &[T]),
     ("card-4k-whole", "card_4k", LONG, &[T]),
     ("card-too-long", "card_too_long", WIDE, &[T]),
@@ -377,6 +398,7 @@ const SCENES: &[Scene] = &[
     ("narrow-exit-1", "finished_fail", NARROW, &[T]),
     ("narrow-earlier", "earlier", (760, 1500), &[T]),
     ("narrow-card-short", "card_short", NARROW, &[]),
+    ("narrow-card-long", "card_long", NARROW, &[]),
     ("narrow-card-4k", "card_4k", NARROW, &[]),
     ("narrow-card-too-long", "card_too_long", NARROW, &[]),
     ("narrow-tool-lines", "tool_lines", NARROW, &[]),
