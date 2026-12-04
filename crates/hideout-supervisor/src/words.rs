@@ -972,6 +972,45 @@ pub fn rebuilt_said(name: &str) -> String {
     format!("{name} rebuilt and restarted")
 }
 
+// ---- Restart, on the row of a running app whose rebuilds are kept -----------------------------
+
+/// The row's button.
+pub const RESTART: &str = "Restart";
+
+/// The button's accessible name.
+pub fn restart_app(name: &str) -> String {
+    format!("Restart {name}")
+}
+
+/// The row's state line after that restart, until the next state change. `at` as in
+/// [`restarted_row`].
+pub fn hand_restarted_row(at: Option<&str>) -> String {
+    match at.filter(|t| !t.is_empty()) {
+        Some(at) => format!("On \u{b7} Restarted at {at}"),
+        None => "On \u{b7} Restarted".to_string(),
+    }
+}
+
+/// What a screen reader is told, once per such restart.
+pub fn hand_restarted_said(name: &str) -> String {
+    format!("{name} restarted")
+}
+
+/// The line under a running app whose Restart did nothing: its program didn't pass the check.
+pub fn restart_refused(name: &str) -> String {
+    format!("Hideout couldn't restart {name}, so the running copy stays. Build it again, then choose Restart.")
+}
+
+/// The same, when the program there now needs the user's OK.
+pub fn restart_refused_needs_ok(name: &str) -> String {
+    format!("{name}'s program needs your OK, so the running copy stays. Choose Turn off under More actions, then turn it on to review.")
+}
+
+/// The same, when developer mode or the app's dev folder no longer keeps its rebuilds.
+pub fn restart_refused_not_kept(name: &str) -> String {
+    format!("Hideout no longer keeps {name}'s rebuilds, so the running copy stays. Check developer mode and the app's folder in Settings > Developer.")
+}
+
 // ---- A turn-off that changes how a running app is contained (#1451) ----------------------------
 // The app is restarted so the change applies now. The noun is "app".
 
@@ -1736,6 +1775,28 @@ mod tests {
             assert!(!s.to_lowercase().contains("module"), "module in {s:?}");
         }
         assert_eq!(RESTARTING_PLANNED, "Restarting\u{2026}");
+        assert_eq!(
+            (RESTART, restart_app("hello").as_str()),
+            ("Restart", "Restart hello")
+        );
+        assert_eq!(
+            hand_restarted_row(Some("14:05")),
+            "On \u{b7} Restarted at 14:05"
+        );
+        assert_eq!(hand_restarted_row(Some("")), "On \u{b7} Restarted");
+        // Every refusal says the running copy stays and what to do next, in plain words.
+        for s in [
+            restart_refused("hello"),
+            restart_refused_needs_ok("hello"),
+            restart_refused_not_kept("hello"),
+        ] {
+            assert!(s.contains("the running copy stays"), "{s:?}");
+            assert!(s.contains("hoose ") || s.contains("Check "), "{s:?}");
+            let low = s.to_lowercase();
+            for no in ["module", "provider", "runner", "grant", "hash", "manifest"] {
+                assert!(!low.contains(no), "{no} in {s:?}");
+            }
+        }
         assert_eq!(restarting_row(0, 1), "Restarting, try 2 of 5");
         assert_eq!(restarting_row(4, 4), "Restarting in 4 s, try 5 of 5");
         assert_eq!(

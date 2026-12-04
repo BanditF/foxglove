@@ -107,6 +107,9 @@ pub trait Actions {
     fn force_update(&self, id: &str);
     /// Review on "Update waiting for you" after the user's Allow: the swap runs.
     fn review(&self, _id: &str) {}
+    /// **Restart** on a running app whose rebuilds are kept
+    /// ([`hideout_supervisor::driver::Supervisor::restart`]).
+    fn restart(&self, _id: &str) {}
     /// "Remove from Hideout..." after the user's confirm: the module is stopped if it runs
     /// and the registry forgets it ([`hideout_supervisor::driver::Supervisor::remove`]).
     /// Its own settings and files are never deleted.
@@ -323,6 +326,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     }
     fn review(&self, id: &str) {
         hideout_supervisor::driver::Supervisor::review(self, id)
+    }
+    fn restart(&self, id: &str) {
+        hideout_supervisor::driver::Supervisor::restart(self, id)
     }
     fn remove(&self, id: &str) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::remove(self, id)
@@ -721,6 +727,12 @@ impl ModulesPage {
                 }
                 (Does::GoBack, Some(a)) => {
                     a.go_back(&id);
+                    false
+                }
+                (Does::Restart, Some(a)) => {
+                    a.restart(&id);
+                    // The button goes while the app restarts: the row keeps the focus.
+                    self.focus_row = Some(id);
                     false
                 }
                 // A held settings file is not waited for here (#1553): the row says
@@ -1782,18 +1794,23 @@ impl ModulesPage {
             let applied = r.restarted_said.as_ref().map(|_| {
                 let fact =
                     |k: &str| facts(&format!("module.{}.{k}", r.id)).filter(|v| !v.is_null());
-                ["restarted", "relaunched"]
-                    .iter()
-                    .find_map(|k| fact(k).map(|v| format!("{k} {v}")))
-                    // A stop: one key per reason it was stopped for.
-                    .unwrap_or_else(|| {
-                        let said = |k| fact(k).and_then(|v| v.as_str().map(str::to_string));
-                        format!(
-                            "stopped {} {}",
-                            said("failed").unwrap_or_default(),
-                            said("earlier").unwrap_or_default()
-                        )
-                    })
+                [
+                    "restart_refused",
+                    "restarted",
+                    "relaunched",
+                    "hand_restarted",
+                ]
+                .iter()
+                .find_map(|k| fact(k).map(|v| format!("{k} {v}")))
+                // A stop: one key per reason it was stopped for.
+                .unwrap_or_else(|| {
+                    let said = |k| fact(k).and_then(|v| v.as_str().map(str::to_string));
+                    format!(
+                        "stopped {} {}",
+                        said("failed").unwrap_or_default(),
+                        said("earlier").unwrap_or_default()
+                    )
+                })
             });
             let said = r.rebuilt_said.as_ref().or(r.restarted_said.as_ref());
             match (at.or(applied), said) {
@@ -2348,6 +2365,9 @@ mod tests {
         }
         fn go_back(&self, id: &str) {
             self.0.borrow_mut().push(format!("go-back {id}"));
+        }
+        fn restart(&self, id: &str) {
+            self.0.borrow_mut().push(format!("restart {id}"));
         }
         fn turn_off(&self, id: &str) -> Result<(), String> {
             self.0.borrow_mut().push(format!("turn-off {id}"));
@@ -3764,6 +3784,21 @@ mod tests {
             let add = "Add".to_string();
             assert!(texts.contains(&add), "{name}: {texts:?}");
         }
+    }
+
+    /// A press on Restart asks the supervisor for that app's restart and nothing else.
+    #[test]
+    fn restart_asks_the_supervisor_to_restart_that_app() {
+        use crate::discover::tests::GADGET;
+        let (mut page, _) = changed_page("restart-press", true, true);
+        let log = Log::default();
+        page.actions = Some(Box::new(log.clone()));
+        page.on_click(hideout_shell::modules_list::Click::Primary(
+            GADGET.into(),
+            hideout_shell::modules_list::Does::Restart,
+        ));
+        assert_eq!(*log.0.borrow(), [format!("restart {GADGET}")]);
+        assert_eq!(page.focus_row.as_deref(), Some(GADGET));
     }
 
     /// A supervisor whose Off can't be saved and whose start fails.

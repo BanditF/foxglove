@@ -349,6 +349,18 @@ pub enum Ev {
     Rebuilt {
         id: String,
     },
+    /// **Restart** on the row of a running app whose rebuilds are kept. The driver already ran
+    /// the whole start check and pinned the program. The running copy is stopped by a planned
+    /// exit and the program starts again; nothing counts as a crash.
+    RestartByHand {
+        id: String,
+    },
+    /// A **Restart** press whose start check failed: `line` shows under the row while the app
+    /// keeps running (`module.<id>.restart_refused`). `None` takes the line away.
+    RestartRefused {
+        id: String,
+        line: Option<String>,
+    },
     /// A turn-off changed how the app is contained (#1451). What runs of it was started as it
     /// was allowed before: it is ended and started again as it is allowed now, at once (never
     /// held for a game). `instance: Some` is the driver's check right after a start and counts
@@ -498,6 +510,13 @@ struct Slot {
     relaunch: bool,
     /// `module.<id>.relaunched` is published now; the next state other than Running clears it.
     relaunch_shown: bool,
+    /// A **Restart** press is under way: the next Running says so
+    /// (`module.<id>.hand_restarted`). A later cause replaces it.
+    hand_restart: bool,
+    /// `module.<id>.hand_restarted` is published now; the next state other than Running clears it.
+    hand_shown: bool,
+    /// `module.<id>.restart_refused` is published now; any change of state clears it.
+    refused_shown: bool,
     /// A look at the earlier copy is under way (#1534): whether the app starts when the copy
     /// turns out to be gone.
     checking: Option<bool>,
@@ -904,7 +923,14 @@ impl Policy {
         // #1451: the "Restarted to apply your change" line follows the same rule. The two
         // flags are never set together, so the two lines never show together.
         let on_the_way = matches!(state, State::Starting | State::Restarting | State::Updating);
-        if state == State::Running && s.rebuilt_restart {
+        if std::mem::take(&mut s.refused_shown) {
+            publish(out, format!("module.{id}.restart_refused"), Value::Null);
+        }
+        if state == State::Running && s.hand_restart {
+            s.hand_restart = false;
+            s.hand_shown = true;
+            publish(out, format!("module.{id}.hand_restarted"), json!(true));
+        } else if state == State::Running && s.rebuilt_restart {
             s.rebuilt_restart = false;
             s.rebuilt_shown = true;
             publish(out, format!("module.{id}.rebuilt"), json!(true));
@@ -919,6 +945,7 @@ impl Policy {
         } else if state != State::Running {
             if state != State::Starting && state != State::Restarting {
                 s.rebuilt_restart = false;
+                s.hand_restart = false;
             }
             if !on_the_way {
                 s.applied_restart = false;
@@ -926,6 +953,10 @@ impl Policy {
             // Idle: an app that starts at its first use hasn't had its next start yet.
             if !on_the_way && state != State::Idle {
                 s.relaunch = false;
+            }
+            if s.hand_shown {
+                s.hand_shown = false;
+                publish(out, format!("module.{id}.hand_restarted"), Value::Null);
             }
             if s.relaunch_shown {
                 s.relaunch_shown = false;
@@ -958,6 +989,7 @@ impl Policy {
         if how == Applied::Restarted {
             s.applied_restart = true;
             s.rebuilt_restart = false;
+            s.hand_restart = false;
             s.relaunch = false;
         }
         out.push(Cmd::Applied { id: id.into(), how });
@@ -1009,6 +1041,7 @@ impl Policy {
             s.adopt_by = None;
             // The later cause is the one the row names.
             s.rebuilt_restart = false;
+            s.hand_restart = false;
             s.applied_restart = false;
             let swapping = s
                 .update
@@ -1313,6 +1346,9 @@ impl Policy {
                     applied_shown: false,
                     relaunch: false,
                     relaunch_shown: false,
+                    hand_restart: false,
+                    hand_shown: false,
+                    refused_shown: false,
                     checking: None,
                     run_restarts: 0,
                     restart_at: None,
@@ -1821,6 +1857,8 @@ impl Policy {
             }
             Ev::Round { on } => self.round(on, now, &mut out),
             Ev::Rebuilt { id } => self.rebuilt(&id, now, &mut out),
+            Ev::RestartByHand { id } => self.restart_by_hand(&id, now, &mut out),
+            Ev::RestartRefused { id, line } => self.restart_refused(&id, line, &mut out),
             Ev::Reapply { id, instance } => self.reapply(&id, instance, now, &mut out),
             Ev::StopUnapplied { id } => self.stop_unapplied(&id, now, &mut out),
             Ev::StartNormally => {
@@ -2325,6 +2363,7 @@ impl Policy {
         s.rebuild_held_noted = false;
         s.rebuilt_restart = true;
         // The later cause is the one the row names (#1451).
+        s.hand_restart = false;
         s.applied_restart = false;
         s.relaunch = false;
         s.rebuilds.push_back(now);
@@ -2345,6 +2384,58 @@ impl Policy {
                 self.note(id, now, "new build; started with a fresh count".into());
                 self.start_by_hand(id, false, out);
             }
+        }
+    }
+
+    /// **Restart** on a running app (the driver's start check passed): the planned exit a
+    /// rebuild uses, with no crash, planned exit or rebuild counted. Held (nothing happens)
+    /// unless the app runs with no swap, update or other stop under way.
+    fn restart_by_hand(&mut self, id: &str, now: Instant, out: &mut Vec<Cmd>) {
+        let held = self.held(id);
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        if !s.enabled
+            || held
+            || s.withdrawn.is_some()
+            || s.quarantined
+            || s.needs_hub
+            || s.state != State::Running
+            || s.ended
+            || s.update.is_some()
+            || s.then_launch
+            || s.applying
+        {
+            return;
+        }
+        s.hand_restart = true;
+        // The later cause is the one the row names (#1451).
+        s.rebuilt_restart = false;
+        s.applied_restart = false;
+        s.relaunch = false;
+        s.then_launch = true;
+        s.exit_by = Some(now + EXIT_AFTER_PIPE);
+        self.note(id, now, "Restart chosen; restarting".into());
+        self.set_state(id, State::Restarting, None, out);
+        out.push(Cmd::Exit { id: id.into() });
+    }
+
+    /// [`Ev::RestartRefused`]: the line shows only under an app that still runs.
+    fn restart_refused(&mut self, id: &str, line: Option<String>, out: &mut Vec<Cmd>) {
+        let Some(s) = self.slots.get_mut(id) else {
+            return;
+        };
+        let key = format!("module.{id}.restart_refused");
+        match line {
+            Some(l) if s.state == State::Running => {
+                s.refused_shown = true;
+                publish(out, key, Value::String(l));
+            }
+            None if s.refused_shown => {
+                s.refused_shown = false;
+                publish(out, key, Value::Null);
+            }
+            _ => {}
         }
     }
 
@@ -2652,6 +2743,8 @@ fn history_line(ev: &Ev, p: &Policy) -> Option<(String, String)> {
         Ev::Idle { id } => (id.clone(), "module.idle".into()),
         // `rebuilt` and `reapply` leave their own lines (or none, when they do nothing).
         Ev::Rebuilt { .. } | Ev::Reapply { .. } | Ev::StopUnapplied { .. } => return None,
+        // So does a Restart press; a refused one is the driver's log line.
+        Ev::RestartByHand { .. } | Ev::RestartRefused { .. } => return None,
         Ev::Known { .. }
         | Ev::Activate { .. }
         | Ev::StartNormally
@@ -4338,6 +4431,112 @@ mod rebuild_tests {
         let (id, instance) = (ID.to_string(), 1);
         assert!(c.contains(&Cmd::KillInstance { id, instance }));
         assert_eq!(p.crashes(ID, t), 0);
+    }
+
+    fn by_hand(p: &mut Policy, t: Instant) -> Vec<Cmd> {
+        p.handle(Ev::RestartByHand { id: ID.into() }, t)
+    }
+
+    fn named_fact(c: &[Cmd], name: &str) -> Option<Value> {
+        c.iter().rev().find_map(|c| match c {
+            Cmd::Publish { key, value } if key == &format!("module.{ID}.{name}") => {
+                Some(value.clone())
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_restart_press_exits_then_launches_and_counts_nothing() {
+        let (mut p, t) = (Policy::new(), Instant::now());
+        running(&mut p, t);
+        let c = by_hand(&mut p, t);
+        assert!(c.contains(&Cmd::Exit { id: ID.into() }), "{c:?}");
+        assert_eq!(launches(&c), 0, "it starts when the old one is gone");
+        assert_eq!(p.state(ID), Some(State::Restarting));
+        assert!(by_hand(&mut p, t).is_empty(), "a second press does nothing");
+        let c = p.handle(
+            Ev::Exited {
+                id: ID.into(),
+                instance: 1,
+                code: 1,
+            },
+            t,
+        );
+        assert_eq!(launches(&c), 1);
+        assert_eq!(p.crashes(ID, t), 0, "no crash counted");
+        assert_eq!(named_fact(&c, "hand_restarted"), None, "not before it runs");
+        p.handle(
+            Ev::Started {
+                id: ID.into(),
+                instance: 2,
+            },
+            t,
+        );
+        let c = p.handle(Ev::Ready { id: ID.into() }, t);
+        assert_eq!(named_fact(&c, "hand_restarted"), Some(json!(true)));
+        assert_eq!(named_fact(&c, "rebuilt"), None);
+        // The next other state takes the line away.
+        let c = p.handle(Ev::Disable { id: ID.into() }, t);
+        assert_eq!(named_fact(&c, "hand_restarted"), Some(Value::Null));
+    }
+
+    #[test]
+    fn a_restart_press_is_held_unless_the_app_just_runs() {
+        let t = Instant::now();
+        // Nothing known, off, waiting after a crash, and a rebuild's restart under way.
+        let mut p = Policy::new();
+        assert!(by_hand(&mut p, t).is_empty());
+        running(&mut p, t);
+        p.handle(Ev::Disable { id: ID.into() }, t);
+        assert!(by_hand(&mut p, t).is_empty(), "off");
+        let mut p = Policy::new();
+        running(&mut p, t);
+        p.handle(
+            Ev::Exited {
+                id: ID.into(),
+                instance: 1,
+                code: 1,
+            },
+            t,
+        );
+        assert!(by_hand(&mut p, t).is_empty(), "waiting after a crash");
+        let mut p = Policy::new();
+        running(&mut p, t);
+        rebuilt(&mut p, t);
+        assert!(by_hand(&mut p, t).is_empty(), "a swap is under way");
+        // An update under way holds it too.
+        let mut p = Policy::new();
+        running(&mut p, t);
+        p.slots.get_mut(ID).unwrap().applying = true;
+        assert!(by_hand(&mut p, t).is_empty(), "a change is being applied");
+        assert_eq!(p.state(ID), Some(State::Running));
+    }
+
+    #[test]
+    fn a_refused_restart_shows_its_line_only_while_the_app_runs() {
+        let (mut p, t) = (Policy::new(), Instant::now());
+        running(&mut p, t);
+        let refused = |p: &mut Policy, line: Option<&str>| {
+            p.handle(
+                Ev::RestartRefused {
+                    id: ID.into(),
+                    line: line.map(String::from),
+                },
+                t,
+            )
+        };
+        assert!(refused(&mut p, None).is_empty());
+        let c = refused(&mut p, Some("no"));
+        assert_eq!(named_fact(&c, "restart_refused"), Some(json!("no")));
+        assert_eq!(c.len(), 1, "nothing is stopped or started: {c:?}");
+        assert_eq!(p.state(ID), Some(State::Running));
+        let c = refused(&mut p, None);
+        assert_eq!(named_fact(&c, "restart_refused"), Some(Value::Null));
+        refused(&mut p, Some("no"));
+        let c = by_hand(&mut p, t);
+        assert_eq!(named_fact(&c, "restart_refused"), Some(Value::Null));
+        assert!(refused(&mut p, Some("late")).is_empty(), "not running");
     }
 
     #[test]

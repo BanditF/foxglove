@@ -2751,6 +2751,15 @@ supervisor beside the state:
 - **`module.<id>.relaunched` (v1.25 clarification, #1534):** set once a module runs again after
   the restarted hub ended it because it couldn't take it back: the local time of day as text, or
   `true` when the time isn't known. `null` at its next change of state.
+- **`module.<id>.rebuilt` (clarification):** set once a module runs again after the hub
+  restarted it for a rebuild in its dev folder: the local time of day as text. `null` at its next
+  change of state.
+- **`module.<id>.hand_restarted` (clarification, #1699):** set once a module runs again after the
+  user chose **Restart** on its Apps row: the local time of day as text, or `true` when the time
+  isn't known. `null` at its next change of state.
+- **`module.<id>.restart_refused` (clarification, #1699):** the line under a running module's row
+  after a **Restart** whose check before the stop failed; the running copy stays. `null` at the
+  next press and at its next change of state.
 - **`module.<id>.revoked` (v1.6):** `{version, reason}` once an accepted catalog revoked the
   version that was running (§12.4): `reason` is the catalog's `reason` text, as its publisher
   wrote it (it may be empty). The hub stops the module and ends the leases it held (§8.5).

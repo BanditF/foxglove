@@ -982,6 +982,22 @@ pub fn rebuild_preflight(
     settled_sha256: &str,
 ) -> Result<crate::pin::Pin, String> {
     rebuild_gate(reg, id, running_sha256, settled_sha256).map_err(String::from)?;
+    // `rebuild_gate` above proved an enrolled dev folder: its pin may be renamed aside.
+    let (pin, run) = pin_dev_program(reg, id)?;
+    if !pin.sha256.eq_ignore_ascii_case(settled_sha256) {
+        return Err("superseded: the file is not the build that settled".into());
+    }
+    if running_sha256.is_some_and(|r| r.eq_ignore_ascii_case(&pin.sha256)) {
+        return Err("it is the build already running".into());
+    }
+    dev_pin_allowed(reg, id, &pin, &run).map_err(|(_, why)| why)?;
+    Ok(pin)
+}
+
+/// The first half of a start check before a stop: not withdrawn, `pre_launch` passes, and the
+/// program is there and pinned. Only for an app already proved enrolled in a dev folder.
+/// Returns the pin and the launch's `run`.
+fn pin_dev_program(reg: &Registry, id: &str) -> Result<(crate::pin::Pin, Vec<String>), String> {
     if reg.revocation_of(id).is_some() {
         return Err("this version was withdrawn".into());
     }
@@ -991,23 +1007,68 @@ pub fn rebuild_preflight(
     if !exe.exists() {
         return Err(format!("the new build is not there: {}", exe.display()));
     }
-    // `rebuild_gate` above proved an enrolled dev folder: its pin may be renamed aside.
     let pin = crate::pin::Pin::open_dev(&exe)
         .map_err(|e| format!("the new build can't be read yet: {}: {e}", exe.display()))?;
-    if !pin.sha256.eq_ignore_ascii_case(settled_sha256) {
-        return Err("superseded: the file is not the build that settled".into());
-    }
-    if running_sha256.is_some_and(|r| r.eq_ignore_ascii_case(&pin.sha256)) {
-        return Err("it is the build already running".into());
-    }
+    Ok((pin, run))
+}
+
+/// The second half: what the user allowed still covers the pinned bytes.
+fn dev_pin_allowed(
+    reg: &Registry,
+    id: &str,
+    pin: &crate::pin::Pin,
+    run: &[String],
+) -> Result<(), (NoRestart, String)> {
     // No start is counted here, so an app whose OK is for one run never passes: its next start
     // asks again.
     if let Some(why) = reg.binding_void_launch(id, &pin.path, &pin.sha256, &run[1..], false) {
-        return Err(format!("the new build would need your OK ({why:?})"));
+        return Err((
+            NoRestart::NeedsOk,
+            format!("the new build would need your OK ({why:?})"),
+        ));
     }
     if let Some(why) = reg.pinned_files_void(id, &pin.path, &pin.sha256) {
-        return Err(format!("the new build is not the checked file: {why}"));
+        return Err((
+            NoRestart::Failed,
+            format!("the new build is not the checked file: {why}"),
+        ));
     }
+    Ok(())
+}
+
+/// Why a **Restart** press stops nothing: which line the row shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRestart {
+    /// Developer mode is off, or the app's rebuilds are no longer kept.
+    NotKept,
+    /// The program there now needs the user's OK.
+    NeedsOk,
+    /// Anything else, a program that can't be read included.
+    Failed,
+}
+
+/// The whole start check of a **Restart** press, run BEFORE the running copy is asked to stop,
+/// as [`rebuild_preflight`] but for whatever program is there now (usually the build that runs).
+/// The user's own press, so "Restart apps after a rebuild" doesn't matter. Read-only on the
+/// registry; fails closed. The error is the reason and its log text.
+pub fn restart_preflight(reg: &Registry, id: &str) -> Result<crate::pin::Pin, (NoRestart, String)> {
+    if reg.binding_void(id).is_some() {
+        // `binding_void` answers the same for a program that is not there or can't be read just
+        // now (a build under way). That one needs no OK, and turning the app off would only stop
+        // the running copy.
+        if let Err(why) = reg.current_program(id) {
+            return Err((
+                NoRestart::Failed,
+                format!("the program can't be read: {why:?}"),
+            ));
+        }
+        return Err((NoRestart::NeedsOk, "the program needs your OK".into()));
+    }
+    if let Err(why) = rebuild_gate(reg, id, None, "") {
+        return Err((NoRestart::NotKept, why.into()));
+    }
+    let (pin, run) = pin_dev_program(reg, id).map_err(|why| (NoRestart::Failed, why))?;
+    dev_pin_allowed(reg, id, &pin, &run)?;
     Ok(pin)
 }
 
@@ -1898,6 +1959,81 @@ impl Supervisor {
                     },
                 );
             }
+        }
+        // The timer learns of the pin's expiry.
+        let _ = self.0.nudge.lock().unwrap().send(());
+        self.run(cmds);
+        self.0.lab.stepped();
+    }
+
+    /// **Restart** on a dev app's row. The check reads and hashes the program, so it runs off
+    /// the caller's thread.
+    pub fn restart(&self, id: &str) {
+        let me = self.clone();
+        let asked = id.to_string();
+        let started = std::thread::Builder::new()
+            .name("restart-chosen".into())
+            .spawn(move || me.restart_now(&asked));
+        if let Err(why) = started {
+            log::warn!("restart {id}: {why}; checked on the caller's thread");
+            self.restart_now(id);
+        }
+    }
+
+    /// [`Supervisor::restart`], on this thread. As for a rebuild, the whole start check runs and
+    /// the program is pinned BEFORE anything is stopped: a failed check leaves the running copy
+    /// and puts one line under its row.
+    pub fn restart_now(&self, id: &str) {
+        if self.off_pending(id) {
+            return;
+        }
+        // An earlier refusal's line goes while this press is checked.
+        self.feed(Ev::RestartRefused {
+            id: id.into(),
+            line: None,
+        });
+        let mut name = None;
+        let checked = Registry::open_from_env(&self.0.home)
+            .map_err(|e| (NoRestart::Failed, format!("registry not read: {e:?}")))
+            .and_then(|reg| {
+                name = Some(reg.module_name(id));
+                restart_preflight(&reg, id)
+            });
+        let pin = match checked {
+            Ok(p) => Arc::new(p),
+            Err((kind, why)) => {
+                log::info!("restart {id}: not done, the running copy stays: {why}");
+                let name = name.as_deref().unwrap_or("the app");
+                let line = match kind {
+                    NoRestart::NotKept => words::restart_refused_not_kept(name),
+                    NoRestart::NeedsOk => words::restart_refused_needs_ok(name),
+                    NoRestart::Failed => words::restart_refused(name),
+                };
+                self.feed(Ev::RestartRefused {
+                    id: id.into(),
+                    line: Some(line),
+                });
+                return;
+            }
+        };
+        let cmds = self
+            .0
+            .policy
+            .lock()
+            .unwrap()
+            .handle(Ev::RestartByHand { id: id.into() }, Instant::now());
+        // The pin is kept only when this press stops something: its launch takes it.
+        if cmds
+            .iter()
+            .any(|c| matches!(c, Cmd::Exit { id: i } if i == id))
+        {
+            self.0.prepared.lock().unwrap().insert(
+                id.into(),
+                Prepared {
+                    pin,
+                    at: Instant::now(),
+                },
+            );
         }
         // The timer learns of the pin's expiry.
         let _ = self.0.nudge.lock().unwrap().send(());
@@ -3389,14 +3525,18 @@ impl Supervisor {
                     }
                 }
                 // The policy has no clock: a `rebuilt` true becomes the local time of day. So
-                // does a `restarted` (#1451) or `relaunched` (#1534) true, which stays `true`
+                // does a `restarted` (#1451), `relaunched` (#1534) or `hand_restarted` (the
+                // user's Restart) true, which stays `true`
                 // when the time is not known: the row then names no time.
                 Cmd::Publish { key, value } => {
                     let value = if value != Value::Bool(true) {
                         value
                     } else if key.ends_with(".rebuilt") {
                         Value::String(local_clock())
-                    } else if key.ends_with(".restarted") || key.ends_with(".relaunched") {
+                    } else if key.ends_with(".restarted")
+                        || key.ends_with(".relaunched")
+                        || key.ends_with(".hand_restarted")
+                    {
                         Some(local_clock())
                             .filter(|t| !t.is_empty())
                             .map_or(value, Value::String)

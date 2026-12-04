@@ -77,6 +77,8 @@ pub enum Does {
     /// The menu's **Start again** on a row stopped with its Off not saved (#1553): turns the
     /// app on. Not the ladder's [`Does::StartAgain`].
     StartAgainOn,
+    /// A running app whose rebuilds are kept ([`Installed::dev`]): Restart.
+    Restart,
 }
 
 /// The row menu's button (its accessible name is "More actions for <module>").
@@ -522,7 +524,8 @@ pub struct Row {
     /// What the shell announces once when a rebuild restart finishes; None otherwise.
     pub rebuilt_said: Option<String>,
     /// What the shell announces once after a turn-off restarted the app to apply it, or
-    /// stopped it because it couldn't be restarted; None otherwise. Never with `rebuilt_said`.
+    /// stopped it because it couldn't be restarted, or after **Restart** (done or refused);
+    /// None otherwise. Never with `rebuilt_said`.
     pub restarted_said: Option<String>,
     /// The state in plain words (never an id).
     pub state: String,
@@ -544,7 +547,8 @@ pub struct Row {
     pub turn_on_note: Option<String>,
     /// A withdrawn row's Check for updates (`module.<id>.check`): the muted line under the
     /// row ("Checking Art's source\u{2026}", nothing newer, couldn't check); None before a check
-    /// and once a new version moves the row on.
+    /// and once a new version moves the row on. On a running dev app, why its Restart did
+    /// nothing (`module.<id>.restart_refused`).
     pub check_note: Option<String>,
     /// A check is running and the button is disabled. A withdrawn row's reads
     /// "Checking\u{2026}"; the **Try again** of a look at an earlier copy (#1534) keeps its
@@ -691,9 +695,12 @@ pub fn off_unsaved_words(r: &mut Row, folder: &str) {
     }
 }
 
-/// Turn on, Turn off and Update in Hideout: the buttons a search locks.
+/// Turn on, Turn off, Update in Hideout and Restart: the buttons a search locks.
 fn toggles(d: Does) -> bool {
-    matches!(d, Does::TurnOn | Does::TurnOff | Does::UpdateInHideout)
+    matches!(
+        d,
+        Does::TurnOn | Does::TurnOff | Does::UpdateInHideout | Does::Restart
+    )
 }
 
 /// Seconds left of a `restarting` module's backoff, counted from when its
@@ -827,6 +834,13 @@ pub fn row_changed_older(
     let relaunched_line = relaunched
         .as_ref()
         .map(|at| words::relaunched_row(at.as_deref()));
+    // The user's Restart finished (`module.<id>.hand_restarted`), or did nothing and says why
+    // (`module.<id>.restart_refused`).
+    let by_hand = clock("hand_restarted");
+    let by_hand_line = by_hand
+        .as_ref()
+        .map(|at| words::hand_restarted_row(at.as_deref()));
+    let refused = get("restart_refused").filter(|_| state.as_deref() == Some("running"));
     // #1534: a copy from before a Hideout restart that was neither taken back nor ended
     // (`module.<id>.earlier`): why, or "checking" while Hideout looks again. A reason not known
     // here reads as not checked.
@@ -912,7 +926,10 @@ pub fn row_changed_older(
         // couldn't reconnect; one line shows at a time.
         None | Some("running") => (
             match (
-                restarted_line.as_ref().or(relaunched_line.as_ref()),
+                restarted_line
+                    .as_ref()
+                    .or(relaunched_line.as_ref())
+                    .or(by_hand_line.as_ref()),
                 get("rebuilt").filter(|t| !t.is_empty()),
             ) {
                 (Some(line), _) => line.clone(),
@@ -920,7 +937,9 @@ pub fn row_changed_older(
                 (None, None) => "On".into(),
             },
             false,
-            None,
+            // Only an app that is on and really runs, and whose rebuilds are kept.
+            primary(words::RESTART, Does::Restart)
+                .filter(|_| m.dev && m.enabled && state.as_deref() == Some("running")),
         ),
         Some("starting") => ("Starting\u{2026}".into(), false, None),
         Some("updating") => (words::UPDATING.into(), false, None),
@@ -1062,7 +1081,8 @@ pub fn row_changed_older(
             Some("failed") => Some(words::COULDNT_CHECK.to_string()),
             _ => None,
         })
-        .flatten();
+        .flatten()
+        .or_else(|| refused.clone());
     let mut row = Row {
         removal: None,
         turn_on_note: None,
@@ -1096,10 +1116,14 @@ pub fn row_changed_older(
         rebuilt_said: on
             .then(|| get("rebuilt").filter(|t| !t.is_empty()))
             .flatten()
-            .filter(|_| restarted.is_none() && relaunched.is_none())
+            .filter(|_| restarted.is_none() && relaunched.is_none() && refused.is_none())
             .map(|_| words::rebuilt_said(&m.name)),
         // Only with its line on the row: what is announced is what can be read.
-        restarted_said: if restarted_line.as_ref() == Some(&words) {
+        restarted_said: if refused.is_some() {
+            refused.clone()
+        } else if by_hand_line.as_ref() == Some(&words) {
+            Some(words::hand_restarted_said(&m.name))
+        } else if restarted_line.as_ref() == Some(&words) {
             Some(words::restarted_said(&m.name))
         } else if relaunch_shown {
             Some(words::relaunched_said(&m.name))
@@ -1574,7 +1598,9 @@ pub fn page_ui_with_head(
                             }
                             // Asked by the page (after an update): a row with no main button
                             // yet (the app is starting) takes it on Open, the stable widget.
-                            if r.primary.is_none() {
+                            // So does a row whose button is Restart: a held or doubled Enter
+                            // restarts nothing.
+                            if r.primary.as_ref().is_none_or(|p| p.does == Does::Restart) {
                                 let want = focus_row_id();
                                 if ui.data(|d| d.get_temp::<String>(want)).as_deref()
                                     == Some(r.id.as_str())
@@ -1600,12 +1626,25 @@ pub fn page_ui_with_head(
                                 let resp = ui.add_enabled(!r.checking || waits, b);
                                 // Asked by the page (after an update): once, for this row.
                                 let want = focus_row_id();
-                                if ui.data(|d| d.get_temp::<String>(want)).as_deref()
-                                    == Some(r.id.as_str())
+                                if p.does != Does::Restart
+                                    && ui.data(|d| d.get_temp::<String>(want)).as_deref()
+                                        == Some(r.id.as_str())
                                 {
                                     resp.request_focus();
                                     resp.scroll_to_me(None);
                                     ui.data_mut(|d| d.remove::<String>(want));
+                                }
+                                // "Restart" alone doesn't say which app.
+                                if p.does == Does::Restart {
+                                    let said = words::restart_app(&r.name);
+                                    let on = !r.checking;
+                                    resp.widget_info(move || {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            on,
+                                            &said,
+                                        )
+                                    });
                                 }
                                 if waits {
                                     ui.ctx()
@@ -2229,6 +2268,79 @@ mod tests {
             row(&a, &fact, None).dev_said.as_deref(),
             Some("Dev build from D:\\dev\\out. Rebuilds keep what you allowed.")
         );
+    }
+
+    /// Restart is on the row only of an app that is on, runs and has its rebuilds kept; its
+    /// name says which app, a search locks it, and the lines after a press are its own.
+    #[test]
+    fn restart_shows_only_on_a_running_app_whose_rebuilds_are_kept() {
+        let mut a = m("hello", true);
+        a.name = "hello".into();
+        a.dev = true;
+        let id = format!("module.{}.", a.id);
+        let with = |state: &'static str, extra: Option<(&'static str, &'static str)>| {
+            let id = id.clone();
+            move |k: &str| -> Option<Value> {
+                let k = k.strip_prefix(&id)?;
+                if k == "state" {
+                    return Some(Value::String(state.into()));
+                }
+                extra
+                    .filter(|e| e.0 == k)
+                    .map(|e| Value::String(e.1.into()))
+            }
+        };
+        let restart = |r: &Row| r.primary.as_ref().map(|p| p.does) == Some(Does::Restart);
+        assert!(restart(&row(&a, &with("running", None), None)));
+        for state in [
+            "starting",
+            "restarting",
+            "updating",
+            "update-busy",
+            "update-waiting",
+            "waiting",
+            "idle",
+            "off",
+            "crash-stopped",
+            "revoked",
+            "quarantined",
+        ] {
+            assert!(!restart(&row(&a, &with(state, None), None)), "{state}");
+        }
+        let mut kept_not = a.clone();
+        kept_not.dev = false;
+        assert!(!restart(&row(&kept_not, &with("running", None), None)));
+        let mut off = a.clone();
+        off.enabled = false;
+        assert!(!restart(&row(&off, &with("running", None), None)));
+
+        let r = row(
+            &a,
+            &with("running", Some(("hand_restarted", "14:05"))),
+            None,
+        );
+        assert_eq!(r.state, "On \u{b7} Restarted at 14:05");
+        assert_eq!(r.restarted_said.as_deref(), Some("hello restarted"));
+        assert!(restart(&r));
+        let r = row(
+            &a,
+            &with("running", Some(("restart_refused", "Not now."))),
+            None,
+        );
+        assert_eq!(r.state, "On");
+        assert_eq!(r.check_note.as_deref(), Some("Not now."));
+        assert_eq!(r.restarted_said.as_deref(), Some("Not now."));
+        assert!(restart(&r));
+
+        let rows = [row(&a, &with("running", None), None)];
+        let name = "Restart hello";
+        let (l, click) = pressed(&rows, false, &[name]);
+        assert_eq!(named(&l, name), Some(false), "{l:?}");
+        assert_eq!(click, Some(Click::Primary(a.id.clone(), Does::Restart)));
+        // Locked by a search it stays focusable, as Turn on does, and a press does nothing.
+        let (l, click) = pressed(&rows, true, &[name]);
+        assert_eq!(named(&l, name), Some(false), "{l:?}");
+        assert_eq!(click, None);
     }
 
     /// After a rebuild restart the row says when, and a screen reader hears it once; any other
