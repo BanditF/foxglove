@@ -142,7 +142,8 @@ Rules:
   the user scrolls up, following stops and the view stays put; a **Jump to latest** chip appears at
   the bottom (UX17's words). Clicking it, or scrolling back to the bottom, follows again. The
   caret mark at the end shows only while text is arriving.
-- **Copy.** A **Copy** button on hover or keyboard focus (top-right) copies all text in the node;
+- **Copy.** A **Copy** button on hover or keyboard focus (top-right; on its own row above a `mono`
+  box, which keeps the full width) copies all text in the node;
   it reads "Copied" for 2 s. Mouse selection copies a part (Ctrl+C). Ctrl+A inside the focused node
   selects that node only. Copying while text arrives copies what is there at that moment.
 - **Wrapping.** Soft wrap at the node's width; long unbroken runs break anywhere. The node's

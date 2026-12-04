@@ -25,6 +25,7 @@
 //! in `crates/`. It knows no module ids and no device code.
 
 pub mod assets;
+mod card;
 mod diff;
 pub mod feed;
 mod home;

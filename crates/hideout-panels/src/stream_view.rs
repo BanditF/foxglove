@@ -430,9 +430,7 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
                     }
                 });
             }
-            // Copy keeps the top right corner and the text starts beside it, so no empty row
-            // lies above the words.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+            let copy_button = |ui: &mut Ui| {
                 let copied_id = egui::Id::new(("hideout.stream.copied", &k.node));
                 let until: Option<f64> = ui.data(|m| m.get_temp(copied_id));
                 let t = ui.input(|i| i.time);
@@ -447,6 +445,8 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
                     ui.ctx().copy_text(all.clone());
                     ui.data_mut(|m| m.insert_temp(copied_id, t + 2.0));
                 }
+            };
+            let body = |ui: &mut Ui| {
                 ui.vertical(|ui| {
                     let jump_id = egui::Id::new(("hideout.stream.jump", &k.panel.module, &k.node));
                     let jump: bool = ui.data_mut(|m| m.remove_temp(jump_id)).unwrap_or(false);
@@ -492,7 +492,25 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
                         ui.ctx().request_repaint();
                     }
                 });
-            });
+            };
+            if mono {
+                // Mono text is output to read, in columns: Copy has a slim row above it, and
+                // the text the whole width.
+                ui.horizontal(|ui| {
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        copy_button,
+                    );
+                });
+                body(ui);
+            } else {
+                // Copy keeps the top right corner and the text starts beside it, so no empty
+                // row lies above the words.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    copy_button(ui);
+                    body(ui);
+                });
+            }
         });
         shown.response
     });

@@ -135,13 +135,25 @@ fn page_tree(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> 
         .view(key)
         .filter(|v| !stopped(host) && v.restore && !(follow && v.at_end))
         .and_then(|v| v.scroll.get(&root));
-    let area = placed(area, kept, follow);
+    let mut area = placed(area, kept, follow);
+    let follow_cards = follow && !stopped(host);
+    if follow_cards {
+        let pending = host
+            .panel(key)
+            .map(|p| crate::card::cards(&p.tree))
+            .unwrap_or_default();
+        area = before_cards(host.view_mut(key), pending, area);
+    }
     let body = Body::INSIDE;
     let output = area.show(ui, |ui| {
+        let top = ui.max_rect().top();
         let report = panel_body(host, ui, key, body);
         crate::sections::page_sections_ui(host, ui, key);
-        report
+        (top, report)
     });
+    if follow_cards {
+        after_cards(ui, host.view_mut(key), &output);
+    }
     if !stopped(host) {
         let view = host.view_mut(key);
         keep_place(
@@ -153,7 +165,7 @@ fn page_tree(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> 
             &output,
         );
     }
-    let mut report = output.inner;
+    let (_, mut report) = output.inner;
     report.panicked |= header_panicked;
     report
 }
@@ -185,6 +197,36 @@ pub(crate) fn placed(
         Some([x, y]) => area.scroll_offset(Vec2::new(*x, *y)),
         None => area.stick_to_bottom(follow),
     }
+}
+
+/// [`crate::card::before`] for a following area about to draw.
+pub(crate) fn before_cards(
+    view: &mut ViewState,
+    pending: Vec<crate::card::Card>,
+    area: egui::ScrollArea,
+) -> egui::ScrollArea {
+    let asked = view.focus.clone().or_else(|| view.here.clone());
+    crate::card::before(&mut view.cards, pending, asked, area)
+}
+
+/// [`crate::card::after`] for a following area that drew; its content gave back its top and
+/// what it saw.
+pub(crate) fn after_cards(
+    ui: &Ui,
+    view: &mut ViewState,
+    output: &egui::scroll_area::ScrollAreaOutput<(f32, DrawReport)>,
+) {
+    if ui.is_sizing_pass() {
+        return;
+    }
+    let drawn = crate::card::Drawn {
+        area: output.id,
+        offset: output.state.offset.y,
+        content: output.content_size.y,
+        view: output.inner_rect.height(),
+        top: output.inner.0,
+    };
+    crate::card::after(ui.ctx(), &mut view.cards, drawn, &output.inner.1.rects);
 }
 
 /// Keeps a scroll area's offset under `id` in `places`, and for a `follow` area whether it is at
@@ -707,6 +749,10 @@ fn draw_panel(
         }
         d.view.reveal_focus(tree);
     }
+    // A node a running app's page doesn't have is not waited for: the page stays as it is.
+    if panel.state == PanelState::Live {
+        d.view.drop_missing_focus(tree);
+    }
     let mut columns = SliderColumns::default();
     slider_columns(ui, shown, d, &mut columns);
     d.sliders = columns;
@@ -733,12 +779,80 @@ fn node(ui: &mut Ui, n: &Node, d: &mut Draw) {
         r.scroll_to_me(Some(egui::Align::TOP));
         d.view.focus = None;
     }
+    if d.view.cards.shows(&n.id) {
+        r.scroll_to_me(Some(egui::Align::TOP));
+    }
     d.rects.entry(n.id.clone()).or_insert(r.rect);
 }
 
 fn children(ui: &mut Ui, n: &Node, d: &mut Draw) {
     for c in &n.children {
         node(ui, c, d);
+    }
+}
+
+/// A `column`'s children. Between two blocks that each have buttons of their own (one run
+/// after another) lies a line, so no block's buttons read as the next one's.
+fn column(ui: &mut Ui, n: &Node, d: &mut Draw) {
+    let mut block = false;
+    for c in &n.children {
+        let this = crate::card::has_buttons(c);
+        if block && this {
+            ui.separator();
+        }
+        block = this;
+        node(ui, c, d);
+    }
+}
+
+/// What a continued line of mono text ends with.
+const WRAPPED: &str = "\u{21a9}";
+
+/// Unstreamed mono text, which wraps with a mark at the end of each line that goes on, so one
+/// long command can't pass for several. The mark is painted: the words read and copy as sent.
+fn mono_text(ui: &mut Ui, text: RichText) {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let color = ui.visuals().weak_text_color();
+    let mark = ui
+        .painter()
+        .layout_no_wrap(WRAPPED.to_string(), font, color);
+    let room = mark.size().x + 4.0;
+    let right = ui.available_rect_before_wrap().right();
+    let (at, galley, response) = ui
+        .scope(|ui| {
+            ui.set_max_width((ui.available_width() - room).max(room));
+            let label = egui::Label::new(text).wrap();
+            let (at, galley, response) = label.layout_in_ui(ui);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), galley.text())
+            });
+            (at, galley, response)
+        })
+        .inner;
+    if !ui.is_rect_visible(response.rect) {
+        return;
+    }
+    let ink = ui.visuals().text_color();
+    if ui.style().interaction.selectable_labels {
+        egui::text_selection::LabelSelectionState::label_text_selection(
+            ui,
+            &response,
+            at,
+            galley.clone(),
+            ink,
+            Stroke::NONE,
+        );
+    } else {
+        ui.painter()
+            .add(egui::epaint::TextShape::new(at, galley.clone(), ink));
+    }
+    let rows = &galley.rows;
+    for (i, row) in rows.iter().enumerate() {
+        if !row.ends_with_newline && i + 1 < rows.len() {
+            let x = right - mark.size().x;
+            let y = at.y + row.pos.y;
+            ui.painter().galley(egui::pos2(x, y), mark.clone(), color);
+        }
     }
 }
 
@@ -834,8 +948,19 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
     let p = d.props(n);
     let label = s(&p, "label").unwrap_or_default().to_string();
     match n.kind.as_str() {
+        "column" if d.view.cards.is_pending(&n.id) => {
+            // A card that asks has an edge of its own.
+            egui::Frame::group(ui.style())
+                .inner_margin(12.0)
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        column(ui, n, d);
+                    });
+                });
+        }
         "column" => {
-            ui.vertical(|ui| children(ui, n, d));
+            ui.vertical(|ui| column(ui, n, d));
         }
         "row" => {
             let outer = std::mem::replace(&mut d.beside, true);
@@ -1305,11 +1430,14 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         }
         "markdown" => markdown(ui, s(&p, "text").unwrap_or_default()),
         "text" => {
-            let mut text = RichText::new(s(&p, "text").unwrap_or_default());
-            if p.get("mono").and_then(Value::as_bool) == Some(true) {
-                text = text.monospace();
+            let text = RichText::new(s(&p, "text").unwrap_or_default());
+            if p.get("mono").and_then(Value::as_bool) != Some(true) {
+                ui.label(text);
+            } else if d.beside {
+                ui.label(text.monospace());
+            } else {
+                mono_text(ui, text.monospace());
             }
-            ui.label(text);
         }
         "canvas" => canvas(ui, n, &p, d),
         #[cfg(test)]

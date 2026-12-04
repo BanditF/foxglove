@@ -145,17 +145,30 @@ fn pane(
         .id_salt((render::node_salt(key, id), "pane"))
         .auto_shrink([false, false])
         .max_height(ui.available_height());
-    let area = render::placed(area, kept, follow);
+    let mut area = render::placed(area, kept, follow);
+    if follow {
+        let pending = host
+            .panel(key)
+            .and_then(|p| page_split(&p.tree))
+            .and_then(|s| s.children.get(i))
+            .map(crate::card::cards)
+            .unwrap_or_default();
+        area = render::before_cards(host.view_mut(key), pending, area);
+    }
     let output = area.show(ui, |ui| {
+        let top = ui.max_rect().top();
         let drawn = render::pane_body(host, ui, key, i);
         if i == 1 {
             crate::sections::page_sections_ui(host, ui, key);
         }
-        drawn
+        (top, drawn)
     });
     let view = host.view_mut(key);
+    if follow {
+        render::after_cards(ui, view, &output);
+    }
     render::keep_place(ui, &mut view.panes, &mut view.at_end, id, follow, &output);
-    report.merge(output.inner);
+    report.merge(output.inner.1);
 }
 
 /// Pane `i` is off screen while the page is in sight (hidden, or the narrow switch is on the

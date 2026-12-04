@@ -22,10 +22,19 @@ pub fn has_sections(host: &PanelHost, module: &str) -> bool {
     })
 }
 
+/// A page without a Settings section has nothing to bring into view, now or later.
+fn no_settings(host: &mut PanelHost, key: &PanelKey) {
+    let view = host.view_mut(key);
+    if view.focus.as_deref() == Some(SETTINGS_ID) {
+        view.focus = None;
+    }
+}
+
 /// Draws Keys and Settings for the page `key`'s module. Changes go out as `settings.set`
 /// ([`PanelHost::set_setting`]); the first draw asks for the values (`settings.get`).
 pub fn page_sections_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) {
     let Some(m) = host.manifest(&key.module).cloned() else {
+        no_settings(host, key);
         return;
     };
     let module = key.module.as_str();
@@ -66,6 +75,7 @@ pub fn page_sections_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) {
         .cloned()
         .collect();
     if settings.is_empty() && m.secrets.is_empty() {
+        no_settings(host, key);
         return;
     }
     let values = if settings.is_empty() {

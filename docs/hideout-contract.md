@@ -1306,7 +1306,12 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   `"pixel"` (whole-number steps, no blur, for pixel art and 1-bit screens). An unknown word draws
   as `smooth`; a `scaling` that isn't a string is `ui.prop`.
 - **`mono` (v1.5)** on `text`: `true` draws it in the theme's monospace face (logs, code); `false`,
-  the default, in the body face. Not a boolean: `ui.prop`.
+  the default, in the body face. Not a boolean: `ui.prop`. Where the hub wraps a line of `mono`
+  text that has no `stream`, it paints a mark at the end of the row; the words are read and copied
+  as sent.
+- **Blocks with buttons (drawing only, nothing to send):** in a `column`, two children next to
+  each other that are each a `column` with a `row` of `button`s of its own have a line between
+  them. A card that waits in a `follow_end` area (below) is drawn with an edge.
 - **`bind`:** points a prop at a fact (`fact:keyboard.layer`). The hub fills it from its cache and
   redraws only on change.
 - `id` MUST be unique in the panel and stable across registrations (view state is keyed by it).
@@ -1425,8 +1430,12 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   clear).
 - **`follow_end` (v1.33)** on the root of a `page` panel's tree: `true` opens the page at its
   end and keeps it at the end while it grows, until the user scrolls up; scrolled back to the
-  end, it follows again. A page that was at its end when it was hidden comes back at its new
-  end; otherwise it comes back where it was. (v1.34) It may also be on the first child of the
+  end, it follows again. A card that asks (a `column` child of that node with a `row` of
+  `button`s of its own, and no `diff` inside: a proposed change keeps its buttons in view) that
+  is new and would be cut at its start by the end is shown from its
+  start instead, once; when it is gone the hub follows the end again, unless the user scrolled
+  back past where the card was shown. A page that was at its end when it
+  was hidden comes back at its new end; otherwise it comes back where it was. (v1.34) It may also be on the first child of the
   page's `split`: that pane follows its end. A value that isn't a boolean, or the prop on any
   other node or slot, is `ui.prop`. So a module sends it on the root only to `hub` 1.10 or
   later (an older hub ignores it and opens the page at the top) and on a pane only to `hub`
