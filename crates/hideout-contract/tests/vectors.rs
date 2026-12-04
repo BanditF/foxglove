@@ -87,6 +87,7 @@ fn outcome(expected: &Value, got: Result<Value, String>) -> Result<(), String> {
 
 fn manifest(path: &str, file: &Path, expected: &Value) -> Result<Value, String> {
     let ctx = Context {
+        app_file: expected["context"]["app_file"] == true,
         private_ids: expected["context"]["private_ids"]
             .as_array()
             .map(|a| {

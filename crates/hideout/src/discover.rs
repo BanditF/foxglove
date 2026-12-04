@@ -489,8 +489,9 @@ pub fn from_folder(m: &dyn Machine, home: &Path, at: &Path) -> Result<Candidate,
         .into_iter()
         .find_map(|f| m.read_text(&f.join("module.toml")).map(|t| (f, t)))
         .ok_or_else(|| words::NO_FILE.to_string())?;
+    // An app file being added: a `service` one may declare `[[launch]]` (§3).
     let module =
-        Module::parse(&text, &Context::default()).map_err(|_| words::NOT_READ.to_string())?;
+        Module::parse(&text, &Context::app_file()).map_err(|_| words::NOT_READ.to_string())?;
     let program = match module.kind {
         Kind::Adopted => {
             let program = module
@@ -579,8 +580,19 @@ fn service_program(
     Ok(declared.unwrap_or(exe))
 }
 
-/// A `service` app file as an `adopted` one: the same text with only `kind` and `run[0]`
-/// rewritten (`run[0]` = `exe`). A table edit, so every other byte, comment and key stays.
+/// Replaces the program of a `run` array, keeping the spacing around it.
+fn put_program(run: &mut toml_edit::Array, exe: &str) {
+    let mut program = toml_edit::Value::from(exe);
+    if let Some(was) = run.get(0) {
+        *program.decor_mut() = was.decor().clone();
+        run.replace_formatted(0, program);
+    }
+}
+
+/// A `service` app file as an `adopted` one: the same text with only `kind`, `run[0]` and the
+/// `run[0]` of each `[[launch]]` entry rewritten (all = `exe`). A table edit, so every other
+/// byte, comment and key stays. An entry whose `run[0]` isn't the file's own, as text, is
+/// refused: nothing but the app's own program is ever written.
 fn adopted_text(text: &str, exe: &Path) -> Result<String, String> {
     let exe = exe
         .to_str()
@@ -597,14 +609,47 @@ fn adopted_text(text: &str, exe: &Path) -> Result<String, String> {
         .get_mut("run")
         .and_then(toml_edit::Item::as_array_mut)
         .ok_or("module.toml: no run")?;
-    if run.is_empty() {
-        return Err("module.toml: run is empty".into());
+    let own = run
+        .get(0)
+        .and_then(toml_edit::Value::as_str)
+        .ok_or("module.toml: run is empty")?
+        .to_string();
+    put_program(run, exe);
+    let rewrite = |run: Option<&mut toml_edit::Array>| -> Result<(), String> {
+        match run {
+            Some(run) if run.get(0).and_then(toml_edit::Value::as_str) == Some(own.as_str()) => {
+                put_program(run, exe);
+                Ok(())
+            }
+            _ => Err("module.toml: a launch doesn't start the app's own program".into()),
+        }
+    };
+    match doc.get_mut("launch") {
+        None => {}
+        // `[[launch]]` tables.
+        Some(toml_edit::Item::ArrayOfTables(entries)) => {
+            for entry in entries.iter_mut() {
+                rewrite(entry.get_mut("run").and_then(toml_edit::Item::as_array_mut))?;
+            }
+        }
+        // `launch = [{ ... }]`.
+        Some(toml_edit::Item::Value(toml_edit::Value::Array(entries))) => {
+            for entry in entries.iter_mut() {
+                rewrite(
+                    entry
+                        .as_inline_table_mut()
+                        .and_then(|t| t.get_mut("run"))
+                        .and_then(toml_edit::Value::as_array_mut),
+                )?;
+            }
+        }
+        Some(_) => return Err("module.toml: launch is not a list".into()),
     }
-    run.replace(0, exe);
     Ok(doc.to_string())
 }
 
-/// Whether `staged` parses to `was` with only `kind = adopted` and `run[0] = exe` changed.
+/// Whether `staged` parses to `was` with only `kind = adopted`, `run[0] = exe` and, in each
+/// `[[launch]]` entry that started the file's own `run[0]`, `run[0] = exe` changed.
 fn same_but_adopted(was: &Module, staged: &str, exe: Option<&Path>) -> bool {
     let (Some(exe), Some(run)) = (exe.and_then(Path::to_str), was.run.as_ref()) else {
         return false;
@@ -612,8 +657,14 @@ fn same_but_adopted(was: &Module, staged: &str, exe: Option<&Path>) -> bool {
     let mut want = was.clone();
     want.kind = Kind::Adopted;
     let mut run = run.clone();
-    if run.is_empty() {
+    let Some(own) = run.first().cloned() else {
         return false;
+    };
+    for launch in &mut want.launches {
+        match launch.run.first_mut() {
+            Some(program) if *program == own => *program = exe.to_string(),
+            _ => return false,
+        }
     }
     run[0] = exe.to_string();
     want.run = Some(run);
@@ -837,8 +888,8 @@ pub fn add(
                         && again.program == c.program => {}
                 _ => return Err(words::changed(&c.name)),
             }
-            // A service app file is registered as adopted: only `kind` and `run[0]` change.
-            let text = match Module::parse(text, &Context::default()) {
+            // A service app file is registered as adopted: only `kind` and the program change.
+            let text = match Module::parse(text, &Context::app_file()) {
                 Ok(module) if module.kind == Kind::Service => {
                     match c.program.as_deref().map(|p| adopted_text(text, p)) {
                         // The rewrite must read back as the same app: only the two keys moved.
@@ -2513,6 +2564,175 @@ pub(crate) mod tests {
             ["facts.read:keyboard.game_mode", "facts.write:gadget.*"]
         );
         assert!(!reg.hub.enabled("vulpes.gadget"));
+    }
+
+    // ---- `[[launch]]` in a service app file (§3, spec v1.37) ----
+
+    /// [`service_text`] at `hub = "1.14"` with two entries that start the file's own program.
+    fn hosting_text(run0: &str, first: &str, second: &str) -> String {
+        service_text("vulpes.gadget", run0).replace("\"1.5\"", "\"1.14\"")
+            + &format!(
+                "\n[[launch]]\nid = \"web\"\nlabel = \"Web page\"\n\
+                 run = [\"{first}\", \"serve\"] # the page\nhosted = true\n\
+                 address = \"http://127.0.0.1:43000/\"\n\n\
+                 [[launch]]\nid = \"window\"\nrun = [\"{second}\"]\n"
+            )
+    }
+
+    fn hosting_on_disk(name: &str, text: &str) -> (PathBuf, Fake) {
+        let (install, mut f, _) = service_on_disk(name, "vulpes.gadget", "svc.exe");
+        std::fs::write(install.join("module.toml"), text).unwrap();
+        f.files.insert(
+            install.join("module.toml"),
+            (String::new(), Some(text.to_string())),
+        );
+        (install, f)
+    }
+
+    #[test]
+    fn a_service_app_file_with_launches_is_added_with_each_program_rewritten_and_nothing_else() {
+        let original = hosting_text("svc.exe", "svc.exe", "svc.exe");
+        let (install, f) = hosting_on_disk("svc-launch", &original);
+        let home = temp("svc-launch-home");
+        let c = from_folder(&f, &home, &install).unwrap();
+        add(&f, &home, &temp("svc-launch-stg"), &c, NOW, &no_move).unwrap();
+        let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
+        let staged =
+            std::fs::read_to_string(reg.module_dir("vulpes.gadget", "0.1.0").join("module.toml"))
+                .unwrap();
+        let (a, b): (Vec<_>, Vec<_>) = (original.lines().collect(), staged.lines().collect());
+        assert_eq!(a.len(), b.len(), "{staged}");
+        let changed: Vec<_> = a.iter().zip(&b).filter(|(x, y)| x != y).collect();
+        assert_eq!(changed.len(), 4, "{changed:?}");
+        assert!(changed[0].0.starts_with("kind = "), "{changed:?}");
+        for (was, now) in &changed[1..] {
+            assert!(was.starts_with("run = [\"svc.exe\""), "{was}");
+            assert!(
+                now.starts_with("run = [") && !now.contains("\"svc.exe\""),
+                "{now}"
+            );
+        }
+        assert!(
+            changed[2].1.ends_with(", \"serve\"] # the page"),
+            "{changed:?}"
+        );
+        let m = reg.manifest("vulpes.gadget").unwrap();
+        let own = m.run.clone().unwrap()[0].clone();
+        assert_eq!(Path::new(&own), install.join("svc.exe"));
+        assert_eq!(m.launches.len(), 2);
+        assert!(
+            m.launches.iter().all(|l| l.run[0] == own),
+            "{:?}",
+            m.launches
+        );
+        assert_eq!(m.launches[0].run[1..], ["serve".to_string()]);
+        assert!(m.launches[0].hosted && !m.launches[1].hosted);
+        assert_eq!(
+            m.launches[0].loopback().unwrap().to_string(),
+            "http://127.0.0.1:43000/"
+        );
+        // Added is not allowed, and nothing is set to start.
+        assert!(reg
+            .permission_view("vulpes.gadget")
+            .unwrap()
+            .granted
+            .is_empty());
+        assert!(reg.starts_with_hideout("vulpes.gadget").is_empty());
+    }
+
+    #[test]
+    fn a_service_app_file_whose_launch_starts_anything_else_is_not_read() {
+        for (i, other) in [
+            "other.exe",
+            "SVC.exe",
+            "./svc.exe",
+            "C:/Windows/System32/cmd.exe",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for text in [
+                hosting_text("svc.exe", other, "svc.exe"),
+                hosting_text("svc.exe", "svc.exe", other),
+            ] {
+                let (install, f) = hosting_on_disk(&format!("svc-launch-no-{i}"), &text);
+                let home = temp(&format!("svc-launch-no-home-{i}"));
+                assert_eq!(
+                    from_folder(&f, &home, &install).unwrap_err(),
+                    words::NOT_READ,
+                    "{other}"
+                );
+            }
+        }
+    }
+
+    /// The rewrite itself never writes the program over an entry that starts something else.
+    #[test]
+    fn the_rewrite_refuses_an_entry_that_is_not_the_files_own_program() {
+        let exe = Path::new(r"C:\Apps\gadget\svc.exe");
+        for other in ["other.exe", "SVC.exe"] {
+            let text = hosting_text("svc.exe", "svc.exe", other);
+            assert!(adopted_text(&text, exe).is_err(), "{other}");
+        }
+        for odd in [
+            "launch = 5\n",
+            "launch = [5]\n",
+            "launch = [{ id = \"web\" }]\n",
+            "launch = [{ id = \"web\", run = [] }]\n",
+            "[launch]\nid = \"web\"\nrun = [\"svc.exe\"]\n",
+        ] {
+            let text = format!("kind = \"service\"\nrun = [\"svc.exe\"]\n{odd}");
+            assert!(adopted_text(&text, exe).is_err(), "{odd}");
+        }
+        // The inline spelling is rewritten like the tables.
+        let inline = service_text("vulpes.gadget", "svc.exe")
+            .replace("\"1.5\"", "\"1.14\"")
+            .replace(
+                "\n[[ui.panels]]",
+                "launch = [{ id = \"web\", run = [\"svc.exe\", \"serve\"], hosted = true }]\n\
+                 \n[[ui.panels]]",
+            );
+        let was = Module::parse(&inline, &Context::app_file()).unwrap();
+        let staged = adopted_text(&inline, exe).unwrap();
+        assert!(!staged.contains("\"svc.exe\""), "{staged}");
+        assert!(same_but_adopted(&was, &staged, Some(exe)), "{staged}");
+    }
+
+    #[test]
+    fn a_rewrite_that_changed_anything_else_of_a_launch_is_not_the_same_app() {
+        let exe = Path::new(r"C:\Apps\gadget\svc.exe");
+        let text = hosting_text("svc.exe", "svc.exe", "svc.exe");
+        let was = Module::parse(&text, &Context::app_file()).unwrap();
+        let staged = adopted_text(&text, exe).unwrap();
+        assert!(same_but_adopted(&was, &staged, Some(exe)), "{staged}");
+        for (from, to) in [
+            ("\"serve\"", "\"serve\", \"--more\""),
+            ("43000", "43001"),
+            ("127.0.0.1", "localhost"),
+            ("hosted = true\n", "hosted = true\n# kept\nlabel_x = 1\n"),
+            ("label = \"Web page\"", "label = \"Other\""),
+            ("id = \"window\"", "id = \"other\""),
+        ] {
+            let changed = staged.replacen(from, to, 1);
+            assert_ne!(changed, staged, "{from}");
+            assert!(!same_but_adopted(&was, &changed, Some(exe)), "{to}");
+        }
+        // Another program than the resolved one, in the entries or everywhere.
+        let elsewhere = adopted_text(&text, Path::new(r"C:\Apps\other\svc.exe")).unwrap();
+        assert!(!same_but_adopted(&was, &elsewhere, Some(exe)));
+        // An entry gone, or one added.
+        let (one, _) = staged.rsplit_once("\n[[launch]]").unwrap();
+        assert!(!same_but_adopted(&was, &format!("{one}\n"), Some(exe)));
+        let (_, last) = staged.rsplit_once("\n[[launch]]").unwrap();
+        let more = format!(
+            "{staged}\n[[launch]]{}",
+            last.replace("\"window\"", "\"more\"")
+        );
+        assert!(!same_but_adopted(&was, &more, Some(exe)));
+        // A file whose entry started something else is never "the same", whatever was staged.
+        let mut odd = was.clone();
+        odd.launches[0].run[0] = "other.exe".into();
+        assert!(!same_but_adopted(&odd, &staged, Some(exe)));
     }
 
     #[test]

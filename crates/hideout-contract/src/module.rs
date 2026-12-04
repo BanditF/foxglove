@@ -19,9 +19,16 @@ const HUB_1_1: Version = Version { major: 1, minor: 1 };
 const HUB_1_2: Version = Version { major: 1, minor: 2 };
 const HUB_1_6: Version = Version { major: 1, minor: 6 };
 const HUB_1_7: Version = Version { major: 1, minor: 7 };
+const HUB_1_14: Version = Version {
+    major: 1,
+    minor: 14,
+};
 
 /// The longest `[[launch]]` `label`, in characters (§4.11, spec v1.30).
 pub const LAUNCH_LABEL_MAX_CHARS: usize = 32;
+
+/// The longest `[[launch]]` `address`, in bytes (§4.11, spec v1.37).
+pub const LAUNCH_ADDRESS_MAX_BYTES: usize = 200;
 
 /// The smallest `limits.memory_mb` a manifest may ask for (§4.2 v1.10): below it no module
 /// process starts.
@@ -353,6 +360,115 @@ pub struct ModuleLaunch {
     /// [`LAUNCH_LABEL_MAX_CHARS`] characters, untrusted. Absent: "Start <app name>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Hideout keeps the program for the app: the user can stop and restart it, read what it
+    /// says and let it start with Hideout (spec v1.37, `hub = "1.14"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hosted: bool,
+    /// Where a `hosted` program serves its page on this PC (spec v1.37, `hub = "1.14"`), as
+    /// [`LaunchAddress::parse`] takes it. Untrusted: shown and opened only as rebuilt from its
+    /// parts ([`ModuleLaunch::loopback`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+impl ModuleLaunch {
+    /// The `address` of a `hosted` entry, as its parts.
+    pub fn loopback(&self) -> Option<LaunchAddress> {
+        self.address
+            .as_deref()
+            .filter(|_| self.hosted)
+            .and_then(LaunchAddress::parse)
+    }
+}
+
+/// The three ways a `[[launch]]` `address` may name this PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopbackHost {
+    /// `127.0.0.1`
+    Ipv4,
+    /// `localhost`
+    Localhost,
+    /// `[::1]`
+    Ipv6,
+}
+
+impl LoopbackHost {
+    pub const ALL: [LoopbackHost; 3] = [Self::Ipv4, Self::Localhost, Self::Ipv6];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ipv4 => "127.0.0.1",
+            Self::Localhost => "localhost",
+            Self::Ipv6 => "[::1]",
+        }
+    }
+}
+
+/// A `[[launch]]` `address` as its parts. Its `Display` is the only text a reader shows or
+/// opens: `http://`, one of [`LoopbackHost`], a port of 1024 or more, and a plain path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchAddress {
+    host: LoopbackHost,
+    port: u16,
+    path: String,
+}
+
+impl LaunchAddress {
+    /// `http://<this PC>:<port>/<path>`, spelled exactly so, at most
+    /// [`LAUNCH_ADDRESS_MAX_BYTES`] bytes. The port is 1024 to 65535 in digits with no leading
+    /// zero; the path starts with one `/` and is ASCII letters, digits and `/-._~?=&#`.
+    /// Anything else is `None`.
+    pub fn parse(text: &str) -> Option<LaunchAddress> {
+        if text.len() > LAUNCH_ADDRESS_MAX_BYTES {
+            return None;
+        }
+        let rest = text.strip_prefix("http://")?;
+        let (host, rest) = LoopbackHost::ALL
+            .into_iter()
+            .find_map(|h| Some((h, rest.strip_prefix(h.as_str())?.strip_prefix(':')?)))?;
+        let (port, path) = rest.split_at(rest.find('/')?);
+        if port.is_empty() || port.starts_with('0') || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let port: u16 = port.parse().ok().filter(|p| *p >= 1024)?;
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"/-._~?=&#".contains(&b);
+        // A path starting `//` would name another host if it were ever joined to a base URL.
+        (!path.starts_with("//") && path.bytes().all(plain)).then(|| LaunchAddress {
+            host,
+            port,
+            path: path.to_string(),
+        })
+    }
+
+    pub fn host(&self) -> LoopbackHost {
+        self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Starts with `/`.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+impl std::fmt::Display for LaunchAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "http://{}:{}{}",
+            self.host.as_str(),
+            self.port,
+            self.path
+        )
+    }
+}
+
+/// Whether `id` can be the id of a `[[launch]]` entry.
+pub fn launch_id_ok(id: &str) -> bool {
+    item_id_ok(id)
 }
 
 /// A read manifest, after defaults, the `arete` alias and the legacy mapping.
@@ -399,6 +515,20 @@ pub struct Module {
 pub struct Context {
     /// Ids known to be private modules (for `requires`, §13.2).
     pub private_ids: Vec<String>,
+    /// The file is an app file the user is adding from a folder on this PC (§3, spec v1.37):
+    /// only then may a `service` file declare `[[launch]]`. Off for every other read, an
+    /// installed or a catalog module's file above all.
+    pub app_file: bool,
+}
+
+impl Context {
+    /// The context of an app file the user is adding from a folder.
+    pub fn app_file() -> Context {
+        Context {
+            app_file: true,
+            ..Context::default()
+        }
+    }
 }
 
 /// Keys allowed at each table path; arrays of tables use their element's path.
@@ -450,7 +580,7 @@ const SCHEMA: &[(&str, &[&str])] = &[
         ],
     ),
     ("actions", &["id", "name", "when", "hint"]),
-    ("launch", &["id", "run", "label"]),
+    ("launch", &["id", "run", "label", "hosted", "address"]),
     ("secrets", &["name", "label"]),
     ("mcp", &["tools"]),
     (
@@ -879,10 +1009,12 @@ fn same_program(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(&b.replace('/', "\\"))
 }
 
-/// The `[[launch]]` rules (§4.11): an adopted app only, unique ids, an `.exe` that is the app's
-/// own `run[0]`.
+/// The `[[launch]]` rules (§4.11): an adopted app (or a `service` app file being added, §3),
+/// unique ids, an `.exe` that is the app's own `run[0]`, an `address` only on a `hosted` entry
+/// and only of this PC.
 fn check_launches(
     kind: Kind,
+    app_file: bool,
     run: Option<&[String]>,
     launches: &[ModuleLaunch],
 ) -> Result<(), Error> {
@@ -890,7 +1022,8 @@ fn check_launches(
     if launches.is_empty() {
         return Ok(());
     }
-    if kind != Kind::Adopted {
+    let service = kind == Kind::Service && app_file;
+    if kind != Kind::Adopted && !service {
         return fail(ManifestLaunch, "[[launch]] is for adopted apps only");
     }
     unique_ids(
@@ -923,14 +1056,39 @@ fn check_launches(
             );
         }
         let own = run.and_then(|r| r.first());
-        if !own.is_some_and(|own| same_program(own, program)) {
+        // A `service` app file's own `run[0]` is rewritten when the app is added, and its
+        // entries with it: they spell it as the same text.
+        let same = |own: &String| {
+            if service {
+                own == program
+            } else {
+                same_program(own, program)
+            }
+        };
+        if !own.is_some_and(same) {
             return fail(
                 ManifestLaunch,
-                format!(
-                    "launch {}: an adopted app's launch starts its own run[0]",
-                    l.id
-                ),
+                format!("launch {}: a launch starts the app's own run[0]", l.id),
             );
+        }
+        if let Some(address) = &l.address {
+            if !l.hosted {
+                return fail(
+                    ManifestLaunch,
+                    format!("launch {}: address needs hosted = true", l.id),
+                );
+            }
+            if LaunchAddress::parse(address).is_none() {
+                return fail(
+                    ManifestLaunch,
+                    format!(
+                        "launch {}: address is http://127.0.0.1:<port>/, \
+                         http://localhost:<port>/ or http://[::1]:<port>/ with a port of 1024 \
+                         to 65535, a plain path and at most {LAUNCH_ADDRESS_MAX_BYTES} bytes",
+                        l.id
+                    ),
+                );
+            }
         }
     }
     Ok(())
@@ -1235,6 +1393,11 @@ impl Module {
                 Some(l)
             }
         };
+        // Read off the file's own keys: `hosted = false` written out needs the minor too.
+        let hosting = raw
+            .launch
+            .iter()
+            .any(|l| l.get("hosted").is_some() || l.get("address").is_some());
         let launches: Vec<ModuleLaunch> = raw
             .launch
             .into_iter()
@@ -1250,7 +1413,26 @@ impl Module {
         {
             return fail(ManifestHub, "a launch label needs hub = \"1.7\"");
         }
-        check_launches(kind, raw.run.as_deref(), &launches)?;
+        // `hosted` and `address` are new in hub 1.14 (spec v1.37).
+        if hosting && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_14) {
+            return fail(
+                ManifestHub,
+                "a launch's hosted and address need hub = \"1.14\"",
+            );
+        }
+        // So is any `[[launch]]` of a `service` app file being added (§3): an older reader
+        // is told the file is too new for it. Anywhere else such a file stays `manifest.launch`.
+        if kind == Kind::Service
+            && ctx.app_file
+            && !launches.is_empty()
+            && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_14)
+        {
+            return fail(
+                ManifestHub,
+                "[[launch]] in a service app file needs hub = \"1.14\"",
+            );
+        }
+        check_launches(kind, ctx.app_file, raw.run.as_deref(), &launches)?;
         whens(
             panels
                 .iter()
@@ -1869,6 +2051,173 @@ run = [\"pages.exe\"]
 }
 
 #[cfg(test)]
+mod hosted_launch_tests {
+    use super::*;
+
+    const OWN: &str = "C:/Apps/Web/web.exe";
+
+    fn text(kind: &str, hub: &str, run0: &str, entry: &str) -> String {
+        format!(
+            "id = \"org.example.web\"\nname = \"Web\"\nversion = \"1.0.0\"\nkind = \"{kind}\"\n\
+             family = \"third-party\"\nhub = \"{hub}\"\nrun = [\"{OWN}\"]\n\n\
+             [[launch]]\nid = \"web\"\nrun = [\"{run0}\", \"serve\"]\n{entry}"
+        )
+    }
+
+    /// An added app with one `hosted` entry at `address`, written as a TOML literal string.
+    fn at(address: &str) -> Result<Module, Error> {
+        let entry = format!("hosted = true\naddress = '{address}'\n");
+        Module::parse(&text("adopted", "1.14", OWN, &entry), &Context::default())
+    }
+
+    fn longest(bytes: usize) -> String {
+        let head = "http://127.0.0.1:43000/";
+        format!("{head}{}", "a".repeat(bytes - head.len()))
+    }
+
+    /// What must hold: an address names this PC and nothing else, and what a reader shows or
+    /// opens is rebuilt from its parts.
+    #[test]
+    fn an_address_of_this_pc_reads_as_its_parts() {
+        for (address, host, port, path) in [
+            ("http://127.0.0.1:43000/", LoopbackHost::Ipv4, 43000, "/"),
+            ("http://localhost:1024/", LoopbackHost::Localhost, 1024, "/"),
+            (
+                "http://[::1]:65535/a/b-c_d.e~f?x=1&y=2#top",
+                LoopbackHost::Ipv6,
+                65535,
+                "/a/b-c_d.e~f?x=1&y=2#top",
+            ),
+        ] {
+            let m = at(address).unwrap_or_else(|e| panic!("{address}: {e}"));
+            let a = m.launches[0].loopback().unwrap();
+            assert_eq!((a.host(), a.port(), a.path()), (host, port, path));
+            assert_eq!(a.to_string(), address);
+        }
+        let most = longest(LAUNCH_ADDRESS_MAX_BYTES);
+        assert_eq!(most.len(), 200);
+        assert!(at(&most).is_ok());
+    }
+
+    #[test]
+    fn any_other_address_is_refused() {
+        let long = longest(LAUNCH_ADDRESS_MAX_BYTES + 1);
+        for address in [
+            "",
+            "https://127.0.0.1:43000/",
+            "HTTP://127.0.0.1:43000/",
+            "ftp://127.0.0.1:43000/",
+            "127.0.0.1:43000/",
+            "//127.0.0.1:43000/",
+            "http://192.168.1.20:43000/",
+            "http://0.0.0.0:43000/",
+            "http://127.0.0.2:43000/",
+            "http://127.1:43000/",
+            "http://example.com:43000/",
+            "http://LOCALHOST:43000/",
+            "http://localhost.example.com:43000/",
+            "http://localhost.:43000/",
+            "http://[::]:43000/",
+            "http://[0:0:0:0:0:0:0:1]:43000/",
+            "http://::1:43000/",
+            "http://a@127.0.0.1:43000/",
+            "http://127.0.0.1:43000@example.com/",
+            "http://127.0.0.1/",
+            "http://127.0.0.1:/",
+            "http://127.0.0.1:43000",
+            "http://127.0.0.1:80/",
+            "http://127.0.0.1:1023/",
+            "http://127.0.0.1:0/",
+            "http://127.0.0.1:65536/",
+            "http://127.0.0.1:70000/",
+            "http://127.0.0.1:043000/",
+            "http://127.0.0.1:+43000/",
+            "http://127.0.0.1:43000x/",
+            "http://127.0.0.1:43000/%00",
+            "http://127.0.0.1:43000//",
+            "http://localhost:43000//example.com/",
+            "http://127.0.0.1:43000/a b",
+            "http://127.0.0.1:43000/a\\b",
+            "http://127.0.0.1:43000/a@b",
+            "http://127.0.0.1:43000/a:b",
+            "http://127.0.0.1:43000/\u{202e}gpj",
+            "http://127.0.0.1:43000/caf\u{e9}",
+            " http://127.0.0.1:43000/",
+            "http://127.0.0.1:43000/ ",
+            long.as_str(),
+        ] {
+            assert!(LaunchAddress::parse(address).is_none(), "{address:?}");
+            let e = at(address).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestLaunch, "{address:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_address_needs_hosted_and_both_need_hub_1_14() {
+        let address = "address = \"http://127.0.0.1:43000/\"\n";
+        for entry in [address.to_string(), format!("hosted = false\n{address}")] {
+            let e = Module::parse(&text("adopted", "1.14", OWN, &entry), &Context::default())
+                .unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestLaunch, "{entry}: {e}");
+        }
+        for entry in [
+            "hosted = true\n".to_string(),
+            "hosted = false\n".to_string(),
+            format!("hosted = true\n{address}"),
+        ] {
+            let e = Module::parse(&text("adopted", "1.13", OWN, &entry), &Context::default())
+                .unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestHub, "{entry}: {e}");
+            assert!(
+                Module::parse(&text("adopted", "1.14", OWN, &entry), &Context::default()).is_ok()
+            );
+        }
+        // An entry without them reads as before, and is not kept by Hideout.
+        let m = Module::parse(&text("adopted", "1.6", OWN, ""), &Context::default()).unwrap();
+        assert!(!m.launches[0].hosted && m.launches[0].loopback().is_none());
+        // The address of an entry that is not `hosted` is never handed out.
+        let mut odd = at("http://127.0.0.1:43000/").unwrap().launches[0].clone();
+        odd.hosted = false;
+        assert!(odd.loopback().is_none());
+    }
+
+    /// A `service` app declares entries only in its app file being added, and each spells the
+    /// file's own `run[0]` as the same text (§3).
+    #[test]
+    fn a_service_app_file_may_declare_entries_with_the_same_run_0_text() {
+        let hosted = "hosted = true
+";
+        // A `service` app's own `run[0]` stays inside its folder.
+        let file =
+            |kind: &str, run0: &str| text(kind, "1.14", run0, hosted).replace(OWN, "web.exe");
+        let m = file("service", "web.exe");
+        let r = Module::parse(&m, &Context::app_file());
+        assert!(r.is_ok(), "{:?}", r.err());
+        let e = Module::parse(&m, &Context::default()).unwrap_err();
+        assert_eq!(e.id, ErrorId::ManifestLaunch, "{e}");
+        for other in ["other.exe", "WEB.exe", "./web.exe", "C:/Apps/web.exe"] {
+            let e = Module::parse(&file("service", other), &Context::app_file()).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestLaunch, "{other}: {e}");
+        }
+        // Any entry in such a file, a plain one too, needs hub 1.14; elsewhere the file is
+        // refused for the entry itself.
+        for hub in ["1.6", "1.13"] {
+            let plain = text("service", hub, "web.exe", "").replace(OWN, "web.exe");
+            let e = Module::parse(&plain, &Context::app_file()).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestHub, "{hub}: {e}");
+            let e = Module::parse(&plain, &Context::default()).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestLaunch, "{hub}: {e}");
+        }
+        let plain = text("service", "1.14", "web.exe", "").replace(OWN, "web.exe");
+        assert!(Module::parse(&plain, &Context::app_file()).is_ok());
+        // Being an app file opens it to a `service` app and no other kind.
+        for kind in ["module", "tool"] {
+            assert!(Module::parse(&file(kind, "web.exe"), &Context::app_file()).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
 mod head_tests {
     use super::*;
 
@@ -1878,7 +2227,7 @@ name = "Kiln"
 version = "2.0.0"
 kind = "service"
 family = "third-party"
-hub = "1.14"
+hub = "1.15"
 run = ["kiln.exe"]
 glaze = { colour = "blue" }
 
@@ -1900,17 +2249,17 @@ anything = true
             h.hub,
             Version {
                 major: 1,
-                minor: 14
+                minor: 15
             }
         );
         assert!(h.needs_newer_hub());
         // A newer major needs a newer hub too; an older major or a served hub doesn't.
-        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.14\"", hub)).unwrap();
+        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.15\"", hub)).unwrap();
         assert!(with("\"2.0\"").needs_newer_hub());
         assert!(!with("\"0.9\"").needs_newer_hub());
         assert!(!with(&format!("\"{HUB_VERSION}\"")).needs_newer_hub());
         // An unknown key in a manifest this reader serves is still refused as one.
-        let served = NEWER.replace("\"1.14\"", &format!("\"{HUB_VERSION}\""));
+        let served = NEWER.replace("\"1.15\"", &format!("\"{HUB_VERSION}\""));
         assert_eq!(
             Module::parse(&served, &Context::default()).unwrap_err().id,
             ErrorId::ManifestUnknownKey
@@ -1927,7 +2276,7 @@ anything = true
             ErrorId::ManifestId
         );
         assert_eq!(bad("\"2.0.0\"", "\"2.0\""), ErrorId::ManifestVersion);
-        assert_eq!(bad("\"1.14\"", "\"1.14.1\""), ErrorId::ManifestHub);
+        assert_eq!(bad("\"1.15\"", "\"1.15.1\""), ErrorId::ManifestHub);
         assert_eq!(bad("name = \"Kiln\"", "name = 3"), ErrorId::ManifestSyntax);
         assert_eq!(bad("name = \"Kiln\"\n", ""), ErrorId::ManifestMissingKey);
         assert_eq!(
@@ -1996,7 +2345,7 @@ anything = true
         let newer = NEWER.replace("name = \"Kiln\"", &format!("name = \"{escaped}\""));
         assert_eq!(Head::parse(&newer).unwrap().name, "Kiln Glaze");
         let served = newer
-            .replace("\"1.14\"", &format!("\"{HUB_VERSION}\""))
+            .replace("\"1.15\"", &format!("\"{HUB_VERSION}\""))
             .replace("glaze = { colour = \"blue\" }\n", "")
             .replace("\n[future_table]\nanything = true\n", "");
         assert_eq!(

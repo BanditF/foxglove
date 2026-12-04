@@ -1,0 +1,13 @@
+id = "foxglove.example-art"
+name = "Example Art"
+version = "0.4.0"
+kind = "service"
+family = "foxglove"
+hub = "1.14"
+run = ["example-art.exe"]
+
+[[launch]]
+id = "web-ui"
+run = ["example-art.exe", "--web"]
+hosted = true
+address = "http://localhost:43000/start"

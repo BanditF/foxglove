@@ -15,6 +15,7 @@
 //! puts a module's permissions in `pending_permissions`, and only [`Registry::approve_listed`] grants.
 //! Nothing here starts a process or opens a window.
 
+pub mod app_switches;
 pub mod catalogs;
 pub mod dev_folder;
 pub mod drive;

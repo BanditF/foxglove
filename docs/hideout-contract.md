@@ -1,6 +1,9 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.36** (v1.35 plus the `[dev] on` key of `hideout.toml`, which
+Status: spec, contract version **1.37** (v1.36 plus `hosted` and `address` on a `[[launch]]`
+entry, a program of the app that Hideout keeps for the user, `[[launch]]` in a `service` app file,
+the `hideout.toml` keys `[ribbon] added` and `start_with_hideout`, and the facts
+`module.<id>.launch.<entry>`, #1700; v1.36 was v1.35 plus the `[dev] on` key of `hideout.toml`, which
 the hub's Settings > Developer switch writes to turn dev folders on in any build, #1699; v1.35 was v1.34 plus `send` on a one-line `text_input`, `rows` on
 streamed text, `keys` on `tabs` and the button target `opens: "here#<node id>"`, #1698; v1.34 was v1.33 plus the `split` and `diff` nodes, `pick` on a
 button, `report` on `tabs`, `home` on `text_input`, `follow_end` on a split's first pane and a New
@@ -35,6 +38,11 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.37** (#1700, a program Hideout keeps for an app), hub 1.14: `hosted` and `address` on a
+  `[[launch]]` entry (§4.11); a `service` app file added by the user may declare `[[launch]]` (§3);
+  `[ribbon] added` and `[modules.<id>] start_with_hideout` in `hideout.toml`, written only for the
+  user's own click (§7.3); the facts `module.<id>.launch.<entry>` (§7.8). No message, no
+  permission and no new error id.
 - **1.36** (#1699, a switch for dev folders), hub 1.13: `[dev] on` in `hideout.toml`, written only
   by the hub's Settings > Developer switch, turns dev folders on in any build; `HIDEOUT_DEV_MODE=1`
   keeps doing so in builds with lab switches, and the installed hub still ignores it and
@@ -667,7 +675,8 @@ The hub MUST NOT contain:
   app stopped after crashes, is restarting, could not be started, or is updating. It does
   nothing either while safe mode holds the app (`module.<id>.held`, #1517); the hub then refuses
   a `launch` press with "Safe mode is on. Press Start normally in the Apps page." and starts
-  nothing, whatever page the press came from.
+  nothing, whatever page the press came from. (v1.37) The button of a `hosted` entry starts it as
+  a hosted one (§4.11).
 - **Optimistic input:** toggles, choices and sliders change at once in the hub and send
   `ui.event`. If the module refuses, the hub restores the old value and shows the reason inline.
   A node with `confirm: true` opts out (for example Flash).
@@ -816,6 +825,14 @@ plug-ins** (no dylibs, no scripts in the hub).
   drive) and registers the app as `adopted` with that absolute path: the staged file is the
   original text with only `kind` and `run[0]` changed. A folder inside the hub's own folder,
   or a program inside it, is refused. Nothing is granted at add; the first-run OK asks for the permissions.
+  (v1.37) Such a file may declare `[[launch]]` (§4.11) under `hub = "1.14"` or later
+  (`manifest.hub` below it) when every entry's `run[0]` is the same
+  text as the file's own `run[0]` (the same characters: another spelling or letter case is
+  `manifest.launch`). The staged file then also has each entry's `run[0]` changed to the resolved
+  program, and nothing else of an entry changed. This holds for every way the user adds an app
+  from a folder: **Add an app...**, a folder an app registered for itself and an app beside
+  `hideout.exe` (below), each read again when the user presses Add. A `service` app that arrives
+  any other way (a catalog, a sideload folder, a lab folder) may not declare one.
 - **Apps next to Hideout.** The Found card also lists apps shipped beside `hideout.exe`: each
   `<folder of hideout.exe>\apps\<x>\module.toml`, one level, read-only, at most 32 folders (by
   name). Each file goes through the same checks as a browsed one (`adopted` or `service`), and its
@@ -906,7 +923,7 @@ plug-ins** (no dylibs, no scripts in the hub).
 | `[[ui.panels]]`, `[[ui.windows]]` | arrays of tables | no | UI contributions (§4.7). |
 | `[[settings]]`, `[[actions]]`, `[[secrets]]` | arrays of tables | no | As plugin.toml, plus `when` (§4.7); (v1.4, hub 1.1) settings also take `kind = "file"` and `filter`. |
 | `[[mcp.tools]]` | array of tables | no | Tools for the MCP bridge (§9). |
-| `[[launch]]` | array of tables | no | (v1.29, hub 1.6) Programs an adopted app lets the user start from its page (§4.11). |
+| `[[launch]]` | array of tables | no | (v1.29, hub 1.6) Programs an adopted app lets the user start from its page (§4.11); (v1.37, hub 1.14) with `hosted` and `address`. |
 | `[[pin]]` | array of tables | `runtime` only | Upstream archives (§4.8). |
 | `[edition]` | table | edition content only | §4.9. |
 
@@ -931,7 +948,8 @@ Checks every reader MUST make (error ids in §15):
 - (v1.4) A `kind = "file"` setting needs `hub = "1.1"` or later (`manifest.hub`); `filter` is for
   `file` settings only and follows §4.7 (`manifest.settings`).
 - (v1.29) `[[launch]]` needs `hub = "1.6"` or later (`manifest.hub`) and follows §4.11
-  (`manifest.launch`).
+  (`manifest.launch`). (v1.37) An entry with `hosted` or `address` needs `hub = "1.14"` or later
+  (`manifest.hub`), and so does any `[[launch]]` in a `service` app file being added (§3).
 
 Example, a public first-party service module (from the design's inventory, §2):
 
@@ -1224,9 +1242,10 @@ new in v1.30 (`hub = "1.7"`), `label`: the words on the button that starts it, p
 button reads "Start" and the app's name. A `label` in a manifest that says a `hub` below 1.7 is
 `manifest.hub`.
 
-- For `adopted` apps only (any other kind is `manifest.launch`). `run[0]` ends in `.exe` and is
-  the app's own `run[0]`; the entry's other arguments are fixed. Anything else is
-  `manifest.launch`. A hub refuses a press for an app that is not adopted.
+- For `adopted` apps only (any other kind is `manifest.launch`; (v1.37) except a `service` app
+  file the user is adding, which becomes adopted, §3). `run[0]` ends in `.exe` and is the app's
+  own `run[0]`; the entry's other arguments are fixed. Anything else is `manifest.launch`. A hub
+  refuses a press for an app that is not adopted.
 - What starts is not sandboxed: it is an ordinary program of the user, outside the app's
   AppContainer even when the app itself runs contained. That is why only the user's own
   press in the hub's UI, the one verified `run[0]` of an adopted app and fixed arguments
@@ -1249,6 +1268,37 @@ button reads "Start" and the app's name. A `label` in a manifest that says a `hu
   for itself whether its program is running.
 - Another press of the same entry while it is being started, or within 1 s of a start, is the
   same press: it starts nothing and sends nothing.
+
+**Hosted entries (v1.37, hub 1.14).** Two more keys:
+- `hosted` (boolean, default `false`): Hideout keeps this program for the app. The user can stop
+  and restart it, read what it says and let it start with Hideout.
+- `address` (string, only with `hosted = true`): where the program serves its page on this PC.
+  Exactly `http://`, then `127.0.0.1`, `localhost` or `[::1]`, then `:` and a port from 1024 to
+  65535 written in digits with no leading zero, then a path that starts with one `/` (not `//`) and holds only
+  ASCII letters, digits and `/-._~?=&#`. At most 200 bytes. Anything else, and an `address`
+  without `hosted = true`, is `manifest.launch`.
+
+Using either key, `hosted = false` written out included, under a `hub` below 1.14 is
+`manifest.hub`. The address is untrusted text: a reader shows and opens only the URL it rebuilds
+from the parsed parts, and the hub itself never connects to it.
+
+What holds for a hosted entry, in every build, with no environment variable changing it:
+- It is only ever the app's own allowed program (the same path and bytes as the Allow) with the
+  entry's fixed arguments, checked as above with the file held at every start.
+- It starts only on the user's own press in the hub's own UI (a `launch` button of the app's
+  page or of the cold page included), on the user's own **Start with Hideout** switch for that
+  entry when the hub starts (§7.3), or again after the app was rebuilt in its dev folder if it
+  was running then. Never on an app's request or method call, a registration or redraw, a
+  timer, a tray or key action, the palette, MCP, lab control or an outside program. This
+  replaces, for these two cases only, the rule above that nothing but a press starts it.
+- Nothing starts while the app is off, withdrawn, not installed, waiting for the user's OK or
+  held by safe mode, and a hub that serves lab control starts none.
+- It gets none of `HIDEOUT_PIPE`, `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE` or `HIDEOUT_HUB_PID`, and
+  inherits only the handles that carry its own output.
+- The user can stop it, which ends every process it started. Turning the app off, removing it,
+  a withdrawal and the hub ending do the same.
+- What it writes is untrusted: shown as plain text, capped per line and in total.
+- The user's choices about it (§7.3) allow nothing.
 
 ## 5. Panels across the process boundary
 
@@ -2438,6 +2488,12 @@ error 5.
 `hideout.toml` (the hub's own state, written only by the hub):
 - `[modules.<id>] enabled`; (#1155-B) `[modules.foxglove] keyboard = "declined"`, a remembered
   Not now (a preference, never a grant);
+- (v1.37) `[modules.<id>] start_with_hideout`, the ids of the app's `hosted` entries (§4.11) the
+  user switched **Start with Hideout** on for, and `[ribbon] added`, the ids of the apps the user
+  chose **Add to ribbon** for. Only the handler of the user's own click writes either: no app,
+  method, pipe, lab control, command line, adoption, update or installer step. A list that is
+  anything but valid ids reads as empty. Removing an app removes both for it. Neither is a
+  permission: a name in `start_with_hideout` starts nothing that fails the checks of §4.11;
 - `autostart`, the main window's placement, theme;
 - `[dev]`: `on` (v1.36, the **Use dev folders** switch; anything but `true` is off), `folders` (the
   dev folders the user added) and `restart_after_rebuild` (§3, §12.6);
@@ -2733,6 +2789,9 @@ Design §3.1.
   (`ui.event`). It MUST NOT exit non-zero for these: five such exits would read as "Stopped after 5
   crashes" for something the user can fix. It exits non-zero only on a real fault. Polling to find
   out when the problem clears follows the no-timers rule (§4.6): events first.
+- **A hosted program (v1.37, §4.11) is not a module.** It has no state in the list of §7.8, no
+  restart after a crash and none of the caps above. What the hub keeps of it is the whole tree of
+  processes it started, which ends when the user stops it and when the hub ends.
 
 ### 7.8 States (UX4)
 
@@ -2786,6 +2845,12 @@ supervisor beside the state:
 - **`module.<id>.restart_refused` (clarification, #1699):** the line under a running module's row
   after a **Restart** whose check before the stop failed; the running copy stays. `null` at the
   next press and at its next change of state.
+- **`module.<id>.launch.<entry>` (v1.37):** what the hub knows of a `hosted` entry (§4.11):
+  `{state, since, exit, by}`, all four always there, or `null` when there is nothing to say.
+  `state` is `starting`, `running` or `stopped`; `since` is the local time of day it entered
+  that state, as text; `exit` is the program's exit code once `stopped` and known, else `null`;
+  `by` is `you` (a press) or `hideout` (the Start with Hideout switch, or the start after a
+  rebuild). Read only, published by the hub alone; the app's `state` is not changed by it.
 - **`module.<id>.revoked` (v1.6):** `{version, reason}` once an accepted catalog revoked the
   version that was running (§12.4): `reason` is the catalog's `reason` text, as its publisher
   wrote it (it may be empty). The hub stops the module and ends the leases it held (§8.5).
@@ -3498,6 +3563,9 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   (v1.35) Spec 1.35 is `hub` 1.12 (`send` on a one-line `text_input`, `keys` on `tabs` and the
   button target `here#<node id>`, §5.2, and `rows` on streamed text, §5.4). (v1.36) Spec 1.36 is
   `hub` 1.13 (the `[dev] on` key of `hideout.toml`, §12.6; no message and no manifest key).
+  (v1.37) Spec 1.37 is `hub` 1.14 (`hosted` and `address` of a `[[launch]]` entry, §4.11,
+  `[[launch]]` in a `service` app file, §3, two keys of `hideout.toml`, §7.3, and the facts
+  `module.<id>.launch.<entry>`, §7.8).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -4143,7 +4211,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `manifest.activation` | a bad `activation.on` or `when` entry |
 | `manifest.limits` | (v1.10) a `[limits]` value of the wrong type or out of range |
 | `manifest.ui` | a bad `[[ui.panels]]` or `[[ui.windows]]` entry |
-| `manifest.launch` | (v1.29) a bad `[[launch]]` entry (§4.11) |
+| `manifest.launch` | (v1.29) a bad `[[launch]]` entry (§4.11), (v1.37) a bad `address` included |
 | `manifest.mcp` | a bad `[[mcp.tools]]` entry |
 | `manifest.mcp-method` | (v1.1) an `[[mcp.tools]]` `method` the module doesn't provide |
 | `manifest.window-missing` | (v1.1) `[[ui.windows]]` without the `ui.window` permission |
@@ -4248,12 +4316,21 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `panels/invalid/rows-too-few.json`, `panels/invalid/rows-too-many.json`,
 `panels/invalid/rows-not-streamed.json`, `panels/invalid/two-keyed-tabs.json`,
 `panels/invalid/tabs-keys-not-bool.json` and
-`panels/invalid/button-opens-here-empty-node.json`). The vectors are
+`panels/invalid/button-opens-here-empty-node.json`; v1.37: `manifests/valid/launch-hosted.toml`,
+`manifests/valid/launch-service-app-file.toml`,
+`manifests/invalid/launch-service-app-file-other-program.toml`,
+`manifests/invalid/launch-service-app-file-hub-1-13.toml`,
+`manifests/invalid/launch-address-double-slash.toml`,
+`manifests/invalid/launch-address-not-this-pc.toml`,
+`manifests/invalid/launch-address-low-port.toml`,
+`manifests/invalid/launch-address-without-hosted.toml`,
+`manifests/invalid/launch-hosted-hub-1-13.toml` and rows of `facts/supervisor-facts.json`). The vectors are
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).
 A panel vector's index entry may carry `context.actions`, the module's `[[actions]]` ids, and
-(v1.29) `context.launches`, its `[[launch]]` ids. The
+(v1.29) `context.launches`, its `[[launch]]` ids. (v1.37) A manifest's may carry
+`context.app_file`: it is read as an app file being added (§3). The
 spec version is kept in step by a drift test: this file's status line, `index.json`'s `contract`,
 the vectors README and the schema's `spec` (`SPEC_VERSION` in the Rust crate) must agree.
 `index.json` gives each file's expected result: `valid` (with the normalized fields) or `invalid`

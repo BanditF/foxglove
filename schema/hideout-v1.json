@@ -1,5 +1,5 @@
 {
-  "hub": "1.13",
+  "hub": "1.14",
   "icons": [
     "module",
     "battery",
@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.36",
+  "spec": "1.37",
   "streams": {
     "nodes": [
       "canvas",
@@ -906,6 +906,57 @@
       "title": "InitializeTool",
       "type": "object"
     },
+    "messages.LaunchFact": {
+      "$defs": {
+        "LaunchBy": {
+          "description": "What started a `hosted` entry: the user's press, or Hideout itself (the user's own switch at\nhub start, or the start after a rebuild).",
+          "enum": [
+            "you",
+            "hideout"
+          ],
+          "type": "string"
+        },
+        "LaunchState": {
+          "description": "Where a `hosted` `[[launch]]` entry stands (§7.8, spec v1.37).",
+          "enum": [
+            "starting",
+            "running",
+            "stopped"
+          ],
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "description": "The fact `module.<id>.launch.<entry>` (§7.8, spec v1.37): published by the hub alone, `null`\nonce there is nothing to say of the entry. Every field is there; `exit` is `null` unless the\nprogram is `stopped` and its exit code is known.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/LaunchBy"
+        },
+        "exit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "The local time of day it entered `state`, as text.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/LaunchState"
+        }
+      },
+      "required": [
+        "state",
+        "since",
+        "exit",
+        "by"
+      ],
+      "title": "LaunchFact",
+      "type": "object"
+    },
     "messages.ModuleDrain": {
       "$defs": {
         "DrainReason": {
@@ -1620,6 +1671,17 @@
       "additionalProperties": false,
       "description": "`[[launch]]` (§4.11, spec v1.29, `hub = \"1.6\"`): a program the app declares, which only the\nuser's press on the app's page starts.",
       "properties": {
+        "address": {
+          "description": "Where a `hosted` program serves its page on this PC (spec v1.37, `hub = \"1.14\"`), as\n[`LaunchAddress::parse`] takes it. Untrusted: shown and opened only as rebuilt from its\nparts ([`ModuleLaunch::loopback`]).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hosted": {
+          "description": "Hideout keeps the program for the app: the user can stop and restart it, read what it\nsays and let it start with Hideout (spec v1.37, `hub = \"1.14\"`).",
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },

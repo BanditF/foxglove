@@ -525,6 +525,7 @@ mod tests {
         use hideout_contract::module::{Context, Module, Transport};
         let ctx = Context {
             private_ids: Vec::new(),
+            ..Default::default()
         };
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let (mut contained, mut outside) = (0, 0);

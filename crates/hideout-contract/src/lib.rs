@@ -66,15 +66,18 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// 1.12 since spec v1.35 (`send` on a one-line `text_input`, `rows` on streamed text, `keys`
 /// on `tabs` and the button target `here#<node id>`);
 /// 1.13 since spec v1.36 (the `[dev] on` key of `hideout.toml`; nothing a module sends or
-/// declares changes).
+/// declares changes);
+/// 1.14 since spec v1.37 (`hosted` and `address` on `[[launch]]`, `[[launch]]` in a `service`
+/// app file, the `[ribbon] added` and `start_with_hideout` keys of `hideout.toml` and the facts
+/// `module.<id>.launch.<entry>`).
 pub const HUB_VERSION: Version = Version {
     major: 1,
-    minor: 13,
+    minor: 14,
 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.36";
+pub const SPEC_VERSION: &str = "1.37";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -205,6 +208,7 @@ pub fn schema() -> serde_json::Value {
         messages::ModuleIdParams,
         messages::RestartFact,
         messages::Recovery,
+        messages::LaunchFact,
         config::Config,
         config::Windows,
         release::HubRelease,
@@ -383,7 +387,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.13"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.14"), Some(HUB_VERSION));
+        assert!(Version::parse("1.13").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.12").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.11").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.10").unwrap().served_by(HUB_VERSION));

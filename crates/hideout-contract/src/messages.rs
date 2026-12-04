@@ -419,10 +419,88 @@ pub enum Recovery {
     Last,
 }
 
+/// Where a `hosted` `[[launch]]` entry stands (§7.8, spec v1.37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaunchState {
+    Starting,
+    Running,
+    Stopped,
+}
+
+/// What started a `hosted` entry: the user's press, or Hideout itself (the user's own switch at
+/// hub start, or the start after a rebuild).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaunchBy {
+    You,
+    Hideout,
+}
+
+/// The fact `module.<id>.launch.<entry>` (§7.8, spec v1.37): published by the hub alone, `null`
+/// once there is nothing to say of the entry. Every field is there; `exit` is `null` unless the
+/// program is `stopped` and its exit code is known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["state", "since", "exit", "by"]))]
+pub struct LaunchFact {
+    pub state: LaunchState,
+    /// The local time of day it entered `state`, as text.
+    pub since: String,
+    pub exit: Option<u32>,
+    pub by: LaunchBy,
+}
+
+/// The names a `module.<id>.<name>` fact this check knows can end in: an entry of that name
+/// shares its key with that fact of a module whose id ends in `.launch`.
+const CHECKED_MODULE_FACTS: &[&str] = &[
+    "restart",
+    "recovery",
+    "previous",
+    "unlisted",
+    "unchecked",
+    "check",
+    "revoked",
+    "failed",
+];
+
+/// The module facts with no shape to check here, for the same reason.
+const OTHER_MODULE_FACTS: &[&str] = &[
+    "state",
+    "reason",
+    "waiting",
+    "earlier",
+    "relaunched",
+    "rebuilt",
+    "provides",
+    "held",
+];
+
+fn check_launch_fact(value: &serde_json::Value) -> Result<(), String> {
+    const SHAPE: &str = "module.<id>.launch.<entry> is {state, since, exit, by} or null";
+    if value.is_null() {
+        return Ok(());
+    }
+    // All four keys, written out: an absent `exit` is not a `null` one.
+    if value.as_object().is_none_or(|o| o.len() != 4) {
+        return Err(SHAPE.into());
+    }
+    let f: LaunchFact =
+        serde_json::from_value(value.clone()).map_err(|e| format!("{SHAPE}: {e}"))?;
+    if f.since.is_empty() {
+        return Err("a launch fact's since is not empty".into());
+    }
+    if f.exit.is_some() && f.state != LaunchState::Stopped {
+        return Err("a launch fact has an exit code only once stopped".into());
+    }
+    Ok(())
+}
+
 /// Checks a value of a fact the hub's supervisor publishes (`module.<id>.restart`,
 /// `module.<id>.recovery`, `module.<id>.previous`, `module.<id>.failed`; spec v1.4;
-/// `module.<id>.revoked`, v1.6, `module.<id>.check`, v1.9, and `module.<id>.unlisted` and `.unchecked`). Other keys
-/// are not this check's: `Ok`. Also the app watch's facts (§4.6): `apps.seen.<name>` is `true`
+/// `module.<id>.revoked`, v1.6, `module.<id>.check`, v1.9, `module.<id>.unlisted` and
+/// `.unchecked`, and `module.<id>.launch.<entry>`, v1.37). Other keys are not this check's:
+/// `Ok`. Also the app watch's facts (§4.6): `apps.seen.<name>` is `true`
 /// or `null`, `apps.running.<name>` (v1.7) is `true`, `false` or `null`, and `<name>` is one
 /// app label.
 pub fn check_hub_fact(key: &str, value: &serde_json::Value) -> Result<(), String> {
@@ -446,6 +524,21 @@ pub fn check_hub_fact(key: &str, value: &serde_json::Value) -> Result<(), String
     let Some(rest) = key.strip_prefix("module.") else {
         return Ok(());
     };
+    if let Some((id, entry)) = rest
+        .rsplit_once('.')
+        .and_then(|(head, entry)| Some((head.strip_suffix(".launch")?, entry)))
+    {
+        if crate::module::id_grammar_ok(id) && crate::module::launch_id_ok(entry) {
+            let known = |names: &[&str]| names.contains(&entry);
+            if !known(CHECKED_MODULE_FACTS) && !known(OTHER_MODULE_FACTS) {
+                return check_launch_fact(value);
+            }
+            // `<id>.launch.state` is also the `state` fact of a module `<id>.launch`.
+            if check_launch_fact(value).is_ok() || known(OTHER_MODULE_FACTS) {
+                return Ok(());
+            }
+        }
+    }
     if let Some(id) = rest.strip_suffix(".restart") {
         if id.is_empty() {
             return Err("module.<id>.restart needs an id".into());
@@ -736,6 +829,41 @@ pub fn check_message(msg: &serde_json::Value) -> Result<Shape, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_launch_fact_has_four_keys_and_an_exit_only_once_stopped() {
+        let key = "module.org.example.web.launch.web";
+        for ok in [
+            json!(null),
+            json!({"state": "starting", "since": "14:02", "exit": null, "by": "you"}),
+            json!({"state": "running", "since": "14:02", "exit": null, "by": "hideout"}),
+            json!({"state": "stopped", "since": "14:02", "exit": 3, "by": "you"}),
+            json!({"state": "stopped", "since": "14:02", "exit": null, "by": "hideout"}),
+        ] {
+            assert!(check_hub_fact(key, &ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            json!("running"),
+            json!({"state": "running", "since": "14:02", "by": "you"}),
+            json!({"state": "running", "since": "14:02", "exit": null, "by": "you", "pid": 4}),
+            json!({"state": "running", "since": "", "exit": null, "by": "you"}),
+            json!({"state": "running", "since": "14:02", "exit": 0, "by": "you"}),
+            json!({"state": "gone", "since": "14:02", "exit": null, "by": "you"}),
+            json!({"state": "stopped", "since": "14:02", "exit": -1, "by": "you"}),
+            json!({"state": "stopped", "since": "14:02", "exit": null, "by": "app"}),
+        ] {
+            assert!(check_hub_fact(key, &bad).is_err(), "{bad}");
+            // An entry named like a fact of the module is held to one of the two shapes.
+            assert!(
+                check_hub_fact("module.org.example.web.launch.restart", &bad).is_err(),
+                "{bad}"
+            );
+        }
+        let restart = json!({"delay_s": 4, "crash": 3, "of": 5});
+        assert!(check_hub_fact("module.org.example.launch.restart", &restart).is_ok());
+        let kept = json!({"state": "running", "since": "14:02", "exit": null, "by": "you"});
+        assert!(check_hub_fact("module.org.example.web.launch.restart", &kept).is_ok());
+    }
 
     #[test]
     fn badge_and_visibility_params() {
