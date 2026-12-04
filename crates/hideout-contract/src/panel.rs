@@ -573,7 +573,8 @@ fn check_props(
     if let Some(o) = opens {
         if !o.as_str().is_some_and(opens_ok) {
             return bad(format!(
-                "opens {o} is not page, page#<node>, here#<node>, settings, apps or                  panel:<id>[#<node>]"
+                "opens {o} is not page, page#<node>, here#<node>, settings, apps or \
+                 panel:<id>[#<node>]"
             ));
         }
     }

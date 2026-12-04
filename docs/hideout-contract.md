@@ -1443,8 +1443,9 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   child's `title` (or `label`). The share, whether the second pane is hidden, the pane on screen
   while narrow and where each pane is scrolled are view state (§5.6) by node id. A node an
   `opens` names puts its pane on screen. The hub's **Keys** and **Settings** sections (§4.7) follow
-  the second pane. A hub below 1.11 draws "needs a newer Hideout", so a module sends `split` only
-  to `hub` 1.11.
+  the second pane. A hub below 1.11 does not know `split` (it draws "needs a newer Hideout", or
+  refuses the whole page when a pane holds `follow_end`), so a module sends `split` only to `hub`
+  1.11.
 - **`diff` (v1.34)** shows lines of a change, in the monospace face, one row each. `lines` is a
   list of `[kind, text]` with `kind` one of `add`, `del`, `same` and `gap`; `start`, optional, is
   `[old, new]`, the line numbers of the first line in the old and new file, from which the hub
