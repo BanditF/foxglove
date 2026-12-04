@@ -1227,6 +1227,9 @@ impl PanelHost {
             let (badge, badge_count) =
                 kept.map_or((Badge::None, None), |o| (o.badge, o.badge_count));
             let view = self.views.entry(key.clone()).or_default();
+            // A refused registration's panel holds an earlier tree under the new instance.
+            let drawn = kept.filter(|o| !matches!(o.state, PanelState::Rejected(_)));
+            view.registered(drawn.map(|o| &o.tree), &p.tree);
             view.rebuilt(&p.tree);
             // The hub's page gave way to the app's own: the focus on its button follows to the
             // app's button for the same entry (v1.30).
@@ -1360,6 +1363,9 @@ impl PanelHost {
             p.gate.last = Some(now);
             let r = apply_checked(p, &patch.ops, &limits);
             if r.is_ok() {
+                if let Some(v) = self.views.get_mut(&p.key) {
+                    v.inserted(&patch.ops);
+                }
                 self.after_patch(i, &patch.ops);
             }
             r
@@ -1384,8 +1390,13 @@ impl PanelHost {
             let batch: Vec<Vec<PatchOp>> = p.gate.queued.drain(..).collect();
             let mut all = Vec::new();
             for ops in batch {
-                if let Err(e) = apply_checked(p, &ops, &limits) {
-                    log::warn!("{}/{}: patch refused: {e}", p.key.module, p.key.panel);
+                match apply_checked(p, &ops, &limits) {
+                    Ok(()) => {
+                        if let Some(v) = self.views.get_mut(&p.key) {
+                            v.inserted(&ops);
+                        }
+                    }
+                    Err(e) => log::warn!("{}/{}: patch refused: {e}", p.key.module, p.key.panel),
                 }
                 all.extend(ops);
             }
@@ -1408,7 +1419,9 @@ impl PanelHost {
             // Text typed in a field before it became `secret` leaves the view state.
             v.text.retain(|node, _| !secret.contains(node.as_str()));
             // A card removed by this patch is new if a later one brings its id back.
-            v.cards.retain(&crate::view::ids(&self.panels[i].tree));
+            let ids = crate::view::ids(&self.panels[i].tree);
+            v.cards.retain(&ids);
+            v.forget_born(&ids);
         }
     }
 

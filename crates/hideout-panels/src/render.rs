@@ -785,7 +785,13 @@ fn draw_panel(
 }
 
 fn node(ui: &mut Ui, n: &Node, d: &mut Draw) {
-    let r = ui.scope(|ui| widget(ui, n, d)).response;
+    let mut scope = egui::UiBuilder::new();
+    if n.kind == "button" {
+        // egui numbers widgets by their place: without this a button that takes another's place
+        // takes its keyboard focus too, and a press under way.
+        scope = scope.id_salt((&n.id, d.view.born(&n.id)));
+    }
+    let r = ui.scope_builder(scope, |ui| widget(ui, n, d)).response;
     if d.view.focus.as_deref() == Some(n.id.as_str()) {
         r.scroll_to_me(Some(egui::Align::TOP));
         d.view.focus = None;

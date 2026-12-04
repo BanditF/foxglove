@@ -3,6 +3,7 @@
 //! tree, so a new registration of the same panel finds it again.
 
 pub use crate::split::SplitView;
+use hideout_contract::messages::{PatchOp, PatchOpKind};
 use hideout_contract::panel::Node;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -77,6 +78,11 @@ pub struct ViewState {
     pub handover_frame: u64,
     /// Set when the panel was (re)built: the next draw pushes the scroll offsets back into egui.
     pub(crate) restore: bool,
+    /// Which arrival of a node this is, by id; part of a button's egui id, so that the focus on
+    /// a button that left is never found on one that came after it.
+    born: HashMap<String, u64>,
+    /// The last number `born` gave out.
+    births: u64,
 }
 
 impl ViewState {
@@ -95,8 +101,67 @@ impl ViewState {
         self.panes.retain(|k, _| ids.contains(k.as_str()));
         self.reported.retain(|k, _| ids.contains(k.as_str()));
         self.cards.retain(&ids);
+        self.forget_born(&ids);
         self.optimistic.clear();
         self.restore = true;
+    }
+
+    /// Which arrival of the node `id` the tree holds.
+    pub(crate) fn born(&self, id: &str) -> u64 {
+        self.born.get(id).copied().unwrap_or(0)
+    }
+
+    /// Forgets the arrivals of nodes that are not in `ids`.
+    pub(crate) fn forget_born(&mut self, ids: &HashSet<&str>) {
+        self.born.retain(|k, _| ids.contains(k.as_str()));
+    }
+
+    /// Notes what the `insert`s of an applied patch brought: new, also under an id the patch
+    /// removed just before.
+    pub(crate) fn inserted(&mut self, ops: &[PatchOp]) {
+        for op in ops.iter().filter(|o| o.op == PatchOpKind::Insert) {
+            let sub = op.tree.clone().map(serde_json::from_value::<Node>);
+            if let Some(Ok(sub)) = sub {
+                self.arrived(&sub);
+            }
+        }
+    }
+
+    /// Notes that `sub` came into the tree: its nodes are new, whatever ids they carry.
+    pub(crate) fn arrived(&mut self, sub: &Node) {
+        self.births += 1;
+        for id in ids(sub) {
+            self.born.insert(id.to_string(), self.births);
+        }
+    }
+
+    /// Notes what a whole new tree (a registration, or a child page's) brought: a node is new when `old` has no node of its id
+    /// under the same parent, or its parent is new. With no `old`, all of it is.
+    pub(crate) fn registered(&mut self, old: Option<&Node>, tree: &Node) {
+        let Some(old) = old else {
+            return self.arrived(tree);
+        };
+        let mut parents = HashMap::new();
+        let mut stack = vec![old];
+        while let Some(n) = stack.pop() {
+            for c in &n.children {
+                parents.insert(c.id.as_str(), n.id.as_str());
+                stack.push(c);
+            }
+        }
+        if old.id != tree.id {
+            return self.arrived(tree);
+        }
+        let mut stack = vec![tree];
+        while let Some(n) = stack.pop() {
+            for c in &n.children {
+                if parents.get(c.id.as_str()) == Some(&n.id.as_str()) {
+                    stack.push(c);
+                } else {
+                    self.arrived(c);
+                }
+            }
+        }
     }
 
     /// Turns the node a `here#` button asked for into the node to bring into view. A node the
