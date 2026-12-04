@@ -503,6 +503,11 @@ fn rasterise_scaled(
     )
 }
 
+/// Points to pixels.
+fn scaled(points: u32, ppp: f32) -> u32 {
+    (points as f32 * ppp).round() as u32
+}
+
 /// Writes into `HIDEOUT_REVIEW_DIR`, else into `<target>\tmp\review`, never a folder other
 /// builds share.
 fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
@@ -2659,6 +2664,9 @@ mod popouts;
 
 #[path = "shell_column_tests.rs"]
 mod column_tests;
+
+#[path = "workbench_review_tests.rs"]
+mod workbench_review;
 
 // Waiting, needs-hub, quarantined and the update states on every surface (#983, #1049).
 #[path = "states_tests.rs"]
