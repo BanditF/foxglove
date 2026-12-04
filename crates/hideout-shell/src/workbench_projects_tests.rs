@@ -267,8 +267,8 @@ fn a_narrow_project_conversation_shows_one_pane_at_a_time() {
     assert!(!b.says("Hide side panes"), "{:?}", b.said());
     assert!(b.says("Open folder"), "{:?}", b.said());
     assert!(b.events().is_empty(), "the tabs were never on screen");
-    // Thicket gives the tabs no title, so the hub's switch says "Side" for them.
-    b.press("Side");
+    // The switch names the tabs by their title.
+    b.press("Side panes");
     assert!(!b.says("Open folder"), "{:?}", b.said());
     b.press("Files");
     assert!(b.says("README.md"), "{:?}", b.said());
@@ -338,25 +338,35 @@ const SCENES: &[Scene] = &[
     ("narrow-card-partial", "waiting_partial", NARROW, &[]),
     ("narrow-card-cant-show", "waiting_cant_show", NARROW, &[]),
     ("narrow-card-answered", "answered", NARROW, &[]),
-    ("narrow-changes", "changes_states", NARROW, &["Side"]),
-    ("narrow-files", "files_root", NARROW, &["Side", "Files"]),
+    ("narrow-changes", "changes_states", NARROW, &["Side panes"]),
+    (
+        "narrow-files",
+        "files_root",
+        NARROW,
+        &["Side panes", "Files"],
+    ),
     (
         "narrow-files-view",
         "files_view",
         NARROW,
-        &["Side", "Files"],
+        &["Side panes", "Files"],
     ),
     ("long-card", "long_waiting", WIDE, &[]),
     ("long-changes", "long_changes", WIDE, &[]),
     ("long-files", "long_files", WIDE, &["Files"]),
     ("long-view", "long_view", WIDE, &["Files"]),
     ("long-narrow-card", "long_waiting", NARROW, &[]),
-    ("long-narrow-changes", "long_changes", NARROW, &["Side"]),
+    (
+        "long-narrow-changes",
+        "long_changes",
+        NARROW,
+        &["Side panes"],
+    ),
     (
         "long-narrow-files",
         "long_files",
         NARROW,
-        &["Side", "Files"],
+        &["Side panes", "Files"],
     ),
     ("hub110-card", "hub110_waiting", WIDE, &[]),
     ("hub110-narrow-card", "hub110_waiting", NARROW, &[]),

@@ -367,7 +367,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -742,7 +743,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -992,7 +994,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -1249,7 +1252,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -1264,7 +1268,7 @@
             "id": "wb-outcome",
             "props": {
              "label": "Last change",
-             "value": "No Undo or Redo yet.",
+             "value": "Nothing undone yet.",
              "tone": "neutral",
              "live": true
             }
@@ -1278,26 +1282,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000001-0-path",
-              "props": {
-               "text": "list.py"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000001-0-state",
-              "props": {
-               "text": "+4 −2"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000001-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000001-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000001-0-path",
+                "props": {
+                 "text": "list.py"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000001-0-state",
+                "props": {
+                 "text": "+4 −2"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000001-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -1697,7 +1707,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -1726,26 +1737,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-0-path",
-              "props": {
-               "text": "menu.md"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-0-state",
-              "props": {
-               "text": "+4 −0 · Undone"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-0-redo",
-              "props": {
-               "label": "Redo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-0-path",
+                "props": {
+                 "text": "menu.md"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-0-state",
+                "props": {
+                 "text": "+4 −0 · Undone"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-0-redo",
+                "props": {
+                 "label": "Redo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -1777,26 +1794,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-1-path",
-              "props": {
-               "text": "prices.csv"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-1-state",
-              "props": {
-               "text": "+2 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-1-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-1-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-1-path",
+                "props": {
+                 "text": "prices.csv"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-1-state",
+                "props": {
+                 "text": "+2 −0 · Changed since"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-1-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -1820,26 +1843,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-2-path",
-              "props": {
-               "text": "notes\\today.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-2-state",
-              "props": {
-               "text": "+1 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-2-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-2-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-2-path",
+                "props": {
+                 "text": "notes\\today.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-2-state",
+                "props": {
+                 "text": "+1 −0 · Missing"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-2-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -1877,26 +1906,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000001-0-path",
-              "props": {
-               "text": "list.py"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000001-0-state",
-              "props": {
-               "text": "+4 −2"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000001-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000001-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000001-0-path",
+                "props": {
+                 "text": "list.py"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000001-0-state",
+                "props": {
+                 "text": "+4 −2"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000001-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -2296,7 +2331,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -2325,26 +2361,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-0-path",
-              "props": {
-               "text": "menu.md"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-0-state",
-              "props": {
-               "text": "+4 −0 · Undone"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-0-redo",
-              "props": {
-               "label": "Redo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-0-path",
+                "props": {
+                 "text": "menu.md"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-0-state",
+                "props": {
+                 "text": "+4 −0 · Undone"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-0-redo",
+                "props": {
+                 "label": "Redo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -2376,26 +2418,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-1-path",
-              "props": {
-               "text": "prices.csv"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-1-state",
-              "props": {
-               "text": "+2 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-1-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-1-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-1-path",
+                "props": {
+                 "text": "prices.csv"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-1-state",
+                "props": {
+                 "text": "+2 −0 · Changed since"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-1-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -2419,26 +2467,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-2-path",
-              "props": {
-               "text": "notes\\today.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-2-state",
-              "props": {
-               "text": "+1 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-2-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-2-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-2-path",
+                "props": {
+                 "text": "notes\\today.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-2-state",
+                "props": {
+                 "text": "+1 −0 · Missing"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-2-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -2476,26 +2530,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000001-0-path",
-              "props": {
-               "text": "list.py"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000001-0-state",
-              "props": {
-               "text": "+4 −2"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000001-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000001-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000001-0-path",
+                "props": {
+                 "text": "list.py"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000001-0-state",
+                "props": {
+                 "text": "+4 −2"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000001-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -2895,7 +2955,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -2924,26 +2985,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-0-path",
-              "props": {
-               "text": "menu.md"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-0-state",
-              "props": {
-               "text": "+4 −0 · Undone"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-0-redo",
-              "props": {
-               "label": "Redo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-0-path",
+                "props": {
+                 "text": "menu.md"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-0-state",
+                "props": {
+                 "text": "+4 −0 · Undone"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-0-redo",
+                "props": {
+                 "label": "Redo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -2975,26 +3042,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-1-path",
-              "props": {
-               "text": "prices.csv"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-1-state",
-              "props": {
-               "text": "+2 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-1-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-1-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-1-path",
+                "props": {
+                 "text": "prices.csv"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-1-state",
+                "props": {
+                 "text": "+2 −0 · Changed since"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-1-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -3018,26 +3091,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-2-path",
-              "props": {
-               "text": "notes\\today.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-2-state",
-              "props": {
-               "text": "+1 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-2-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-2-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-2-path",
+                "props": {
+                 "text": "notes\\today.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-2-state",
+                "props": {
+                 "text": "+1 −0 · Missing"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-2-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -3075,26 +3154,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000001-0-path",
-              "props": {
-               "text": "list.py"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000001-0-state",
-              "props": {
-               "text": "+4 −2"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000001-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000001-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000001-0-path",
+                "props": {
+                 "text": "list.py"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000001-0-state",
+                "props": {
+                 "text": "+4 −2"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000001-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -3549,7 +3634,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -3578,26 +3664,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-0-path",
-              "props": {
-               "text": "menu.md"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-0-state",
-              "props": {
-               "text": "+4 −0 · Undone"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-0-redo",
-              "props": {
-               "label": "Redo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-0-path",
+                "props": {
+                 "text": "menu.md"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-0-state",
+                "props": {
+                 "text": "+4 −0 · Undone"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-0-redo",
+                "props": {
+                 "label": "Redo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -3629,26 +3721,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-1-path",
-              "props": {
-               "text": "prices.csv"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-1-state",
-              "props": {
-               "text": "+2 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-1-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-1-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-1-path",
+                "props": {
+                 "text": "prices.csv"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-1-state",
+                "props": {
+                 "text": "+2 −0 · Changed since"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-1-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -3672,26 +3770,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-2-path",
-              "props": {
-               "text": "notes\\today.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-2-state",
-              "props": {
-               "text": "+1 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-2-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-2-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-2-path",
+                "props": {
+                 "text": "notes\\today.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-2-state",
+                "props": {
+                 "text": "+1 −0 · Missing"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-2-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -3729,26 +3833,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000001-0-path",
-              "props": {
-               "text": "list.py"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000001-0-state",
-              "props": {
-               "text": "+4 −2"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000001-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000001-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000001-0-path",
+                "props": {
+                 "text": "list.py"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000001-0-state",
+                "props": {
+                 "text": "+4 −2"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000001-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -4182,7 +4292,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -4211,26 +4322,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-0-path",
-              "props": {
-               "text": "menu.md"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-0-state",
-              "props": {
-               "text": "+4 −0 · Undone"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-0-redo",
-              "props": {
-               "label": "Redo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-0-path",
+                "props": {
+                 "text": "menu.md"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-0-state",
+                "props": {
+                 "text": "+4 −0 · Undone"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-0-redo",
+                "props": {
+                 "label": "Redo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -4262,26 +4379,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-1-path",
-              "props": {
-               "text": "prices.csv"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-1-state",
-              "props": {
-               "text": "+2 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-1-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-1-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-1-path",
+                "props": {
+                 "text": "prices.csv"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-1-state",
+                "props": {
+                 "text": "+2 −0 · Changed since"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-1-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -4305,26 +4428,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-2-path",
-              "props": {
-               "text": "notes\\today.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-2-state",
-              "props": {
-               "text": "+1 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-2-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-2-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-2-path",
+                "props": {
+                 "text": "notes\\today.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-2-state",
+                "props": {
+                 "text": "+1 −0 · Missing"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-2-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -4362,26 +4491,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000001-0-path",
-              "props": {
-               "text": "list.py"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000001-0-state",
-              "props": {
-               "text": "+4 −2"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000001-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000001-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000001-0-path",
+                "props": {
+                 "text": "list.py"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000001-0-state",
+                "props": {
+                 "text": "+4 −2"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000001-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -4830,7 +4965,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -4859,26 +4995,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-0-path",
-              "props": {
-               "text": "menu.md"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-0-state",
-              "props": {
-               "text": "+4 −0 · Undone"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-0-redo",
-              "props": {
-               "label": "Redo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-0-path",
+                "props": {
+                 "text": "menu.md"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-0-state",
+                "props": {
+                 "text": "+4 −0 · Undone"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-0-redo",
+                "props": {
+                 "label": "Redo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -4910,26 +5052,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-1-path",
-              "props": {
-               "text": "prices.csv"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-1-state",
-              "props": {
-               "text": "+2 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-1-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-1-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-1-path",
+                "props": {
+                 "text": "prices.csv"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-1-state",
+                "props": {
+                 "text": "+2 −0 · Changed since"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-1-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -4953,26 +5101,32 @@
               }
              },
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000002-2-path",
-              "props": {
-               "text": "notes\\today.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000002-2-state",
-              "props": {
-               "text": "+1 −0 · Changed since"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000002-2-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000002-2-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000002-2-path",
+                "props": {
+                 "text": "notes\\today.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000002-2-state",
+                "props": {
+                 "text": "+1 −0 · Missing"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000002-2-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -5010,26 +5164,32 @@
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000001-0-path",
-              "props": {
-               "text": "list.py"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000001-0-state",
-              "props": {
-               "text": "+4 −2"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000001-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000001-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000001-0-path",
+                "props": {
+                 "text": "list.py"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000001-0-state",
+                "props": {
+                 "text": "+4 −2"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000001-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -6003,7 +6163,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -6224,7 +6385,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -8456,7 +8618,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -8705,7 +8868,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -8968,7 +9132,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -9282,7 +9447,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -9511,7 +9677,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -9526,7 +9693,7 @@
             "id": "wb-outcome",
             "props": {
              "label": "Last change",
-             "value": "No Undo or Redo yet.",
+             "value": "Nothing undone yet.",
              "tone": "neutral",
              "live": true
             }
@@ -9535,31 +9702,37 @@
             "type": "section",
             "id": "wc-20260101-000000-000003",
             "props": {
-             "title": "Reply 1 · Copy the stew recipe into the dinner folder with a",
+             "title": "Reply 1 · Copy the stew recipe into the dinner folder with…",
              "open": true
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000003-0-path",
-              "props": {
-               "text": "recipes-from-everyone-who-ever-came-to-dinner-and-left-something-behind\\new-the-family-recipe-for-the-slow-cooked-winter-stew-that-grandma-wrote-down-in-nineteen-eighty-two.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000003-0-state",
-              "props": {
-               "text": "+2 −0"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000003-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000003-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000003-0-path",
+                "props": {
+                 "text": "recipes-from-everyone-who-ever-came-to-dinner-and-left-something-behind\\new-the-family-recipe-for-the-slow-cooked-winter-stew-that-grandma-wrote-down-in-nineteen-eighty-two.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000003-0-state",
+                "props": {
+                 "text": "+2 −0"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000003-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -9804,7 +9977,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -9819,7 +9993,7 @@
             "id": "wb-outcome",
             "props": {
              "label": "Last change",
-             "value": "No Undo or Redo yet.",
+             "value": "Nothing undone yet.",
              "tone": "neutral",
              "live": true
             }
@@ -9828,31 +10002,37 @@
             "type": "section",
             "id": "wc-20260101-000000-000003",
             "props": {
-             "title": "Reply 1 · Copy the stew recipe into the dinner folder with a",
+             "title": "Reply 1 · Copy the stew recipe into the dinner folder with…",
              "open": true
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000003-0-path",
-              "props": {
-               "text": "recipes-from-everyone-who-ever-came-to-dinner-and-left-something-behind\\new-the-family-recipe-for-the-slow-cooked-winter-stew-that-grandma-wrote-down-in-nineteen-eighty-two.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000003-0-state",
-              "props": {
-               "text": "+2 −0"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000003-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000003-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000003-0-path",
+                "props": {
+                 "text": "recipes-from-everyone-who-ever-came-to-dinner-and-left-something-behind\\new-the-family-recipe-for-the-slow-cooked-winter-stew-that-grandma-wrote-down-in-nineteen-eighty-two.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000003-0-state",
+                "props": {
+                 "text": "+2 −0"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000003-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
@@ -10131,7 +10311,8 @@
         "type": "tabs",
         "id": "wb-side",
         "props": {
-         "report": true
+         "report": true,
+         "title": "Side panes"
         },
         "children": [
          {
@@ -10146,7 +10327,7 @@
             "id": "wb-outcome",
             "props": {
              "label": "Last change",
-             "value": "No Undo or Redo yet.",
+             "value": "Nothing undone yet.",
              "tone": "neutral",
              "live": true
             }
@@ -10155,31 +10336,37 @@
             "type": "section",
             "id": "wc-20260101-000000-000003",
             "props": {
-             "title": "Reply 1 · Copy the stew recipe into the dinner folder with a",
+             "title": "Reply 1 · Copy the stew recipe into the dinner folder with…",
              "open": true
             },
             "children": [
              {
-              "type": "text",
-              "id": "wc-20260101-000000-000003-0-path",
-              "props": {
-               "text": "recipes-from-everyone-who-ever-came-to-dinner-and-left-something-behind\\new-the-family-recipe-for-the-slow-cooked-winter-stew-that-grandma-wrote-down-in-nineteen-eighty-two.txt"
-              }
-             },
-             {
-              "type": "label",
-              "id": "wc-20260101-000000-000003-0-state",
-              "props": {
-               "text": "+2 −0"
-              }
-             },
-             {
-              "type": "button",
-              "id": "wc-20260101-000000-000003-0-undo",
-              "props": {
-               "label": "Undo",
-               "focus_after": "wb-outcome"
-              }
+              "type": "row",
+              "id": "wc-20260101-000000-000003-0-head",
+              "children": [
+               {
+                "type": "text",
+                "id": "wc-20260101-000000-000003-0-path",
+                "props": {
+                 "text": "recipes-from-everyone-who-ever-came-to-dinner-and-left-something-behind\\new-the-family-recipe-for-the-slow-cooked-winter-stew-that-grandma-wrote-down-in-nineteen-eighty-two.txt"
+                }
+               },
+               {
+                "type": "label",
+                "id": "wc-20260101-000000-000003-0-state",
+                "props": {
+                 "text": "+2 −0"
+                }
+               },
+               {
+                "type": "button",
+                "id": "wc-20260101-000000-000003-0-undo",
+                "props": {
+                 "label": "Undo",
+                 "focus_after": "wb-outcome"
+                }
+               }
+              ]
              },
              {
               "type": "diff",
