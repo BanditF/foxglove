@@ -720,3 +720,61 @@ fn a_value_breaks_between_words() {
         }
     }
 }
+
+#[test]
+fn a_long_path_in_a_row_leaves_what_follows_readable() {
+    const PATH: &str = "recipes-from-everyone-who-ever-came-to-dinner-and-left-something-behind\\\
+        new-the-family-recipe-for-the-slow-cooked-winter-stew-that-grandma-wrote-down-in-\
+        nineteen-eighty-two.txt";
+    const COUNTS: &str = "+2 \u{2212}0";
+    const STATE: &str = "Changed again since";
+    const READING: &str = "3 files";
+    let row = json!({"type": "row", "id": "head", "children": [
+        {"type": "text", "id": "path", "props": {"text": PATH}},
+        {"type": "label", "id": "counts", "props": {"text": COUNTS}},
+        {"type": "text", "id": "again", "props": {"text": PATH}},
+        {"type": "text", "id": "state", "props": {"text": STATE, "mono": true}},
+        {"type": "text", "id": "third", "props": {"text": PATH}},
+        {"type": "value", "id": "reading", "props": {"label": "Left", "value": READING}},
+        button("undo", "Undo")]});
+    let diff = json!({"type": "diff", "id": "change", "props": {
+        "name": "Changes", "lines": [["add", "leeks ".repeat(60)]]}});
+    let tree = split(
+        column("talk", "Conversation", lines("a", 3)),
+        column(
+            "side",
+            "Changes",
+            vec![section("reply", "Reply 1", vec![row, diff])],
+        ),
+    );
+    // In steps, so that a path's last line ends near the pane's edge at some of the widths.
+    for step in 0..=70 {
+        let width = 760.0 + 10.0 * step as f32;
+        let Some(page) = Page::new(width, tree.clone()) else {
+            return;
+        };
+        let texts = page.texts();
+        for (clip, t) in &texts {
+            let r = t.galley.rect.translate(t.pos.to_vec2());
+            assert!(
+                r.right() <= clip.right() + 0.5,
+                "at {width}, {:?} is cut at {}: {r:?}",
+                t.galley.text(),
+                clip.right()
+            );
+        }
+        for words in [COUNTS, STATE, READING] {
+            let (_, t) = texts
+                .iter()
+                .find(|(_, t)| t.galley.text() == words)
+                .unwrap_or_else(|| panic!("{words:?} is not drawn at {width}"));
+            assert_eq!(t.galley.rows.len(), 1, "{words:?} is broken up at {width}");
+        }
+        let (_, t) = texts
+            .iter()
+            .find(|(_, t)| t.galley.text().starts_with("+ leeks"))
+            .expect("the changed line is drawn");
+        let drawn: String = t.galley.rows.iter().map(|r| r.text()).collect();
+        assert!(drawn.ends_with('\u{2026}'), "at {width}: {drawn:?}");
+    }
+}
