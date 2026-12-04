@@ -1650,7 +1650,7 @@ pub enum NotCarried {
 /// The one Details line for [`NotCarried`]; `folder` is the dev folder where it applies.
 pub fn not_carried(why: NotCarried, folder: &str) -> String {
     match why {
-        NotCarried::DevModeOff => "Developer mode is off, so Hideout asks again.".into(),
+        NotCarried::DevModeOff => "Dev folders are off, so Hideout asks again.".into(),
         NotCarried::FolderGone => {
             format!("{folder} is no longer a dev folder, so Hideout asks again.")
         }
@@ -2529,7 +2529,7 @@ mod tests {
         let d = "D:/out";
         assert_eq!(
             not_carried(NotCarried::DevModeOff, d),
-            "Developer mode is off, so Hideout asks again."
+            "Dev folders are off, so Hideout asks again."
         );
         assert_eq!(
             not_carried(NotCarried::FolderGone, d),

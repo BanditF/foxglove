@@ -112,6 +112,70 @@ mod tests {
         assert_eq!(program_of(&dir, abs.to_str().unwrap()), abs);
     }
 
+    /// The Use dev folders switch (`[dev] on`): no watch while it is off, one for an app allowed
+    /// from a dev folder while it is on, none again once it is off.
+    #[test]
+    fn the_use_dev_folders_switch_decides_what_is_watched() {
+        const ID: &str = "foxglove";
+        const NOW: &str = "2026-11-19T12:00:00Z";
+        // Under the build's target folder, not %TEMP%: a dev folder must not be writable by
+        // other accounts, and a PC's temp folder often is.
+        let root = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("hideout-rebuild-start-tests")
+            .join(std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&root);
+        let [out, folder, home] = ["out", "manifest", "home"].map(|n| root.join(n));
+        for d in [&out, &folder, &home] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let exe = out.join("foxglove.exe");
+        std::fs::write(&exe, b"build 1").unwrap();
+        let run = exe
+            .display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        std::fs::write(
+            folder.join("module.toml"),
+            format!(
+                "id = \"{ID}\"
+name = \"Foxglove\"
+version = \"1.0.0\"
+kind = \"adopted\"
+                 family = \"foxglove\"
+hub = \"1.0\"
+run = [\"{run}\"]
+                 api = {{ foxglove = \"1.0\" }}
+permissions = [\"hub.notify\"]
+"
+            ),
+        )
+        .unwrap();
+        let off = hideout_registry::DevFlags::OFF;
+        let open = || Registry::open_with(&home, off).unwrap();
+        let mut reg = open();
+        reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
+        assert!(wanted(&reg).is_empty());
+        reg.set_dev_on(true).unwrap();
+        reg.add_dev_folder(&out.display().to_string()).unwrap();
+        let list = reg.permission_list(ID).unwrap();
+        let chosen = vec!["hub.notify".to_string()];
+        reg.approve_listed(ID, list.code(), &chosen, &[], NOW, "dialog", false)
+            .unwrap();
+        reg.set_enabled(ID, true).unwrap();
+        let watched = wanted(&open());
+        assert_eq!(watched.len(), 1, "{watched:?}");
+        assert!(watched.contains_key(ID));
+        let stale = open();
+        reg.set_dev_on(false).unwrap();
+        assert!(wanted(&stale).is_empty(), "off narrows at once");
+        assert!(wanted(&open()).is_empty());
+        drop((reg, stale));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A watch handle that says when it is dropped (a real one stops its thread then).
     struct Fake(String, Log);
     type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;

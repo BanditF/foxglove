@@ -1,6 +1,7 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.35** (v1.34 plus `send` on a one-line `text_input`, `rows` on
+Status: spec, contract version **1.36** (v1.35 plus the `[dev] on` key of `hideout.toml`, which
+the hub's Settings > Developer switch writes to turn dev folders on in any build, #1699; v1.35 was v1.34 plus `send` on a one-line `text_input`, `rows` on
 streamed text, `keys` on `tabs` and the button target `opens: "here#<node id>"`, #1698; v1.34 was v1.33 plus the `split` and `diff` nodes, `pick` on a
 button, `report` on `tabs`, `home` on `text_input`, `follow_end` on a split's first pane and a New
 button on a child group, #1695; v1.33 was v1.32 plus child pages, a list under a `page` panel
@@ -34,6 +35,12 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.36** (#1699, a switch for dev folders), hub 1.13: `[dev] on` in `hideout.toml`, written only
+  by the hub's Settings > Developer switch, turns dev folders on in any build; `HIDEOUT_DEV_MODE=1`
+  keeps doing so in builds with lab switches, and the installed hub still ignores it and
+  `HIDEOUT_DEV_UNSIGNED` (§3, §7.3, §7.6, §10, §12.6). It changes nothing about unsigned sideload
+  or about any check on a dev folder. No message, no manifest key, no permission and no new
+  error id.
 - **1.35** (#1698, what a terminal pane needs), hub 1.12: `send` on a one-line `text_input`,
   `rows` on a streamed `text` or `markdown`, `keys` on `tabs` and the button target
   `opens: "here#<node id>"` (§5.2, §5.4). All additive: no message, no manifest key, no
@@ -817,9 +824,14 @@ plug-ins** (no dylibs, no scripts in the hub).
   missing is not offered. Adding registers it as `adopted`; nothing is allowed or started before the
   first-run OK. When the file's version or program differs from the record of an app added this way,
   the card offers **Update in Hideout**; re-registering voids the grant and the Allow is asked again.
-- **Dev folders (#1297).** With dev mode on (`HIDEOUT_DEV_MODE=1`, and only that: it is a separate
-  switch from unsigned sideload, §12.6), an adopted app inside a folder the user marked keeps
-  its grants across a rebuild; sensitive growth and leaving the folder still ask again.
+- **Dev folders (#1297).** With dev folders on (the user's **Use dev folders** switch, or in a
+  build with lab switches `HIDEOUT_DEV_MODE=1`; a separate thing from unsigned sideload, §12.6),
+  an adopted app inside a folder the user marked keeps its grants across a rebuild; sensitive
+  growth and leaving the folder still ask again.
+  (v1.36) The switch is off by default and only the user turns it on, adds a folder and allows
+  an app: nothing else, an installer or a migration included, does any of the three. Turning it
+  off counts at once: nothing is watched, carried over or restarted after a rebuild, and the next
+  build of an app allowed from a dev folder asks again. Copies already running are not stopped.
   Known limit of the trust model (#1362): a folder counts as cloud-synced only when its sync
   tool registers a Windows sync root (or the files carry a cloud placeholder attribute). A tool
   that registers none, such as a Syncthing-style mirror, is not detected, and no rule that names
@@ -2424,6 +2436,8 @@ error 5.
 - `[modules.<id>] enabled`; (#1155-B) `[modules.foxglove] keyboard = "declined"`, a remembered
   Not now (a preference, never a grant);
 - `autostart`, the main window's placement, theme;
+- `[dev]`: `on` (v1.36, the **Use dev folders** switch; anything but `true` is off), `folders` (the
+  dev folders the user added) and `restart_after_rebuild` (§3, §12.6);
 - (v1.6) `[windows]`: per page, popped out or not, Keep on top and its places per screen layout
   (§2.5). Checked on its own (`config.windows`); a bad entry is dropped, never the file;
 - `[[sources]]` and `[[trust.anchors]]` (§13);
@@ -2604,8 +2618,9 @@ An upgrade, a rollback, a reload or a dev rebuild. Four steps (design §4.5):
   swaps it once more so it connects with the new grants.
 - The game check in "when a swap may run" is the caller's: the update step calls the
   supervisor only once no game runs.
-- The dev loop runs only in isolated lab hubs. A hub in developer mode shows a warning bar with
-  **Leave developer mode**.
+- The dev loop runs only in isolated lab hubs; (v1.36) with dev folders on it also runs in the
+  installed hub, for apps in the dev folders the user listed (§10, §12.6). A hub in developer mode
+  shows a warning bar with **Leave developer mode**.
 
 ### 7.7 The supervisor
 
@@ -3479,7 +3494,8 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   `node` on `channel.create`, §8.4). (v1.34) Spec 1.34 is `hub` 1.11 (`split`, `diff`, `pick`,
   `report`, `home` and `follow_end` on a split's first pane, §5.2, and a group's `new`, §5.10).
   (v1.35) Spec 1.35 is `hub` 1.12 (`send` on a one-line `text_input`, `keys` on `tabs` and the
-  button target `here#<node id>`, §5.2, and `rows` on streamed text, §5.4).
+  button target `here#<node id>`, §5.2, and `rows` on streamed text, §5.4). (v1.36) Spec 1.36 is
+  `hub` 1.13 (the `[dev] on` key of `hideout.toml`, §12.6; no message and no manifest key).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -3799,7 +3815,8 @@ Design §4.7.
 ## 10. Lab and dev loop
 
 - The dev loop (rebuild one module, hot swap, no hub restart) runs only in isolated lab hubs with
-  their own `HIDEOUT_HOME` and pipe name suffix.
+  their own `HIDEOUT_HOME` and pipe name suffix. (v1.36) With dev folders on (§12.6), it also runs
+  in the installed hub, for apps in the dev folders the user listed.
 - How a lab hub loads the first-party modules as they ship, without a catalog and without
   touching trust (lab mode, `<config>\lab-modules\`): [hideout-lab.md](hideout-lab.md). Hub
   behaviour only; no wire or manifest change.
@@ -3950,12 +3967,12 @@ NOT go on.
 
 ### 12.6 Developer mode (unsigned sideload)
 
-Two switches, kept apart; neither implies the other, and each is on only for exactly `1`:
+Two switches, kept apart; neither implies the other, and each variable is on only for exactly `1`:
 
-| Variable | Turns on | Never turns on |
+| Switch | Turns on | Never turns on |
 |---|---|---|
 | `HIDEOUT_DEV_UNSIGNED=1` (or the legacy `FOXGLOVE_DEV_UNSIGNED_PLUGINS=1`) | unsigned sideload: install and launch of a module in no catalog | dev folders |
-| `HIDEOUT_DEV_MODE=1` | the dev-folder path: an app run from a dev folder, its carry over a rebuild, the dev chip, the rebuild watch | unsigned sideload |
+| `HIDEOUT_DEV_MODE=1` (builds with lab switches) **or** (v1.36) `[dev] on = true` in `hideout.toml` (any build), which only the hub's Settings > Developer switch writes | the dev-folder path: an app run from a dev folder, its carry over a rebuild, the dev chip, the rebuild watch | unsigned sideload |
 
 - Outside any catalog, a module installs only with unsigned sideload on (`HIDEOUT_DEV_UNSIGNED=1`,
   or the legacy `FOXGLOVE_DEV_UNSIGNED_PLUGINS=1`). Source id `sideload`. Without it the install is

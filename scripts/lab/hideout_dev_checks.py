@@ -28,10 +28,9 @@ from hideout_lab_checks import (Hub, QuietHub, texts, has, contains, node_index,
 HEADING = 'Developer'
 FOLDERS_HEADING = 'Dev folders'
 NO_APPS = 'No apps from here yet'
-FOOTNOTE = 'Developer mode is on for this PC. Hideout as shipped keeps it off.'
-MODE_OFF = 'Developer mode is off on this PC, so dev folders do nothing.'
-MODE_OFF_MORE = ('Apps from them ask for your OK at their next build. To use dev folders, start '
-                 'Hideout with HIDEOUT_DEV_MODE=1.')
+USE_SWITCH = 'Use dev folders'
+FROM_ENV = 'On for this Hideout because it was started with HIDEOUT_DEV_MODE=1.'
+MODE_OFF = 'Dev folders are off, so they do nothing. Apps from them ask for your OK at their next build.'
 CONFIRM_TITLE = 'Remove this dev folder?'
 CONFIRM_CANCEL = 'Cancel'
 CONFIRM_OK = 'Remove folder'
@@ -39,8 +38,8 @@ CONFIRM_NO_APPS = 'No apps from here. Nothing else changes.'
 REMOVED = 'Removed.'
 REMOVE_PREFIX = 'Remove dev folder '
 WORDS = {
-    'HEADING': HEADING, 'FOLDERS_HEADING': FOLDERS_HEADING, 'NO_APPS': NO_APPS, 'FOOTNOTE': FOOTNOTE,
-    'MODE_OFF': MODE_OFF, 'MODE_OFF_MORE': MODE_OFF_MORE, 'CONFIRM_TITLE': CONFIRM_TITLE,
+    'HEADING': HEADING, 'FOLDERS_HEADING': FOLDERS_HEADING, 'NO_APPS': NO_APPS, 'USE_SWITCH': USE_SWITCH,
+    'FROM_ENV': FROM_ENV, 'MODE_OFF': MODE_OFF, 'CONFIRM_TITLE': CONFIRM_TITLE,
     'CONFIRM_CANCEL': CONFIRM_CANCEL, 'CONFIRM_OK': CONFIRM_OK, 'CONFIRM_NO_APPS': CONFIRM_NO_APPS,
     'REMOVED': REMOVED,
 }
@@ -88,7 +87,8 @@ def df1_df2(hub, check, folder, cfg):
         check('DF1.0 Settings > Developer lists the folder', has(s, HEADING) and has(s, FOLDERS_HEADING)
               and any(t.lower().endswith(Path(folder).name.lower()) for t in texts(s)), 'dev folder row drawn')
         check('DF2.1 a folder with no apps says so', has(s, NO_APPS), f'{NO_APPS!r} drawn')
-        check('DF5.0 dev mode on: the footnote', has(s, FOOTNOTE), 'footnote drawn')
+        check('DF5.0 on from the start-up setting: the switch says why', has(s, USE_SWITCH) and has(s, FROM_ENV),
+              'switch and reason drawn')
         i, name = remove_button(s)
         if i is None:
             check('DF1.1 each folder has a Remove button', False, 'no "Remove dev folder ..." button')
@@ -121,12 +121,13 @@ def df5_off(hub, check, with_folder):
     def run():
         s = open_settings(hub)
         if with_folder:
-            check('DF5.1 dev off with a listed folder: the two lines',
-                  has(s, MODE_OFF) and has(s, MODE_OFF_MORE), 'off line and its second line drawn')
-            check('DF5.2 no Remove button while dev mode is off', remove_button(s)[0] is None, 'none drawn')
+            check('DF5.1 dev folders off with a listed folder: the switch and the off line',
+                  has(s, USE_SWITCH) and has(s, MODE_OFF), 'switch and off line drawn')
+            check('DF5.2 no Remove button while dev folders are off', remove_button(s)[0] is None, 'none drawn')
         else:
-            check('DF5.3 HIDEOUT_DEV_UNSIGNED alone shows no Developer section',
-                  not has(s, HEADING) and not has(s, FOLDERS_HEADING), 'section absent')
+            check('DF5.3 HIDEOUT_DEV_UNSIGNED alone leaves dev folders off',
+                  has(s, USE_SWITCH) and not has(s, FOLDERS_HEADING) and not has(s, FROM_ENV),
+                  'switch only')
     step(check, 'DF5 off run', run)
 
 

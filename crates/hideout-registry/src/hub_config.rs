@@ -133,6 +133,33 @@ impl HubConfig {
             .unwrap_or(false)
     }
 
+    /// `[dev] on`: the user's "Use dev folders" switch (Settings > Developer). Only exactly
+    /// `true` is on; absent or any other value is off. It turns on the dev-folder path and
+    /// nothing else.
+    pub fn dev_on(&self) -> bool {
+        self.table
+            .get("dev")
+            .and_then(|d| d.get("on"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+    }
+
+    /// Sets [`HubConfig::dev_on`]; off (the default) removes the key. Only
+    /// [`crate::Registry::set_dev_on`] calls it, for the user's own click on the switch.
+    pub fn set_dev_on(&mut self, on: bool) {
+        let dev = self
+            .table
+            .entry("dev")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if let toml::Value::Table(dev) = dev {
+            if on {
+                dev.insert("on".into(), toml::Value::Boolean(true));
+            } else {
+                dev.remove("on");
+            }
+        }
+    }
+
     /// `[dev] folders`: the dev folders the user marked (trust model, dev mode). Canonical paths
     /// as written by [`crate::Registry::add_dev_folder`]; a hand-edited non-string entry is
     /// ignored. Whether they count is decided by dev mode, never by this list.

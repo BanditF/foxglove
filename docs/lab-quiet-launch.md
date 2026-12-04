@@ -194,9 +194,9 @@ seed written to each run's `hideout.toml`:
 
 | Run | Env | Checks |
 |---|---|---|
-| `dev-on` | `HIDEOUT_DEV_MODE=1`, one folder | DF1: Remove asks first (title, Cancel focused, "No apps from here. Nothing else changes."), Cancel keeps the folder, "Remove folder" removes it and says "Removed." with `hideout.toml` emptied. DF2: "No apps from here yet". The footnote. |
-| `dev-off` | none, one folder | DF5: the two "Developer mode is off" lines; no Remove button. |
-| `unsigned-only` | `HIDEOUT_DEV_UNSIGNED=1`, no folder | DF5: no Developer section. |
+| `dev-on` | `HIDEOUT_DEV_MODE=1`, one folder | DF1: Remove asks first (title, Cancel focused, "No apps from here. Nothing else changes."), Cancel keeps the folder, "Remove folder" removes it and says "Removed." with `hideout.toml` emptied. DF2: "No apps from here yet". The switch on, with the line saying it was started that way. |
+| `dev-off` | none, one folder | DF5: the Use dev folders switch and the "Dev folders are off" line; no Remove button. |
+| `unsigned-only` | `HIDEOUT_DEV_UNSIGNED=1`, no folder | DF5: the switch only, dev folders off. |
 
 Not covered: "Add a folder..." (a native picker), apps listed under a folder (needs a built dev app),
 and how anything looks. The words are copied from `dev_settings.rs`; a window-free test

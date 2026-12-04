@@ -19,7 +19,7 @@
           "version": "0.4.0",
           "instance": "inst-1",
           "token": "tok-launch-1",
-          "hub": "1.13",
+          "hub": "1.14",
           "api": {
             "foxglove": "1.12"
           }
@@ -36,7 +36,7 @@
           "code": 7,
           "message": "version",
           "data": {
-            "reason": "hub 1.13 is not served; this hub serves 1.1"
+            "reason": "hub 1.14 is not served; this hub serves 1.1"
           }
         }
       }

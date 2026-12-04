@@ -73,7 +73,8 @@ pub fn dev_unsigned_from_env() -> bool {
 }
 
 /// Whether the dev-folder path (running a module from a dev folder, the dev chip) is on in this
-/// process's environment: `HIDEOUT_DEV_MODE=1` and nothing else. `HIDEOUT_DEV_UNSIGNED` and the
+/// process's environment: `HIDEOUT_DEV_MODE=1` and nothing else (the user's own switch,
+/// [`HubConfig::dev_on`], turns the path on too). `HIDEOUT_DEV_UNSIGNED` and the
 /// legacy Foxglove variable never turn it on. Anything but exactly `1` is off (fail closed).
 /// Without the `lab-switches` feature (the installed build) the environment is not read: off.
 #[cfg(feature = "lab-switches")]
@@ -343,8 +344,13 @@ pub struct Registry {
     running: BTreeMap<String, String>,
     /// Unsigned sideload is on (`HIDEOUT_DEV_UNSIGNED`): gates sideload install and launch only.
     pub dev_unsigned: bool,
-    /// The dev-folder path is on (`HIDEOUT_DEV_MODE`): gates dev folders only, never sideload.
+    /// The dev-folder path is on, as read at open (`[dev] on` in `hideout.toml`, or
+    /// `HIDEOUT_DEV_MODE`): gates dev folders only, never sideload. Ask
+    /// [`Registry::dev_folders_on`], which also sees a switch turned off since.
     pub dev_folders: bool,
+    /// The process turned the dev-folder path on itself ([`DevFlags::folders`]), whatever the
+    /// file says.
+    dev_forced: bool,
     /// The disk and cloud-sync questions the dev-folder checks ask (the system's, unless a test
     /// sets fakes with `Registry::with_dev_probes`, behind the `test-probes` feature).
     pub(crate) probes: dev_folder::DevProbes,
@@ -528,6 +534,7 @@ impl Registry {
         // A lab entry is never on disk; one written there by hand is not a lab module.
         inventory.modules.retain(|_, m| m.source != LAB);
         let hub = HubConfig::load(&home.join("hideout.toml"))??;
+        let dev_on = hub.dev_on();
         let mut reg = Registry {
             #[cfg(feature = "test-probes")]
             next_save: None,
@@ -539,7 +546,8 @@ impl Registry {
             trust: TrustSet::default(),
             running: BTreeMap::new(),
             dev_unsigned: dev.unsigned,
-            dev_folders: dev.folders,
+            dev_folders: dev.folders || dev_on,
+            dev_forced: dev.folders,
             probes: dev_folder::DevProbes::default(),
             hub_wait: hideout_acl::HUB_FILE_WAIT,
             windows_folder: one_run::system_windows_folder(),

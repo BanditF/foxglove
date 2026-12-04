@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! R5 of the 0-click rebuild plan: the words and the shapes of **Settings > Developer** (the dev
-//! folders list, **Add a folder...**, **Remove**, the restart switch and the dev-off line). The
+//! R5 of the 0-click rebuild plan: the words and the shapes of **Settings > Developer** (the
+//! **Use dev folders** switch, the dev folders list, **Add a folder...**, **Remove**, the restart
+//! switch and the dev-off line). The
 //! drawing is `settings_view`'s; the hub binary owns the [`DevControl`] that reads and writes the
 //! registry. This crate holds no registry code: the control hands over plain [`DevView`]s.
 //!
@@ -11,29 +12,36 @@
 // ---- The words (user-visible; UX review needed) --------------------------------------------
 
 pub const HEADING: &str = "Developer";
+/// The switch that turns dev folders on and off (its accessible name too).
+pub const USE_SWITCH: &str = "Use dev folders";
+pub const USE_SUB: &str = "Apps you allow from your dev folders keep what you allowed when you \
+rebuild them, and Hideout restarts them with the new build. Use it for folders of your own \
+projects.";
+pub const TURNED_ON: &str = "Dev folders are on. Add the folder your projects are in.";
+pub const TURNED_OFF: &str =
+    "Dev folders are off. Apps from them ask for your OK at their next build.";
+/// What a screen reader hears once when the switch's saved state changes.
+pub const SAID_ON: &str = "Dev folders on";
+pub const SAID_OFF: &str = "Dev folders off";
+/// Under a switch that is on and greyed: a build with lab switches, started that way.
+pub const FROM_ENV: &str = "On for this Hideout because it was started with HIDEOUT_DEV_MODE=1.";
+/// The switch's save refused because the settings file was held (#1553): it stays as saved.
+pub const USE_BUSY: &str =
+    "Hideout was busy, so Use dev folders stayed as it was. Try again in a moment.";
 pub const FOLDERS_HEADING: &str = "Dev folders";
-pub const BODY: &str = "Apps you allowed from these folders keep what you allowed when you \
-rebuild them, and Hideout restarts them with the new build.";
 pub const EMPTY: &str = "No dev folders yet.";
 pub const ADD: &str = "Add a folder\u{2026}";
 pub const NO_APPS: &str = "No apps from here yet";
 pub const RESTART_SWITCH: &str = "Restart apps after a rebuild";
 pub const RESTART_SUB: &str = "When off, the new build starts the next time you start the app.";
-pub const FOOTNOTE: &str = "Developer mode is on for this PC. Hideout as shipped keeps it off.";
-pub const MODE_OFF: &str = "Developer mode is off on this PC, so dev folders do nothing.";
-/// The second line when dev mode is off but folders are still listed (a developer): what
-/// happens to their apps, and the way back.
-pub const MODE_OFF_MORE: &str = "Apps from them ask for your OK at their next build. To use dev folders, start Hideout with HIDEOUT_DEV_MODE=1.";
-/// The installed build has no developer mode: say where it is instead of naming a switch it ignores.
-pub const MODE_OFF_MORE_INSTALLED: &str = "Apps from them ask for your OK at their next build. Dev folders need a developer build of Hideout.";
-/// The second line this build shows.
-pub fn mode_off_more() -> &'static str {
-    if cfg!(feature = "lab-switches") {
-        MODE_OFF_MORE
-    } else {
-        MODE_OFF_MORE_INSTALLED
-    }
-}
+pub const FOOTNOTE: &str =
+    "Turn off Use dev folders and their apps ask for your OK at their next build.";
+/// Above the listed paths while the switch is off.
+pub const MODE_OFF: &str =
+    "Dev folders are off, so they do nothing. Apps from them ask for your OK at their next build.";
+/// An Add that arrived after the switch went off.
+pub const ADD_MODE_OFF: &str =
+    "Dev folders are off, so the folder wasn't added. Turn on Use dev folders, then add it again.";
 
 pub const ADDED: &str = "Added. Apps you allow from here keep what you allowed over rebuilds.";
 pub const ALREADY: &str = "That folder is already on the list.";
@@ -400,6 +408,8 @@ pub struct Note {
 /// saving control is off, at its saved position, until the answer comes (#1553).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Saving {
+    /// The Use dev folders switch.
+    Folders,
     Add,
     /// The folder being removed.
     Remove(String),
@@ -408,19 +418,27 @@ pub enum Saving {
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct DevView {
-    /// Developer mode is on for this PC. Off with no folders listed: nothing is drawn. Off
-    /// with folders listed: [`MODE_OFF`] and the paths, with nothing to act on.
+    /// Use dev folders is on. Off with no folders listed: the switch and its line only. Off
+    /// with folders listed: also [`MODE_OFF`] and the paths, with nothing to act on.
     pub on: bool,
+    /// On because this Hideout was started that way (a build with lab switches): the switch
+    /// shows on and can't be changed.
+    pub from_env: bool,
     pub folders: Vec<DevRow>,
     /// The restart switch.
     pub restart: bool,
+    /// The line after an action on the list, beside **Add a folder...**.
     pub note: Option<Note>,
+    /// The line after a click on the Use dev folders switch, under it.
+    pub switch_note: Option<Note>,
     /// The save still on its way, if any.
     pub saving: Option<Saving>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DevClick {
+    /// The Use dev folders switch, to this state.
+    Folders(bool),
     /// Add a folder...: no path; the control opens the picker.
     Add,
     /// Remove, by the listed path.
@@ -447,9 +465,39 @@ mod tests {
 
     #[test]
     fn the_copy_is_exact() {
+        assert_eq!((HEADING, USE_SWITCH), ("Developer", "Use dev folders"));
         assert_eq!(
-            BODY,
-            "Apps you allowed from these folders keep what you allowed when you rebuild them, and Hideout restarts them with the new build."
+            USE_SUB,
+            "Apps you allow from your dev folders keep what you allowed when you rebuild them, and Hideout restarts them with the new build. Use it for folders of your own projects."
+        );
+        assert_eq!(
+            TURNED_ON,
+            "Dev folders are on. Add the folder your projects are in."
+        );
+        assert_eq!(
+            TURNED_OFF,
+            "Dev folders are off. Apps from them ask for your OK at their next build."
+        );
+        assert_eq!(
+            MODE_OFF,
+            "Dev folders are off, so they do nothing. Apps from them ask for your OK at their next build."
+        );
+        assert_eq!(
+            FOOTNOTE,
+            "Turn off Use dev folders and their apps ask for your OK at their next build."
+        );
+        assert_eq!(
+            FROM_ENV,
+            "On for this Hideout because it was started with HIDEOUT_DEV_MODE=1."
+        );
+        assert_eq!((SAID_ON, SAID_OFF), ("Dev folders on", "Dev folders off"));
+        assert_eq!(
+            USE_BUSY,
+            "Hideout was busy, so Use dev folders stayed as it was. Try again in a moment."
+        );
+        assert_eq!(
+            ADD_MODE_OFF,
+            "Dev folders are off, so the folder wasn't added. Turn on Use dev folders, then add it again."
         );
         assert_eq!(ADD, "Add a folder\u{2026}");
         assert_eq!(remove_name(r"C:\Dev\app"), r"Remove dev folder C:\Dev\app");
@@ -477,8 +525,24 @@ mod tests {
     /// can act on.
     #[test]
     fn every_refusal_says_what_to_do_next() {
-        let next = ["Choose ", "Try again.", "Check ", "Rename "];
-        for l in ALL.iter().map(|p| p.line()).chain([FAILED]) {
+        let next = [
+            "Choose ",
+            "Try again",
+            "Check ",
+            "Rename ",
+            "Turn on ",
+            "Add it again",
+            "Remove it again",
+        ];
+        let refusals = [
+            FAILED,
+            ADD_MODE_OFF,
+            USE_BUSY,
+            ADD_BUSY,
+            RESTART_BUSY,
+            REMOVE_BUSY,
+        ];
+        for l in ALL.iter().map(|p| p.line()).chain(refusals) {
             let last = l.trim_end_matches('.').rsplit(". ").next().unwrap();
             assert!(l.contains(". "), "{l}");
             assert!(
@@ -559,6 +623,25 @@ mod tests {
             REMOVED.to_string(),
             MODE_OFF.to_string(),
         ];
+        let switch = [
+            HEADING,
+            USE_SWITCH,
+            USE_SUB,
+            TURNED_ON,
+            TURNED_OFF,
+            SAID_ON,
+            SAID_OFF,
+            FROM_ENV,
+            USE_BUSY,
+            ADD_MODE_OFF,
+            FOLDERS_HEADING,
+            EMPTY,
+            ADD,
+            RESTART_SWITCH,
+            RESTART_SUB,
+            FOOTNOTE,
+        ];
+        all.extend(switch.map(str::to_string));
         for n in 0..4 {
             let apps: Vec<String> = (0..n).map(|i| format!("App{i}")).collect();
             all.push(confirm_body(&apps));
@@ -567,22 +650,20 @@ mod tests {
         }
         for l in all {
             let l = l.to_lowercase();
-            for bad in ["module", "hash", "enrol", "grant", "program"] {
+            for bad in [
+                "module",
+                "provider",
+                "runner",
+                "hash",
+                "enrol",
+                "grant",
+                "program",
+                "sideload",
+                "manifest",
+                "workspace",
+            ] {
                 assert!(!l.contains(bad), "{l}");
             }
-        }
-    }
-
-    /// DF5 (Q3): the dev-off second line, word for word, in plain words.
-    #[test]
-    fn the_dev_off_second_line_names_the_way_back() {
-        assert_eq!(
-            MODE_OFF_MORE,
-            "Apps from them ask for your OK at their next build. To use dev folders, start Hideout with HIDEOUT_DEV_MODE=1."
-        );
-        let l = MODE_OFF_MORE.to_lowercase();
-        for bad in ["module", "hash", "enrol", "grant", "program"] {
-            assert!(!l.contains(bad), "{l}");
         }
     }
 

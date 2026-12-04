@@ -5838,6 +5838,42 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
             restart: true,
             ..Default::default()
         },
+        "turned-on" => DevView {
+            on: true,
+            restart: true,
+            switch_note: Some(Note {
+                text: crate::dev_settings::TURNED_ON.into(),
+                error: false,
+            }),
+            ..Default::default()
+        },
+        "turned-off" => DevView {
+            folders: vec![DevRow {
+                path: r"D:\dev\foxglove".into(),
+                apps: vec![],
+                problem: None,
+                also_inside: None,
+            }],
+            switch_note: Some(Note {
+                text: crate::dev_settings::TURNED_OFF.into(),
+                error: false,
+            }),
+            ..Default::default()
+        },
+        "busy" => DevView {
+            switch_note: Some(Note {
+                text: crate::dev_settings::USE_BUSY.into(),
+                error: true,
+            }),
+            ..Default::default()
+        },
+        "from-env" => DevView {
+            on: true,
+            from_env: true,
+            restart: true,
+            folders: vec![ok],
+            ..Default::default()
+        },
         "problem" => DevView {
             on: true,
             restart: false,
@@ -5867,7 +5903,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: Problem::Profile.line().into(),
                 error: true,
             }),
-            saving: None,
+            ..Default::default()
         },
         // DF3/DF4: each way a listed folder stops qualifying, and a folder held by another one.
         "df34" => DevView {
@@ -5921,7 +5957,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: Problem::Cloud.line().into(),
                 error: true,
             }),
-            saving: None,
+            ..Default::default()
         },
         "inside" => DevView {
             on: true,
@@ -5931,7 +5967,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::inside_line(r"D:\dev\foxglove"),
                 error: false,
             }),
-            saving: None,
+            ..Default::default()
         },
         "added" => DevView {
             on: true,
@@ -5941,7 +5977,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::added_line(&["Vulpes".into(), "Gizmo Keys".into()]),
                 error: false,
             }),
-            saving: None,
+            ..Default::default()
         },
         _ => DevView {
             on: true,
@@ -5951,7 +5987,7 @@ fn dev_view(case: &str) -> crate::dev_settings::DevView {
                 text: crate::dev_settings::ADDED.into(),
                 error: false,
             }),
-            saving: None,
+            ..Default::default()
         },
     }
 }
@@ -6021,6 +6057,13 @@ fn renders_the_developer_settings_for_review() {
         ("df34", true, 720, 1300, "df34-refusals-dark.png"),
         ("df34", false, 360, 2100, "df34-refusals-narrow-light.png"),
         ("inside", false, 720, 760, "df34-inside-light.png"),
+        ("off", false, 720, 420, "f10-off-light.png"),
+        ("off", true, 720, 420, "f10-off-dark.png"),
+        ("off", false, 360, 560, "f10-off-narrow-light.png"),
+        ("turned-on", false, 720, 720, "f10-turned-on-light.png"),
+        ("turned-off", false, 720, 560, "f10-turned-off-light.png"),
+        ("busy", true, 720, 480, "f10-busy-dark.png"),
+        ("from-env", false, 720, 800, "f10-from-env-light.png"),
     ] {
         let view = dev_view(case);
         let choice = if dark {
@@ -6072,11 +6115,12 @@ fn accesskit_nodes(view: &crate::dev_settings::DevView) -> Seen {
 /// saving control keeps its name and its saved position and is off.
 #[test]
 fn a_waiting_save_says_saving_and_turns_the_saving_controls_off() {
-    use crate::dev_settings::{Saving, ADD, RESTART_SWITCH, SAVING};
+    use crate::dev_settings::{Saving, ADD, RESTART_SWITCH, SAVING, USE_SWITCH};
     use egui::accesskit::{Live, Role, Toggled};
     let remove = r"Remove dev folder D:\dev\foxglove";
     for saving in [
         None,
+        Some(Saving::Folders),
         Some(Saving::Add),
         Some(Saving::Remove(r"D:\dev\foxglove".into())),
         Some(Saving::Restart),
@@ -6108,7 +6152,7 @@ fn a_waiting_save_says_saving_and_turns_the_saving_controls_off() {
         let said = named(SAVING);
         assert_eq!(said.len(), usize::from(saving.is_some()), "{saving:?}");
         assert!(said.iter().all(|n| n.live() == Some(Live::Polite)));
-        for name in [remove, ADD, RESTART_SWITCH] {
+        for name in [USE_SWITCH, remove, ADD, RESTART_SWITCH] {
             let control = named(name);
             assert_eq!(control.len(), 1, "{name}: {saving:?}");
             assert_eq!(
@@ -6118,6 +6162,7 @@ fn a_waiting_save_says_saving_and_turns_the_saving_controls_off() {
             );
         }
         assert_eq!(named(RESTART_SWITCH)[0].toggled(), Some(Toggled::False));
+        assert_eq!(named(USE_SWITCH)[0].toggled(), Some(Toggled::True));
     }
 }
 
@@ -6175,44 +6220,180 @@ fn the_developer_section_reads_well_to_a_screen_reader() {
         }),
         "the refusal is a live region: {df:?}"
     );
-    // Dev off with folders listed: the off line and the paths, none of this section's controls.
+    // Off with folders listed: the switch, the off line and the paths, no control of the list.
     let off = accesskit_nodes(&dev_view("off-listed"));
-    assert!(off
-        .iter()
-        .any(|(_, l, _)| l.as_deref() == Some(crate::dev_settings::MODE_OFF)));
-    // DF5: the second line says what happens to their apps and how to turn it on.
-    assert!(off
-        .iter()
-        .any(|(_, l, _)| l.as_deref() == Some(crate::dev_settings::mode_off_more())));
-    assert!(off
-        .iter()
-        .any(|(_, l, _)| l.as_deref() == Some(r"D:\dev\foxglove")));
+    let has = |nodes: &Seen, want: &str| nodes.iter().any(|(_, l, _)| l.as_deref() == Some(want));
+    let switch = |nodes: &Seen| {
+        nodes.iter().any(|(r, l, _)| {
+            *r == Role::CheckBox && l.as_deref() == Some(crate::dev_settings::USE_SWITCH)
+        })
+    };
+    assert!(switch(&off), "{off:?}");
+    assert!(has(&off, crate::dev_settings::MODE_OFF), "{off:?}");
+    assert!(has(&off, r"D:\dev\foxglove"), "{off:?}");
     let no_controls = |nodes: &Seen| {
-        // A wrapped label's lines are text runs under it: parts of a line, never a control.
         !nodes.iter().any(|(role, l, _)| {
-            *role != egui::accesskit::Role::TextRun
+            *role != Role::TextRun
                 && l.as_deref().is_some_and(|l| {
-                    (l.contains("dev folder")
-                        && l != crate::dev_settings::MODE_OFF
-                        && l != crate::dev_settings::mode_off_more())
+                    l.starts_with("Remove dev folder")
                         || l == crate::dev_settings::ADD
                         || l == crate::dev_settings::RESTART_SWITCH
                 })
         })
     };
     assert!(no_controls(&off), "{off:?}");
-    // Dev off and nothing listed: the section is not there at all.
-    let hidden = accesskit_nodes(&dev_view("off"));
-    assert!(hidden.iter().all(|(_, l, _)| {
-        l.as_deref() != Some(crate::dev_settings::HEADING)
-            && l.as_deref() != Some(crate::dev_settings::MODE_OFF)
-            && l.as_deref() != Some(crate::dev_settings::mode_off_more())
-    }));
-    // Dev on: the dev-off lines are not there.
-    assert!(on
+    // Off and nothing listed: the switch and its line only.
+    let bare = accesskit_nodes(&dev_view("off"));
+    assert!(switch(&bare), "{bare:?}");
+    assert!(has(&bare, crate::dev_settings::HEADING), "{bare:?}");
+    assert!(has(&bare, crate::dev_settings::USE_SUB), "{bare:?}");
+    for gone in [
+        crate::dev_settings::MODE_OFF,
+        crate::dev_settings::FOLDERS_HEADING,
+        crate::dev_settings::EMPTY,
+        crate::dev_settings::FOOTNOTE,
+    ] {
+        assert!(!has(&bare, gone), "{gone}: {bare:?}");
+    }
+    assert!(no_controls(&bare), "{bare:?}");
+    // On: the off line is not there.
+    assert!(!has(&on, crate::dev_settings::MODE_OFF), "{on:?}");
+    assert!(has(&on, crate::dev_settings::FOOTNOTE), "{on:?}");
+}
+
+/// F10: the switch is a checkbox named by its line and described by the line under it, and a
+/// click on it asks for the other state and nothing else.
+#[test]
+fn the_use_dev_folders_switch_asks_for_the_other_state() {
+    use crate::dev_settings::{self as w, DevClick};
+    use egui::accesskit::Role;
+    for (case, want) in [("off", true), ("empty", false)] {
+        let mut d = DevDriver::new(case);
+        assert!(d.sent.is_empty(), "drawing asks for nothing");
+        let id = d.id_of(Role::CheckBox, w::USE_SWITCH).expect("the switch");
+        assert_eq!(d.names[&id].2, w::USE_SUB);
+        d.press(w::USE_SWITCH);
+        assert_eq!(d.sent, [DevClick::Folders(want)], "{case}");
+    }
+}
+
+/// F10: started with the path on: shown on and greyed, with the reason in its description, and
+/// no line that tells the user to turn it off.
+#[test]
+fn a_switch_on_from_the_start_up_setting_is_greyed_and_says_why() {
+    use crate::dev_settings as w;
+    use egui::accesskit::{Role, Toggled};
+    let ctx = ctx();
+    ctx.enable_accesskit();
+    let view = dev_view("from-env");
+    let mut last = None;
+    for _ in 0..3 {
+        last = Some(ctx.run(input(720.0, 900.0, vec![]), |c| {
+            draw_settings_with_dev(c, true, &view);
+        }));
+    }
+    let nodes = last
+        .unwrap()
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes;
+    let switch = nodes
         .iter()
-        .all(|(_, l, _)| l.as_deref() != Some(crate::dev_settings::mode_off_more())));
-    assert!(no_controls(&hidden), "{hidden:?}");
+        .map(|(_, n)| n)
+        .find(|n| n.role() == Role::CheckBox && n.label() == Some(w::USE_SWITCH))
+        .expect("the switch");
+    assert!(switch.is_disabled());
+    assert_eq!(switch.toggled(), Some(Toggled::True));
+    assert_eq!(
+        switch.description(),
+        Some(format!("{} {}", w::USE_SUB, w::FROM_ENV).as_str())
+    );
+    let has = |want: &str| {
+        nodes
+            .iter()
+            .any(|(_, n)| n.label().or(n.value()) == Some(want))
+    };
+    assert!(has(w::FROM_ENV) && has(w::ADD));
+    assert!(!has(w::FOOTNOTE));
+}
+
+/// F10: a change of the saved state is said once, politely; opening the page says nothing, and
+/// the line shown after turning it is not announced a second time. A refusal is announced.
+#[test]
+fn a_change_of_the_switch_is_said_once() {
+    use crate::dev_settings as w;
+    use egui::accesskit::{Live, Role};
+    let said = |d: &mut DevDriver| {
+        d.names.clear();
+        d.frames(1, vec![]);
+        let of = |r: Role| {
+            let found = d
+                .names
+                .values()
+                .filter(|(role, l, _)| *role == r && (l == w::SAID_ON || l == w::SAID_OFF));
+            found.map(|(_, l, _)| l.clone()).collect::<Vec<_>>()
+        };
+        of(Role::Status)
+    };
+    let mut d = DevDriver::new("off");
+    assert!(said(&mut d).is_empty(), "opening the page says nothing");
+    d.view = dev_view("turned-on");
+    d.frames(2, vec![]);
+    assert_eq!(said(&mut d), [w::SAID_ON]);
+    // Long after: gone, with no frame asked for in between.
+    d.frames(200, vec![]);
+    assert!(said(&mut d).is_empty());
+    d.view = dev_view("turned-off");
+    d.frames(2, vec![]);
+    assert_eq!(said(&mut d), [w::SAID_OFF]);
+    let live = |view: &crate::dev_settings::DevView, text: &str| {
+        accesskit_nodes(view)
+            .iter()
+            .any(|(_, l, live)| l.as_deref() == Some(text) && live == &Some(Live::Polite))
+    };
+    assert!(!live(&dev_view("turned-on"), w::TURNED_ON));
+    assert!(!live(&dev_view("turned-off"), w::TURNED_OFF));
+    assert!(live(&dev_view("busy"), w::USE_BUSY));
+    // After turning off, the off line is not repeated under the note that says the same.
+    assert!(accesskit_nodes(&dev_view("turned-off"))
+        .iter()
+        .all(|(_, l, _)| l.as_deref() != Some(w::MODE_OFF)));
+}
+
+/// F10: turning it never moves the focus, and Tab goes switch, list rows, Add, restart switch.
+#[test]
+fn the_switch_comes_first_in_tab_order_and_moves_no_focus() {
+    use crate::dev_settings as w;
+    let mut d = DevDriver::new("ok");
+    let mut seen = vec![];
+    for _ in 0..40 {
+        d.frames(1, vec![key(Key::Tab, Modifiers::NONE)]);
+        let Some(f) = d.focused() else { continue };
+        let done = f == w::RESTART_SWITCH;
+        seen.push(f);
+        if done {
+            break;
+        }
+    }
+    let at = |name: &str| {
+        seen.iter()
+            .position(|n| n == name)
+            .unwrap_or_else(|| panic!("{name}: {seen:?}"))
+    };
+    let order = [
+        w::USE_SWITCH.to_string(),
+        w::remove_name(FOX),
+        w::ADD.to_string(),
+        w::RESTART_SWITCH.to_string(),
+    ];
+    let found: Vec<usize> = order.iter().map(|n| at(n)).collect();
+    assert!(found.windows(2).all(|p| p[0] < p[1]), "{seen:?}");
+    // The state changing under a page nobody focused leaves it unfocused.
+    let mut d = DevDriver::new("off");
+    d.view = dev_view("turned-on");
+    d.frames(3, vec![]);
+    assert_eq!(d.focused(), None);
 }
 
 /// One page the tests drive frame by frame: a persistent context, a view they may change, and
