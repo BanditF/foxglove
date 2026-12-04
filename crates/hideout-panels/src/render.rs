@@ -771,35 +771,63 @@ fn text_width(ui: &Ui, words: egui::WidgetText, font: egui::TextStyle) -> f32 {
         .x
 }
 
-/// Before a button or a section in a `row`: starts a new line when its words don't fit on what is
-/// left of this one, so they aren't squeezed into a sliver.
+/// Before words in a `row` (a button, a section title, a label, a value or a text): starts a new
+/// line when they don't fit on what is left of this one, so they aren't squeezed into a sliver. A
+/// long text before them can leave next to nothing, and words drawn there widen the whole column.
 fn line_for(ui: &mut Ui, n: &Node, d: &Draw) {
     let left = ui.available_size_before_wrap().x;
     if d.cell.is_some() || left >= ui.max_rect().width() - 0.5 {
         return;
     }
     let p = d.props(n);
-    let pad = ui.spacing().button_padding.x;
-    let (words, around) = match n.kind.as_str() {
-        "button" => {
-            let key =
-                s(&p, "action").and_then(|a| d.keys.get(&(d.key.module.clone(), a.to_string())));
-            (
-                s(&p, "label"),
-                2.0 * pad + chip_room(ui, key.map(|k| k.as_str())),
-            )
-        }
-        "section" => (s(&p, "title").or(s(&p, "label")), ui.spacing().indent + pad),
-        _ => return,
-    };
-    let width = text_width(
-        ui,
-        words.unwrap_or_default().into(),
-        egui::TextStyle::Button,
-    );
-    if width + around > left {
+    if words_room(ui, n, &p, d).is_some_and(|width| width > left) {
         ui.end_row();
     }
+}
+
+/// How wide a node's words are on one line with what stands around them; `None` for a node that
+/// isn't measured.
+fn words_room(ui: &Ui, n: &Node, p: &Map<String, Value>, d: &Draw) -> Option<f32> {
+    let pad = ui.spacing().button_padding.x;
+    let (button, body) = (egui::TextStyle::Button, egui::TextStyle::Body);
+    let shown = |k: &str| text_of(p.get(k).unwrap_or(&Value::Null));
+    Some(match n.kind.as_str() {
+        "button" => {
+            let key =
+                s(p, "action").and_then(|a| d.keys.get(&(d.key.module.clone(), a.to_string())));
+            let words = s(p, "label").unwrap_or_default();
+            text_width(ui, words.into(), button)
+                + 2.0 * pad
+                + chip_room(ui, key.map(|k| k.as_str()))
+        }
+        "section" => {
+            let words = s(p, "title").or(s(p, "label")).unwrap_or_default();
+            text_width(ui, words.into(), button) + ui.spacing().indent + pad
+        }
+        "label" => {
+            let words = text_of(p.get("value").or(p.get("text")).unwrap_or(&Value::Null));
+            text_width(ui, words.into(), body)
+        }
+        // A streamed text is a box of its own, not words.
+        "text" if n.stream_name().is_none() => {
+            let mut words = RichText::new(s(p, "text").unwrap_or_default());
+            if p.get("mono").and_then(Value::as_bool) == Some(true) {
+                words = words.monospace();
+            }
+            text_width(ui, words.into(), body)
+        }
+        "value" => {
+            let mut words = RichText::new(shown("value"));
+            if p.get("live").and_then(Value::as_bool) != Some(true) {
+                words = words.strong().size(18.0);
+            }
+            let label = s(p, "label").filter(|l| !l.is_empty()).map_or(0.0, |l| {
+                text_width(ui, l.into(), body.clone()) + ui.spacing().item_spacing.x
+            });
+            label + text_width(ui, words.into(), body)
+        }
+        _ => return None,
+    })
 }
 
 fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
