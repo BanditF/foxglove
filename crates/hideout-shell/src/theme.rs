@@ -276,6 +276,28 @@ mod tests {
         assert!(tokens(true).dark);
         assert!(!tokens(false).dark);
     }
+    /// The list column: its two text colours on the column, a hovered and the selected row, and
+    /// the marks (the ring and the dots) on the same fills.
+    #[test]
+    fn the_list_columns_words_and_marks_read_on_every_row() {
+        for t in [LIGHT, DARK] {
+            for fill in [t.chrome, crate::kit::row_hover(&t), crate::kit::raised(&t)] {
+                for fg in [t.text, t.text_muted] {
+                    let r = contrast(fg, fill);
+                    assert!(r >= 4.5, "dark={} text {fg:?} on {fill:?}: {r:.2}", t.dark);
+                }
+                for mark in [t.accent, t.ok] {
+                    let r = contrast(mark, fill);
+                    assert!(
+                        r >= 3.0,
+                        "dark={} mark {mark:?} on {fill:?}: {r:.2}",
+                        t.dark
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_tab_label_and_mark_reads_on_its_fill() {
         for t in [LIGHT, DARK] {

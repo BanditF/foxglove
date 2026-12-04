@@ -13,6 +13,9 @@ pub const SECTION: f32 = 24.0;
 /// The launcher rail on the left of the window, and one icon on it.
 pub const RAIL: f32 = 56.0;
 pub const RAIL_ITEM: f32 = 40.0;
+/// The list column beside the rail (§5.10), and the least width it leaves the page.
+pub const COLUMN_LIST: f32 = 240.0;
+pub const PAGE_MIN: f32 = 560.0;
 /// The working area's header: the open page's name and Pop out.
 pub const HEADER: f32 = 44.0;
 /// The height of a button, a text box and a menu row.
@@ -45,6 +48,11 @@ pub fn mix(a: Rgb, b: Rgb, by: f32) -> Rgb {
 /// The fill of a default (not primary) button: lifted off a card and off the page.
 pub fn raised(t: &Tokens) -> Rgb {
     mix(t.surface, t.text, if t.dark { 0.08 } else { 0.06 })
+}
+
+/// The fill of a list row under the pointer.
+pub fn row_hover(t: &Tokens) -> Rgb {
+    mix(t.chrome, t.text, 0.05)
 }
 
 /// Spacing and type: the same for light and dark.

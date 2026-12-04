@@ -910,6 +910,8 @@ struct Hub {
     /// The bound keys as system-wide hotkeys (#991); `None` without a router (a second hub,
     /// tests).
     hotkeys: Option<crate::hotkeys::Hotkeys>,
+    /// The list column beside the rail (§5.10).
+    column: column::Column,
 }
 
 /// A line the status strip shows for a while (#1012.4): [`NOTICE_FOR`] of the main window on
@@ -1211,7 +1213,7 @@ impl Hub {
                 Tabs::default()
             }
         };
-        let (tray_layout, windows, keys) = shared
+        let (tray_layout, windows, keys, column) = shared
             .prefs
             .lock()
             .map(|p| {
@@ -1219,7 +1221,12 @@ impl Hub {
                 for e in errors {
                     log::warn!("{e}; that page opens at the fallback place");
                 }
-                (layout_from(&p.tray), windows, p.keys.clone())
+                (
+                    layout_from(&p.tray),
+                    windows,
+                    p.keys.clone(),
+                    p.column.clone(),
+                )
             })
             .unwrap_or_default();
         // The keys bound with Set key (#991), `[keys]` in hideout.toml.
@@ -1270,6 +1277,7 @@ impl Hub {
             search_focused: false,
             removed_notice: None,
             hotkeys: None,
+            column: column::Column::new(column),
         }
     }
 
@@ -2432,7 +2440,10 @@ impl Hub {
                 let panels = &self.panels;
                 let reopened = self.tabs.reopen_closed(|id| match id {
                     TabId::Page { page } => ids.contains(page),
-                    TabId::Panel { .. } => key_of(id).is_some_and(|k| panels.panel(&k).is_some()),
+                    // A closed child page is asked for again when its parent page is here.
+                    TabId::Panel { .. } => key_of(id).is_some_and(|k| {
+                        panels.panel(&k).is_some() || column::parent_in(panels, &k).is_some()
+                    }),
                 });
                 if let Some(k) = reopened.as_ref().and_then(key_of) {
                     self.panels.reopen_panel(&k);
@@ -2541,6 +2552,7 @@ impl Hub {
                 self.asking = None;
             }
         }
+        self.forget_column(module);
         let prefix = format!("{module}/");
         let before = self.windows.len();
         self.windows.retain(|k, _| !k.starts_with(&prefix));
@@ -2820,7 +2832,15 @@ impl Hub {
     }
 
     fn rail_item(&mut self, ui: &mut egui::Ui, t: &Tokens, e: RailEntry) {
-        let selected = self.tabs.active_id() == Some(&e.target);
+        // The entry stays selected while a tab of its list is on screen.
+        let entry = key_of(&e.target);
+        let selected = self.tabs.active_id() == Some(&e.target)
+            || (entry.is_some() && self.tabs.active_id().and_then(|a| self.entry_of(a)) == entry);
+        let summary = entry
+            .as_ref()
+            .and_then(|k| self.panels.children(k))
+            .map(column::Summary::of)
+            .unwrap_or_default();
         // Off for this round of a search (#1033): muted, and its name says so.
         let off = match &e.target {
             TabId::Panel { module, .. } => self.search_off.get(module).cloned(),
@@ -2839,7 +2859,10 @@ impl Hub {
                 let said = hideout_supervisor::bisect::words::off_for_round(name);
                 (said.clone(), said)
             }
-            (None, Some(look)) => (look.accessible_name(), look.tooltip()),
+            (None, Some(look)) => {
+                let words = summary.words();
+                (look.accessible_name() + &words, look.tooltip() + &words)
+            }
             (None, None) => (e.title.clone(), e.title.clone()),
         };
         let resp = resp.on_hover_text(tip);
@@ -2859,7 +2882,7 @@ impl Hub {
         }
         if off.is_none() {
             if let Some(look) = &e.look {
-                rail_mark(ui, t, r, look);
+                rail_mark(ui, t, r, &summary.mark(look.clone()));
             }
         }
         let out = self
@@ -2877,11 +2900,7 @@ impl Hub {
             );
         }
         if resp.clicked() {
-            match self.tabs.position(&e.target) {
-                Some(_) if out => self.focus_popout(&e.target),
-                Some(i) => self.apply(Action::Activate(i)),
-                None => self.open(e.target),
-            }
+            self.press_rail(e.target);
         }
     }
 
@@ -2910,6 +2929,7 @@ impl Hub {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    self.show_list_button(ui);
                     if let Some(look) = &look {
                         ui.label(egui::RichText::new(look.icon).size(16.0).color(c(t.text)));
                         ui.label(
@@ -3489,7 +3509,10 @@ impl Hub {
         if !self.palette.open {
             return;
         }
-        let (entries, targets) = self.palette_entries();
+        let (mut entries, targets) = self.palette_entries();
+        // The rows of the apps' lists (§5.10): picking one opens its page, never an app.
+        let rows = self.palette_rows();
+        entries.extend(rows.iter().map(|r| r.0.clone()));
         let count = self.palette.matches(&entries).len();
         let (up, down, enter, esc) = ctx.input_mut(|i| {
             (
@@ -3516,6 +3539,8 @@ impl Hub {
                     if let Some(i) = self.tabs.position(&id) {
                         self.pop_out(i);
                     }
+                } else if let Some((_, entry, row)) = rows.iter().find(|r| r.0.target == target) {
+                    self.open_row(entry, &row.id, &row.title);
                 } else if self.pages.iter().any(|p| p.id() == target) {
                     self.open(TabId::page(target));
                 }
@@ -3544,19 +3569,25 @@ impl Hub {
                 };
                 ui.label(egui::RichText::new(msg).color(c(t.text_muted)));
             }
-            for (i, e) in matches.iter().enumerate() {
-                let selected = i == self.palette.selected;
-                let shown = match &e.unavailable {
-                    Some(why) => format!("{}  ({why})", e.label),
-                    None => e.label.clone(),
-                };
-                let text = egui::RichText::new(shown).color(c(theme::palette_label(
-                    t,
-                    selected,
-                    e.unavailable.is_some(),
-                )));
-                ui.add(egui::Button::selectable(selected, text));
-            }
+            let tall = ui.ctx().content_rect().height() * 0.6;
+            egui::ScrollArea::vertical()
+                .max_height(tall)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (i, e) in matches.iter().enumerate() {
+                        let selected = i == self.palette.selected;
+                        let shown = match &e.unavailable {
+                            Some(why) => format!("{}  ({why})", e.label),
+                            None => e.label.clone(),
+                        };
+                        let col = theme::palette_label(t, selected, e.unavailable.is_some());
+                        let text = egui::RichText::new(shown).color(c(col));
+                        let row = ui.add(egui::Button::selectable(selected, text));
+                        if selected && (up || down) {
+                            row.scroll_to_me(None);
+                        }
+                    }
+                });
         });
         if esc || modal.should_close() {
             self.palette.close();
@@ -3612,6 +3643,8 @@ impl Hub {
         for (module, name) in self.panels.take_removed() {
             self.module_removed(&module, &name);
         }
+        // The pages New made and those the host closed (§5.10).
+        self.drain_child_tabs();
         // The panel host quarantined a module's panels (§5.5): the supervisor stops it (v1.10).
         for module in self.panels.take_quarantined() {
             log::warn!("{module}: panels quarantined; asking the supervisor to stop it");
@@ -3634,6 +3667,7 @@ impl Hub {
             for s in strip::shortcuts(ctx) {
                 self.shortcut(s);
             }
+            self.column_keys(ctx);
         }
         // Home shows the tiles, so they are live while it is on screen, as in the open flyout.
         let home = self.home_on_screen(ctx);
@@ -3648,6 +3682,8 @@ impl Hub {
         if self.tabs.active().is_none() {
             self.open(TabId::page(HOME));
         }
+        self.wake_child_tabs();
+        self.column_ui(ctx, &t);
         self.header(ctx, &t);
         egui::CentralPanel::default()
             .frame(
@@ -3690,6 +3726,10 @@ impl Hub {
             }
             self.last_active = active;
         }
+        // A page made, closed or first shown while this frame was drawn is drawn by the next.
+        if self.drain_child_tabs() | self.wake_child_tabs() {
+            ctx.request_repaint();
+        }
         // Input from the panel and a change of what is on screen (ui.visibility, 5.9) go out on
         // this frame, not the next one.
         let shown = self.on_screen(ctx);
@@ -3704,6 +3744,7 @@ impl Hub {
                 *u = unsaved;
             }
         }
+        self.keep_column();
         if self.tabs.take_changed() {
             let f = self.shared.paths.tabs_file();
             if let Err(e) = self.tabs.save(&f) {
@@ -4646,6 +4687,10 @@ const QUIT_BODY_MANY: &str = "Your changes in these pages aren't saved:";
 const QUIT_KEEP: &str = "Keep open";
 const QUIT_ANYWAY: &str = "Quit anyway";
 const QUIT_IN_OWN_WINDOW: &str = "in its own window";
+
+// The list column beside the rail and the child pages' tabs (§5.10).
+#[path = "shell_column.rs"]
+mod column;
 
 // The supervisor's waiting, needs-hub, quarantined and update states (#983, #1049).
 #[path = "shell_states.rs"]

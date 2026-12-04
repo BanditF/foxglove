@@ -46,6 +46,7 @@ pub enum Inbound {
     ChildSet { module: String, set: UiChildSet },
     /// The module's answer to [`Outbound::ChildOpen`] `seq`.
     ChildOpened {
+        module: String,
         seq: u64,
         result: Result<ChildOpened, ChildError>,
     },
@@ -217,8 +218,12 @@ impl PanelHost {
                     self.set_child(&module, &set);
                     changed = true;
                 }
-                Inbound::ChildOpened { seq, result } => {
-                    self.child_result(seq, result);
+                Inbound::ChildOpened {
+                    module,
+                    seq,
+                    result,
+                } => {
+                    self.child_result(&module, seq, result);
                     changed = true;
                 }
                 Inbound::AssetPut {

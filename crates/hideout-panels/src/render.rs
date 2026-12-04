@@ -623,6 +623,7 @@ fn draw_panel(
         }
     });
     d.view.restore = false;
+    d.view.compose = false;
     None
 }
 
@@ -1527,6 +1528,10 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
     } else {
         r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
+    // A page New just made starts in the field that sends.
+    if button.is_some() && std::mem::take(&mut d.view.compose) {
+        r.request_focus();
+    }
     match button {
         None if enter => {
             let value = std::mem::take(text);
