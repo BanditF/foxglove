@@ -1,4 +1,4 @@
-# The adopted Hideout manifest for Vulpes (Thicket), contract 1.29 (foxglove#1116 H4.2, foxglove#1117 H4.3, #1218).
+# The adopted Hideout manifest for Vulpes (Thicket), contract 1.33 (foxglove#1116 H4.2, foxglove#1117 H4.3, #1218).
 #
 # Vulpes (Thicket) is an install the hub registers but did not make, so the kind is "adopted" and the hub checks it by path
 # and version only. `run[0]` MUST be an absolute path: the value below is a PLACEHOLDER. The installer renders this file
@@ -17,7 +17,7 @@ api = { vulpes = "1.0" }
 description = "Local AI on this PC: who holds the GPU, and the gaming reservation."
 run = ["C:/Users/PLACEHOLDER/AppData/Local/Programs/Thicket/thicket.exe", "hub"]
 transport = "stdio"
-provides = ["method:gpu.*", "method:vulpes.*", "facts:gpu.*", "facts:vulpes.*"]
+provides = ["method:gpu.*", "method:vulpes.*", "facts:gpu.*", "facts:vulpes.*", "channel:reply"]
 permissions = ["provide:gpu.*", "provide:vulpes.*", "gpu.status", "gpu.request:any"]
 
 [activation]
@@ -43,6 +43,14 @@ id = "page"
 slot = "page"
 title = "AI"
 icon = "sparkle"
+
+# The Workbench (foxglove#1693): conversations and engines. Its masked key field needs a hub of 1.8; an older one is
+# drawn a line saying so instead, so the floor above stays.
+[[ui.panels]]
+id = "workbench"
+slot = "page"
+title = "Workbench"
+icon = "chat"
 
 # The tray menu's quick actions (contract 1.16, foxglove#1234): the panel id is the `[[actions]]` id below, `title` is
 # the words while this module is cold, and `when` (the hub's facts cache) picks which of the two shows. While the

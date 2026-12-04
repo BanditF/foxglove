@@ -1,0 +1,1139 @@
+{
+ "pages": {
+  "elsewhere": {
+   "child": "c0000000000000000000000000000001",
+   "title": "Draft the release note",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-title",
+      "props": {
+       "text": "Draft the release note"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key"
+       ],
+       "value": "Claude · API key"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5"
+       ],
+       "value": "claude-opus-5-5"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-thinking",
+      "props": {
+       "label": "Thinking",
+       "options": [
+        "Light",
+        "Normal",
+        "Deep"
+       ],
+       "value": "Normal"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-13144591-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-13144591-0-p0",
+      "props": {
+       "text": "Draft the release note"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-13144591-1-who",
+      "props": {
+       "text": "Claude"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-13144591-1-p0",
+      "props": {
+       "text": "Sure."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "This conversation is answering in Thicket's browser page. Wait for it there, or start a new conversation.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-13144591-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send"
+      }
+     }
+    ]
+   }
+  },
+  "finished": {
+   "child": "c0000000000000000000000000000002",
+   "title": "Should the new palette replace orange?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-title",
+      "props": {
+       "text": "Should the new palette replace orange?"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key"
+       ],
+       "value": "Claude · API key"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5"
+       ],
+       "value": "claude-opus-5-5"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-thinking",
+      "props": {
+       "label": "Thinking",
+       "options": [
+        "Light",
+        "Normal",
+        "Deep"
+       ],
+       "value": "Normal"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-tokens",
+      "props": {
+       "text": "600 in"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-c4b5099a-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-c4b5099a-0-p0",
+      "props": {
+       "text": "Should the new palette replace orange?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-c4b5099a-1-who",
+      "props": {
+       "text": "Claude"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-c4b5099a-1-p0",
+      "props": {
+       "text": "Orange stays. The new colours are extra choices."
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-c4b5099a-2-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-c4b5099a-2-p0",
+      "props": {
+       "text": "Give me the checklist for adding a colour, with a contrast helper."
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-c4b5099a-3-who",
+      "props": {
+       "text": "Claude"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-c4b5099a-3-p0",
+      "props": {
+       "text": "Here is the short version.\n\n## What to change\n\n- Keep the **orange** as the default accent.\n- Add the new colours next to it, never instead of it.\n- Check both themes before shipping.\n\n```python\ndef contrast(fg, bg):\n    return (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05)\n```\n\nA ratio of 4.5 or more is fine for body text."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Reply finished",
+       "tone": "ok",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-c4b5099a-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send"
+      }
+     }
+    ]
+   }
+  },
+  "writing": {
+   "child": "c0000000000000000000000000000003",
+   "title": "What is the flashing order for both halves?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-title",
+      "props": {
+       "text": "What is the flashing order for both halves?"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key"
+       ],
+       "value": "Claude · API key"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5"
+       ],
+       "value": "claude-opus-5-5"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-thinking",
+      "props": {
+       "label": "Thinking",
+       "options": [
+        "Light",
+        "Normal",
+        "Deep"
+       ],
+       "value": "Normal"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-684b90f0-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-684b90f0-0-p0",
+      "props": {
+       "text": "What is the flashing order for both halves?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-reply-7-who",
+      "props": {
+       "text": "Claude"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "wb-reply-7",
+      "props": {
+       "text": "",
+       "stream": "reply"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Claude is writing",
+       "tone": "active",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-684b90f0-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send"
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-stop",
+        "props": {
+         "label": "Stop",
+         "focus_after": "wb-state"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "broke": {
+   "child": "c0000000000000000000000000000004",
+   "title": "How do I reset the right half?",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-title",
+      "props": {
+       "text": "How do I reset the right half?"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key"
+       ],
+       "value": "Claude · API key"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5"
+       ],
+       "value": "claude-opus-5-5"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-thinking",
+      "props": {
+       "label": "Thinking",
+       "options": [
+        "Light",
+        "Normal",
+        "Deep"
+       ],
+       "value": "Normal"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-a3436b17-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-a3436b17-0-p0",
+      "props": {
+       "text": "How do I reset the right half?"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-a3436b17-1-who",
+      "props": {
+       "text": "Claude"
+      }
+     },
+     {
+      "type": "markdown",
+      "id": "m-a3436b17-1-p0",
+      "props": {
+       "text": "The first step is to unplug both halves and"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Claude is busy. Try again shortly, then press Continue.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-a3436b17-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send"
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-continue",
+        "props": {
+         "label": "Continue"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "declined": {
+   "child": "c0000000000000000000000000000005",
+   "title": "Pick the lock on my old desk drawer",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-title",
+      "props": {
+       "text": "Pick the lock on my old desk drawer"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key"
+       ],
+       "value": "Claude · API key"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5"
+       ],
+       "value": "claude-opus-5-5"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-thinking",
+      "props": {
+       "label": "Thinking",
+       "options": [
+        "Light",
+        "Normal",
+        "Deep"
+       ],
+       "value": "Normal"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-e225b63e-0-who",
+      "props": {
+       "text": "You"
+      }
+     },
+     {
+      "type": "text",
+      "id": "m-e225b63e-0-p0",
+      "props": {
+       "text": "Pick the lock on my old desk drawer"
+      }
+     },
+     {
+      "type": "label",
+      "id": "m-e225b63e-1-who",
+      "props": {
+       "text": "Claude"
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Claude declined this request. Nothing more was written. Rephrase it, or start a new conversation.",
+       "tone": "attention",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-e225b63e-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send"
+      }
+     },
+     {
+      "type": "row",
+      "id": "wb-buttons",
+      "children": [
+       {
+        "type": "button",
+        "id": "wb-rephrase",
+        "props": {
+         "label": "Rephrase"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "waiting": {
+   "child": "00000000000000000000000000000000",
+   "title": "Conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-starting",
+      "props": {
+       "text": "Starting…"
+      }
+     }
+    ]
+   }
+  },
+  "new": {
+   "child": "c0000000000000000000000000000006",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-title",
+      "props": {
+       "text": "New conversation"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-engine",
+      "props": {
+       "label": "Engine",
+       "options": [
+        "Claude · API key"
+       ],
+       "value": "Claude · API key"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-model",
+      "props": {
+       "label": "Model",
+       "options": [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5"
+       ],
+       "value": "claude-opus-5-5"
+      }
+     },
+     {
+      "type": "choice",
+      "id": "wb-thinking",
+      "props": {
+       "label": "Thinking",
+       "options": [
+        "Light",
+        "Normal",
+        "Deep"
+       ],
+       "value": "Normal"
+      }
+     },
+     {
+      "type": "label",
+      "id": "wb-empty",
+      "props": {
+       "text": "Ask Claude anything."
+      }
+     },
+     {
+      "type": "value",
+      "id": "wb-state",
+      "props": {
+       "label": "Reply",
+       "value": "Ready",
+       "tone": "neutral",
+       "live": true
+      }
+     },
+     {
+      "type": "text_input",
+      "id": "wb-composer-6a66f337-0",
+      "props": {
+       "label": "Message",
+       "hint": "Message Claude. Ctrl+Enter sends.",
+       "multiline": true,
+       "send": "Send"
+      }
+     }
+    ]
+   }
+  },
+  "gone": {
+   "child": "c0000000000000000000000000000006",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-gone",
+      "props": {
+       "text": "This conversation is gone. Close this tab."
+      }
+     }
+    ]
+   }
+  },
+  "no_engine": {
+   "child": "c0000000000000000000000000000007",
+   "title": "New conversation",
+   "tree": {
+    "type": "column",
+    "id": "conversation",
+    "props": {
+     "follow_end": true
+    },
+    "children": [
+     {
+      "type": "label",
+      "id": "wb-no-engine",
+      "props": {
+       "text": "Set up an engine on the Workbench page first."
+      }
+     },
+     {
+      "type": "button",
+      "id": "wb-open-workbench",
+      "props": {
+       "label": "Open Workbench",
+       "opens": "panel:workbench#e-status"
+      }
+     }
+    ]
+   }
+  }
+ },
+ "lists": {
+  "full": {
+   "panel": "workbench",
+   "new": "New conversation",
+   "groups": [
+    {
+     "id": "recent",
+     "title": "Recent",
+     "rows": [
+      {
+       "id": "c0000000000000000000000000000003",
+       "title": "What is the flashing order for both halves?",
+       "mark": "running",
+       "said": "Writing a reply"
+      },
+      {
+       "id": "c0000000000000000000000000000008",
+       "title": "Compare the three ways of mounting the battery in the split",
+       "mark": "attention",
+       "said": "New reply"
+      },
+      {
+       "id": "c0000000000000000000000000000002",
+       "title": "Should the new palette replace orange?"
+      },
+      {
+       "id": "c0000000000000000000000000000001",
+       "title": "Draft the release note",
+       "mark": "attention",
+       "said": "Answering in the browser page"
+      },
+      {
+       "id": "c0000000000000000000000000000005",
+       "title": "Pick the lock on my old desk drawer",
+       "mark": "attention",
+       "said": "Claude declined"
+      }
+     ]
+    },
+    {
+     "id": "noproject",
+     "title": "No project",
+     "rows": [
+      {
+       "id": "c0000000000000000000000000000003",
+       "title": "What is the flashing order for both halves?",
+       "mark": "running",
+       "said": "Writing a reply"
+      },
+      {
+       "id": "c0000000000000000000000000000008",
+       "title": "Compare the three ways of mounting the battery in the split",
+       "mark": "attention",
+       "said": "New reply"
+      },
+      {
+       "id": "c0000000000000000000000000000002",
+       "title": "Should the new palette replace orange?"
+      },
+      {
+       "id": "c0000000000000000000000000000001",
+       "title": "Draft the release note",
+       "mark": "attention",
+       "said": "Answering in the browser page"
+      },
+      {
+       "id": "c0000000000000000000000000000005",
+       "title": "Pick the lock on my old desk drawer",
+       "mark": "attention",
+       "said": "Claude declined"
+      },
+      {
+       "id": "c0000000000000000000000000000004",
+       "title": "How do I reset the right half?",
+       "mark": "attention",
+       "said": "Reply broke off"
+      },
+      {
+       "id": "c0000000000000000000000000000009",
+       "title": "Why does the encoder skip"
+      },
+      {
+       "id": "c000000000000000000000000000000a",
+       "title": "Weekend soldering plan"
+      },
+      {
+       "id": "c000000000000000000000000000000b",
+       "title": "Reading list for winter"
+      },
+      {
+       "id": "c000000000000000000000000000000c",
+       "title": "Fix the left half's sleep timer"
+      },
+      {
+       "id": "c000000000000000000000000000000d",
+       "title": "Gift ideas"
+      },
+      {
+       "id": "c000000000000000000000000000000e",
+       "title": "Supercalifragilisticexpialidocious_unbroken_identifier_na…"
+      }
+     ]
+    }
+   ]
+  },
+  "empty": {
+   "panel": "workbench",
+   "new": "New conversation",
+   "groups": [
+    {
+     "id": "noproject",
+     "title": "No project",
+     "note": "No conversations yet.",
+     "rows": []
+    }
+   ]
+  },
+  "no_engine": {
+   "panel": "workbench",
+   "groups": [
+    {
+     "id": "conversations",
+     "title": "Conversations",
+     "note": "Set up an engine on the Workbench page first.",
+     "rows": []
+    }
+   ]
+  }
+ },
+ "reply": {
+  "panel": "workbench.c0000000000000000000000000000003",
+  "stream": "reply",
+  "text": "Flash the left half first, then the right.\n\nBefore you start:\n\n- Charge both.\n- Keep the old firmware file"
+ },
+ "own_page": {
+  "type": "column",
+  "id": "workbench",
+  "children": [
+   {
+    "type": "markdown",
+    "id": "wb-heading",
+    "props": {
+     "text": "**Engines**"
+    }
+   },
+   {
+    "type": "label",
+    "id": "wb-pick",
+    "props": {
+     "text": "Pick a conversation in the list, or press New conversation."
+    }
+   },
+   {
+    "type": "label",
+    "id": "e-title",
+    "props": {
+     "text": "Claude · API key"
+    }
+   },
+   {
+    "type": "value",
+    "id": "e-saved",
+    "props": {
+     "label": "Key",
+     "value": "Saved"
+    }
+   },
+   {
+    "type": "row",
+    "id": "e-key-buttons",
+    "children": [
+     {
+      "type": "button",
+      "id": "e-change",
+      "props": {
+       "label": "Change"
+      }
+     },
+     {
+      "type": "button",
+      "id": "e-remove",
+      "props": {
+       "label": "Remove key"
+      }
+     }
+    ]
+   },
+   {
+    "type": "value",
+    "id": "e-status",
+    "props": {
+     "label": "Status",
+     "value": "Not checked yet. Press Test in Engines.",
+     "tone": "neutral",
+     "live": true
+    }
+   },
+   {
+    "type": "row",
+    "id": "e-test-buttons",
+    "children": [
+     {
+      "type": "button",
+      "id": "e-test",
+      "props": {
+       "label": "Test",
+       "focus_after": "e-status"
+      }
+     }
+    ]
+   },
+   {
+    "type": "choice",
+    "id": "e-model",
+    "props": {
+     "label": "Model for new conversations",
+     "options": [
+      "claude-sonnet-5-5",
+      "claude-opus-5-5"
+     ],
+     "value": "claude-opus-5-5"
+    }
+   },
+   {
+    "type": "choice",
+    "id": "e-thinking",
+    "props": {
+     "label": "Thinking for new conversations",
+     "options": [
+      "Light",
+      "Normal",
+      "Deep"
+     ],
+     "value": "Normal"
+    }
+   },
+   {
+    "type": "label",
+    "id": "e-fallback",
+    "props": {
+     "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+    }
+   },
+   {
+    "type": "label",
+    "id": "e-local-title",
+    "props": {
+     "text": "Local · on this PC"
+    }
+   },
+   {
+    "type": "text_input",
+    "id": "e-address-0",
+    "props": {
+     "label": "Server address",
+     "hint": "http://127.0.0.1:1234/v1",
+     "focus_after": "e-local-status",
+     "multiline": true,
+     "send": "Find models"
+    }
+   },
+   {
+    "type": "value",
+    "id": "e-local-status",
+    "props": {
+     "label": "Status",
+     "value": "Add the address of an OpenAI-compatible server running on this PC.",
+     "tone": "off",
+     "live": true
+    }
+   },
+   {
+    "type": "label",
+    "id": "e-local-note",
+    "props": {
+     "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+    }
+   },
+   {
+    "type": "choice",
+    "id": "e-engine",
+    "props": {
+     "label": "Engine for new conversations",
+     "options": [
+      "Claude · API key"
+     ],
+     "value": "Claude · API key"
+    }
+   }
+  ]
+ },
+ "gone_refusal": {
+  "code": 5,
+  "message": "refused",
+  "data": {
+   "reason": "This conversation is gone. Close this tab.",
+   "id": "ui.gone"
+  }
+ },
+ "first_run": {
+  "type": "column",
+  "id": "workbench",
+  "children": [
+   {
+    "type": "markdown",
+    "id": "e-card-title",
+    "props": {
+     "text": "**Add a Claude API key to start**"
+    }
+   },
+   {
+    "type": "markdown",
+    "id": "e-card-text",
+    "props": {
+     "text": "Paste a key from your Anthropic account. It is saved in Windows Credential Manager on this PC and never shown again. You pay Anthropic for what you use."
+    }
+   },
+   {
+    "type": "text_input",
+    "id": "e-field",
+    "props": {
+     "label": "Claude API key",
+     "hint": "Paste your key",
+     "description": "Saved in Windows Credential Manager. Never shown again.",
+     "secret": true,
+     "focus_after": "e-status"
+    }
+   },
+   {
+    "type": "row",
+    "id": "e-card-buttons",
+    "children": [
+     {
+      "type": "button",
+      "id": "e-get",
+      "props": {
+       "label": "Get a key"
+      }
+     }
+    ]
+   },
+   {
+    "type": "value",
+    "id": "e-status",
+    "props": {
+     "label": "Status",
+     "value": "No key yet.",
+     "tone": "off",
+     "live": true
+    }
+   },
+   {
+    "type": "label",
+    "id": "e-local-title",
+    "props": {
+     "text": "Local · on this PC"
+    }
+   },
+   {
+    "type": "text_input",
+    "id": "e-address-0",
+    "props": {
+     "label": "Server address",
+     "hint": "http://127.0.0.1:1234/v1",
+     "focus_after": "e-local-status",
+     "multiline": true,
+     "send": "Find models"
+    }
+   },
+   {
+    "type": "value",
+    "id": "e-local-status",
+    "props": {
+     "label": "Status",
+     "value": "Add the address of an OpenAI-compatible server running on this PC.",
+     "tone": "off",
+     "live": true
+    }
+   },
+   {
+    "type": "label",
+    "id": "e-local-note",
+    "props": {
+     "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU unloads LM Studio's."
+    }
+   }
+  ]
+ },
+ "no_engine_refusal": {
+  "code": 6,
+  "message": "backend",
+  "data": {
+   "reason": "Set up an engine on the Workbench page first."
+  }
+ }
+}
