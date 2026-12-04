@@ -797,3 +797,77 @@ fn a_status_line_stands_level_with_its_label() {
     };
     assert!((middle("Reply") - middle("Reply finished")).abs() < 2.0);
 }
+
+/// Scrolled up, a streamed text offers "Jump to latest", and pressing it brings the end back
+/// (UX17).
+#[test]
+fn jump_to_latest_shows_when_scrolled_up_and_brings_the_end_back() {
+    use egui::accesskit::{Action, ActionRequest, NodeId};
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        return;
+    };
+    let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "room", "slot": "page", "title": "Room", "icon": "x", "tree":
+            {"type": "text", "id": "log", "props": {"stream": "log"}}}]}))
+    .unwrap();
+    let mut h = PanelHost::default();
+    assert!(h.register(M, "Room", None, &params).is_empty());
+    let room = PanelKey::new(M, "room");
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let log = key(&room, "log");
+    let g = gen_of(&grant_all(&mut h), &log);
+    let lines: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    h.streams.frame(&log, g, &text(&lines), t0);
+    h.streams.present(t0);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    ctx.enable_accesskit();
+    // Runs `events`, then lets the scrolling come to rest; returns "Jump to latest" if drawn.
+    let mut settle = |events: Vec<egui::Event>| -> Option<NodeId> {
+        let mut events = Some(events);
+        let mut jump = None;
+        for _ in 0..60 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                events: events.take().unwrap_or_default(),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page_ui(&mut h, ui, &room, false);
+                });
+            });
+            jump = out
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Jump to latest"))
+                .map(|(id, _)| *id);
+        }
+        jump
+    };
+    assert_eq!(settle(Vec::new()), None, "a new reply follows its end");
+    let up = settle(vec![
+        egui::Event::PointerMoved(egui::pos2(100.0, 120.0)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 300.0),
+            modifiers: Default::default(),
+        },
+    ]);
+    let jump = up.expect("scrolled up offers Jump to latest");
+    let press = egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::Click,
+        target: jump,
+        data: None,
+    });
+    assert_eq!(settle(vec![press]), None, "the end is back");
+}

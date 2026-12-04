@@ -295,10 +295,14 @@ impl PanelHost {
         true
     }
 
-    /// Whether `module` is there to be asked for a new page: without it New only says that it
-    /// isn't running.
-    pub fn can_new_child(&self, module: &str) -> bool {
-        self.children.instances.contains_key(module)
+    /// Why `module` can't be asked for a new page now, and what to do about it. The words of
+    /// the notice a New leaves, and of a greyed New button; none when it can be asked.
+    pub fn new_refusal(&self, module: &str) -> Option<String> {
+        if self.children.instances.contains_key(module) {
+            return None;
+        }
+        let name = self.module_name(module);
+        Some(format!("{name} isn't running. Start it, then try again."))
     }
 
     /// The user pressed New on the list of the page panel `parent`.
@@ -311,12 +315,8 @@ impl PanelHost {
         if self.children.news.values().any(|k| k == parent) {
             return;
         }
-        if !self.children.instances.contains_key(&parent.module) {
-            let name = self.module_name(&parent.module);
-            self.child_notice(
-                parent,
-                format!("{name} isn't running. Start it, then try again."),
-            );
+        if let Some(words) = self.new_refusal(&parent.module) {
+            self.child_notice(parent, words);
             return;
         }
         if let Some(i) = self.index(parent) {

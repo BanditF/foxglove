@@ -199,6 +199,15 @@ impl Win {
         self.answer(call.seq, None, title);
     }
 
+    /// The accessible description of the button `label` when it is greyed.
+    fn greyed(&self, label: &str) -> Option<String> {
+        let id = self.id(Role::Button, label);
+        let update = self.out.platform_output.accesskit_update.as_ref().unwrap();
+        let (_, node) = update.nodes.iter().find(|(n, _)| *n == id).unwrap();
+        node.is_disabled()
+            .then(|| node.description().unwrap_or_default().to_string())
+    }
+
     fn column_shown(&self) -> bool {
         self.has(Role::List, ENTRY)
     }
@@ -208,6 +217,7 @@ impl Win {
     }
 }
 
+const ART_STOPPED: &str = "Art isn't running. Start it, then try again.";
 const MENU: &str = "Weekend menu plan, Writing a reply";
 const TAX: &str = "Tax notes, New reply";
 
@@ -622,14 +632,7 @@ fn renders_the_column_for_review() {
 fn a_stopped_app_greys_new_and_says_so_once() {
     let mut w = Win::listed("column-stopped");
     w.open_row(TAX, "Tax notes");
-    let greyed = |w: &Win| {
-        let id = w.id(Role::Button, "+ New conversation");
-        let update = w.out.platform_output.accesskit_update.as_ref().unwrap();
-        update
-            .nodes
-            .iter()
-            .any(|(n, node)| *n == id && node.is_disabled())
-    };
+    let greyed = |w: &Win| w.greyed("+ New conversation").is_some();
     assert!(!greyed(&w));
     w.router.push(Inbound::ModuleGone {
         module: M.into(),
@@ -637,8 +640,34 @@ fn a_stopped_app_greys_new_and_says_so_once() {
     });
     w.frames(vec![]);
     assert!(greyed(&w));
+    assert_eq!(w.greyed("+ New conversation").as_deref(), Some(ART_STOPPED));
+    w.hover(Role::Button, "+ New conversation");
+    // egui waits for the pointer to rest before it shows the words.
+    for _ in 0..60 {
+        w.frame(vec![]);
+    }
+    assert!(w.said(ART_STOPPED), "{:?}", node_labels(&w.out));
     assert!(w.said("Art isn't running"));
     assert!(w.said("The last page it drew stays below."));
     assert!(!w.said("Art: Not running."), "{:?}", node_labels(&w.out));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_stopped_apps_group_new_is_greyed_and_says_what_to_do() {
+    let mut w = Win::listed("column-stopped-group");
+    let mut grouped = rows();
+    grouped["groups"][0]["new"] = json!("New here");
+    w.router.push(list(grouped));
+    w.frames(vec![]);
+    assert_eq!(w.greyed("+ New here"), None);
+    w.router.push(Inbound::ModuleGone {
+        module: M.into(),
+        state: "exited".into(),
+    });
+    w.frames(vec![]);
+    assert_eq!(w.greyed("+ New here").as_deref(), Some(ART_STOPPED));
+    w.press(Role::Button, "+ New here");
+    assert!(w.calls().is_empty());
     let _ = std::fs::remove_dir_all(&w.dir);
 }

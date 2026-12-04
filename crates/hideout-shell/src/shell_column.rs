@@ -591,12 +591,13 @@ impl Hub {
             ui.add(egui::Label::new(egui::RichText::new(line).color(c(col))).wrap());
         }
         let list = list?;
-        // Greyed while there is no app to make it; the line above says why.
-        let can = self.panels.can_new_child(&entry.module);
+        // Greyed while there is no app to make it.
+        let refusal = self.panels.new_refusal(&entry.module);
         if let Some(words) = &list.new {
             let button = egui::Button::new(format!("+ {words}"))
                 .min_size(egui::vec2(ui.available_width(), crate::kit::CONTROL));
-            if ui.add_enabled(can, button).clicked() {
+            let r = ui.add_enabled(refusal.is_none(), button);
+            if say_refusal(ui, r, refusal.as_deref()).clicked() {
                 pick = Some(Pick::New(None));
             }
         }
@@ -644,13 +645,8 @@ impl Hub {
         let key = format!("{}/{}", entry_id(entry), group.id);
         let folded = self.column.prefs.folded.contains(&key);
         ui.add_space(crate::kit::GAP);
-        if let Some(p) = group_header(
-            ui,
-            t,
-            group,
-            folded,
-            self.panels.can_new_child(&entry.module),
-        ) {
+        let refusal = self.panels.new_refusal(&entry.module);
+        if let Some(p) = group_header(ui, t, group, folded, refusal.as_deref()) {
             pick = Some(p);
         }
         if folded {
@@ -712,6 +708,15 @@ impl Hub {
     }
 }
 
+/// A greyed New says why and what to do, on hover and to a screen reader; its name stays the
+/// line it shows.
+fn say_refusal(ui: &egui::Ui, button: egui::Response, why: Option<&str>) -> egui::Response {
+    let Some(why) = why else { return button };
+    ui.ctx()
+        .accesskit_node_builder(button.id, |n| n.set_description(why));
+    button.on_disabled_hover_text(why)
+}
+
 /// A group's header: its title, which folds it, and its own New button when it has one. The
 /// button stands right of the title when both fit whole, and on its own line under it when not.
 fn group_header(
@@ -719,7 +724,7 @@ fn group_header(
     t: &Tokens,
     group: &ChildGroup,
     folded: bool,
-    can_new: bool,
+    refusal: Option<&str>,
 ) -> Option<Pick> {
     let mut pick = None;
     let glyph = if folded { FOLDED_GLYPH } else { OPEN_GLYPH };
@@ -757,9 +762,8 @@ fn group_header(
         let words = small(new, c(t.text));
         // Lower than the list's own New.
         ui.spacing_mut().interact_size.y = GROUP_NEW_H;
-        pressed = ui
-            .add_enabled(can_new, egui::Button::new(words).truncate())
-            .clicked();
+        let r = ui.add_enabled(refusal.is_none(), egui::Button::new(words).truncate());
+        pressed = say_refusal(ui, r, refusal).clicked();
     };
     match &new {
         Some(new) if beside => {
