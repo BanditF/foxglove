@@ -415,6 +415,12 @@ pub fn on_lights_changed(notify: impl Fn() + Send + 'static) -> LightsSubscripti
     LightsSubscription(id)
 }
 
+/// The layers' colours or the sweep's switch were saved elsewhere in the app: Hideout's
+/// Lighting page draws them again (#1696).
+pub fn layers_changed() {
+    tell_listeners();
+}
+
 fn tell_listeners() {
     for (_, notify) in super::services::lock_or_reset(&LIGHTS_LISTENERS).iter() {
         let _ = super::services::guard("lights-listener", notify);

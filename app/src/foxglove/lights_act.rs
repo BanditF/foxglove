@@ -315,7 +315,7 @@ mod tests {
         page.set_wake(Arc::new(move || {
             let _ = woke.send(());
         }));
-        page.page(Some(true), None, Some(Source::Keyboard));
+        page.page(Some(true), None, Some(Source::Keyboard), None);
         reads.recv_timeout(WAIT).expect("the page reads the lights");
         page.read_done();
 

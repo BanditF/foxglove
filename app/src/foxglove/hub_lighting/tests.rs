@@ -742,7 +742,15 @@ fn layers_are_named_and_mark_the_one_held() {
     assert_eq!(said(&t, "lt-layer-2"), "Layer 2");
     assert_eq!(said(&t, "lt-layer-7"), "Layers 7 and up");
     let one = &find(&t, "lt-layer-1").unwrap()["props"];
-    assert_eq!(one["name"], "Layer 1 Nav colour");
+    // Each picker is announced by its own visible line, and no two alike.
+    let mut names = std::collections::BTreeSet::new();
+    for i in 0..LAYERS {
+        let id = format!("lt-layer-{i}");
+        let props = &find(&t, &id).unwrap()["props"];
+        assert_eq!(props["name"], props["label"], "{id}");
+        let name = props["name"].as_str().unwrap().to_string();
+        assert!(names.insert(name), "{id}");
+    }
     assert_eq!(one["value"], "#508c73");
     assert!(one.get("picker").is_none(), "layer colours keep the picker");
     assert_eq!(said(&t, "lt-sweep"), "Sweep on layer change");
@@ -756,6 +764,28 @@ fn layers_are_named_and_mark_the_one_held() {
     });
     assert_eq!(said(&t, "lt-layer-7"), "Layers 7 and up (now)");
     assert!(said(&t, "lt-layer-0").chars().count() <= 40);
+    // A name is the keyboard's text: shown as one plain line.
+    let mut l = layers();
+    l.current = Some(7);
+    l.names = vec![Some("Na\nv\u{202e} **x**".into()), Some(" \t ".into())];
+    l.names.resize(LAYERS, Some("Last".into()));
+    let t = tree(&LightingView {
+        layers: Some(l),
+        ..on()
+    });
+    assert_eq!(said(&t, "lt-layer-0"), "Layer 0 · Na v **x**");
+    assert_eq!(said(&t, "lt-layer-1"), "Layer 1");
+    assert_eq!(said(&t, "lt-layer-7"), "Layers 7 and up (now)");
+    // A hub before 1.8 draws no words for a colour: they come first.
+    let t = tree(&LightingView {
+        layers: Some(layers()),
+        hub_1_8: false,
+        ..on()
+    });
+    for i in 0..LAYERS {
+        let id = format!("lt-layer-{i}");
+        assert_eq!(said(&t, &format!("{id}-label")), said(&t, &id));
+    }
     // No colours known to change: no section.
     assert!(find(&tree(&on()), "lt-layers").is_none());
 }

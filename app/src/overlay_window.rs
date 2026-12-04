@@ -272,6 +272,11 @@ impl OverlayApp {
         self.auto_connect(); // Foxglove
         self.follow_focus(); // Foxglove (#801)
         self.maintain_connection(ctx);
+        // Foxglove (#1696): a layer colour saved from Hideout, before it is compared below.
+        crate::foxglove::overlay_profile::take_outside(
+            &mut self.settings.active,
+            &mut self.settings.draft,
+        );
         self.apply_live_visual_settings();
         self.apply_live_layout_settings();
         if !self.ui.settings_visible {

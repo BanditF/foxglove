@@ -1109,10 +1109,12 @@ impl<W: Write> Link<W> {
             .unwrap_or_default();
         let mut view = super::hub_panels::View::of(facts, stopped).with_wallpaper(wallpaper);
         view.hub_1_8 = self.hub.lights.hub_1_8;
-        view.lighting = self
-            .hub
-            .lights
-            .page(view.connected, view.name.clone(), view.lights.source);
+        view.lighting = self.hub.lights.page(
+            view.connected,
+            view.name.clone(),
+            view.lights.source,
+            view.layer.and_then(|l| u8::try_from(l).ok()),
+        );
         let panels = super::hub_panels::panels(&view);
         if self.shown.as_ref() == Some(&panels) {
             return Ok(());

@@ -92,6 +92,8 @@ pub mod words {
          layer sweep.";
     pub const SWEEP: &str = "Sweep on layer change";
     pub const SWEEP_HELP: &str = "Shows while a scene runs.";
+    pub const COLOUR_NOT_SAVED: &str = "Couldn't save the layer's colour. Try again.";
+    pub const SWEEP_NOT_SAVED: &str = "Couldn't save the sweep switch. Try again.";
     /// A missing reading, as a hub before 1.8 is told it in a control's place.
     pub const MISSING: &str = "not reported yet";
     /// A change refused as it was asked: what the page's notice says.
@@ -104,6 +106,21 @@ pub mod words {
     pub const UNKNOWN_CONTROL: &str = "That choice isn't on this page now. Pick again.";
     pub const NOTHING_TO_RETRY: &str = "There is nothing to try again. Make the change again.";
 
+    /// A layer's line: "Layer 1 · Nav", or "Layer 2" without a name.
+    pub fn layer(number: usize, name: Option<&str>) -> String {
+        name.map_or_else(
+            || format!("Layer {number}"),
+            |name| format!("Layer {number} · {name}"),
+        )
+    }
+    /// The last colour's line: it covers the layers above it too.
+    pub fn layers_up(number: usize) -> String {
+        format!("Layers {number} and up")
+    }
+    /// The line of the layer held now.
+    pub fn held(line: &str) -> String {
+        format!("{line} (now)")
+    }
     pub fn own_colours(effect: &str) -> String {
         format!("{effect} makes its own colours. Brightness and speed still apply.")
     }
@@ -157,8 +174,6 @@ pub enum Failure {
 }
 
 /// The layers' colours, as the overlay and the sweep use them.
-// Filled by the Layers section's wiring (#1696, slice 4 PR 5).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layers {
     pub colours: [[u8; 3]; LAYERS],
@@ -622,43 +637,42 @@ fn layer_section(l: &Layers, hub_1_8: bool) -> Value {
     let mut kids = vec![ui::label("lt-layers-help", w::LAYERS_HELP)];
     for (i, colour) in l.colours.iter().enumerate() {
         let last = i == LAYERS - 1;
-        let name = l
-            .names
-            .get(i)
-            .and_then(|n| n.as_deref())
-            .map(str::trim)
-            .filter(|n| !n.is_empty() && !last)
-            .map(|n| cut(n, 20));
-        let words = if last {
-            format!("Layers {i} and up")
+        let line = if last {
+            w::layers_up(i)
         } else {
-            name.as_ref()
-                .map_or_else(|| format!("Layer {i}"), |n| format!("Layer {i} · {n}"))
-        };
-        let spoken = match &name {
-            Some(n) => format!("Layer {i} {n} colour"),
-            None => format!("{words} colour"),
+            let name = l.names.get(i).and_then(|n| n.as_deref()).and_then(plain);
+            w::layer(i, name.as_deref())
         };
         let now = l
             .current
             .is_some_and(|c| usize::from(c) == i || (last && usize::from(c) > i));
-        let words = if now { format!("{words} (now)") } else { words };
+        let line = if now { w::held(&line) } else { line };
+        let id = format!("lt-layer-{i}");
         // A hub before 1.8 draws a colour without its words.
         if !hub_1_8 {
-            kids.push(ui::label(&format!("lt-layer-{i}-label"), &words));
+            kids.push(ui::label(&format!("{id}-label"), &line));
         }
-        let node = ui::color(
-            &format!("lt-layer-{i}"),
-            &words,
-            Some(&hex(*colour)),
-            &[],
-            true,
-        );
-        kids.push(ui::named(node, &spoken));
+        let node = ui::color(&id, &line, Some(&hex(*colour)), &[], true);
+        // The picker is announced by the line it belongs to.
+        kids.push(ui::named(node, &line));
     }
     kids.push(ui::toggle("lt-sweep", w::SWEEP, l.sweep));
     kids.push(ui::label("lt-sweep-help", w::SWEEP_HELP));
     ui::section("lt-layers", w::LAYERS, kids)
+}
+
+/// A layer's name as the keyboard stores it, made one short line of plain text: no control or
+/// text-direction characters. `None` if nothing is left.
+fn plain(name: &str) -> Option<String> {
+    let kept: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect();
+    let words: Vec<&str> = kept.split_whitespace().collect();
+    Some(words.join(" "))
+        .filter(|n| !n.is_empty())
+        .map(|n| cut(&n, 20))
 }
 
 /// `s` cut to `max` characters, with an ellipsis.

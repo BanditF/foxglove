@@ -1112,6 +1112,17 @@ pub fn load_saved() -> Saved {
     s
 }
 
+/// Saves the "Sweep on layer change" switch alone, into the chosen scene as saved now, and
+/// returns it. `Err` when it can't be read or saved.
+pub fn save_sweep(on: bool) -> Result<Chosen, String> {
+    let section = super::store::section(STORE_OWNER, SECTION);
+    let mut c: Chosen = section.load()?.unwrap_or_default();
+    c.look = c.look.clamped();
+    c.sweep_layers = on;
+    section.save(&c).map_err(|e| e.to_string())?;
+    Ok(c)
+}
+
 pub fn save_chosen(c: &Chosen) {
     if let Err(e) = super::store::section(STORE_OWNER, SECTION).save(c) {
         eprintln!("Foxglove: can't save the scene: {e}");
@@ -1491,6 +1502,9 @@ mod tests {
     fn the_scene_is_profiled_and_saved_presets_are_not() {
         use super::super::store;
         let _dir = store::test_config_dir();
+        let _one = super::super::scene_triggers::SCENE_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert!(store::PROFILED.contains(&SECTION));
         assert!(!store::PROFILED.contains(&SAVED_SECTION));
         let chosen = Chosen {
@@ -1511,6 +1525,18 @@ mod tests {
         // A restart reads the file again.
         assert_eq!(load_chosen(), chosen);
         assert_eq!(load_saved(), saved);
+        // The sweep's switch alone, as Hideout saves it.
+        for on in [true, false] {
+            super::super::scenes_ui::set_sweep(on).unwrap();
+            assert_eq!(
+                load_chosen(),
+                Chosen {
+                    sweep_layers: on,
+                    ..chosen.clone()
+                }
+            );
+            assert_eq!(super::super::scene_triggers::sweeping(), on);
+        }
     }
 
     // ---- Temperature's saved keys (the effect's own look keys are additive) ----
