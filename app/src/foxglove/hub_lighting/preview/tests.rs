@@ -196,7 +196,7 @@ fn a_keyboard_with_no_drawing_has_no_preview() {
 fn the_canvas_stays_under_the_shape_cap() {
     assert_eq!(SHAPES, LIMITS.canvas_shapes);
     let mut big = layout();
-    let key = big.parts[0][0].clone();
+    let key = big.parts[0][0];
     big.parts = vec![vec![key; 128]; 2];
     // 256 coloured keys fit; as outlines they would not, so there is no preview.
     let rgb = Some(both(half(0, 68)));
