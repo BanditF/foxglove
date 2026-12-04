@@ -1006,9 +1006,9 @@ pub fn restart_refused_needs_ok(name: &str) -> String {
     format!("{name}'s program needs your OK, so the running copy stays. Choose Turn off under More actions, then turn it on to review.")
 }
 
-/// The same, when developer mode or the app's dev folder no longer keeps its rebuilds.
+/// The same, when dev folders are off or the app's dev folder no longer keeps its rebuilds.
 pub fn restart_refused_not_kept(name: &str) -> String {
-    format!("Hideout no longer keeps {name}'s rebuilds, so the running copy stays. Check developer mode and the app's folder in Settings > Developer.")
+    format!("Hideout no longer keeps {name}'s rebuilds, so the running copy stays. Turn on Use dev folders and check the app's folder in Settings > Developer.")
 }
 
 // ---- A turn-off that changes how a running app is contained (#1451) ----------------------------
@@ -1650,7 +1650,7 @@ pub enum NotCarried {
 /// The one Details line for [`NotCarried`]; `folder` is the dev folder where it applies.
 pub fn not_carried(why: NotCarried, folder: &str) -> String {
     match why {
-        NotCarried::DevModeOff => "Developer mode is off, so Hideout asks again.".into(),
+        NotCarried::DevModeOff => "Dev folders are off, so Hideout asks again.".into(),
         NotCarried::FolderGone => {
             format!("{folder} is no longer a dev folder, so Hideout asks again.")
         }
@@ -1791,7 +1791,7 @@ mod tests {
             restart_refused_not_kept("hello"),
         ] {
             assert!(s.contains("the running copy stays"), "{s:?}");
-            assert!(s.contains("hoose ") || s.contains("Check "), "{s:?}");
+            assert!(s.contains("hoose ") || s.contains("Turn on "), "{s:?}");
             let low = s.to_lowercase();
             for no in ["module", "provider", "runner", "grant", "hash", "manifest"] {
                 assert!(!low.contains(no), "{no} in {s:?}");
@@ -2529,7 +2529,7 @@ mod tests {
         let d = "D:/out";
         assert_eq!(
             not_carried(NotCarried::DevModeOff, d),
-            "Developer mode is off, so Hideout asks again."
+            "Dev folders are off, so Hideout asks again."
         );
         assert_eq!(
             not_carried(NotCarried::FolderGone, d),

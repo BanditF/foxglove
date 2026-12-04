@@ -44,7 +44,7 @@ pub struct RegistryDev {
     /// Asks for the frame that reads the writer thread's answer.
     wake: Waker,
     /// The line after the last click, and when it was said.
-    note: Option<(Note, Instant)>,
+    note: Option<(Said, Instant)>,
     shown: Option<(DevView, Instant)>,
     /// The apps kept over rebuilds in `shown`, each with whether it is turned on.
     kept: BTreeMap<String, bool>,
@@ -116,13 +116,12 @@ impl RegistryDev {
 
     fn read(&self) -> (DevView, BTreeMap<String, bool>) {
         let mut kept = BTreeMap::new();
-        // An unreadable registry shows dev mode off: nothing here can be changed.
+        // An unreadable registry shows the switch off: nothing claims to be on.
         let Some(reg) = self.lists.open() else {
             return (DevView::default(), kept);
         };
         if !reg.dev_folders_on() {
-            // Off: the page shows nothing unless folders are still listed, and then only their
-            // paths.
+            // Off: the switch, and the paths of folders still listed.
             let v = DevView {
                 folders: reg
                     .dev_folders()
@@ -141,9 +140,9 @@ impl RegistryDev {
         let v = DevView {
             on: true,
             folders: Self::rows(&reg, &mut kept),
+            from_env: reg.dev_folders_forced(),
             restart: reg.restart_after_rebuild(),
-            note: None,
-            saving: None,
+            ..DevView::default()
         };
         (v, kept)
     }
@@ -156,7 +155,7 @@ impl RegistryDev {
         // A name that isn't valid text can't be stored or checked: say so, plainly.
         match picked.to_str() {
             Some(path) => self.save(Save::Add(path.to_string())),
-            None => self.say(Problem::NameUnreadable.line(), true),
+            None => self.show(Some(Said::list(Problem::NameUnreadable.line(), true))),
         }
     }
 
@@ -208,7 +207,7 @@ impl RegistryDev {
         self.shown = None;
     }
 
-    fn show(&mut self, note: Option<Note>) {
+    fn show(&mut self, note: Option<Said>) {
         self.note = note.map(|n| (n, Instant::now()));
     }
 
@@ -227,16 +226,6 @@ impl RegistryDev {
         if let Some(open) = &self.opener {
             open(id, what == AppAction::SetUp);
         }
-    }
-
-    fn say(&mut self, text: &str, error: bool) {
-        self.note = Some((
-            Note {
-                text: text.to_string(),
-                error,
-            },
-            Instant::now(),
-        ));
     }
 }
 
@@ -263,8 +252,27 @@ struct Lists {
     mode: Option<DevFlags>,
 }
 
+/// A line to show, and where: under the Use dev folders switch, or at the list.
+#[derive(Clone)]
+struct Said {
+    note: Note,
+    at_switch: bool,
+}
+
+impl Said {
+    fn list(text: &str, error: bool) -> Said {
+        let text = text.to_string();
+        Said {
+            note: Note { text, error },
+            at_switch: false,
+        }
+    }
+}
+
 /// A save the page asked for.
 enum Save {
+    /// The Use dev folders switch, to this state: the user's own click.
+    Folders(bool),
     Add(String),
     Remove(String),
     Restart(bool),
@@ -273,6 +281,7 @@ enum Save {
 impl Save {
     fn saving(&self) -> Saving {
         match self {
+            Save::Folders(_) => Saving::Folders,
             Save::Add(_) => Saving::Add,
             Save::Remove(path) => Saving::Remove(path.clone()),
             Save::Restart(_) => Saving::Restart,
@@ -283,7 +292,7 @@ impl Save {
 /// How a save ended: the line to say (none: nothing), and whether a held settings file stopped
 /// it before anything was written.
 struct Ran {
-    note: Option<Note>,
+    note: Option<Said>,
     held: bool,
 }
 
@@ -296,11 +305,18 @@ impl Ran {
     }
 
     fn said(text: &str, error: bool) -> Ran {
-        let text = text.to_string();
         Ran {
-            note: Some(Note { text, error }),
+            note: Some(Said::list(text, error)),
             held: false,
         }
+    }
+
+    /// The same line, said at the Use dev folders switch.
+    fn at_switch(mut self) -> Ran {
+        if let Some(n) = &mut self.note {
+            n.at_switch = true;
+        }
+        self
     }
 
     /// A save that failed: `busy_line` if a list was held, else that it couldn't be saved.
@@ -344,13 +360,42 @@ impl Lists {
     /// Makes `save`, waiting `wait` at most for a held settings file.
     fn run(&self, save: &Save, wait: Duration) -> Ran {
         let Some(reg) = self.open() else {
-            return Ran::said(words::FAILED, true);
+            let ran = Ran::said(words::FAILED, true);
+            return match save {
+                Save::Folders(_) => ran.at_switch(),
+                _ => ran,
+            };
         };
         let reg = reg.with_hub_wait(wait);
         match save {
+            Save::Folders(on) => Self::use_folders(reg, *on),
             Save::Add(path) => Self::add(reg, path),
             Save::Remove(path) => self.remove(reg, path),
             Save::Restart(on) => Self::restart(reg, *on),
+        }
+    }
+
+    /// Saves the switch. The one call of [`Registry::set_dev_on`] in Hideout, and only
+    /// [`DevClick::Folders`], the user's own click, leads here.
+    fn use_folders(mut reg: Registry, on: bool) -> Ran {
+        // Started with the path on (a lab build): the switch is greyed and saves nothing.
+        if reg.dev_folders_forced() {
+            return Ran::quiet();
+        }
+        match reg.set_dev_on(on) {
+            Ok(()) => {
+                log::info!("use dev folders turned {} by the user", onoff(on));
+                let line = if on {
+                    words::TURNED_ON
+                } else {
+                    words::TURNED_OFF
+                };
+                Ran::said(line, false).at_switch()
+            }
+            Err(e) => {
+                log::warn!("dev folders: switch not saved: {e:?}");
+                Ran::failed(&e, words::USE_BUSY).at_switch()
+            }
         }
     }
 
@@ -377,7 +422,7 @@ impl Lists {
     fn refused(e: DevFolderRefusal) -> Ran {
         let no = |line: &str| Ran::said(line, true);
         match e {
-            DevFolderRefusal::ModeOff => no(words::MODE_OFF),
+            DevFolderRefusal::ModeOff => no(words::ADD_MODE_OFF),
             DevFolderRefusal::NotAFolder => no(Problem::Missing.line()),
             DevFolderRefusal::NotLocal(k) => no(not_local(k).line()),
             DevFolderRefusal::Cloud => no(Problem::Cloud.line()),
@@ -614,7 +659,12 @@ impl DevControl for RegistryDev {
         // The run state is read from the facts on every frame, so a change shows without a
         // fresh registry read and without a timer.
         restate(&mut v, &self.kept, self.facts.as_ref());
-        v.note = self.note.as_ref().map(|(n, _)| n.clone());
+        let said = |at_switch: bool| {
+            let n = self.note.as_ref().filter(|(n, _)| n.at_switch == at_switch);
+            n.map(|(n, _)| n.note.clone())
+        };
+        v.note = said(false);
+        v.switch_note = said(true);
         v.saving = self.waiting.as_ref().map(|w| w.saving.clone());
         v
     }
@@ -627,8 +677,9 @@ impl DevControl for RegistryDev {
         self.take_answer();
         match c {
             // One save at a time: the page has these controls off while one is on its way.
-            DevClick::Add | DevClick::Remove(_) | DevClick::Restart(_)
+            DevClick::Folders(_) | DevClick::Add | DevClick::Remove(_) | DevClick::Restart(_)
                 if self.waiting.is_some() => {}
+            DevClick::Folders(on) => self.save(Save::Folders(on)),
             DevClick::Add => self.add(),
             DevClick::Remove(p) => self.save(Save::Remove(p)),
             DevClick::Restart(on) => self.save(Save::Restart(on)),
@@ -697,8 +748,128 @@ mod tests {
         c.click(DevClick::Add);
         let v = c.view();
         assert!(!v.on);
-        assert_eq!(v.note.unwrap().text, words::MODE_OFF);
+        assert_eq!(v.note.unwrap().text, words::ADD_MODE_OFF);
         assert!(listed(&home).is_empty());
+    }
+
+    // ---- F10: the Use dev folders switch --------------------------------------------------------
+
+    fn saved_on(home: &Path) -> bool {
+        Registry::open(home, false).unwrap().hub.dev_on()
+    }
+
+    /// The user's click writes `[dev] on` in hideout.toml; the page follows it both ways.
+    #[test]
+    fn the_switch_saves_the_users_click_and_says_so() {
+        let (mut c, next, home) = ctl("use", false);
+        let v = c.view();
+        assert!(!v.on && !v.from_env && v.switch_note.is_none());
+        c.click(DevClick::Folders(true));
+        let v = c.view();
+        assert!(v.on && !v.from_env);
+        let note = v.switch_note.unwrap();
+        assert_eq!((note.text.as_str(), note.error), (words::TURNED_ON, false));
+        assert!(v.note.is_none() && v.folders.is_empty());
+        assert!(saved_on(&home));
+        // On: a folder can be added.
+        *next.borrow_mut() = Some(temp("use-dir"));
+        c.click(DevClick::Add);
+        let v = c.view();
+        assert_eq!(v.note.unwrap().text, words::ADDED);
+        assert!(v.switch_note.is_none(), "one line at a time");
+        c.click(DevClick::Folders(false));
+        let v = c.view();
+        assert!(!v.on);
+        assert_eq!(v.switch_note.unwrap().text, words::TURNED_OFF);
+        assert_eq!(v.folders.len(), 1, "the list is kept");
+        assert!(v.folders[0].apps.is_empty());
+        assert!(!saved_on(&home));
+    }
+
+    /// Looking at the page never turns the switch on, and neither does any other click.
+    #[test]
+    fn nothing_but_the_switch_turns_dev_folders_on() {
+        let (mut c, next, home) = ctl("use-only", false);
+        *next.borrow_mut() = Some(temp("use-only-dir"));
+        for click in [
+            DevClick::Add,
+            DevClick::Remove("x".into()),
+            DevClick::Restart(false),
+            DevClick::Restart(true),
+            DevClick::Review("x".into()),
+            DevClick::SetUp("x".into()),
+        ] {
+            c.view();
+            c.click(click);
+        }
+        assert!(!c.view().on);
+        assert!(!saved_on(&home));
+    }
+
+    /// Started with the path on (a build with lab switches): shown on, can't be changed.
+    #[test]
+    fn a_switch_on_from_the_start_up_setting_saves_nothing() {
+        let (mut c, _next, home) = ctl("use-env", true);
+        let v = c.view();
+        assert!(v.on && v.from_env);
+        for on in [false, true] {
+            c.click(DevClick::Folders(on));
+            let v = c.view();
+            assert!(v.on && v.from_env && v.switch_note.is_none());
+        }
+        assert!(!saved_on(&home));
+    }
+
+    /// A save that fails says so at the switch, which stays as saved.
+    #[test]
+    fn a_switch_that_cannot_be_saved_says_so_and_stays_off() {
+        let (mut c, _next, home) = ctl("use-fail", false);
+        let file = home.join("hideout.toml");
+        std::fs::write(
+            &file, "dev = 5
+",
+        )
+        .unwrap();
+        c.click(DevClick::Folders(true));
+        let v = c.view();
+        assert!(!v.on);
+        let note = v.switch_note.unwrap();
+        assert_eq!((note.text.as_str(), note.error), (words::FAILED, true));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "dev = 5
+"
+        );
+    }
+
+    /// #1553: the switch, refused for a held settings file, reads "Saving..." meanwhile, stays
+    /// as saved and says so; the same click again saves.
+    #[cfg(windows)]
+    #[test]
+    fn a_busy_use_switch_says_so_and_stays_as_saved() {
+        let (mut c, _next, home) = ctl("use-busy", false);
+        let held = Holder::new(&home);
+        let queued = Queued::watch(&home);
+        let wakes = wakes(&mut c);
+        c.click(DevClick::Folders(true));
+        queued.writer_waits();
+        let v = c.view();
+        assert_eq!((v.saving, v.switch_note), (Some(Saving::Folders), None));
+        assert!(!v.on, "the switch is where it was saved");
+        // A second save is not taken while one is on its way.
+        c.click(DevClick::Restart(false));
+        assert_eq!(c.view().saving, Some(Saving::Folders));
+        refused_after_the_wait(&queued, &wakes);
+        let v = c.view();
+        assert_eq!(v.saving, None);
+        assert!(!v.on && v.note.is_none());
+        let note = v.switch_note.unwrap();
+        assert_eq!((note.text.as_str(), note.error), (words::USE_BUSY, true));
+        assert!(!saved_on(&home));
+        held.release();
+        c.click(DevClick::Folders(true));
+        assert!(c.view().on);
+        assert!(saved_on(&home));
     }
 
     #[test]
@@ -1155,10 +1326,10 @@ mod tests {
         assert_eq!(asked.borrow().len(), 2);
     }
 
-    /// `HIDEOUT_DEV_UNSIGNED` alone (sideload on, dev folders off) never shows the Developer
-    /// section: not on an empty list, and not with folders still listed either (§12.6).
+    /// `HIDEOUT_DEV_UNSIGNED` alone (sideload on, dev folders off) never turns the switch on:
+    /// not on an empty list, and not with folders still listed either (§12.6).
     #[test]
-    fn unsigned_sideload_alone_hides_the_developer_section() {
+    fn unsigned_sideload_alone_leaves_dev_folders_off() {
         let (mut c, next, home) = ctl("unsigned-only", true);
         let dir = temp("unsigned-only-dir");
         *next.borrow_mut() = Some(dir);
@@ -1173,7 +1344,7 @@ mod tests {
         // The listed folder reads as the inert view: paths only, nothing to act on.
         assert_eq!(v.folders.len(), 1);
         assert!(v.folders[0].apps.is_empty() && v.folders[0].problem.is_none());
-        // With nothing listed it is the empty default: the page draws no Developer section.
+        // With nothing listed it is the empty default: the switch, off.
         let (mut c2, _n, _h) = ctl("unsigned-only-empty", true);
         c2.lists.mode = Some(DevFlags {
             unsigned: true,

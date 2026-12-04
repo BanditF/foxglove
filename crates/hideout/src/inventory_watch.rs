@@ -313,6 +313,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #1699, window-free: a save of `hideout.toml` alone (the Use dev folders switch) wakes
+    /// the watch, and the read made on that wake holds the new value, so the rebuild watches
+    /// follow the switch without a poll.
+    #[test]
+    fn a_save_of_hideout_toml_alone_wakes_the_watch() {
+        let dir = temp("invwatch-switch");
+        save(&dir, &[]);
+        let (tx, rx) = mpsc::channel();
+        let at = dir.clone();
+        start_in(
+            &dir,
+            false,
+            Box::new(move |_| {
+                let open =
+                    hideout_registry::Registry::open_with(&at, hideout_registry::DevFlags::OFF);
+                let _ = tx.send(open.is_ok_and(|r| r.dev_folders_on()));
+            }),
+        )
+        .unwrap();
+        let mut reg =
+            hideout_registry::Registry::open_with(&dir, hideout_registry::DevFlags::OFF).unwrap();
+        for on in [true, false] {
+            reg.set_dev_on(on).unwrap();
+            while rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("the switch saved as {on} wasn't read"))
+                != on
+            {}
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #1553, window-free: making `--adopt`'s marker wakes the watch, with no id to report.
     #[test]
     fn the_adopt_marker_wakes_the_watch() {

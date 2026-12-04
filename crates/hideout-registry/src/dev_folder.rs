@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Dev folders (trust model, dev mode; replaces the per-machine dev signing key). With developer
-//! mode on, a folder the user marked as a **dev folder** vouches for the apps inside it: an adopted
+//! Dev folders (trust model, dev mode; replaces the per-machine dev signing key). With the dev
+//! folders path on, a folder the user marked as a **dev folder** vouches for the apps inside it: an adopted
 //! app whose program canonically sits inside one keeps its grants over a rebuild (a new file hash,
 //! even another file in the folder) with no new Allow. Guard rails:
 //!
-//! - dev mode is off unless the process says so ([`crate::dev_folders_from_env`]); with it off the
-//!   folder list is kept but counts for nothing;
+//! - the path is off unless the user turned on **Use dev folders** (`[dev] on` in hideout.toml,
+//!   [`Registry::set_dev_on`]) or a build with lab switches was started with it
+//!   ([`crate::dev_folders_from_env`]); with it off the folder list is kept but counts for nothing;
 //! - a folder is accepted only as a canonical directory on this PC's local fixed drive, never a
 //!   drive root, UNC, removable or network path; the program path is canonical too (a junction,
 //!   symlink or 8.3 name that leads outside the folder is another path and never matches);
@@ -522,14 +523,61 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// The dev-folder path is on: `HIDEOUT_DEV_MODE` only. Unsigned sideload
+    /// The dev-folder path is on: the user's "Use dev folders" switch (`[dev] on`), or
+    /// `HIDEOUT_DEV_MODE` in a build with lab switches. Unsigned sideload
     /// (`HIDEOUT_DEV_UNSIGNED`, the legacy Foxglove variable) is a different switch and never
-    /// turns this on.
+    /// turns this on. A switch turned off since this registry was opened counts at once (a file
+    /// that can't be read is off: fail closed); one turned on counts from the next open.
     pub fn dev_folders_on(&self) -> bool {
         self.dev_folders
+            && (self.dev_forced
+                || HubConfig::load(&self.home.join("hideout.toml"))
+                    .ok()
+                    .and_then(Result::ok)
+                    .is_some_and(|h| h.dev_on()))
     }
 
-    /// Marks `path` as a dev folder. Needs developer mode; the folder must exist, be a directory,
+    /// The process turned the dev-folder path on itself (a lab build started with
+    /// `HIDEOUT_DEV_MODE=1`): the switch can't turn it off.
+    pub fn dev_folders_forced(&self) -> bool {
+        self.dev_forced
+    }
+
+    /// Saves the "Use dev folders" switch (`[dev] on`). Only Settings > Developer calls this,
+    /// for the user's own click. Turning it on enrols nothing: each app still needs an Allow in
+    /// its permission dialog. It is saved as on only once the list of apps on disk holds no
+    /// dev-folder enrolment: one an earlier "off" could not save ends here, or the switch stays
+    /// off. Turning it off ends every dev-folder enrolment at once. A process that keeps the path
+    /// on itself ends none. After an error the switch is as it was.
+    pub fn set_dev_on(&mut self, on: bool) -> Result<(), Failure> {
+        self.before_save();
+        if on && !self.dev_forced {
+            // What this registry holds may have dropped an enrolment the file still has.
+            self.reload_inventory()?;
+            self.end_dev_enrolments(|_| true)?;
+        }
+        self.change_hub_file(|disk| {
+            disk.set_dev_on(on);
+            // A hand-written `dev` that is not a table takes no key: say so, don't claim it.
+            if disk.dev_on() != on {
+                return Err(crate::permission::io_invalid(
+                    "hideout.toml has a `dev` entry that is not a table",
+                ));
+            }
+            Ok((true, ()))
+        })?;
+        self.hub.set_dev_on(on);
+        self.dev_folders = self.dev_forced || on;
+        if !self.dev_folders {
+            // The switch is saved; the next open ends them again if this write fails.
+            if let Err(e) = self.end_dev_enrolments(|_| true) {
+                log::warn!("could not save the end of a dev-folder enrolment: {e:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks `path` as a dev folder. Needs dev folders on; the folder must exist, be a directory,
     /// canonicalize onto this PC's local fixed drive and not be a drive root. Returns the stored
     /// canonical path. Adding one that is already there is fine.
     pub fn add_dev_folder(&mut self, path: &str) -> Result<String, Failure> {
@@ -766,7 +814,7 @@ impl Registry {
         Ok(())
     }
 
-    /// The dev folder a canonical program path sits in, now: developer mode on, the path on a
+    /// The dev folder a canonical program path sits in, now: dev folders on, the path on a
     /// local fixed drive, and strictly inside a listed folder that is still a directory on a
     /// local fixed drive.
     pub fn dev_folder_for(&self, path: &str) -> Option<String> {
@@ -786,7 +834,7 @@ impl Registry {
         if !folders.is_empty() {
             WARNED.call_once(|| {
                 log::warn!(
-                    "developer mode is on and {} dev folder(s) are listed: apps inside them keep their grants over a rebuild",
+                    "dev folders are on and {} dev folder(s) are listed: apps inside them keep their grants over a rebuild",
                     folders.len()
                 );
             });
