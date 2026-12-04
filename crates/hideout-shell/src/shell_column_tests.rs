@@ -617,3 +617,28 @@ fn renders_the_column_for_review() {
     }
     let _ = std::fs::remove_dir_all(&w.dir);
 }
+
+#[test]
+fn a_stopped_app_greys_new_and_says_so_once() {
+    let mut w = Win::listed("column-stopped");
+    w.open_row(TAX, "Tax notes");
+    let greyed = |w: &Win| {
+        let id = w.id(Role::Button, "+ New conversation");
+        let update = w.out.platform_output.accesskit_update.as_ref().unwrap();
+        update
+            .nodes
+            .iter()
+            .any(|(n, node)| *n == id && node.is_disabled())
+    };
+    assert!(!greyed(&w));
+    w.router.push(Inbound::ModuleGone {
+        module: M.into(),
+        state: "exited".into(),
+    });
+    w.frames(vec![]);
+    assert!(greyed(&w));
+    assert!(w.said("Art isn't running"));
+    assert!(w.said("The last page it drew stays below."));
+    assert!(!w.said("Art: Not running."), "{:?}", node_labels(&w.out));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}

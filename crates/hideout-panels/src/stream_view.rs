@@ -403,62 +403,77 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
             if let Some(words) = look_words(look).filter(|_| long) {
                 ui.add(egui::Label::new(RichText::new(words).small().weak()).wrap());
             }
-            ui.horizontal(|ui| {
-                if let Some(words) = look_words(look).filter(|_| !long) {
+            if let Some(words) = look_words(look).filter(|_| !long) {
+                ui.horizontal(|ui| {
                     ui.label(RichText::new(words).small().weak());
+                    if look == Look::Stopped && ui.button("Try again").clicked() {
+                        d.acts.push(StreamAct::TryAgain(k.clone()));
+                    }
+                });
+            }
+            // Copy keeps the top right corner and the text starts beside it, so no empty row
+            // lies above the words.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                let copied_id = egui::Id::new(("hideout.stream.copied", &k.node));
+                let until: Option<f64> = ui.data(|m| m.get_temp(copied_id));
+                let t = ui.input(|i| i.time);
+                let word = if until.is_some_and(|u| t < u) {
+                    "Copied"
+                } else {
+                    "Copy"
+                };
+                // Wide enough for either word, so a press moves no line of the text.
+                let copy = egui::Button::new(word).min_size(Vec2::new(72.0, 0.0));
+                if ui.add(copy).clicked() {
+                    ui.ctx().copy_text(all.clone());
+                    ui.data_mut(|m| m.insert_temp(copied_id, t + 2.0));
                 }
-                if look == Look::Stopped && ui.small_button("Try again").clicked() {
-                    d.acts.push(StreamAct::TryAgain(k.clone()));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let copied_id = egui::Id::new(("hideout.stream.copied", &k.node));
-                    let until: Option<f64> = ui.data(|m| m.get_temp(copied_id));
-                    let t = ui.input(|i| i.time);
-                    let word = if until.is_some_and(|u| t < u) {
-                        "Copied"
-                    } else {
-                        "Copy"
-                    };
-                    if ui.small_button(word).clicked() {
-                        ui.ctx().copy_text(all.clone());
-                        ui.data_mut(|m| m.insert_temp(copied_id, t + 2.0));
+                ui.vertical(|ui| {
+                    let jump_id = egui::Id::new(("hideout.stream.jump", &k.panel.module, &k.node));
+                    let jump: bool = ui.data_mut(|m| m.remove_temp(jump_id)).unwrap_or(false);
+                    let mut area = egui::ScrollArea::vertical()
+                        .id_salt((
+                            "hideout.stream.text",
+                            &k.panel.module,
+                            &k.panel.panel,
+                            &k.node,
+                        ))
+                        .max_height(240.0)
+                        .stick_to_bottom(true)
+                        .auto_shrink([false, true]);
+                    if jump {
+                        area = area.vertical_scroll_offset(f32::MAX / 4.0);
+                    }
+                    let out = area.show(ui, |ui| {
+                        if trimmed {
+                            ui.label(RichText::new(TRIMMED_LINE).italics().weak());
+                        }
+                        if muted {
+                            ui.visuals_mut().override_text_color =
+                                Some(ui.visuals().weak_text_color());
+                        }
+                        // Markdown reads while it is written as it will when it is done.
+                        if n.kind == "markdown" && !mono {
+                            crate::render::markdown(ui, &all);
+                        } else {
+                            let mut t = RichText::new(&all);
+                            if mono {
+                                t = t.monospace();
+                            }
+                            ui.add(egui::Label::new(t).wrap());
+                        }
+                    });
+                    // Follow stops when the reader scrolls up; "Jump to latest" brings it back
+                    // (UX17).
+                    let bottom = out.state.offset.y + out.inner_rect.height();
+                    if out.content_size.y - bottom > 4.0
+                        && ui.small_button("Jump to latest").clicked()
+                    {
+                        ui.data_mut(|m| m.insert_temp(jump_id, true));
+                        ui.ctx().request_repaint();
                     }
                 });
             });
-            let jump_id = egui::Id::new(("hideout.stream.jump", &k.panel.module, &k.node));
-            let jump: bool = ui.data_mut(|m| m.remove_temp(jump_id)).unwrap_or(false);
-            let mut area = egui::ScrollArea::vertical()
-                .id_salt((
-                    "hideout.stream.text",
-                    &k.panel.module,
-                    &k.panel.panel,
-                    &k.node,
-                ))
-                .max_height(240.0)
-                .stick_to_bottom(true)
-                .auto_shrink([false, true]);
-            if jump {
-                area = area.vertical_scroll_offset(f32::MAX / 4.0);
-            }
-            let out = area.show(ui, |ui| {
-                if trimmed {
-                    ui.label(RichText::new(TRIMMED_LINE).italics().weak());
-                }
-                let mut t = RichText::new(&all);
-                if mono {
-                    t = t.monospace();
-                }
-                if muted {
-                    t = t.color(ui.visuals().weak_text_color());
-                }
-                ui.add(egui::Label::new(t).wrap());
-            });
-            // Follow stops when the reader scrolls up; "Jump to latest" brings it back (UX17).
-            let bottom = out.state.offset.y + out.inner_rect.height();
-            if out.content_size.y - bottom > 4.0 && ui.small_button("Jump to latest").clicked() {
-                ui.data_mut(|m| m.insert_temp(jump_id, true));
-                ui.ctx().request_repaint();
-            }
         })
         .response;
     // One polite "New text in <label>" after a run of text ends (at most every 10 s, never

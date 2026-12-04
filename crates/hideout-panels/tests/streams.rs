@@ -13,7 +13,7 @@ use hideout_panels::streams::{
     accessible_description, look_words, Look, Phase, StreamAct, StreamCommand, StreamKey, Streams,
     TRIMMED_LINE,
 };
-use hideout_panels::{PanelHost, PanelKey};
+use hideout_panels::{egui, page_ui, PanelHost, PanelKey};
 use serde_json::{json, Value};
 
 const M: &str = "example.room";
@@ -697,4 +697,57 @@ fn text_is_announced_once_after_a_run_ends_at_most_every_10_s() {
     h.streams.act(&StreamAct::FocusInside(l.clone()), later);
     h.streams.present(later);
     assert!(!said(&h, later + Duration::from_secs(3)));
+}
+
+/// A streamed `markdown` node reads while it is written as it will when it is done, with Copy at
+/// the top of the text and no empty row above it (#1694).
+#[test]
+fn a_reply_being_written_shows_bullets_with_copy_beside_them() {
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        return;
+    };
+    let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "room", "slot": "page", "title": "Room", "icon": "x", "tree":
+            {"type": "markdown", "id": "reply", "props": {"stream": "reply"}}}]}))
+    .unwrap();
+    let mut h = PanelHost::default();
+    assert!(h.register(M, "Room", None, &params).is_empty());
+    let room = PanelKey::new(M, "room");
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let reply = key(&room, "reply");
+    let g = gen_of(&grant_all(&mut h), &reply);
+    h.streams.frame(&reply, g, &text("- one\n- two"), t0);
+    h.streams.present(t0);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    ctx.enable_accesskit();
+    let mut out = egui::FullOutput::default();
+    for _ in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page_ui(&mut h, ui, &room, false);
+            });
+        });
+    }
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let top = |words: &str| {
+        nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(words) || n.value() == Some(words))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("no {words:?}"))
+            .y0
+    };
+    assert!(top("\u{2022} two") > top("\u{2022} one"));
+    assert!((top("\u{2022} one") - top("Copy")).abs() < 8.0);
 }

@@ -3188,6 +3188,13 @@ impl Hub {
                         ui.add_space(12.0);
                     }
                 }
+                // The stopped card below names the state: the greyed page drops its line.
+                let carded = !own
+                    && matches!(look.state, TabState::Stopped(_))
+                    && matches!(
+                        self.panels.panel(&key).map(|p| &p.state),
+                        Some(PanelState::Greyed(_))
+                    );
                 match &look.state {
                     _ if own => {}
                     TabState::Stopped(words) => {
@@ -3199,19 +3206,19 @@ impl Hub {
                         let quarantined = panel.map(|p| &p.state) == Some(&PanelState::Quarantined);
                         let mut again = false;
                         card(ui, t, |ui| {
-                            // The panel host's banner below names the state; the card holds
-                            // the ways out.
                             ui.label(
                                 egui::RichText::new(format!("{module_name} isn't running"))
                                     .size(16.0)
                                     .color(c(t.text)),
                             );
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{words}. The last page it drew stays below."
-                                ))
-                                .color(c(t.text_muted)),
-                            );
+                            // "Not running" is what the line above just said.
+                            let kept = "The last page it drew stays below.";
+                            let more = if words == hideout_panels::state_words("exited") {
+                                kept.to_string()
+                            } else {
+                                format!("{words}. {kept}")
+                            };
+                            ui.label(egui::RichText::new(more).color(c(t.text_muted)));
                             if let Some(l) = held {
                                 held_line_ui(ui, t, l);
                             }
@@ -3259,7 +3266,7 @@ impl Hub {
                 }
                 if let Some(starting) = greyed {
                     // Held while starting: the panel's own "Starting." line would be wrong.
-                    let quiet = own || (starting && held.is_some());
+                    let quiet = own || carded || (starting && held.is_some());
                     // The module's tree, then the hub's Keys and Settings (4.7), scrolling as one.
                     // On the page a meter's track (`extreme_bg_color`) is the theme's.
                     let report = ui

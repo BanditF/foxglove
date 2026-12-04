@@ -512,3 +512,40 @@ fn a_list_goes_with_a_page_the_app_stops_registering() {
     assert!(host.register(M, "Art", None, &params).is_empty());
     assert!(host.children(&art()).is_none());
 }
+
+/// A page with no tree is named by its row, and one nobody names never stays "Opening…" once
+/// the app has said no (#1694).
+#[test]
+fn a_page_without_a_tree_takes_its_rows_title() {
+    let list: UiChildren = serde_json::from_value(json!({"panel": "art", "groups": [
+        {"id": "g", "title": "G", "rows": [
+            {"id": "a", "title": "Blue study", "mark": "none"},
+            {"id": "b", "title": "Red study", "mark": "none"}]}]}))
+    .unwrap();
+    let mut host = host();
+    // Opened with no title before the list is there, then the list arrives.
+    let a = child("a");
+    assert!(host.open_child(&a, ""));
+    host.set_children(M, list);
+    assert_eq!(host.panel(&a).unwrap().title, "Blue study");
+    // With the list there, from the start; kept when the app says it is gone.
+    let b = child("b");
+    assert!(host.open_child(&b, ""));
+    assert_eq!(host.panel(&b).unwrap().title, "Red study");
+    let call = host.take_child_calls().pop().unwrap();
+    host.child_result(M, call.seq, Err(ChildError::default()));
+    assert_eq!(host.panel(&b).unwrap().title, "Red study");
+    // In no row and with no title: the app's name.
+    let c = child("c");
+    assert!(host.open_child(&c, ""));
+    let call = host.take_child_calls().pop().unwrap();
+    host.child_result(
+        M,
+        call.seq,
+        Err(ChildError {
+            id: Some(ErrorId::UiGone.id().into()),
+            reason: String::new(),
+        }),
+    );
+    assert_eq!(host.panel(&c).unwrap().title, "Art");
+}

@@ -70,7 +70,7 @@ pub struct Tabs {
     tabs: Vec<Tab>,
     active: Option<usize>,
     /// Closed tabs with the place they had, newest last.
-    closed: Vec<(TabId, usize)>,
+    closed: Vec<(TabId, usize, String)>,
     /// Something to save changed since [`Tabs::take_changed`].
     changed: bool,
 }
@@ -124,7 +124,7 @@ impl Tabs {
 
     fn insert(&mut self, id: TabId, at: usize) -> usize {
         let at = at.min(self.tabs.len());
-        self.closed.retain(|(c, _)| c != &id);
+        self.closed.retain(|(c, ..)| c != &id);
         self.tabs.insert(
             at,
             Tab {
@@ -227,7 +227,7 @@ impl Tabs {
         for id in ids {
             let Some(i) = self.position(id) else { continue };
             let t = self.tabs.remove(i);
-            self.closed.push((t.id, i));
+            self.closed.push((t.id, i, t.title));
             if self.closed.len() > REOPEN_DEPTH {
                 self.closed.remove(0);
             }
@@ -249,9 +249,11 @@ impl Tabs {
     /// Ctrl+Shift+T: the last closed tab at its old place. `exists` drops tabs whose page or
     /// module is gone.
     pub fn reopen_closed(&mut self, exists: impl Fn(&TabId) -> bool) -> Option<TabId> {
-        while let Some((id, at)) = self.closed.pop() {
+        while let Some((id, at, title)) = self.closed.pop() {
             if exists(&id) && !self.is_open(&id) {
-                self.insert(id.clone(), at);
+                let i = self.insert(id.clone(), at);
+                // Its name until its page is back.
+                self.tabs[i].title = title;
                 return Some(id);
             }
         }
@@ -267,7 +269,7 @@ impl Tabs {
             .map(|t| t.id.clone())
             .collect();
         self.close_now(&ids);
-        self.closed.retain(|(id, _)| id.module() != Some(module));
+        self.closed.retain(|(id, ..)| id.module() != Some(module));
         ids.len()
     }
 
@@ -618,6 +620,17 @@ mod tests {
         assert_eq!(ids(&t), ["a", "b"]);
         t.close_now(&[p("b")]);
         assert_eq!(ids(&t), ["a"]);
+    }
+
+    #[test]
+    fn a_reopened_tab_keeps_its_name() {
+        let mut t = Tabs::default();
+        let id = TabId::page("a");
+        t.open(id.clone());
+        t.set_title(0, "Tax notes");
+        t.close_now(std::slice::from_ref(&id));
+        assert_eq!(t.reopen_closed(|_| true), Some(id));
+        assert_eq!(t.tabs()[0].title, "Tax notes");
     }
 
     #[test]

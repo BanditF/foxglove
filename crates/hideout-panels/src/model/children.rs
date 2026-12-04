@@ -223,9 +223,43 @@ impl PanelHost {
         }
         match children::accept(list) {
             Ok(list) => {
-                self.children.lists.insert(key, list);
+                self.children.lists.insert(key.clone(), list);
+                self.title_from_rows(&key);
             }
             Err(e) => log::warn!("{module}: ui.children on {} refused: {e}", key.panel),
+        }
+    }
+
+    /// The title of the row that names the child page `key`, if its parent's list has one.
+    fn row_title(&self, key: &PanelKey) -> Option<String> {
+        let (parent, child) = children::split(&key.panel)?;
+        let list = self
+            .children
+            .lists
+            .get(&PanelKey::new(&key.module, parent))?;
+        list.groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .find(|r| r.id == child)
+            .and_then(|r| clean_line(&r.title, TITLE_CHARS))
+    }
+
+    /// A list under `parent` arrived: its pages with no tree, or no title, take their row's.
+    fn title_from_rows(&mut self, parent: &PanelKey) {
+        let titles: Vec<(usize, String)> = self
+            .panels
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.key.module == parent.module)
+            .filter(|(_, p)| {
+                p.child.as_ref().is_some_and(|c| {
+                    c.parent == parent.panel && (c.bare() || p.title == CHILD_UNTITLED)
+                })
+            })
+            .filter_map(|(i, p)| self.row_title(&p.key).map(|t| (i, t)))
+            .collect();
+        for (i, title) in titles {
+            self.panels[i].title = title;
         }
     }
 
@@ -259,6 +293,12 @@ impl PanelHost {
         let i = self.add_child(key, parent, title, used);
         self.ask_child(i);
         true
+    }
+
+    /// Whether `module` is there to be asked for a new page: without it New only says that it
+    /// isn't running.
+    pub fn can_new_child(&self, module: &str) -> bool {
+        self.children.instances.contains_key(module)
     }
 
     /// The user pressed New on the list of the page panel `parent`.
@@ -437,12 +477,17 @@ impl PanelHost {
             .panel(&PanelKey::new(&key.module, parent))
             .map(|p| p.icon.clone())
             .unwrap_or_default();
+        // The row's title, else the one the caller had (a restored tab's).
+        let title = self
+            .row_title(key)
+            .or_else(|| clean_line(title, TITLE_CHARS))
+            .unwrap_or_else(|| CHILD_UNTITLED.into());
         self.panels.push(HostedPanel {
             key: key.clone(),
             module_name: self.module_name(&key.module),
             instance: String::new(),
             slot: Slot::Page,
-            title: clean_line(title, TITLE_CHARS).unwrap_or_else(|| CHILD_UNTITLED.into()),
+            title,
             icon,
             tree: placeholder(),
             state: PanelState::Live,
@@ -646,6 +691,11 @@ impl PanelHost {
         let key = self.panels[i].key.clone();
         self.forget_panel(&key);
         let p = &mut self.panels[i];
+        // Nothing is opening any more: a page no one named takes the app's name.
+        if p.title == CHILD_UNTITLED && !matches!(phase, ChildPhase::Waiting | ChildPhase::Opening)
+        {
+            p.title = p.module_name.clone();
+        }
         p.tree = placeholder();
         p.notice = None;
         p.badge = Badge::None;
