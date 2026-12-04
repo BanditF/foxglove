@@ -19,8 +19,7 @@ use foxglove_scene::{Effect, Point, Rect, Rgb, RoomMap, SceneTime};
 use super::device_thumb::Tint;
 use super::key_layout::{KeyLayout, LayoutKey};
 use super::lighting_leases::Lease;
-use super::lights_page::shown_color;
-use super::pc_lights::KeyboardLights;
+use super::pc_lights::{hsv_rgb, KeyboardLights};
 use super::scene_card::{card_room, scene_look, CardLook, SceneLook};
 use super::scenes_ui::PREVIEW_INTERVAL;
 
@@ -135,7 +134,7 @@ pub fn look(
         return made(state, Paint::Outline);
     };
     if let Some((name, l)) = lease {
-        let c = HalfPaint::Still(shown_color(l.hue, l.sat, l.brightness));
+        let c = HalfPaint::Still(still(l.hue, l.sat, l.brightness));
         return made(
             State::Lease(name.to_string()),
             Paint::Halves([c.clone(), c]),
@@ -242,7 +241,7 @@ fn paint_card(card: &CardLook) -> HalfPaint {
         Some(l) => HalfPaint::Moving(l),
         None => {
             let l = &card.lights;
-            HalfPaint::Still(shown_color(l.hue, l.sat, l.brightness))
+            HalfPaint::Still(still(l.hue, l.sat, l.brightness))
         }
     }
 }
@@ -315,6 +314,12 @@ fn part_id(p: usize, split: bool) -> &'static str {
         (true, 0) => "keyboard:left",
         (true, _) => "keyboard:right",
     }
+}
+
+/// A still colour as the keyboard shows it: the firmware's maths, as its moving effects are
+/// drawn, with the dimmest pick still readable.
+fn still(hue: u16, sat: u8, brightness: u8) -> Color32 {
+    screen(Rgb(hsv_rgb(hue % 360, sat, brightness.max(15))))
 }
 
 fn screen(c: Rgb) -> Color32 {
@@ -524,7 +529,7 @@ mod tests {
         let solid = report(half(0, 120, 70), None);
         let l = look(&solid, None, None, None, None);
         assert_eq!(l.next_frame(), None);
-        let green = Some(shown_color(120, 100, 70));
+        let green = Some(still(120, 100, 70));
         assert!(lit(&l, 0).iter().flatten().all(|c| *c == green));
         assert_eq!(lit(&l, 0), lit(&l, 12_345));
 
@@ -589,8 +594,8 @@ mod tests {
         let r = report(half(0, 30, 60), Some(half(0, 240, 40)));
         let l = look(&r, None, None, None, None);
         let keys = l.colours(&split_layout(), at(0));
-        assert_eq!(keys[0][0], Some(shown_color(30, 100, 60)));
-        assert_eq!(keys[1][0], Some(shown_color(240, 100, 40)));
+        assert_eq!(keys[0][0], Some(still(30, 100, 60)));
+        assert_eq!(keys[1][0], Some(still(240, 100, 40)));
         // With no data from the right half it follows the left.
         let follows = look(&report(half(0, 30, 60), None), None, None, None, None);
         let keys = follows.colours(&split_layout(), at(0));
@@ -602,8 +607,8 @@ mod tests {
         let mut r = report(half(0, 30, 100), Some(half(0, 30, 100)));
         r.dim = [100, 30];
         let keys = look(&r, None, None, None, None).colours(&split_layout(), at(0));
-        assert_eq!(keys[0][0], Some(shown_color(30, 100, 100)));
-        assert_eq!(keys[1][0], Some(shown_color(30, 100, 30)));
+        assert_eq!(keys[0][0], Some(still(30, 100, 100)));
+        assert_eq!(keys[1][0], Some(still(30, 100, 30)));
         assert_ne!(keys[0][0], keys[1][0]);
     }
 
@@ -635,7 +640,7 @@ mod tests {
         let l = look(&r, None, None, None, Some(&d));
         assert!(l.sending);
         let keys = l.colours(&split_layout(), at(0));
-        assert_eq!(keys[0][0], Some(shown_color(200, 100, 90)));
+        assert_eq!(keys[0][0], Some(still(200, 100, 90)));
         assert!(!look(&r, None, None, None, None).sending);
     }
 
@@ -649,7 +654,7 @@ mod tests {
         let l = look(&r, None, None, None, Some(&d));
         assert!(!l.sending);
         let keys = l.colours(&split_layout(), at(0));
-        assert_eq!(keys[0][0], Some(shown_color(200, 100, 90)));
+        assert_eq!(keys[0][0], Some(still(200, 100, 90)));
     }
 
     #[test]
@@ -664,7 +669,7 @@ mod tests {
         // Once the right half has answered, it is drawn as it says.
         r.rgb.as_mut().unwrap().right = Some((half(0, 200, 50), 0));
         let heard = look(&r, None, None, None, None).colours(&split_layout(), at(0));
-        assert_eq!(heard[1][0], Some(shown_color(200, 100, 50)));
+        assert_eq!(heard[1][0], Some(still(200, 100, 50)));
     }
 
     #[test]

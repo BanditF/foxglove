@@ -579,3 +579,28 @@ fn a_prop_of_the_wrong_shape_is_ui_prop() {
         assert!(refused(kind, props.clone()), "{kind} {props}");
     }
 }
+
+#[test]
+fn a_still_canvas_is_named_and_shrinks_with_a_narrow_page() {
+    for (wide, shown) in [(300.0, 1.0), (900.0, 0.0), (4000.0, 0.5)] {
+        let Some(page) = Page::new(json!([
+            {"type": "canvas", "id": "cv", "props": {"width": wide, "height": 100,
+                "label": "Key preview"}, "children": []}
+        ])) else {
+            return;
+        };
+        assert!(
+            page.named(Role::Image, "Key preview"),
+            "{:?}",
+            page.labels()
+        );
+        let r = page.rects["cv"];
+        if shown > 0.0 {
+            assert!((r.width() - wide * shown).abs() < 1.0, "{wide}: {r:?}");
+        } else {
+            // Shrunk to the page's 600 points or less, keeping its shape.
+            assert!(r.width() > 450.0 && r.width() <= 600.0, "{wide}: {r:?}");
+        }
+        assert!((r.width() / r.height() - wide / 100.0).abs() < 0.1, "{r:?}");
+    }
+}
