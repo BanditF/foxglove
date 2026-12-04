@@ -4,7 +4,7 @@
 //! time, with a switch named by the panes' titles. The share, whether the second pane is hidden
 //! and where each pane is scrolled are view state (§5.6), by node id.
 
-use crate::model::{PanelHost, PanelKey};
+use crate::model::{Interaction, PanelHost, PanelKey};
 use crate::render::{self, DrawReport};
 use crate::view::ViewState;
 use egui::{Align, Key, Layout, Rect, Sense, Ui, UiBuilder, Vec2};
@@ -154,6 +154,39 @@ fn pane(
     report.merge(output.inner);
 }
 
+/// Pane `i` is off screen while the page is in sight (hidden, or the narrow switch is on the
+/// other one): each of its `tabs` with `report` that told its tab sends an empty one, once, and
+/// tells the tab again when it is drawn.
+fn off_screen(host: &mut PanelHost, ui: &Ui, key: &PanelKey, i: usize) {
+    if !ui.is_enabled() || !host.view(key).is_some_and(|v| v.on_screen) {
+        return;
+    }
+    let pane = host
+        .panel(key)
+        .and_then(|p| page_split(&p.tree))
+        .and_then(|s| s.children.get(i));
+    let mut stack: Vec<&Node> = pane.into_iter().collect();
+    let mut tabs = Vec::new();
+    while let Some(n) = stack.pop() {
+        if n.kind == "tabs" {
+            tabs.push(n.id.clone());
+        }
+        stack.extend(n.children.iter());
+    }
+    for node in tabs {
+        if host.view_mut(key).reported.remove(&node).is_none() {
+            continue;
+        }
+        host.emit(Interaction {
+            key: key.clone(),
+            node,
+            kind: "tab".to_string(),
+            value: Value::String(String::new()),
+            optimistic: false,
+        });
+    }
+}
+
 /// The handle between the panes: dragged, or moved by the arrow keys while it has the focus.
 /// Returns the share the user asked for.
 fn handle(
@@ -269,9 +302,11 @@ pub(crate) fn page(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawRep
         let salt = ["first", "second"][shown];
         let mut body = region(ui, below(page), salt);
         pane(host, &mut body, key, &split, shown, &mut report);
+        off_screen(host, ui, key, 1 - shown);
     } else if state.hidden {
         let mut first = region(ui, below(page), "first");
         pane(host, &mut first, key, &split, 0, &mut report);
+        off_screen(host, ui, key, 1);
         let label = format!("Show {}", split.hide);
         if toggle(
             ui,

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! `home` on a `text_input` (§5.2, v1.34): **Esc** with the focus in the page, but not in a
 //! field, moves it to that field. egui drops the focus on Esc before anything draws, so the page
-//! keeps what the focus was on at its last draw.
+//! keeps what the focus was on at its last draw. A dialog (a modal layer) keeps its own Esc and
+//! focus.
 
 use crate::model::{PanelHost, PanelKey};
-use egui::{Context, Id, Key, Modifiers, Rect};
+use egui::{Context, Id, Key, LayerId, Modifiers, Rect};
 use hideout_contract::panel::Node;
 use serde_json::Value;
 
@@ -29,8 +30,11 @@ pub(crate) fn before(host: &mut PanelHost, ctx: &Context, key: &PanelKey) {
     else {
         return;
     };
-    // An open menu or list takes Esc to close.
-    if egui::Popup::is_any_open(ctx) || !host.view(key).is_some_and(|v| v.esc_goes_home) {
+    // A dialog takes Esc, and so does an open menu or list, to close.
+    if dialog_up(ctx)
+        || egui::Popup::is_any_open(ctx)
+        || !host.view(key).is_some_and(|v| v.esc_goes_home)
+    {
         return;
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -39,20 +43,31 @@ pub(crate) fn before(host: &mut PanelHost, ctx: &Context, key: &PanelKey) {
     }
 }
 
-/// After the page drew into `page`: whether the next Esc is the page's. It is not while a text
-/// field has the focus, or something outside the page.
-pub(crate) fn after(host: &mut PanelHost, ctx: &Context, key: &PanelKey, page: Rect) {
+/// Whether a dialog was up at the last frame; the hub draws its dialogs after the page.
+fn dialog_up(ctx: &Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
+/// After the page drew into `page` on `layer`: whether the next Esc is the page's. It is not
+/// while a text field or a dialog has the focus, or something outside the page.
+pub(crate) fn after(
+    host: &mut PanelHost,
+    ctx: &Context,
+    key: &PanelKey,
+    layer: LayerId,
+    page: Rect,
+) {
     if host.panel(key).and_then(|p| field(&p.tree)).is_none() {
         return;
     }
     let focused: Option<Id> = ctx.memory(|m| m.focused());
     let ours = match focused {
-        None => true,
+        None => !dialog_up(ctx),
         Some(id) => {
             egui::TextEdit::load_state(ctx, id).is_none()
                 && ctx
                     .read_response(id)
-                    .is_some_and(|r| page.contains(r.rect.center()))
+                    .is_some_and(|r| r.layer_id == layer && page.contains(r.rect.center()))
         }
     };
     let view = host.view_mut(key);

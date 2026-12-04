@@ -55,6 +55,8 @@ struct Page {
     rects: HashMap<String, egui::Rect>,
     nodes: Vec<Node>,
     time: f64,
+    /// A dialog of the hub's own is up, drawn after the page.
+    dialog: bool,
 }
 
 impl Page {
@@ -76,6 +78,7 @@ impl Page {
             rects: HashMap::new(),
             nodes: Vec::new(),
             time: 0.0,
+            dialog: false,
         };
         page.settle();
         Some(page)
@@ -99,6 +102,9 @@ impl Page {
             egui::CentralPanel::default().show(ctx, |ui| {
                 report = Some(page_ui(&mut self.host, ui, &key(), false));
             });
+            if self.dialog {
+                self.dialog = !dialog(ctx);
+            }
         });
         let report = report.unwrap();
         assert!(!report.panicked);
@@ -212,6 +218,21 @@ impl Page {
             .iter()
             .any(|n| n.role() == role && n.label() == Some(words))
     }
+}
+
+/// A dialog as the hub's "close with unsaved changes" one is: its safe button takes the focus,
+/// and **Esc** gives that answer. True once it closed.
+fn dialog(ctx: &egui::Context) -> bool {
+    let modal = egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
+        let keep = ui.button("Keep open");
+        if !ui.ctx().memory(|m| m.focused().is_some()) {
+            keep.request_focus();
+        }
+        let close = ui.button("Close anyway");
+        keep.clicked() || close.clicked()
+    });
+    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    modal.inner || modal.should_close() || esc
 }
 
 // ---- split ----
@@ -432,6 +453,50 @@ fn reporting_tabs_tell_the_tab_once_per_sight_and_each_pick() {
     assert_eq!(page.sent(), [("tab".to_string(), json!("notes"))]);
 }
 
+#[test]
+fn reporting_tabs_in_a_pane_that_leaves_the_screen_send_an_empty_tab_once() {
+    let side = column(
+        "side",
+        "Changes",
+        vec![
+            json!({"type": "tabs", "id": "views", "props": {"report": true}, "children": [
+            column("files", "Files", lines("a", 1)),
+            column("notes", "Notes", lines("b", 1))]}),
+        ],
+    );
+    let tree = split(column("talk", "Conversation", lines("c", 1)), side);
+    let tab = |v: &str| [("tab".to_string(), json!(v))];
+    // Beside each other: the hide button.
+    let Some(mut page) = Page::new(1000.0, tree.clone()) else {
+        return;
+    };
+    page.host.set_visible(&[key()]);
+    page.settle();
+    assert_eq!(page.sent(), tab("files"));
+    page.click("panes#hide");
+    assert_eq!(page.sent(), tab(""));
+    page.settle();
+    assert!(page.sent().is_empty(), "once");
+    page.click("panes#show");
+    assert_eq!(page.sent(), tab("files"));
+    // Narrow: the switch.
+    let Some(mut page) = Page::new(600.0, tree) else {
+        return;
+    };
+    page.host.set_visible(&[key()]);
+    page.settle();
+    assert!(
+        page.sent().is_empty(),
+        "never on screen, nothing to take back"
+    );
+    page.click("panes#side");
+    assert_eq!(page.sent(), tab("files"));
+    page.click("panes#talk");
+    assert_eq!(page.sent(), tab(""));
+    page.click("panes#side");
+    assert_eq!(page.sent(), tab("files"));
+}
+
 // ---- home ----
 
 fn composer(id: &str, home: bool) -> Value {
@@ -463,6 +528,34 @@ fn esc_goes_to_the_home_field_from_the_page_but_first_leaves_another_field() {
     page.press(egui::Key::Escape);
     page.type_text(" two");
     assert_eq!(page.typed("say"), "one two");
+}
+
+#[test]
+fn esc_belongs_to_a_dialog_over_the_page() {
+    let tree = column("root", "T", vec![composer("say", true)]);
+    let Some(mut page) = Page::new(600.0, tree) else {
+        return;
+    };
+    // From a typed draft, and from nothing focused.
+    for draft in [true, false] {
+        if draft {
+            page.click("say#field");
+            page.type_text("draft");
+        }
+        page.ctx.memory_mut(|m| m.stop_text_input());
+        page.settle();
+        page.dialog = true;
+        page.settle();
+        page.press(egui::Key::Escape);
+        page.settle();
+        assert!(!page.dialog, "Esc answers the dialog");
+        page.type_text(" lost");
+        assert_eq!(page.typed("say"), "draft", "the field has no focus");
+    }
+    // With the dialog gone, Esc is the page's again.
+    page.press(egui::Key::Escape);
+    page.type_text(" kept");
+    assert_eq!(page.typed("say"), "draft kept");
 }
 
 #[test]

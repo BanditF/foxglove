@@ -101,7 +101,7 @@ pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -
     let all = ui.available_rect_before_wrap();
     crate::home::before(host, ui.ctx(), key);
     let report = page_tree(host, ui, key, quiet);
-    crate::home::after(host, ui.ctx(), key, all);
+    crate::home::after(host, ui.ctx(), key, ui.layer_id(), all);
     report
 }
 

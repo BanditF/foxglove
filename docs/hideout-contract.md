@@ -1452,6 +1452,9 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - **`report` (v1.34)** on `tabs`: `true` has the hub tell the module which tab is on screen: a
   `ui.event` with `kind = "tab"` and the child's id as the value when the user picks another tab,
   and once each time the panel comes into sight (`ui.visibility`, `visible`) with the tabs drawn.
+  When the pane of a `split` that holds them goes off screen while the panel stays in sight (hidden,
+  or the narrow switch moves to the other pane), the value is empty (`""`), once; the tab is told
+  again when the pane comes back.
   Not a boolean: `ui.prop`. An older hub ignores it.
 - **`home` (v1.34)** on a `text_input`, at most one per panel: **Esc** with the focus in the page,
   but not in a text field, moves the focus to this field. **Esc** that closes an open menu or list
