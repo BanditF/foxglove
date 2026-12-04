@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use hideout_registry::inventory::{IdentityClass, Inventory};
 use hideout_registry::keyboard::VoidReason;
 use hideout_registry::{DevFlags, Registry};
 use hideout_supervisor::driver::{rebuild_gate, rebuild_preflight};
@@ -39,12 +40,13 @@ fn rebuild(exe: &PathBuf, bytes: &[u8]) -> String {
     sha256_file(exe).unwrap()
 }
 
-#[test]
-fn a_rebuild_carries_only_while_the_switch_stays_on() {
-    let out = temp("out");
+/// An app in a dev folder, allowed with the switch on: its build folder, its manifest folder,
+/// the hub folder, the program and the registry that allowed it.
+fn enrolled(name: &str) -> (Scratch, Scratch, Scratch, PathBuf, Registry) {
+    let out = temp(&format!("{name}-out"));
     let exe = out.join("foxglove.exe");
     std::fs::write(&exe, b"build 1").unwrap();
-    let folder = temp("manifest");
+    let folder = temp(&format!("{name}-manifest"));
     let run = exe
         .display()
         .to_string()
@@ -58,7 +60,7 @@ fn a_rebuild_carries_only_while_the_switch_stays_on() {
         ),
     )
     .unwrap();
-    let home = temp("home");
+    let home = temp(&format!("{name}-home"));
     let mut reg = open(&home);
     reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
     reg.set_dev_on(true).unwrap();
@@ -70,7 +72,50 @@ fn a_rebuild_carries_only_while_the_switch_stays_on() {
         reg.dev_folder_of(ID).is_some(),
         "allowed with the switch on"
     );
+    (out, folder, home, exe, reg)
+}
 
+/// What `inventory.json` itself says, past anything a registry holds.
+fn enrolled_on_disk(home: &Path) -> bool {
+    let saved = Inventory::load(&home.join("inventory.json")).unwrap();
+    matches!(
+        saved.modules[ID].identity.as_ref().map(|i| &i.class),
+        Some(IdentityClass::DevFolder { .. })
+    )
+}
+
+/// An "off" that could not save the end of the enrolment (the list is held elsewhere): the
+/// switch is not saved as on again while the file still holds it.
+#[test]
+fn the_switch_stays_off_while_an_old_enrolment_cannot_be_ended() {
+    let (_out, _folder, home, exe, mut reg) = enrolled("held");
+    let list = home.join("inventory.json");
+    let held = Inventory::hold(&list).unwrap();
+    reg.set_dev_on(false).unwrap();
+    assert!(!reg.dev_folders_on());
+    assert!(enrolled_on_disk(&home), "the end could not be saved");
+
+    // Opened while still held: gone in memory, still in the file.
+    let mut again = open(&home);
+    assert!(again.set_dev_on(true).is_err());
+    assert!(!again.dev_folders_on());
+    let text = std::fs::read_to_string(home.join("hideout.toml")).unwrap();
+    assert!(!text.contains("on = "), "{text}");
+    let second = rebuild(&exe, b"build 2");
+    assert!(rebuild_preflight(&open(&home), ID, Some("old"), &second).is_err());
+
+    // The same registry, with the list free again: it ends the file's enrolment, then saves on.
+    drop(held);
+    assert!(enrolled_on_disk(&home));
+    again.set_dev_on(true).unwrap();
+    assert!(!enrolled_on_disk(&home));
+    assert!(open(&home).dev_folder_of(ID).is_none());
+    assert!(rebuild_preflight(&open(&home), ID, Some("old"), &second).is_err());
+}
+
+#[test]
+fn a_rebuild_carries_only_while_the_switch_stays_on() {
+    let (_out, _folder, home, exe, mut reg) = enrolled("carry");
     let second = rebuild(&exe, b"build 2");
     rebuild_preflight(&open(&home), ID, Some("old"), &second).expect("carries");
 

@@ -545,10 +545,17 @@ impl Registry {
 
     /// Saves the "Use dev folders" switch (`[dev] on`). Only Settings > Developer calls this,
     /// for the user's own click. Turning it on enrols nothing: each app still needs an Allow in
-    /// its permission dialog. Turning it off ends every dev-folder enrolment at once, unless the
-    /// process keeps the path on itself. After an error from the save nothing has changed.
+    /// its permission dialog. It is saved as on only once the list of apps on disk holds no
+    /// dev-folder enrolment: one an earlier "off" could not save ends here, or the switch stays
+    /// off. Turning it off ends every dev-folder enrolment at once. A process that keeps the path
+    /// on itself ends none. After an error the switch is as it was.
     pub fn set_dev_on(&mut self, on: bool) -> Result<(), Failure> {
         self.before_save();
+        if on && !self.dev_forced {
+            // What this registry holds may have dropped an enrolment the file still has.
+            self.reload_inventory()?;
+            self.end_dev_enrolments(|_| true)?;
+        }
         self.change_hub_file(|disk| {
             disk.set_dev_on(on);
             // A hand-written `dev` that is not a table takes no key: say so, don't claim it.

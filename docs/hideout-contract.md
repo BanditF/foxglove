@@ -2619,8 +2619,7 @@ An upgrade, a rollback, a reload or a dev rebuild. Four steps (design §4.5):
 - The game check in "when a swap may run" is the caller's: the update step calls the
   supervisor only once no game runs.
 - The dev loop runs only in isolated lab hubs; (v1.36) with dev folders on it also runs in the
-  installed hub, for apps in the dev folders the user listed (§10, §12.6). A hub in developer mode
-  shows a warning bar with **Leave developer mode**.
+  installed hub, for apps in the dev folders the user listed (§10, §12.6).
 
 ### 7.7 The supervisor
 
