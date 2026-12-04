@@ -161,6 +161,9 @@ fn pane(
         if i == 1 {
             crate::sections::page_sections_ui(host, ui, key);
         }
+        if follow {
+            render::to_end(host, ui, key);
+        }
         (top, drawn)
     });
     let view = host.view_mut(key);

@@ -149,6 +149,9 @@ fn page_tree(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> 
         let top = ui.max_rect().top();
         let report = panel_body(host, ui, key, body);
         crate::sections::page_sections_ui(host, ui, key);
+        if follow_cards {
+            to_end(host, ui, key);
+        }
         (top, report)
     });
     if follow_cards {
@@ -202,17 +205,25 @@ pub(crate) fn placed(
 /// [`crate::card::before`] for a following area about to draw.
 pub(crate) fn before_cards(
     view: &mut ViewState,
-    pending: Vec<crate::card::Card>,
+    pending: Vec<String>,
     area: egui::ScrollArea,
 ) -> egui::ScrollArea {
     let asked = view.focus.clone().or_else(|| view.here.clone());
     crate::card::before(&mut view.cards, pending, asked, area)
 }
 
+/// At the end of a following area's content: scrolls there when "Jump to latest" asked. Measured
+/// in the same draw, so content that has just grown is not left below.
+pub(crate) fn to_end(host: &PanelHost, ui: &Ui, key: &PanelKey) {
+    if host.view(key).is_some_and(|v| v.cards.jumping()) {
+        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+    }
+}
+
 /// [`crate::card::after`] for a following area that drew; its content gave back its top and
 /// what it saw.
 pub(crate) fn after_cards(
-    ui: &Ui,
+    ui: &mut Ui,
     view: &mut ViewState,
     output: &egui::scroll_area::ScrollAreaOutput<(f32, DrawReport)>,
 ) {
@@ -223,10 +234,10 @@ pub(crate) fn after_cards(
         area: output.id,
         offset: output.state.offset.y,
         content: output.content_size.y,
-        view: output.inner_rect.height(),
+        view: output.inner_rect,
         top: output.inner.0,
     };
-    crate::card::after(ui.ctx(), &mut view.cards, drawn, &output.inner.1.rects);
+    crate::card::after(ui, &mut view.cards, drawn, &output.inner.1.rects);
 }
 
 /// Keeps a scroll area's offset under `id` in `places`, and for a `follow` area whether it is at
@@ -809,18 +820,28 @@ fn column(ui: &mut Ui, n: &Node, d: &mut Draw) {
 const WRAPPED: &str = "\u{21a9}";
 
 /// Unstreamed mono text, which wraps with a mark at the end of each line that goes on, so one
-/// long command can't pass for several. The mark is painted: the words read and copy as sent.
+/// long command can't pass for several. Room for the mark is taken only from a text that wraps.
+/// The mark is painted: the words read and copy as sent.
 fn mono_text(ui: &mut Ui, text: RichText) {
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let color = ui.visuals().weak_text_color();
     let mark = ui
         .painter()
         .layout_no_wrap(WRAPPED.to_string(), font, color);
-    let room = mark.size().x + 4.0;
     let right = ui.available_rect_before_wrap().right();
+    let whole = egui::WidgetText::from(text.clone()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        ui.available_width(),
+        egui::TextStyle::Monospace,
+    );
+    let wraps = continued(&whole).next().is_some();
+    let room = if wraps { mark.size().x + 4.0 } else { 0.0 };
     let (at, galley, response) = ui
         .scope(|ui| {
-            ui.set_max_width((ui.available_width() - room).max(room));
+            if wraps {
+                ui.set_max_width((ui.available_width() - room).max(room));
+            }
             let label = egui::Label::new(text).wrap();
             let (at, galley, response) = label.layout_in_ui(ui);
             response.widget_info(|| {
@@ -846,14 +867,19 @@ fn mono_text(ui: &mut Ui, text: RichText) {
         ui.painter()
             .add(egui::epaint::TextShape::new(at, galley.clone(), ink));
     }
-    let rows = &galley.rows;
-    for (i, row) in rows.iter().enumerate() {
-        if !row.ends_with_newline && i + 1 < rows.len() {
-            let x = right - mark.size().x;
-            let y = at.y + row.pos.y;
-            ui.painter().galley(egui::pos2(x, y), mark.clone(), color);
-        }
+    for y in continued(&galley) {
+        let place = egui::pos2(right - mark.size().x, at.y + y);
+        ui.painter().galley(place, mark.clone(), color);
     }
+}
+
+/// The top of each row of `galley` whose line goes on in the next row.
+fn continued(galley: &egui::Galley) -> impl Iterator<Item = f32> + '_ {
+    let rows = &galley.rows;
+    rows.iter()
+        .enumerate()
+        .filter(|(i, row)| !row.ends_with_newline && i + 1 < rows.len())
+        .map(|(_, row)| row.pos.y)
 }
 
 /// A button's or a section title's words, wrapped to `room` so the control stays inside its pane.
@@ -1906,6 +1932,9 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
         d.secrets.set(d.key, &n.id, String::new());
         d.emit(&n.id, "submit", Value::String(text), false);
     } else {
+        if !text.is_empty() {
+            crate::card::unsent(ui, &r);
+        }
         d.secrets.set(d.key, &n.id, text);
     }
 }
@@ -2004,6 +2033,11 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
     // press of its button (v1.35).
     if !multiline && button.as_ref().is_some_and(|b| enter || b.clicked()) {
         r.request_focus();
+    }
+    // What this draw sends is no longer unsent, though the host empties the field only later.
+    let sends = enter || button.as_ref().is_some_and(egui::Response::clicked);
+    if !sends && !text.trim().is_empty() {
+        crate::card::unsent(ui, &r);
     }
     match button {
         None if enter => {
