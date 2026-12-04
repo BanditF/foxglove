@@ -11,8 +11,10 @@ use hideout_contract::error::{Error, ErrorId};
 use hideout_contract::messages::{
     Badge, PatchOp, UiBadge, UiEvent, UiPatch, UiVisibility, Visibility,
 };
-use hideout_contract::module::{Module, Slot};
-use hideout_contract::panel::{self, Limits, Node, Panel, Register, Rejected, LIMITS};
+use hideout_contract::module::{clean_line, Module, Slot};
+use hideout_contract::panel::{
+    self, Limits, Node, Panel, Register, Rejected, LIMITS, PICK_TITLE_CHARS,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -274,11 +276,12 @@ pub struct Interaction {
     pub optimistic: bool,
 }
 
-/// A `submit` value is what a person typed, perhaps a key: never printed.
+/// A `submit` value is what a person typed, perhaps a key, and a `picked` one (v1.34) a path on
+/// their disk: never printed.
 impl std::fmt::Debug for Interaction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let hidden = Value::from("<not shown>");
-        let value = if self.kind == "submit" {
+        let value = if matches!(self.kind.as_str(), "submit" | "picked") {
             &hidden
         } else {
             &self.value
@@ -403,6 +406,9 @@ pub struct PanelHost {
     secrets_withheld: HashMap<String, SecretsAccess>,
     /// The system file picker, when the hub has one.
     pub picker: Option<Picker>,
+    /// The system folder picker, when the hub has one, for a `pick` button (v1.34): given the
+    /// button's `pick_title`, the chosen folder.
+    pub folder_picker: Option<Picker>,
     /// The live streams of the page panels (§5.4, H2.9).
     pub streams: crate::streams::Streams,
     /// Modules removed since the hub last asked, with their names (#1012.4).
@@ -556,6 +562,7 @@ impl PanelHost {
             secrets_withheld: HashMap::new(),
             secrets_typed: Default::default(),
             picker: None,
+            folder_picker: None,
             streams: Default::default(),
             removed_out: Vec::new(),
             opened_out: Vec::new(),
@@ -668,6 +675,23 @@ impl PanelHost {
     /// Opens the file picker, if the hub has one.
     pub fn pick_file(&mut self, filter: Option<&str>) -> Option<String> {
         self.picker.as_mut().and_then(|p| (p.0)(filter))
+    }
+
+    /// The user pressed a `pick` button (v1.34): the folder picker opens, and the folder they
+    /// choose goes to the panel that asked, as a `picked` event. Only a drawn press comes here.
+    pub(crate) fn pick_press(&mut self, key: &PanelKey, node: &str, title: Option<&str>) {
+        let title = title.and_then(|t| clean_line(t, PICK_TITLE_CHARS));
+        let picker = self.folder_picker.as_mut();
+        let Some(path) = picker.and_then(|p| (p.0)(title.as_deref())) else {
+            return;
+        };
+        self.emit(Interaction {
+            key: key.clone(),
+            node: node.to_string(),
+            kind: "picked".to_string(),
+            value: Value::String(path),
+            optimistic: false,
+        });
     }
 
     /// What `module`'s manifest declares (§4.7). The tray panel and the generated page sections
@@ -1608,6 +1632,8 @@ impl PanelHost {
     /// `closed`.
     fn sync_visibility(&mut self) {
         let mut out = Vec::new();
+        // What each panel that changed is now: in sight or not (`tabs` with `report`, v1.34).
+        let mut sight = Vec::new();
         let shown = &self.shown;
         // Nor a child page the app has not sent yet: its first word follows the answer (v1.33).
         let built = |p: &&HostedPanel| {
@@ -1631,6 +1657,7 @@ impl PanelHost {
             };
             if self.sent_visibility.get(&p.key) != Some(&want) {
                 self.sent_visibility.insert(p.key.clone(), want);
+                sight.push((p.key.clone(), want == Visibility::Visible));
                 out.push((
                     p.key.module.clone(),
                     UiVisibility {
@@ -1641,6 +1668,11 @@ impl PanelHost {
             }
         }
         self.visibility_out.extend(out);
+        for (key, visible) in sight {
+            let view = self.view_mut(&key);
+            view.on_screen = visible;
+            view.appeared += u64::from(visible);
+        }
     }
 
     /// The user closed the panel's tab: it reads `closed` until it is opened again.

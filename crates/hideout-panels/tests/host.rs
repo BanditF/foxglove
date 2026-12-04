@@ -392,7 +392,7 @@ fn every_node_type_draws() {
     let r = frame(&ctx, &mut host, vec![]);
     assert!(!r.panicked);
     for id in [
-        "l1", "v1", "b1", "t1", "sl1", "ta1", "md1", "tx1", "cv1", "cv1/sh1",
+        "l1", "v1", "b1", "t1", "sl1", "ta1", "md1", "tx1", "df1", "cv1", "cv1/sh1",
     ] {
         assert!(r.rects.contains_key(id), "{id} drawn");
     }

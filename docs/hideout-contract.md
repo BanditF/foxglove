@@ -1,6 +1,8 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.33** (v1.32 plus child pages, a list under a `page` panel
+Status: spec, contract version **1.34** (v1.33 plus the `split` and `diff` nodes, `pick` on a
+button, `report` on `tabs`, `home` on `text_input`, `follow_end` on a split's first pane and a New
+button on a child group, #1695; v1.33 was v1.32 plus child pages, a list under a `page` panel
 whose rows open as pages, the `follow_end` prop of a page and `panel` and `node` on
 `channel.create`, #1694; v1.32 was v1.31 plus the `send` prop of `text_input` and the button
 target `panel:<id>#<node id>`, #1711; v1.31 was v1.30 plus more props on `slider` and `color` and the button
@@ -31,6 +33,11 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.34** (#1695, a page in two panes and what a side pane shows), hub 1.11: the node types
+  `split` and `diff`, the button props `pick` and `pick_title`, `report` on `tabs`, `home` on
+  `text_input` and `follow_end` on a split's first pane (§5.2), the `ui.event` kinds `picked` and
+  `tab` (§5.3), `new` on a group of `ui.children` and `group` on `ui.child.open` (§5.10). All
+  additive: no manifest key, no permission and no new error id.
 - **1.33** (#1694, a list under a page and pages opened from it), hub 1.10: `ui.children`,
   `ui.child.open` and `ui.child.set` (§5.10), the `page` root prop `follow_end` (§5.2), the
   optional `panel` and `node` of `channel.create` (§8.4) and the error id `ui.gone` (§15). A
@@ -1277,10 +1284,10 @@ ui.register {instance, panels: [{id, slot, title, icon, tree}]}
 
 Nodes are `{type, id, props, bind?, stream?, children}`.
 
-- **Layout:** `column`, `row`, `grid`, `section`, `tabs`.
+- **Layout:** `column`, `row`, `grid`, `section`, `tabs`, (v1.34) `split`.
 - **Widgets:** `label`, `value`, `button`, `toggle`, `slider`, `choice`, `color`, `text_input`
   (multi-line, optional attachments), `list`, `table`, `meter`, `image`, `gallery`, `log`,
-  `markdown` (safe subset, code blocks, no HTML), `text`.
+  `markdown` (safe subset, code blocks, no HTML), `text`, (v1.34) `diff`.
 - **`canvas`:** a retained set of shapes (rect, rounded key, circle, text) with ids, (v1.8) at most
   1,000 in one canvas (§5.5; each shape is a node too). A click returns the shape id.
 - **Box sizes (v1.5).** A `canvas` declares its unit size, `width` and `height` (the units its
@@ -1330,8 +1337,8 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   `ui.prop`; naming no `[[launch]]` entry of the module is `ui.launch`. A hub of contract 1.28
   or older ignores the prop (the button then sends `ui.event`), so such an app declares
   `hub = "1.6"`.
-- A button has at most one of `opens`, `action` and `launch` (two: `ui.prop`); with none it
-  sends `ui.event` as before. `tone`, `opens` and `action` are optional props: a hub of contract 1.3 or
+- A button has at most one of `opens`, `action`, `launch` and (v1.34) `pick` (two: `ui.prop`);
+  with none it sends `ui.event` as before. `tone`, `opens` and `action` are optional props: a hub of contract 1.3 or
   older ignores them (the button then sends `ui.event`), so a module that must run there also
   answers that `ui.event`.
 - **`disabled` (#1117)** on `button`: `true` draws the button greyed and unclickable; it sends
@@ -1404,9 +1411,52 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - **`follow_end` (v1.33)** on the root of a `page` panel's tree: `true` opens the page at its
   end and keeps it at the end while it grows, until the user scrolls up; scrolled back to the
   end, it follows again. A page that was at its end when it was hidden comes back at its new
-  end; otherwise it comes back where it was. A value that isn't a boolean, or the prop on any
-  other node or slot, is `ui.prop`, so a module sends it only to `hub` 1.10: an older hub
-  ignores it and opens the page at the top.
+  end; otherwise it comes back where it was. (v1.34) It may also be on the first child of the
+  page's `split`: that pane follows its end. A value that isn't a boolean, or the prop on any
+  other node or slot, is `ui.prop`. So a module sends it on the root only to `hub` 1.10 or
+  later (an older hub ignores it and opens the page at the top) and on a pane only to `hub`
+  1.11.
+- **`split` (v1.34)** lays a page out in two panes that fill it and scroll on their own, with a
+  handle between them. It has exactly two children and is the root of a `page` panel's tree or the
+  root's only child; anywhere else, or with another number of children, it is `ui.prop`. Props:
+  `ratio` (a number from 0.2 to 0.8, default 0.6: the first pane's share), `name` (the handle's
+  accessible name, default "Resize side panes") and `hide` (up to 30 characters of words, default
+  "side panes": the hub draws its own button, "Hide <words>" or "Show <words>", which hides or
+  shows the second pane). The handle is dragged, or moved 5% by the left and right arrow keys
+  while it has the focus; beside the second pane the first is never under 420 layout pixels
+  wide. A page narrower than 720 shows one pane at a time, with a switch whose words are each
+  child's `title` (or `label`). The share, whether the second pane is hidden, the pane on screen
+  while narrow and where each pane is scrolled are view state (§5.6) by node id. A node an
+  `opens` names puts its pane on screen. The hub's **Keys** and **Settings** sections (§4.7) follow
+  the second pane. A hub below 1.11 draws "needs a newer Hideout", so a module sends `split` only
+  to `hub` 1.11.
+- **`diff` (v1.34)** shows lines of a change, in the monospace face, one row each. `lines` is a
+  list of `[kind, text]` with `kind` one of `add`, `del`, `same` and `gap`; `start`, optional, is
+  `[old, new]`, the line numbers of the first line in the old and new file, from which the hub
+  words a header ("lines 41 to 48") over the lines before the first `gap`; `name`, optional, is
+  the node's accessible name ("Changes to list.py"). Added and removed lines have a `+` or `−`
+  in front, so that colour never stands alone, their text is at 4.5:1 or better on their fill,
+  and a screen reader hears "added: …", "removed: …" or "unchanged: …". A `gap` with empty text
+  draws "…". The text is untrusted: a tab draws as four spaces, control, format and bidi
+  characters and spaces other than the plain one draw as visible escapes (`⟨U+202E⟩`), and a line
+  over 400 characters is cut with "…". Another shape is `ui.prop`; over 400 lines, or more text
+  in them together than the node text cap (§5.5), is `ui.limits`. A hub below 1.11 draws "needs
+  a newer Hideout", so a module sends `diff` only to `hub` 1.11.
+- **`pick` (v1.34)** on `button`, in a `page` panel only: `"folder"`. The user's own press opens
+  the hub's folder dialog, owned by the hub's window, titled `pick_title` when given (up to 60
+  characters of words). A folder chosen there is sent as `ui.event` with `kind = "picked"` and
+  its full path as the value; closing the dialog sends nothing. No `click` event is sent, and no
+  message from a module opens the dialog. Another value, another slot or a `pick_title` of
+  another shape is `ui.prop`. A hub below 1.11 ignores the prop (the button then sends
+  `ui.event`), so a module sends it only to `hub` 1.11 or also answers that click.
+- **`report` (v1.34)** on `tabs`: `true` has the hub tell the module which tab is on screen: a
+  `ui.event` with `kind = "tab"` and the child's id as the value when the user picks another tab,
+  and once each time the panel comes into sight (`ui.visibility`, `visible`) with the tabs drawn.
+  Not a boolean: `ui.prop`. An older hub ignores it.
+- **`home` (v1.34)** on a `text_input`, at most one per panel: **Esc** with the focus in the page,
+  but not in a text field, moves the focus to this field. **Esc** that closes an open menu or list
+  does only that. Not a boolean, or a second field with `true`, is `ui.prop`. An older hub
+  ignores it.
 
 ### 5.3 Updates, input and assets
 
@@ -1428,6 +1478,10 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - (v1.29) After a press of a `launch` button the hub sends the module `ui.event` with the
   button's `panel` and `node`: `kind = "launched"`, `value = null`, or
   `kind = "launch-failed"`, `value` a line of at most 64 bytes saying what to do next.
+- (v1.34) A folder chosen with a `pick` button comes as `ui.event` with the button's `panel` and
+  `node`, `kind = "picked"` and `value` the full path (§5.2). It is a path on the user's disk, so
+  neither side logs it. A `tabs` node with `report` sends `kind = "tab"`, `value` the id of the
+  child on screen.
 - `ui.asset.put {hash, mime, data}` uploads an image once, keyed by SHA-256, at most 256 KiB.
   Nodes refer to it by hash. (v1.7) The hub's panel host answers it: the router passes the call
   on and sends its answer back, `{}` once stored, or error -32602 with `data.id` `ui.limits`
@@ -1499,8 +1553,11 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
   count and table rows each have a cap, published with the schema. (v1.4) The `tone`, `opens` and
   `action` props (§5.2) are checked the same way, on the tree after a patch too; so are (v1.5) the
   box sizes, `scaling`, `mono`, `stale_after_ms` and a streamed image's `label` (§5.2, §5.4). (v1.31)
-  So are the `slider` and `color` props and `secret` (§5.2), and (v1.32) `send`. Over a cap: that panel is
+  So are the `slider` and `color` props and `secret` (§5.2), (v1.32) `send`, and (v1.34) `split`,
+  `diff`, `pick`, `report` and `home`. Over a cap: that panel is
   rejected (`ui.limits`), the others register.
+- **`diff` caps (v1.34):** at most 400 lines in one node, and the text of its lines together at
+  most the node text cap.
 - **Caps (v1.1):** per panel, at most 2,000 nodes per tree, depth 32, 16 KiB (16,384 UTF-8 bytes)
   of text per node, 8 live streams, 4 MiB per stream frame and 60 frames a second per stream. A
   value at the cap passes; one over it is `ui.limits`. A stream over its count, frame size or rate
@@ -1650,9 +1707,12 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   collides with a declared panel. Everything per panel applies to it unchanged: `ui.patch`,
   `ui.event`, `ui.visibility`, `ui.badge`, streams, view state, pop-out and `[windows]` (§2.5).
   Its tree is checked as any page tree is, with the page caps (§5.5), each page on its own.
-- **`ui.child.open {panel, new?}`** (H → M, call) asks for a child page's tree: when the user
-  opens a row, with `{panel: <parent>, new: true}` when the user presses the New button, and again
-  for every open child page after the module registers as a new instance. The result is
+- (v1.34) A group may carry `new`, the words of a New button on that group's header (at most 40
+  characters, cleaned like the others).
+- **`ui.child.open {panel, new?, group?}`** (H → M, call) asks for a child page's tree: when the
+  user opens a row, with `{panel: <parent>, new: true}` when the user presses the New button,
+  (v1.34) with `group`, the group's id, too when it is a group's, and again for every open child
+  page after the module registers as a new instance. The result is
   `{title, tree}`, and for `new` also `child`, the new child's id, whose page `<parent>.<child>`
   the hub then opens. The hub sends the page's `ui.visibility` after the answer. An error carries
   `data.reason`, at most 64 bytes that say what to do, shown on the page with the hub's **Try
@@ -1672,7 +1732,7 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   parent page says why.
 - **Older hubs.** A hub of contract 1.32 or older (`hub` 1.9 or earlier) drops `ui.children` and
   `ui.child.set` and never sends `ui.child.open`, so a module keeps its page usable without the
-  list there.
+  list there. A hub of contract 1.33 (`hub` 1.10) ignores `new` on a group.
 
 ## 6. Capabilities and permissions
 
@@ -3365,7 +3425,8 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   `panel:<id>`, the new `slider` and `color` props and `secret`, §5.2). (v1.32) Spec 1.32 is `hub`
   1.9 (the `send` prop of `text_input` and the button target `panel:<id>#<node id>`, §5.2).
   (v1.33) Spec 1.33 is `hub` 1.10 (child pages, §5.10, `follow_end`, §5.2, and `panel` and
-  `node` on `channel.create`, §8.4).
+  `node` on `channel.create`, §8.4). (v1.34) Spec 1.34 is `hub` 1.11 (`split`, `diff`, `pick`,
+  `report`, `home` and `follow_end` on a split's first pane, §5.2, and a group's `new`, §5.10).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -3408,8 +3469,8 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `ui.asset.put` | M → H | call | `{hash, mime, data}` (base64, ≤ 256 KiB) | `{}`; (v1.7) the panel host's refusal as -32602 with `data.id` (§5.3) | — |
 | `ui.window.open` | H → M | call | `{window}` | `{}` | `ui.window` |
 | `ui.badge` (v1.3) | M → H | notification | `{panel, badge: "none" \| "attention" \| "dirty" \| "count", count?}` (`count` ≥ 1 with `count`) | — | the panel is the module's |
-| `ui.children` (v1.33) | M → H | notification | `{panel, new?, groups: [{id, title, note?, rows: [{id, title, mark?, said?}]}], more?}` (§5.10) | — | the panel is the module's |
-| `ui.child.open` (v1.33) | H → M | call | `{panel, new?}` | `{title, tree, child?}`, or an error with `data.reason` and, when the thing is gone, `data.id` `ui.gone` | — |
+| `ui.children` (v1.33) | M → H | notification | `{panel, new?, groups: [{id, title, note?, rows: [{id, title, mark?, said?}], new?}], more?}` (§5.10; `new` of a group v1.34) | — | the panel is the module's |
+| `ui.child.open` (v1.33) | H → M | call | `{panel, new?, group?}` (`group` v1.34) | `{title, tree, child?}`, or an error with `data.reason` and, when the thing is gone, `data.id` `ui.gone` | — |
 | `ui.child.set` (v1.33) | M → H | notification | `{panel, title?, tree}` | — | the panel is the module's |
 | `ui.visibility` (v1.3) | H → M | notification | `{panel, state: "visible" \| "hidden" \| "closed"}` (v1.4: `page` and `tile` panels) | — | — |
 | `action.invoke` | H → M | call | `{action, source: "key" \| "tray" \| "palette" \| "panel"}` (v1.4: `panel` for a button with `action`; (v1.16) `tray` is the user's click on a tray menu item, a user source: a module MUST accept it wherever it accepts `key`) | `{}` | — |
@@ -4026,8 +4087,8 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `permission.list_changed` | (#1178) a grant or deny named a list code that is not the list now (an item, the manifest or the program changed since it was shown); nothing was written |
 | `permission.caller` | (#1178) a grant request over the control pipe from a process that may not grant (inside a module's Job Object, or not `hideout.exe`) |
 | `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]`; (v1.33) a patch to a child page that isn't open |
-| `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile; v1.33: a `ui.children` list with too many groups or rows) |
-| `ui.prop` | (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile; v1.33: a `ui.children` list with too many groups or rows; v1.34: a `diff` with too many lines or too much text) |
+| `ui.prop` | (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
 | `ui.gone` | (v1.33) a module's answer to `ui.child.open` for a child that no longer exists (`data.id`) |
 | `ui.action` | (v1.4) a button `action` that names no `[[actions]]` entry of the module |
 | `ui.launch` | (v1.29) a button `launch` that names no `[[launch]]` entry of the module |
@@ -4105,7 +4166,12 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `panels/invalid/children-mark-unsaid.json`, `panels/invalid/children-bad-id.json`,
 `panels/invalid/children-too-many-rows.json`, `panels/invalid/follow-end-below-root.json`,
 `transcripts/ui/children.json`, `transcripts/ui/child-open.json`,
-`transcripts/ui/child-open-gone.json` and `transcripts/ui/child-set.json`). The vectors are
+`transcripts/ui/child-open-gone.json` and `transcripts/ui/child-set.json`; v1.34:
+`panels/valid/split.json`, `panels/invalid/split-three-children.json`,
+`panels/invalid/split-below-column.json`, `panels/invalid/split-ratio-wide.json`,
+`panels/invalid/diff-too-many-lines.json`, `panels/invalid/diff-unknown-kind.json`,
+`panels/invalid/button-pick-and-opens.json`, `panels/invalid/two-homes.json` and
+`transcripts/ui/child-open-group.json`). The vectors are
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).

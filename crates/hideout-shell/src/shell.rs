@@ -553,6 +553,10 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
             hub.search = finder;
             // Choose file for file settings: the Windows picker (tests leave it out).
             hub.panels.picker = Some(hideout_panels::model::Picker(Box::new(platform::pick_file)));
+            // A `pick` button on an app's page (v1.34): the Windows folder picker.
+            hub.panels.folder_picker = Some(hideout_panels::model::Picker(Box::new(
+                platform::pick_folder_titled,
+            )));
             hub.capture = start_capture(&hub.shared.paths, &ctx);
             // Lab control (#1003): a lab hub only; nothing starts on the user's hub.
             let _ = crate::lab_control::start(&hub.shared.paths, &ctx, flyout_id());

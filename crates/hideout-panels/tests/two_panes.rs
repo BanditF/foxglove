@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: MIT
+//! The v1.34 page additions (§5.2, §5.3, #1695): `split`, `diff`, a folder button, `tabs` with
+//! `report` and a field's `home`. Window-free; all text and paths are made up.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use egui::accesskit::{Node, Role};
+use hideout_contract::panel::Register;
+use hideout_panels::model::Picker;
+use hideout_panels::{page_ui, PanelHost, PanelKey, FIRST_MIN};
+use serde_json::{json, Value};
+
+const M: &str = "an.app";
+/// A made-up folder the mock picker answers with.
+const FOLDER: &str = "X:\\example\\project";
+
+fn key() -> PanelKey {
+    PanelKey::new(M, "page")
+}
+
+fn params(instance: &str, tree: &Value) -> Register {
+    serde_json::from_value(json!({"instance": instance, "panels": [
+        {"id": "page", "slot": "page", "title": "T", "icon": "mic", "tree": tree}]}))
+    .unwrap()
+}
+
+fn lines(prefix: &str, count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|i| {
+            json!({"type": "label", "id": format!("{prefix}{i}"),
+                "props": {"text": format!("{prefix} line {i}")}})
+        })
+        .collect()
+}
+
+fn column(id: &str, title: &str, children: Vec<Value>) -> Value {
+    json!({"type": "column", "id": id, "props": {"title": title}, "children": children})
+}
+
+fn split(first: Value, second: Value) -> Value {
+    json!({"type": "split", "id": "panes", "props": {"name": "Resize changes", "hide": "changes"},
+        "children": [first, second]})
+}
+
+fn long_split() -> Value {
+    let mut talk = column("talk", "Conversation", lines("a", 80));
+    talk["props"]["follow_end"] = json!(true);
+    split(talk, column("side", "Changes", lines("b", 80)))
+}
+
+struct Page {
+    ctx: egui::Context,
+    host: PanelHost,
+    width: f32,
+    rects: HashMap<String, egui::Rect>,
+    nodes: Vec<Node>,
+    time: f64,
+}
+
+impl Page {
+    fn new(width: f32, tree: Value) -> Option<Page> {
+        let Some(fonts) = hideout_panels::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return None;
+        };
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts);
+        ctx.enable_accesskit();
+        let mut host = PanelHost::default();
+        let rejected = host.register(M, "An app", None, &params("i1", &tree));
+        assert!(rejected.is_empty(), "{rejected:?}");
+        let mut page = Page {
+            ctx,
+            host,
+            width,
+            rects: HashMap::new(),
+            nodes: Vec::new(),
+            time: 0.0,
+        };
+        page.settle();
+        Some(page)
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        // Far enough apart that two presses are not a double click.
+        self.time += 0.5;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(self.width, 600.0),
+            )),
+            time: Some(self.time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut report = None;
+        let out = self.ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                report = Some(page_ui(&mut self.host, ui, &key(), false));
+            });
+        });
+        let report = report.unwrap();
+        assert!(!report.panicked);
+        self.rects = report.rects;
+        if let Some(update) = out.platform_output.accesskit_update {
+            self.nodes = update.nodes.into_iter().map(|(_, n)| n).collect();
+        }
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..20 {
+            self.frame(vec![]);
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    }
+
+    fn click(&mut self, rect: &str) {
+        let at = self.rects[rect].center();
+        self.frame(Self::button(at, true));
+        self.frame(Self::button(at, false));
+        self.settle();
+    }
+
+    fn drag(&mut self, rect: &str, to_x: f32) {
+        let from = self.rects[rect].center();
+        let to = egui::pos2(to_x, from.y);
+        self.frame(Self::button(from, true));
+        self.frame(vec![egui::Event::PointerMoved(to)]);
+        self.frame(vec![egui::Event::PointerMoved(to)]);
+        self.frame(Self::button(to, false));
+        self.settle();
+    }
+
+    fn press(&mut self, key: egui::Key) {
+        for pressed in [true, false] {
+            self.frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            }]);
+        }
+        self.frame(vec![]);
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.frame(vec![egui::Event::Text(text.into())]);
+        self.frame(vec![]);
+    }
+
+    /// The wheel at `at`; negative `y` goes down.
+    fn wheel(&mut self, at: egui::Pos2, y: f32) {
+        self.frame(vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, y),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        self.settle();
+    }
+
+    fn ratio(&self) -> Option<f64> {
+        self.host.view(&key())?.split.get("panes")?.ratio
+    }
+
+    fn offset(&self, pane: &str) -> f32 {
+        self.host.view(&key()).unwrap().panes[pane][1]
+    }
+
+    fn typed(&self, node: &str) -> &str {
+        self.host
+            .view(&key())
+            .and_then(|v| v.text.get(node))
+            .map_or("", String::as_str)
+    }
+
+    /// The `(kind, value)` of the events sent since the last call, each accepted.
+    fn sent(&mut self) -> Vec<(String, Value)> {
+        let events = self.host.take_events();
+        events
+            .into_iter()
+            .map(|o| {
+                self.host.event_result(o.seq, Ok(()));
+                (o.event.kind, o.event.value)
+            })
+            .collect()
+    }
+
+    fn said(&self, words: &str) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| n.label() == Some(words) || n.value() == Some(words))
+    }
+
+    fn named(&self, role: Role, words: &str) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| n.role() == role && n.label() == Some(words))
+    }
+}
+
+// ---- split ----
+
+#[test]
+fn a_split_page_shows_both_panes_and_the_handle_moves_by_drag_and_arrows() {
+    let Some(mut page) = Page::new(1000.0, long_split()) else {
+        return;
+    };
+    let handle = page.rects["panes#handle"];
+    let whole = page.rects["panes"];
+    let share = (handle.left() - whole.left()) / (whole.width() - handle.width());
+    assert!((share - 0.6).abs() < 0.01, "{share}");
+    assert!(page.named(Role::Splitter, "Resize changes"));
+    assert!(page.named(Role::Button, "Hide changes"));
+
+    page.drag("panes#handle", whole.left() + whole.width() * 0.5);
+    let dragged = page.ratio().expect("the drag is kept");
+    assert!((dragged - 0.5).abs() < 0.02, "{dragged}");
+
+    // The handle has the focus after the drag.
+    page.press(egui::Key::ArrowRight);
+    let right = page.ratio().unwrap();
+    assert!((right - dragged - 0.05).abs() < 0.001, "{right}");
+    page.press(egui::Key::ArrowLeft);
+    page.press(egui::Key::ArrowLeft);
+    assert!((page.ratio().unwrap() - dragged + 0.05).abs() < 0.001);
+
+    // Neither pane gets narrower than its least width.
+    page.drag("panes#handle", whole.left());
+    assert!(page.rects["panes#handle"].left() - whole.left() >= FIRST_MIN - 0.5);
+}
+
+#[test]
+fn the_share_and_a_hidden_pane_survive_a_new_registration() {
+    let Some(mut page) = Page::new(1000.0, long_split()) else {
+        return;
+    };
+    page.drag("panes#handle", 520.0);
+    let kept = page.ratio().unwrap();
+    page.click("panes#hide");
+    assert!(!page.rects.contains_key("panes#handle"));
+    assert!(!page.rects.contains_key("b0"), "the second pane is gone");
+    assert!(page.named(Role::Button, "Show changes"));
+
+    page.host.module_gone(M, "restarting");
+    assert!(page
+        .host
+        .register(M, "An app", None, &params("i2", &long_split()))
+        .is_empty());
+    page.settle();
+    assert!(page.rects.contains_key("panes#show"), "still hidden");
+    page.click("panes#show");
+    assert!(page.rects.contains_key("panes#handle"));
+    assert_eq!(page.ratio(), Some(kept));
+}
+
+#[test]
+fn each_pane_scrolls_alone_and_the_first_one_follows_its_end() {
+    let Some(mut page) = Page::new(1000.0, long_split()) else {
+        return;
+    };
+    let end = page.offset("talk");
+    assert!(end > 0.0, "the first pane opens at its end");
+    assert_eq!(page.offset("side"), 0.0);
+    let whole = page.rects["panes"];
+    page.wheel(egui::pos2(whole.right() - 60.0, whole.center().y), -200.0);
+    assert!(page.offset("side") > 0.0);
+    assert_eq!(page.offset("talk"), end);
+    let side = page.offset("side");
+    page.wheel(egui::pos2(whole.left() + 60.0, whole.center().y), 200.0);
+    assert!(page.offset("talk") < end);
+    assert_eq!(page.offset("side"), side);
+
+    // Both places come back after a new registration.
+    let talk = page.offset("talk");
+    page.host.module_gone(M, "restarting");
+    assert!(page
+        .host
+        .register(M, "An app", None, &params("i2", &long_split()))
+        .is_empty());
+    page.settle();
+    assert_eq!((page.offset("talk"), page.offset("side")), (talk, side));
+}
+
+#[test]
+fn a_narrow_page_shows_one_pane_with_a_switch_named_by_the_titles() {
+    let Some(mut page) = Page::new(600.0, long_split()) else {
+        return;
+    };
+    assert!(!page.rects.contains_key("panes#handle"));
+    assert!(page.said("Conversation") && page.said("Changes"));
+    assert!(page.rects.contains_key("a79") && !page.rects.contains_key("b0"));
+    page.click("panes#side");
+    assert!(page.rects.contains_key("b0") && !page.rects.contains_key("a79"));
+
+    // A node the page is about to show brings its pane with it.
+    page.host.view_mut(&key()).focus = Some("a3".into());
+    page.settle();
+    assert!(page.rects.contains_key("a3"));
+}
+
+// ---- diff ----
+
+#[test]
+fn a_diff_says_what_each_line_is_and_hides_nothing() {
+    let tree = column(
+        "root",
+        "T",
+        vec![json!({"type": "diff", "id": "change", "props": {
+            "name": "Changes in notes.txt", "start": [3, 3], "lines": [
+                ["same", "first"], ["del", "old"], ["add", "new \u{202e}txt.exe"],
+                ["gap", ""], ["add", "w".repeat(900)]]}})],
+    );
+    let Some(page) = Page::new(600.0, tree) else {
+        return;
+    };
+    assert!(page.said("unchanged: first"));
+    assert!(page.said("removed: old"));
+    assert!(page.said("added: new \u{27e8}U+202E\u{27e9}txt.exe"));
+    assert!(page.said("lines left out"));
+    assert!(page.said("lines 3 to 4"));
+    assert!(page.named(Role::Group, "Changes in notes.txt"));
+    let cut = format!("added: {}\u{2026}", "w".repeat(399));
+    assert!(page.said(&cut), "a long line is cut");
+    // Every line is one row, however long.
+    assert!(page.rects["change"].height() < 200.0);
+}
+
+// ---- the folder button ----
+
+fn chooser() -> Value {
+    column(
+        "root",
+        "T",
+        vec![json!({"type": "button", "id": "choose", "props": {
+            "label": "Choose a folder", "pick": "folder", "pick_title": "Choose the Project folder"}})],
+    )
+}
+
+/// A picker that answers `answer` and notes the titles it was given.
+fn picker(answer: Option<&str>) -> (Picker, Arc<Mutex<Vec<Option<String>>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let answer = answer.map(String::from);
+    let picker = Picker(Box::new(move |title: Option<&str>| {
+        log.lock().unwrap().push(title.map(String::from));
+        answer.clone()
+    }));
+    (picker, asked)
+}
+
+#[test]
+fn a_folder_button_sends_the_chosen_folder_and_no_click() {
+    let Some(mut page) = Page::new(600.0, chooser()) else {
+        return;
+    };
+    let (p, asked) = picker(Some(FOLDER));
+    page.host.folder_picker = Some(p);
+    page.settle();
+    assert!(asked.lock().unwrap().is_empty(), "no picker without a press");
+    page.click("choose");
+    assert_eq!(page.sent(), [("picked".to_string(), json!(FOLDER))]);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [Some("Choose the Project folder".to_string())]
+    );
+}
+
+#[test]
+fn a_closed_picker_or_none_sends_nothing() {
+    let Some(mut page) = Page::new(600.0, chooser()) else {
+        return;
+    };
+    page.click("choose");
+    assert!(page.sent().is_empty(), "no picker");
+    let (p, asked) = picker(None);
+    page.host.folder_picker = Some(p);
+    page.click("choose");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert!(page.sent().is_empty(), "the user closed it");
+}
+
+// ---- tabs with report ----
+
+#[test]
+fn reporting_tabs_tell_the_tab_once_per_sight_and_each_pick() {
+    let tree = column(
+        "root",
+        "T",
+        vec![json!({"type": "tabs", "id": "views", "props": {"report": true}, "children": [
+            column("files", "Files", lines("a", 1)),
+            column("notes", "Notes", lines("b", 1))]})],
+    );
+    let Some(mut page) = Page::new(600.0, tree) else {
+        return;
+    };
+    assert!(page.sent().is_empty(), "not in sight yet");
+    page.host.set_visible(&[key()]);
+    page.settle();
+    assert_eq!(page.sent(), [("tab".to_string(), json!("files"))]);
+    page.settle();
+    assert!(page.sent().is_empty(), "once");
+    page.click("views#notes");
+    assert_eq!(page.sent(), [("tab".to_string(), json!("notes"))]);
+    page.click("views#notes");
+    assert!(page.sent().is_empty(), "the same tab again");
+    page.host.set_visible(&[]);
+    page.settle();
+    assert!(page.sent().is_empty());
+    page.host.set_visible(&[key()]);
+    page.settle();
+    assert_eq!(page.sent(), [("tab".to_string(), json!("notes"))]);
+}
+
+// ---- home ----
+
+fn composer(id: &str, home: bool) -> Value {
+    json!({"type": "text_input", "id": id,
+        "props": {"label": id, "multiline": true, "send": "Send", "home": home}})
+}
+
+#[test]
+fn esc_goes_to_the_home_field_from_the_page_but_first_leaves_another_field() {
+    let tree = column(
+        "root",
+        "T",
+        vec![composer("other", false), composer("say", true)],
+    );
+    let Some(mut page) = Page::new(600.0, tree) else {
+        return;
+    };
+    page.press(egui::Key::Escape);
+    page.type_text("one");
+    assert_eq!(page.typed("say"), "one");
+
+    page.click("other#field");
+    page.type_text("x");
+    // Esc in a field only leaves it.
+    page.press(egui::Key::Escape);
+    page.type_text("lost");
+    assert_eq!((page.typed("other"), page.typed("say")), ("x", "one"));
+    // The next one goes home, with the caret at the end.
+    page.press(egui::Key::Escape);
+    page.type_text(" two");
+    assert_eq!(page.typed("say"), "one two");
+}
+
+#[test]
+fn esc_brings_the_pane_with_the_home_field() {
+    let tree = split(
+        column("talk", "Conversation", vec![composer("say", true)]),
+        column("side", "Changes", lines("b", 3)),
+    );
+    let Some(mut page) = Page::new(600.0, tree) else {
+        return;
+    };
+    page.click("panes#side");
+    assert!(!page.rects.contains_key("say#field"));
+    page.press(egui::Key::Escape);
+    page.settle();
+    page.type_text("back");
+    assert_eq!(page.typed("say"), "back");
+}

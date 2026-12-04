@@ -2,6 +2,7 @@
 //! View state, kept by the hub per panel and keyed by node id (§5.6). It lives apart from the
 //! tree, so a new registration of the same panel finds it again.
 
+pub use crate::split::SplitView;
 use hideout_contract::panel::Node;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +18,21 @@ pub struct ViewState {
     pub open: HashMap<String, bool>,
     /// Text being typed in a `text_input`. A `secret` field's text never enters it (v1.31).
     pub text: HashMap<String, String>,
+    /// What the user did to a `split` (v1.34), by its id.
+    pub split: HashMap<String, SplitView>,
+    /// Scroll offset `[x, y]` of each pane of a split page, by the pane's node id.
+    pub panes: HashMap<String, [f32; 2]>,
+    /// The `home` field (v1.34) that **Esc** asked for, until it is drawn.
+    pub(crate) go_home: Option<String>,
+    /// The next **Esc** is the page's: at its last draw no text field, and nothing outside it,
+    /// had the focus.
+    pub(crate) esc_goes_home: bool,
+    /// How often the panel has come into sight; `tabs` with `report` (v1.34) tell each once.
+    pub(crate) appeared: u64,
+    /// The panel is in sight, by the last `ui.visibility`.
+    pub(crate) on_screen: bool,
+    /// The `appeared` each reporting `tabs` node last told, by its id.
+    pub(crate) reported: HashMap<String, u64>,
     /// A `follow_end` page (v1.33) was at its end at the last draw: it opens at the new end,
     /// not at the kept offset.
     pub at_end: bool,
@@ -65,6 +81,9 @@ impl ViewState {
         self.text
             .retain(|k, _| ids.contains(k.as_str()) && !secret.contains(k.as_str()));
         self.held.retain(|k, _| ids.contains(k.as_str()));
+        self.split.retain(|k, _| ids.contains(k.as_str()));
+        self.panes.retain(|k, _| ids.contains(k.as_str()));
+        self.reported.retain(|k, _| ids.contains(k.as_str()));
         self.optimistic.clear();
         self.restore = true;
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Child pages in the panel host (§5.10, spec v1.33), window-free: the shared transcripts
-//! `ui/children`, `ui/child-open`, `ui/child-open-gone` and `ui/child-set`, and what a child page
+//! `ui/children`, `ui/child-open`, `ui/child-open-gone`, `ui/child-open-group` and `ui/child-set`, and what a child page
 //! does while hidden, closed, over the open cap or while its app is away.
 
 use std::time::Instant;
@@ -209,6 +209,18 @@ fn transcript_child_open() {
     assert_eq!(host.take_child_tabs(), [ChildTab::Open(new.clone())]);
     assert_eq!(host.panel(&new).unwrap().title, "New study");
     assert_eq!(words(&host, &new), "Nothing here yet");
+}
+
+#[test]
+fn transcript_child_open_group() {
+    let mut host = host();
+    replay(&mut host, "child-open-group", |host, params| {
+        let group = params["group"].as_str().unwrap();
+        host.new_child_in(&art(), Some(group));
+    });
+    assert_eq!(host.take_child_tabs(), [ChildTab::Open(child("study-5"))]);
+    let list = host.children(&art()).unwrap();
+    assert_eq!(list.groups[0].new.as_deref(), Some("New blue study"));
 }
 
 #[test]

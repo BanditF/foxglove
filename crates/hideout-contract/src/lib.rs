@@ -60,15 +60,17 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// 1.9 since spec v1.32 (the `send` prop of `text_input` and the button target
 /// `panel:<id>#<node id>`, section 5.2);
 /// 1.10 since spec v1.33 (child pages, section 5.10, the `follow_end` prop and `panel` and `node`
-/// on `channel.create`).
+/// on `channel.create`);
+/// 1.11 since spec v1.34 (the `split` and `diff` nodes, `pick` on `button`, `report` on `tabs`,
+/// `home` on `text_input`, `follow_end` on a split's first pane and `new` on a child group).
 pub const HUB_VERSION: Version = Version {
     major: 1,
-    minor: 10,
+    minor: 11,
 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.33";
+pub const SPEC_VERSION: &str = "1.34";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -231,6 +233,7 @@ pub fn schema() -> serde_json::Value {
             "canvas_shapes": panel::LIMITS.canvas_shapes,
             "table_rows": panel::LIMITS.table_rows,
             "streams": panel::LIMITS.streams,
+            "diff_lines": panel::DIFF_LINES,
             "frame_bytes": panel::MAX_FRAME_BYTES,
             "frames_per_s": panel::MAX_STREAM_FPS,
             "message_nesting": panel::MAX_MESSAGE_NESTING,
@@ -376,7 +379,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.10"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.11"), Some(HUB_VERSION));
+        assert!(Version::parse("1.10").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.9").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.8").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.7").unwrap().served_by(HUB_VERSION));

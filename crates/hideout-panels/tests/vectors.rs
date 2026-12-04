@@ -84,7 +84,7 @@ fn every_panel_vector_matches_the_index() {
             other => panic!("{key}: result {other}"),
         }
     }
-    assert_eq!(checked, 75, "panel vectors in the index");
+    assert_eq!(checked, 83, "panel vectors in the index");
 }
 
 /// Whether a host with the page `page` keeps this list under it.

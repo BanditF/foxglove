@@ -125,7 +125,7 @@ pub(super) struct Children {
 }
 
 impl Children {
-    fn call(&mut self, module: &str, panel: &str, new: bool) -> u64 {
+    fn call(&mut self, module: &str, panel: &str, new: bool, group: Option<&str>) -> u64 {
         self.seq += 1;
         self.calls.push(ChildCall {
             seq: self.seq,
@@ -133,6 +133,7 @@ impl Children {
             params: UiChildOpen {
                 panel: panel.to_string(),
                 new: new.then_some(true),
+                group: group.map(str::to_string),
             },
         });
         self.seq
@@ -262,6 +263,11 @@ impl PanelHost {
 
     /// The user pressed New on the list of the page panel `parent`.
     pub fn new_child(&mut self, parent: &PanelKey) {
+        self.new_child_in(parent, None);
+    }
+
+    /// The user pressed New on the header of the list's group `group` (v1.34).
+    pub fn new_child_in(&mut self, parent: &PanelKey, group: Option<&str>) {
         if self.children.news.values().any(|k| k == parent) {
             return;
         }
@@ -276,7 +282,7 @@ impl PanelHost {
         if let Some(i) = self.index(parent) {
             self.panels[i].notice = None;
         }
-        let seq = self.children.call(&parent.module, &parent.panel, true);
+        let seq = self.children.call(&parent.module, &parent.panel, true, group);
         self.children.news.insert(seq, parent.clone());
     }
 
@@ -497,7 +503,7 @@ impl PanelHost {
             .retain(|c| c.module != key.module || c.params.panel != key.panel);
         let (phase, call) = match instance {
             Some(instance) => {
-                let seq = self.children.call(&key.module, &key.panel, false);
+                let seq = self.children.call(&key.module, &key.panel, false, None);
                 self.children.opens.insert(seq, key.clone());
                 self.panels[i].instance = instance;
                 (ChildPhase::Opening, seq)
