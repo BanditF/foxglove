@@ -272,6 +272,9 @@ fn setting_row(
             if r.changed() {
                 ui.data_mut(|d| d.insert_temp(id, text.clone()));
             }
+            if text != shown {
+                crate::card::unsent(ui, &r);
+            }
             if r.lost_focus() {
                 ui.data_mut(|d| d.remove::<String>(id));
                 if text != shown {
@@ -397,6 +400,9 @@ fn secret_row(
     }
     if r.changed() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    }
+    if !text.is_empty() {
+        crate::card::unsent(ui, &r);
     }
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if (save || enter) && !text.is_empty() {

@@ -1932,6 +1932,9 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
         d.secrets.set(d.key, &n.id, String::new());
         d.emit(&n.id, "submit", Value::String(text), false);
     } else {
+        if !text.is_empty() {
+            crate::card::unsent(ui, &r);
+        }
         d.secrets.set(d.key, &n.id, text);
     }
 }
@@ -2030,6 +2033,11 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
     // press of its button (v1.35).
     if !multiline && button.as_ref().is_some_and(|b| enter || b.clicked()) {
         r.request_focus();
+    }
+    // What this draw sends is no longer unsent, though the host empties the field only later.
+    let sends = enter || button.as_ref().is_some_and(egui::Response::clicked);
+    if !sends && !text.trim().is_empty() {
+        crate::card::unsent(ui, &r);
     }
     match button {
         None if enter => {

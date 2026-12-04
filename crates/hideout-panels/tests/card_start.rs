@@ -98,11 +98,19 @@ impl Window {
 
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.now += Duration::from_millis(100);
+        let modifiers = events
+            .iter()
+            .find_map(|e| match e {
+                egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or_default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(WIDE, HIGH),
             )),
+            modifiers,
             events,
             ..Default::default()
         };
@@ -153,7 +161,10 @@ impl Window {
         let b = update
             .nodes
             .iter()
-            .find(|(_, n)| n.role() == egui::accesskit::Role::TextInput)
+            .find(|(_, n)| {
+                use egui::accesskit::Role;
+                matches!(n.role(), Role::TextInput | Role::MultilineTextInput)
+            })
             .and_then(|(_, n)| n.bounds())
             .expect("a text field");
         egui::pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0)
@@ -173,6 +184,37 @@ impl Window {
 
     fn click(&mut self, at: egui::Pos2) {
         self.click_events(at);
+        self.settle();
+    }
+
+    /// Clicks into the text field and writes `text` there.
+    fn write(&mut self, text: &str) {
+        // A blinking caret asks for frames of its own.
+        self.ctx.style_mut(|s| s.visuals.text_cursor.blink = false);
+        let at = self.field();
+        self.click(at);
+        assert!(self.ctx.memory(|m| m.focused()).is_some());
+        if !text.is_empty() {
+            self.frame(vec![egui::Event::Text(text.into())]);
+            self.settle();
+        }
+    }
+
+    /// A card of 60 rows above the field at the end of the history.
+    fn card_above_field(&mut self) {
+        self.patch(json!([{"op": "insert", "node": "talk", "index": 40, "tree": card(60)}]));
+    }
+
+    fn key_press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        self.frame(vec![event(true)]);
+        self.frame(vec![event(false)]);
         self.settle();
     }
 
@@ -253,16 +295,6 @@ macro_rules! window {
             }
         }
     };
-}
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 fn history_and(card: Value) -> Vec<Value> {
@@ -486,33 +518,174 @@ fn field() -> Value {
     json!({"type": "text_input", "id": "message", "props": {"label": "Message"}})
 }
 
+fn composer() -> Value {
+    json!({"type": "text_input", "id": "message",
+        "props": {"label": "Message", "multiline": true, "send": "Send"}})
+}
+
+fn history_over(field: Value) -> Vec<Value> {
+    let mut all = lines("h", 40);
+    all.push(field);
+    all
+}
+
 #[test]
 fn a_card_waits_while_the_user_types_below_it() {
     for shape in [Area::Page, Area::Pane] {
         for escape in [true, false] {
-            let mut w = window!(shape, {
-                let mut all = lines("h", 40);
-                all.push(field());
-                all
-            });
-            // A blinking caret asks for frames of its own.
-            w.ctx.style_mut(|s| s.visuals.text_cursor.blink = false);
-            let at = w.field();
-            w.click(at);
-            assert!(w.ctx.memory(|m| m.focused()).is_some());
+            let mut w = window!(shape, history_over(field()));
+            w.write("half a thought");
             // Before the field, as an approval comes above the composer.
-            w.patch(json!([{"op": "insert", "node": "talk", "index": 40, "tree": card(60)}]));
+            w.card_above_field();
             assert!(w.at_end() && !w.shows("Run this command?"), "{:?}", w.seen);
             assert!(!w.again);
             if escape {
-                w.frame(vec![key_down(egui::Key::Escape)]);
-                w.settle();
+                w.key_press(egui::Key::Escape, egui::Modifiers::NONE);
             } else {
                 w.click(egui::pos2(WIDE / 4.0, 30.0));
             }
             assert!(w.shows("Run this command?"), "{escape}: {:?}", w.seen);
             assert!(!w.shows("Allow") && !w.again);
         }
+    }
+}
+
+#[test]
+fn an_empty_field_with_the_keyboard_does_not_hold_a_card() {
+    for shape in [Area::Page, Area::Pane] {
+        for empty in [field(), composer()] {
+            let mut w = window!(shape, history_over(empty));
+            w.write("");
+            w.card_above_field();
+            assert!(w.shows("Run this command?"), "{:?}", w.seen);
+            assert!(!w.shows("Allow") && !w.again);
+        }
+    }
+}
+
+#[test]
+fn a_card_that_follows_a_keyboard_send_shows_its_start() {
+    for shape in [Area::Page, Area::Pane] {
+        let mut w = window!(shape, history_over(composer()));
+        w.write("run it");
+        w.key_press(egui::Key::Enter, egui::Modifiers::COMMAND);
+        let sent = w.host.take_events();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            w.ctx.memory(|m| m.focused()).is_some(),
+            "the field keeps it"
+        );
+        w.card_above_field();
+        assert!(w.shows("Run this command?"), "{:?}", w.seen);
+        assert!(!w.shows("Allow") && !w.again);
+    }
+}
+
+#[test]
+fn tab_to_a_button_below_does_not_let_the_card_push_it_off_screen() {
+    for shape in [Area::Page, Area::Pane] {
+        let mut w = window!(shape, history_over(composer()));
+        w.write("half a thought");
+        w.card_above_field();
+        w.key_press(egui::Key::Tab, egui::Modifiers::NONE);
+        assert!(w.shows("Send") && w.at_end(), "{:?}", w.seen);
+        assert!(!w.shows("Run this command?") && !w.again);
+        w.key_press(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(w.shows("Run this command?"), "{:?}", w.seen);
+        assert!(!w.again);
+    }
+}
+
+#[test]
+fn a_focused_button_that_leaves_with_its_card_does_not_hold_the_next() {
+    let mut w = window!(Area::Page, lines("h", 40));
+    w.add(card(2));
+    // The area itself takes the keyboard first, then **Allow**.
+    for _ in 0..2 {
+        w.key_press(egui::Key::Tab, egui::Modifiers::NONE);
+    }
+    let focused = w.ctx.memory(|m| m.focused()).unwrap();
+    assert!(w.ctx.read_response(focused).unwrap().rect.height() < 40.0);
+    let mut next = second(25);
+    next["children"][1]["props"]["text"] = card(60)["children"][1]["props"]["text"].clone();
+    // A line between, so the new buttons don't take over the old one's place.
+    w.patch(json!([
+        {"op": "remove", "node": "ask"},
+        {"op": "insert", "node": "talk", "tree": label("between", "Ran")},
+        {"op": "insert", "node": "talk", "tree": next}]));
+    assert!(w.shows("And this one?"), "{:?}", w.seen);
+    assert!(!w.again);
+}
+
+#[test]
+fn a_card_waits_while_the_pointer_is_held_down() {
+    for shape in [Area::Page, Area::Pane] {
+        let mut w = window!(shape, lines("h", 40));
+        // Outside the area: a press inside it takes hold of the area itself.
+        let at = match shape {
+            Area::Page => egui::pos2(WIDE - 2.0, 2.0),
+            Area::Pane => egui::pos2(WIDE * 0.9, 300.0),
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        w.frame(vec![egui::Event::PointerMoved(at), button(true)]);
+        w.add(card(60));
+        assert!(!w.shows("Run this command?"), "{:?}", w.seen);
+        w.frame(vec![button(false)]);
+        w.settle();
+        assert!(w.shows("Run this command?"), "{:?}", w.seen);
+        assert!(!w.shows("Allow") && !w.again);
+    }
+}
+
+/// A card whose row of buttons reaches across the area.
+fn wide_card() -> Value {
+    let mut c = card(30);
+    let buttons: Vec<Value> = (0..40)
+        .map(|i| {
+            let label = format!("Answer number {i} {}", "m".repeat(i * 3 % 11));
+            json!({"type": "button", "id": format!("b{i}"), "props": {"label": label}})
+        })
+        .collect();
+    c["children"][2]["children"] = json!(buttons);
+    c
+}
+
+#[test]
+fn pressing_jump_to_latest_never_answers_a_card() {
+    for shape in [Area::Page, Area::Pane] {
+        let mut all = history_and(wide_card());
+        all.extend(lines("after", 30));
+        let mut w = window!(shape, all);
+        w.wheel(5000.0);
+        // Down in small steps until the chip lies on one of the card's buttons.
+        let mut both = None;
+        for _ in 0..400 {
+            let chip = w.painted(JUMP).map(|p| p.0.expand2(egui::vec2(4.0, 2.0)));
+            both = chip.and_then(|chip| {
+                w.placed
+                    .iter()
+                    .filter(|p| p.0.starts_with("Answer number"))
+                    .map(|p| p.1.intersect(chip))
+                    .find(|o| o.is_positive())
+            });
+            if both.is_some() {
+                break;
+            }
+            w.wheel(-12.0);
+        }
+        let at = both
+            .unwrap_or_else(|| panic!("the chip never met a button: {:?}", w.seen))
+            .center();
+        w.host.take_events();
+        w.click(at);
+        let sent = w.host.take_events();
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(w.at_end(), "{:?}", w.seen);
     }
 }
 

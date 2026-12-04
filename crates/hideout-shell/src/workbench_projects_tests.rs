@@ -296,6 +296,7 @@ fn a_waiting_cards_buttons_are_on_screen() {
             let whole = b.in_area("Deny");
             println!("{name} {tag}: whole {whole}");
             match name {
+                "waiting" if tag == "wide" => assert!(whole),
                 "waiting_cant_show" => assert!(whole, "{tag}"),
                 "waiting_long" | "waiting_partial" => assert!(!whole, "{name} {tag}"),
                 _ => {}

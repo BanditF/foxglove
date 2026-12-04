@@ -3,8 +3,9 @@
 //! its own, such as an approval. Following the end would open a long one at its buttons with its
 //! start scrolled off, so a newly shown card that the end would cut shows its start first. When
 //! it is answered the area follows the end again, unless the user has scrolled back past it.
-//! While the user types in a field of the area, the move waits. Away from its end the area offers
-//! "Jump to latest".
+//! The move waits while the keyboard is in a field of the area that holds unsent text, or on a
+//! control there that it would take off screen. Away from its end the area offers "Jump to
+//! latest".
 
 use hideout_contract::panel::Node;
 use std::collections::HashSet;
@@ -29,6 +30,8 @@ pub(crate) struct Cards {
     jump: bool,
     /// The draw under way goes to the end.
     jumping: bool,
+    /// The focused control a card last waited for.
+    waited: Option<egui::Id>,
 }
 
 impl Cards {
@@ -111,22 +114,54 @@ pub(crate) struct Drawn {
     pub top: f32,
 }
 
-/// Whether the keyboard is in a text field of the area's content.
-fn typing(ui: &egui::Ui, drawn: &Drawn) -> bool {
-    let ctx = ui.ctx();
-    ctx.memory(|m| m.focused()).is_some_and(|id| {
-        egui::TextEdit::load_state(ctx, id).is_some()
-            && ctx.read_response(id).is_some_and(|r| {
-                let at = r.rect.center();
-                r.layer_id == ui.layer_id()
-                    && drawn.view.x_range().contains(at.x)
-                    && (drawn.top..=drawn.top + drawn.content).contains(&at.y)
-            })
-    })
+/// Where [`unsent`] leaves the field it noted.
+const UNSENT: &str = "hideout.unsent";
+
+type Noted = (u64, egui::LayerId, egui::Rect);
+
+/// A text field that holds unsent text calls this as it draws: while it has the keyboard, a card
+/// of its area waits.
+pub(crate) fn unsent(ui: &egui::Ui, field: &egui::Response) {
+    if field.has_focus() {
+        let noted: Noted = (ui.ctx().cumulative_frame_nr(), field.layer_id, field.rect);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new(UNSENT), noted));
+    }
 }
 
-/// "Jump to latest" over the bottom edge of an area that is away from its end, in the words a
-/// stream uses (UX17).
+/// Whether `rect`, drawn in `layer`, is part of the area's content.
+fn inside(ui: &egui::Ui, drawn: &Drawn, layer: egui::LayerId, rect: egui::Rect) -> bool {
+    let at = rect.center();
+    layer == ui.layer_id()
+        && drawn.view.x_range().contains(at.x)
+        && (drawn.top..=drawn.top + drawn.content).contains(&at.y)
+}
+
+/// Whether the keyboard is in a field of the area, drawn this frame, that holds unsent text.
+fn typing(ui: &egui::Ui, drawn: &Drawn) -> bool {
+    let now = ui.ctx().cumulative_frame_nr();
+    ui.ctx()
+        .data(|d| d.get_temp::<Noted>(egui::Id::new(UNSENT)))
+        .is_some_and(|(frame, layer, rect)| frame == now && inside(ui, drawn, layer, rect))
+}
+
+/// The focused control of the area, other than a text field, that showing the area from `start`
+/// would take off screen: a key would still press it there.
+fn left_behind(ui: &egui::Ui, drawn: &Drawn, start: f32) -> Option<egui::Id> {
+    let ctx = ui.ctx();
+    let id = ctx.memory(|m| m.focused())?;
+    if egui::TextEdit::load_state(ctx, id).is_some() {
+        return None;
+    }
+    // The area itself takes the keyboard too, and presses nothing.
+    let r = ctx.read_response(id).filter(|r| r.sense.senses_click())?;
+    let (top, bottom) = (r.rect.top() - drawn.top, r.rect.bottom() - drawn.top);
+    let off = top < start - 0.5 || bottom > start + drawn.view.height() + 0.5;
+    (off && inside(ui, drawn, r.layer_id, r.rect)).then_some(id)
+}
+
+/// "Jump to latest" in the bottom right corner of an area that is away from its end, in the words
+/// a stream uses (UX17). Rows of buttons start at the left, so it mostly covers margin.
 fn latest(ui: &mut egui::Ui, cards: &mut Cards, drawn: &Drawn) {
     if drawn.content - drawn.offset - drawn.view.height() <= 4.0 {
         return;
@@ -136,7 +171,7 @@ fn latest(ui: &mut egui::Ui, cards: &mut Cards, drawn: &Drawn) {
     let place = egui::UiBuilder::new()
         .id_salt(("hideout.latest", drawn.area))
         .max_rect(drawn.view.shrink(4.0))
-        .layout(egui::Layout::bottom_up(egui::Align::Center));
+        .layout(egui::Layout::bottom_up(egui::Align::Max));
     let chip = egui::Button::new("Jump to latest").fill(fill).stroke(edge);
     if ui.new_child(place).add(chip).clicked() {
         cards.jump = true;
@@ -193,8 +228,8 @@ fn pick(
         .asked
         .take()
         .is_some_and(|t| t == crate::sections::SETTINGS_ID || rects.contains_key(&t));
-    // A move would take the field being typed in off screen, or a control from under a pressed
-    // pointer: the card waits, unseen, until the user leaves it.
+    // A move would take unsent text being typed off screen, or a control from under a pressed
+    // pointer: the card waits, unseen, until the user is done.
     let held = typing(ui, drawn) || ctx.input(|i| i.pointer.any_down());
     let mut first = None;
     for id in &cards.pending {
@@ -212,10 +247,19 @@ fn pick(
         // The end would cut its start off, and shows some of it or stops just short of it.
         let cut = at_end && start < end - 0.5 && stop > end - view;
         if first.is_none() && !held && cut {
-            first = Some(id.clone());
+            first = Some((id.clone(), start));
         }
     }
-    if let Some(id) = first.filter(|_| !asked) {
+    if let Some((id, start)) = first.filter(|_| !asked) {
+        if let Some(control) = left_behind(ui, drawn, start) {
+            // One more frame the first time: a control that has just left the tree loses the
+            // focus only after this one.
+            if cards.waited.replace(control) != Some(control) {
+                ctx.request_repaint();
+            }
+            return;
+        }
+        cards.waited = None;
         cards.seen.insert(id.clone());
         cards.show = Some(id);
         cards.reading = None;

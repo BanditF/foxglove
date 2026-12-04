@@ -1446,9 +1446,10 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   `button`s of its own) that
   is new and would be cut at its start by the end is shown from its
   start instead, once; when it is gone the hub follows the end again, unless the user scrolled
-  back past where the card was shown. While the keyboard is in a text field of that area, the
-  card waits: it is brought up when the focus leaves the field. Away from its end, the area
-  offers **Jump to latest** at its bottom edge. A page that was at its end when it
+  back past where the card was shown. While the keyboard is in a text field of that area that
+  holds unsent text, or on a control there that the move would take off screen, or while a
+  pointer button is down, the card waits: it is brought up once that is over. Away from its end,
+  the area offers **Jump to latest** in its bottom right corner. A page that was at its end when it
   was hidden comes back at its new end; otherwise it comes back where it was. (v1.34) It may also be on the first child of the
   page's `split`: that pane follows its end. A value that isn't a boolean, or the prop on any
   other node or slot, is `ui.prop`. So a module sends it on the root only to `hub` 1.10 or
