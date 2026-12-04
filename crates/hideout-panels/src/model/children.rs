@@ -282,7 +282,9 @@ impl PanelHost {
         if let Some(i) = self.index(parent) {
             self.panels[i].notice = None;
         }
-        let seq = self.children.call(&parent.module, &parent.panel, true, group);
+        let seq = self
+            .children
+            .call(&parent.module, &parent.panel, true, group);
         self.children.news.insert(seq, parent.clone());
     }
 

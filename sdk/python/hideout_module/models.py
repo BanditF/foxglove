@@ -10,8 +10,8 @@ from typing import Any, ClassVar, Literal, Optional, Union
 
 from ._model import Model
 
-HUB = '1.10'
-SPEC = '1.33'
+HUB = '1.11'
+SPEC = '1.34'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -677,10 +677,12 @@ class UiChildOpen(Model):
     """`ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`
 (`<parent>.<child>`), or with `new: true` a new child of the page `panel`."""
 
+    group: Optional[str] = None
     new: Optional[bool] = None
     panel: str
 
     FIELDS: ClassVar[dict] = {
+        'group': ('group', ('opt', 'str')),
         'new': ('new', ('opt', 'bool')),
         'panel': ('panel', 'str'),
     }
@@ -706,12 +708,14 @@ class ChildGroup(Model):
     """A titled group of rows in a child list (v1.33, §5.10)."""
 
     id: str
+    new: Optional[str] = None
     note: Optional[str] = None
     rows: list[ChildRow]
     title: str
 
     FIELDS: ClassVar[dict] = {
         'id': ('id', 'str'),
+        'new': ('new', ('opt', 'str')),
         'note': ('note', ('opt', 'str')),
         'rows': ('rows', ('list', ('ref', 'ChildRow'))),
         'title': ('title', 'str'),

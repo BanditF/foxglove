@@ -403,7 +403,9 @@ fn check_split(slot: Slot, place: Place, node: &Node) -> Result<(), String> {
         .get("hide")
         .is_some_and(|v| !short_words(v, SPLIT_HIDE_CHARS))
     {
-        return Err(format!("hide is up to {SPLIT_HIDE_CHARS} characters of words"));
+        return Err(format!(
+            "hide is up to {SPLIT_HIDE_CHARS} characters of words"
+        ));
     }
     Ok(())
 }

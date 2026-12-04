@@ -142,7 +142,14 @@ fn page_tree(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> 
     });
     if !stopped(host) {
         let view = host.view_mut(key);
-        keep_place(ui, &mut view.scroll, &mut view.at_end, &root, follow, &output);
+        keep_place(
+            ui,
+            &mut view.scroll,
+            &mut view.at_end,
+            &root,
+            follow,
+            &output,
+        );
     }
     let mut report = output.inner;
     report.panicked |= header_panicked;
@@ -589,7 +596,14 @@ impl Draw<'_> {
         let area = placed(area, kept, follow);
         let output = area.show(ui, |ui| body(ui, self));
         let view = &mut *self.view;
-        keep_place(ui, &mut view.scroll, &mut view.at_end, &n.id, follow, &output);
+        keep_place(
+            ui,
+            &mut view.scroll,
+            &mut view.at_end,
+            &n.id,
+            follow,
+            &output,
+        );
     }
 }
 
@@ -1501,7 +1515,12 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
         let due = d.view.on_screen && d.view.reported.get(&n.id) != Some(&appeared);
         if (clicked && pick != chosen) || due {
             d.view.reported.insert(n.id.clone(), appeared);
-            d.emit(&n.id, "tab", Value::String(n.children[pick].id.clone()), false);
+            d.emit(
+                &n.id,
+                "tab",
+                Value::String(n.children[pick].id.clone()),
+                false,
+            );
         }
     }
     ui.separator();

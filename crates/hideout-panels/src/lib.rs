@@ -53,10 +53,10 @@ pub use model::{
 };
 pub use render::{key_chip, page_ui, panel_ui, DrawReport, Glance, Go};
 pub use sections::page_sections_ui;
+pub use split::FIRST_MIN;
 pub use streams::{Look, StreamAct, StreamCommand, StreamKey, Streams};
 pub use tray::{
     tile_ui, tile_ui_at, tiles_grid_ui, tray_panel_ui, TileAnnouncer, TilePhase, TileReport,
     TrayAction, TrayLayout,
 };
-pub use split::FIRST_MIN;
 pub use view::{SplitView, ViewState};

@@ -335,6 +335,35 @@ fn ctrl_n_makes_a_page_and_starts_in_its_composer() {
 }
 
 #[test]
+fn a_groups_new_asks_for_a_page_in_that_group() {
+    let mut w = Win::listed("column-group-new");
+    let long = "New conversation in this folder";
+    let mut grouped = rows();
+    grouped["groups"][0]["new"] = json!("New here");
+    grouped["groups"][1]["title"] = json!("A project folder with a long name");
+    grouped["groups"][1]["new"] = json!(long);
+    w.router.push(list(grouped));
+    w.frames(vec![]);
+    w.press(Role::Button, "+ New here");
+    let call = w.calls().pop().expect("New is asked");
+    assert_eq!(call.params.panel, "chat");
+    assert_eq!(call.params.new, Some(true));
+    assert_eq!(call.params.group.as_deref(), Some("now"));
+    w.answer(call.seq, Some("c9"), "New talk");
+    assert_eq!(w.active(), child("c9"));
+    // A folded group keeps its New; words that don't fit beside the title go under it.
+    w.press(Role::Button, "A project folder with a long name");
+    w.press(Role::Button, &format!("+ {long}"));
+    let call = w.calls().pop().expect("New is asked");
+    assert_eq!(call.params.group.as_deref(), Some("all"));
+    w.answer(call.seq, Some("c10"), "Another talk");
+    // The list's own New names no group.
+    w.press(Role::Button, "+ New conversation");
+    assert_eq!(w.calls().pop().expect("New is asked").params.group, None);
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
 fn ctrl_n_does_nothing_without_a_new_button() {
     let mut w = Win::listed("column-no-new");
     let mut quiet = rows();
@@ -477,6 +506,88 @@ fn a_removed_apps_choices_go_with_it() {
     w.hub.keep_column();
     let p = w.hub.shared.prefs.lock().unwrap().column.clone();
     assert!(p.folded.is_empty() && p.last.is_empty(), "{p:?}");
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+/// A made-up conversation page with its changes beside it, as a child page's tree (v1.34).
+fn two_panes() -> Value {
+    let talk: Vec<Value> = (1..14)
+        .map(|i| {
+            json!({"type": "text", "id": format!("m{i}"),
+                "props": {"text": format!("Message {i}: please tidy the greeting.")}})
+        })
+        .chain([
+            json!({"type": "button", "id": "choose", "props": {"label": "Choose folder\u{2026}",
+                "pick": "folder"}}),
+            json!({"type": "text_input", "id": "say",
+                "props": {"multiline": true, "send": "Send", "home": true}}),
+        ])
+        .collect();
+    let lines = json!([
+        ["same", "fn greet(name: &str) {"],
+        ["del", "    println!(\"hi {name}\");"],
+        ["add", "    println!(\"Hello, {name}.\");"],
+        [
+            "add",
+            "\tlog(name); // a long line that runs far past the edge of the pane and is cut"
+        ],
+        ["same", "}"],
+        ["gap", ""],
+        ["same", "fn main() {"],
+        ["add", "    greet(\"fox\u{202e}\");"],
+        ["same", "}"]
+    ]);
+    json!({"type": "split", "id": "panes",
+        "props": {"name": "Resize side panes", "hide": "side panes"}, "children": [
+        {"type": "column", "id": "talk", "props": {"title": "Conversation", "follow_end": true},
+            "children": talk},
+        {"type": "tabs", "id": "side", "props": {"label": "Project"}, "children": [
+            {"type": "column", "id": "changes", "props": {"title": "Changes"}, "children": [
+                {"type": "text", "id": "file", "props": {"text": "src/greet.rs", "mono": true}},
+                {"type": "diff", "id": "d",
+                    "props": {"name": "Changes in greet.rs", "start": [12, 12], "lines": lines}}]},
+            {"type": "column", "id": "files", "props": {"title": "Files"}, "children": [
+                {"type": "text", "id": "none", "props": {"text": "greet.rs"}}]}]}]})
+}
+
+/// Headless pictures of a split page with a diff at 100% and 150% (`HIDEOUT_REVIEW_DIR`, files
+/// `built-split-*.png`).
+#[test]
+fn renders_a_split_page_with_a_diff_for_review() {
+    let mut w = Win::listed("split-png");
+    let mut grouped = rows();
+    grouped["groups"][0]["new"] = json!("New here");
+    grouped["groups"][1]["title"] = json!("example-project");
+    grouped["groups"][1]["note"] = json!("X:\\example\\project");
+    grouped["groups"][1]["new"] = json!("New conversation");
+    w.router.push(list(grouped));
+    w.frames(vec![]);
+    w.press(Role::ListItem, TAX);
+    let call = w.calls().pop().expect("asked for");
+    w.router.push(Inbound::ChildOpened {
+        module: M.into(),
+        seq: call.seq,
+        result: Ok(ChildOpened {
+            child: None,
+            title: "Tax notes".into(),
+            tree: serde_json::from_value(two_panes()).unwrap(),
+        }),
+    });
+    w.frames(vec![]);
+    assert!(w.has(Role::Splitter, "Resize side panes"));
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (width, kind) in [(1280, "wide"), (900, "narrow")] {
+            for (scale, at) in [(1.0_f32, 100), (1.5, 150)] {
+                let size = ((width as f32 * scale) as u32, (640.0 * scale) as u32);
+                if let Some(rgba) =
+                    rasterise_scaled(theme, scale, size, settled(), |c| w.hub.frame(c))
+                {
+                    let name = format!("built-split-{kind}-{at}-{tag}.png");
+                    save_png(&name, size.0, size.1, rgba);
+                }
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&w.dir);
 }
 

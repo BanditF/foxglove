@@ -135,7 +135,10 @@ fn line(ui: &mut Ui, font: &FontId, gutter: &str, text: &str, said: &str, kind: 
         ..Default::default()
     };
     let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let height = galley.size().y.max(ui.text_style_height(&TextStyle::Monospace));
+    let height = galley
+        .size()
+        .y
+        .max(ui.text_style_height(&TextStyle::Monospace));
     let (rect, r) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let enabled = ui.is_enabled();
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, enabled, said));

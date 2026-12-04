@@ -9,7 +9,9 @@ use crate::render::{self, DrawReport};
 use crate::view::ViewState;
 use egui::{Align, Key, Layout, Rect, Sense, Ui, UiBuilder, Vec2};
 use hideout_contract::module::clean_line;
-use hideout_contract::panel::{page_split, Node, SPLIT_HIDE_CHARS, SPLIT_RATIO, SPLIT_RATIO_DEFAULT};
+use hideout_contract::panel::{
+    page_split, Node, SPLIT_HIDE_CHARS, SPLIT_RATIO, SPLIT_RATIO_DEFAULT,
+};
 use serde_json::Value;
 
 /// A page narrower than this shows one pane at a time (logical px).
@@ -154,7 +156,14 @@ fn pane(
 
 /// The handle between the panes: dragged, or moved by the arrow keys while it has the focus.
 /// Returns the share the user asked for.
-fn handle(ui: &mut Ui, key: &PanelKey, split: &Split, rect: Rect, page: Rect, share: f64) -> Option<f64> {
+fn handle(
+    ui: &mut Ui,
+    key: &PanelKey,
+    split: &Split,
+    rect: Rect,
+    page: Rect,
+    share: f64,
+) -> Option<f64> {
     let id = render::node_salt(key, &split.id).with("handle");
     let r = ui.interact(rect, id, Sense::click_and_drag());
     let (low, high) = SPLIT_RATIO;
@@ -196,12 +205,11 @@ fn handle(ui: &mut Ui, key: &PanelKey, split: &Split, rect: Rect, page: Rect, sh
     });
     let active = r.hovered() || r.dragged() || r.has_focus();
     let stroke = if active {
-        egui::Stroke::new(3.0, ui.visuals().selection.bg_fill)
+        egui::Stroke::new(3.0_f32, ui.visuals().selection.bg_fill)
     } else {
         ui.visuals().widgets.noninteractive.bg_stroke
     };
-    ui.painter()
-        .vline(rect.center().x, rect.y_range(), stroke);
+    ui.painter().vline(rect.center().x, rect.y_range(), stroke);
     if r.hovered() || r.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -265,7 +273,13 @@ pub(crate) fn page(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawRep
         let mut first = region(ui, below(page), "first");
         pane(host, &mut first, key, &split, 0, &mut report);
         let label = format!("Show {}", split.hide);
-        if toggle(ui, strip(page), &label, &format!("{}#show", split.id), &mut report) {
+        if toggle(
+            ui,
+            strip(page),
+            &label,
+            &format!("{}#show", split.id),
+            &mut report,
+        ) {
             state.hidden = false;
             changed = true;
             ui.ctx().request_repaint();
@@ -286,7 +300,13 @@ pub(crate) fn page(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawRep
             ui.ctx().request_repaint();
         }
         let label = format!("Hide {}", split.hide);
-        if toggle(ui, strip(side), &label, &format!("{}#hide", split.id), &mut report) {
+        if toggle(
+            ui,
+            strip(side),
+            &label,
+            &format!("{}#hide", split.id),
+            &mut report,
+        ) {
             state.hidden = true;
             state.shown = 0;
             changed = true;
@@ -302,7 +322,11 @@ pub(crate) fn page(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawRep
     view.restore = false;
     view.compose = false;
     // A `page#<node>` that names the split or the page itself has nothing to scroll to.
-    if view.focus.as_deref().is_some_and(|f| f == split.id || f == split.root) {
+    if view
+        .focus
+        .as_deref()
+        .is_some_and(|f| f == split.id || f == split.root)
+    {
         view.focus = None;
     }
     ui.allocate_rect(page, Sense::hover());

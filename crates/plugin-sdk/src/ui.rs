@@ -74,7 +74,12 @@ pub enum Line {
 
 /// A `diff` node (§5.2, v1.34, `hub` 1.11): `name` is its accessible name, `start` the first
 /// line's numbers in the old and new file. At most 400 lines and the node text cap.
-pub fn diff_lines(id: &str, name: &str, start: Option<(u32, u32)>, lines: &[(Line, &str)]) -> Value {
+pub fn diff_lines(
+    id: &str,
+    name: &str,
+    start: Option<(u32, u32)>,
+    lines: &[(Line, &str)],
+) -> Value {
     let lines: Vec<Value> = lines
         .iter()
         .map(|(kind, text)| {
@@ -571,7 +576,9 @@ mod tests {
             "side panes",
             follow_end(column(
                 "talk",
-                vec![home(json!({"type": "text_input", "id": "say", "props": {}}))],
+                vec![home(
+                    json!({"type": "text_input", "id": "say", "props": {}}),
+                )],
             )),
             column(
                 "side",

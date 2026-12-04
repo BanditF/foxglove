@@ -372,7 +372,10 @@ fn a_folder_button_sends_the_chosen_folder_and_no_click() {
     let (p, asked) = picker(Some(FOLDER));
     page.host.folder_picker = Some(p);
     page.settle();
-    assert!(asked.lock().unwrap().is_empty(), "no picker without a press");
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "no picker without a press"
+    );
     page.click("choose");
     assert_eq!(page.sent(), [("picked".to_string(), json!(FOLDER))]);
     assert_eq!(
@@ -402,9 +405,11 @@ fn reporting_tabs_tell_the_tab_once_per_sight_and_each_pick() {
     let tree = column(
         "root",
         "T",
-        vec![json!({"type": "tabs", "id": "views", "props": {"report": true}, "children": [
+        vec![
+            json!({"type": "tabs", "id": "views", "props": {"report": true}, "children": [
             column("files", "Files", lines("a", 1)),
-            column("notes", "Notes", lines("b", 1))]})],
+            column("notes", "Notes", lines("b", 1))]}),
+        ],
     );
     let Some(mut page) = Page::new(600.0, tree) else {
         return;
