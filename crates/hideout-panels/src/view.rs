@@ -36,6 +36,8 @@ pub struct ViewState {
     /// A `follow_end` page (v1.33) was at its end at the last draw: it opens at the new end,
     /// not at the kept offset.
     pub at_end: bool,
+    /// The cards of the following area that wait for their buttons.
+    pub(crate) cards: crate::card::Cards,
     /// Values the user set that wait for the module's answer to their `ui.event` (§5.3). Drawn
     /// in place of the tree's value; a refusal drops them.
     pub optimistic: HashMap<String, Value>,
@@ -92,6 +94,7 @@ impl ViewState {
         self.split.retain(|k, _| ids.contains(k.as_str()));
         self.panes.retain(|k, _| ids.contains(k.as_str()));
         self.reported.retain(|k, _| ids.contains(k.as_str()));
+        self.cards.retain(&ids);
         self.optimistic.clear();
         self.restore = true;
     }

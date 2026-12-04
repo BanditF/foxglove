@@ -703,6 +703,32 @@ fn set_theme(ctx: &egui::Context, choice: ThemeChoice) {
     });
 }
 
+/// The header's icon, title and state line, in the room its right end leaves. A title that
+/// doesn't fit is cut with an ellipsis (whole on hover) and leaves the state line up to half.
+fn header_title(ui: &mut egui::Ui, t: &Tokens, look: &Look) {
+    ui.label(egui::RichText::new(look.icon).size(16.0).color(c(t.text)));
+    let line = look.state_line();
+    let room = ui.available_width();
+    let state = line.as_ref().map_or(0.0, |line| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(line.clone(), font, Color32::PLACEHOLDER));
+        galley.size().x + ui.spacing().item_spacing.x
+    });
+    ui.scope(|ui| {
+        ui.set_max_width((room - state).max(room / 2.0));
+        let title = egui::RichText::new(&look.title)
+            .size(16.0)
+            .strong()
+            .color(c(t.text));
+        ui.add(egui::Label::new(title).truncate());
+    });
+    if let Some(line) = line {
+        let stopped = matches!(look.state, TabState::Stopped(_));
+        let col = if stopped { t.danger } else { t.text_muted };
+        ui.add(egui::Label::new(egui::RichText::new(line).color(c(col))).truncate());
+    }
+}
+
 fn c(rgb: Rgb) -> Color32 {
     Color32::from_rgb(rgb.0, rgb.1, rgb.2)
 }
@@ -2934,20 +2960,7 @@ impl Hub {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     self.show_list_button(ui);
-                    if let Some(look) = &look {
-                        ui.label(egui::RichText::new(look.icon).size(16.0).color(c(t.text)));
-                        ui.label(
-                            egui::RichText::new(&look.title)
-                                .size(16.0)
-                                .strong()
-                                .color(c(t.text)),
-                        );
-                        if let Some(line) = look.state_line() {
-                            let stopped = matches!(look.state, TabState::Stopped(_));
-                            let col = if stopped { t.danger } else { t.text_muted };
-                            ui.label(egui::RichText::new(line).color(c(col)));
-                        }
-                    }
+                    // The right end first, so a long title is cut short of it.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // More: what the tab's own menu held (the rail has no menu).
                         if let Some(i) = active {
@@ -2978,6 +2991,14 @@ impl Hub {
                         for item in status::visible(&items, &[]).iter().rev() {
                             let col = if item.problem { t.danger } else { t.text_muted };
                             ui.label(egui::RichText::new(&item.text).color(c(col)));
+                        }
+                        if let Some(look) = &look {
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    header_title(ui, t, look);
+                                },
+                            );
                         }
                     });
                 });

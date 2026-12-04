@@ -174,6 +174,34 @@ impl Bench {
         Some((b.x0, b.y0, b.x1, b.y1))
     }
 
+    /// `(left, top, right, bottom)` of the first node that reads `words`.
+    fn words_at(&self, words: &str) -> Option<(f64, f64, f64, f64)> {
+        let update = self.out.platform_output.accesskit_update.as_ref()?;
+        let b = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some(words) || n.value() == Some(words))
+            .find_map(|(_, n)| n.bounds())?;
+        Some((b.x0, b.y0, b.x1, b.y1))
+    }
+
+    /// Turns the wheel to the end with the pointer at `at`, and lets the scroll come to rest.
+    fn scroll_down(&mut self, at: (f32, f32)) {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let events = vec![
+            Event::PointerMoved(egui::pos2(at.0, at.1)),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -100_000.0),
+                modifiers: Default::default(),
+            },
+        ];
+        self.out = self.ctx.run(input(w, h, events), |c| self.hub.frame(c));
+        for _ in 0..15 {
+            self.frames();
+        }
+    }
+
     fn inside(&self, label: &str) -> bool {
         self.bounds(label).is_some_and(|(x0, y0, x1, y1)| {
             x0 >= 0.0 && y0 >= 0.0 && x1 <= f64::from(self.size.0) && y1 <= f64::from(self.size.1)
@@ -236,7 +264,25 @@ fn stop_run_and_the_cards_buttons_are_inside_the_window() {
             "card_too_long",
             "card_unbroken",
         ] {
-            let b = shown(&format!("card-{name}-{tag}"), name, size);
+            let mut b = shown(&format!("card-{name}-{tag}"), name, size);
+            // A card the window can't hold opens at its start, its buttons further down.
+            let title = "Claude wants to run a command";
+            let at = b.words_at(title).unwrap_or_else(|| panic!("{name} {tag}"));
+            assert!(
+                at.1 >= 0.0 && at.3 <= f64::from(size.1),
+                "{name} {tag}: the start, {at:?}"
+            );
+            let whole = b.inside("Deny");
+            println!("{name} {tag}: whole {whole}");
+            match name {
+                "card_short" => assert!(whole, "{tag}"),
+                "card_4k" | "card_too_long" => assert!(!whole, "{name} {tag}"),
+                _ => {}
+            }
+            if !whole {
+                assert!(!b.inside("Allow"), "{name} {tag}");
+                b.scroll_down((at.0 as f32 + 5.0, at.3 as f32 + 40.0));
+            }
             assert!(b.inside("Deny"), "{name} {tag}: {:?}", b.bounds("Deny"));
             assert_eq!(
                 b.inside("Allow"),
