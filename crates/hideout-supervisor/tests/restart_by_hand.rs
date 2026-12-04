@@ -105,17 +105,29 @@ fn a_failed_check_leaves_the_running_copy_and_a_passing_one_restarts_it() {
     sup.restart_now(ID);
     assert_eq!(fact(&h, "state"), Value::String("running".into()));
     assert!(!sup.prepared_held(ID));
-    let line = fact(&h, "restart_refused");
-    let line = line.as_str().expect("a line says why");
-    assert!(
-        [
-            words::restart_refused("Foxglove"),
-            words::restart_refused_needs_ok("Foxglove")
-        ]
-        .iter()
-        .any(|l| l == line),
-        "{line}"
+    assert_eq!(
+        fact(&h, "restart_refused"),
+        Value::String(words::restart_refused("Foxglove"))
     );
+
+    // There, but held open by the build that writes it: the same line, never "needs your OK".
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _writing = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&exe)
+            .unwrap();
+        sup.restart_now(ID);
+        assert_eq!(fact(&h, "state"), Value::String("running".into()));
+        assert!(!sup.prepared_held(ID));
+        assert_eq!(
+            fact(&h, "restart_refused"),
+            Value::String(words::restart_refused("Foxglove"))
+        );
+    }
 
     // It is back, rebuilt: the check passes, the program is pinned and the running copy is
     // asked to stop. No exit is fed, so nothing is ever launched.

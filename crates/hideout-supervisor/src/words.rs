@@ -1008,7 +1008,7 @@ pub fn restart_refused_needs_ok(name: &str) -> String {
 
 /// The same, when developer mode or the app's dev folder no longer keeps its rebuilds.
 pub fn restart_refused_not_kept(name: &str) -> String {
-    format!("Hideout no longer keeps {name}'s rebuilds, so the running copy stays. Choose Turn off under More actions, then turn it on again.")
+    format!("Hideout no longer keeps {name}'s rebuilds, so the running copy stays. Check developer mode and the app's folder in Settings > Developer.")
 }
 
 // ---- A turn-off that changes how a running app is contained (#1451) ----------------------------
@@ -1791,7 +1791,7 @@ mod tests {
             restart_refused_not_kept("hello"),
         ] {
             assert!(s.contains("the running copy stays"), "{s:?}");
-            assert!(s.contains("hoose "), "{s:?}");
+            assert!(s.contains("hoose ") || s.contains("Check "), "{s:?}");
             let low = s.to_lowercase();
             for no in ["module", "provider", "runner", "grant", "hash", "manifest"] {
                 assert!(!low.contains(no), "{no} in {s:?}");

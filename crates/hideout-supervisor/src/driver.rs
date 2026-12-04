@@ -1053,6 +1053,15 @@ pub enum NoRestart {
 /// registry; fails closed. The error is the reason and its log text.
 pub fn restart_preflight(reg: &Registry, id: &str) -> Result<crate::pin::Pin, (NoRestart, String)> {
     if reg.binding_void(id).is_some() {
+        // `binding_void` answers the same for a program that is not there or can't be read just
+        // now (a build under way). That one needs no OK, and turning the app off would only stop
+        // the running copy.
+        if let Err(why) = reg.current_program(id) {
+            return Err((
+                NoRestart::Failed,
+                format!("the program can't be read: {why:?}"),
+            ));
+        }
         return Err((NoRestart::NeedsOk, "the program needs your OK".into()));
     }
     if let Err(why) = rebuild_gate(reg, id, None, "") {
