@@ -751,3 +751,49 @@ fn a_reply_being_written_shows_bullets_with_copy_beside_them() {
     assert!(top("\u{2022} two") > top("\u{2022} one"));
     assert!((top("\u{2022} one") - top("Copy")).abs() < 8.0);
 }
+
+/// A status line stands level with its label, whatever height the theme gives controls (#1694).
+#[test]
+fn a_status_line_stands_level_with_its_label() {
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        return;
+    };
+    let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "room", "slot": "page", "title": "Room", "icon": "x", "tree":
+            {"type": "value", "id": "state",
+             "props": {"label": "Reply", "value": "Reply finished", "live": true}}}]}))
+    .unwrap();
+    let mut h = PanelHost::default();
+    assert!(h.register(M, "Room", None, &params).is_empty());
+    let room = PanelKey::new(M, "room");
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    ctx.style_mut(|s| s.spacing.interact_size.y = 32.0);
+    ctx.enable_accesskit();
+    let mut out = egui::FullOutput::default();
+    for _ in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page_ui(&mut h, ui, &room, false);
+            });
+        });
+    }
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let middle = |words: &str| {
+        let r = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(words) || n.value() == Some(words))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("no {words:?}"));
+        (r.y0 + r.y1) / 2.0
+    };
+    assert!((middle("Reply") - middle("Reply finished")).abs() < 2.0);
+}

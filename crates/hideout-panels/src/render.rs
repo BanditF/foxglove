@@ -788,6 +788,13 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             ui.label(toned(ui, &p, RichText::new(text)));
         }
         "value" => {
+            // `live`: a status line, polite, announced when its words change (#1142).
+            let live = p.get("live").and_then(Value::as_bool).unwrap_or(false);
+            // A status line is one line of text: its row takes no control's height, so its
+            // words stand level with the label.
+            if live {
+                ui.spacing_mut().interact_size.y = 0.0;
+            }
             ui.horizontal_wrapped(|ui| {
                 if !label.is_empty() {
                     ui.label(RichText::new(&label).weak());
@@ -800,8 +807,6 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         tone: s(&p, "tone").map(String::from),
                     });
                 }
-                // `live`: a status line, polite, announced when its words change (#1142).
-                let live = p.get("live").and_then(Value::as_bool).unwrap_or(false);
                 // A reading is drawn large; a status line is a sentence, at the text's size.
                 let text = if live {
                     RichText::new(value)
