@@ -119,6 +119,27 @@ pub fn home(mut field: Value) -> Value {
     field
 }
 
+/// A `text_input` with the hub's own send button beside it, labelled `words` (§5.2, v1.32).
+/// On a field of one line it needs `hub` 1.12 (v1.35); an older hub refuses the whole panel.
+pub fn send(mut field: Value, words: &str) -> Value {
+    field["props"]["send"] = json!(words);
+    field
+}
+
+/// A streamed `text` or `markdown` node whose box is `rows` lines high, 6 to 60 (§5.4, v1.35,
+/// `hub` 1.12).
+pub fn stream_rows(mut node: Value, rows: u8) -> Value {
+    node["props"]["rows"] = json!(rows);
+    node
+}
+
+/// A `tabs` node whose children **Alt+1** to **Alt+9** show (§5.2, v1.35, `hub` 1.12); one per
+/// panel.
+pub fn keyed(mut tabs: Value) -> Value {
+    tabs["props"]["keys"] = Value::Bool(true);
+    tabs
+}
+
 /// The data of a refused `ui.child.open` that says the thing is gone (§5.10): the hub shows
 /// `reason` on the page with its own **Close tab** button.
 pub fn child_gone(reason: &str) -> Value {
@@ -133,7 +154,8 @@ pub enum Press {
     /// `page`, `page#<node>`, `settings`, `apps`, `panel:<id>` or `panel:<id>#<node>`: the hub
     /// opens it without a round trip. `apps` and `panel:<id>` need `hub` 1.8, and
     /// `panel:<id>#<node>` needs 1.9; an older hub refuses the whole panel, so send an
-    /// [`Press::Event`] button there.
+    /// [`Press::Event`] button there. `here#<node>` (v1.35, `hub` 1.12) shows that node of the
+    /// button's own panel.
     Opens(&'static str),
     /// A `ui.event` click on this node id.
     Event(&'static str),
@@ -497,6 +519,16 @@ pub fn check_vectors(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_terminal_builders_set_the_v1_35_props() {
+        let field = json!({"type": "text_input", "id": "command", "props": {"label": "Command"}});
+        assert_eq!(send(field, "Run")["props"]["send"], "Run");
+        let text = json!({"type": "text", "id": "out", "props": {"stream": "tail"}});
+        assert_eq!(stream_rows(text, 24)["props"]["rows"], 24);
+        let tabs = json!({"type": "tabs", "id": "t", "props": {}, "children": []});
+        assert_eq!(keyed(tabs)["props"]["keys"], true);
+    }
 
     #[test]
     fn a_tile_with_the_same_shape_patches_only_what_changed() {

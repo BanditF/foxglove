@@ -86,9 +86,13 @@ pub(crate) fn is_split(host: &PanelHost, key: &PanelKey) -> bool {
 }
 
 /// Puts the pane that holds a node the page is about to show (a button's `opens`, the `home`
-/// field) on screen.
+/// field, the `tabs` **Alt+N** asked) on screen.
 fn reveal(view: &mut ViewState, tree: &Node, split: &Split) {
-    let target = view.focus.as_deref().or(view.go_home.as_deref());
+    let target = view
+        .focus
+        .as_deref()
+        .or(view.go_home.as_deref())
+        .or(view.tab_key.as_ref().map(|(tabs, _)| tabs.as_str()));
     let Some(target) = target else {
         return;
     };
@@ -266,6 +270,7 @@ pub(crate) fn page(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawRep
         return report;
     };
     if let Some((panel, view, ..)) = host.parts(key) {
+        view.take_here(&panel.tree);
         reveal(view, &panel.tree, &split);
     }
     let mut state = host

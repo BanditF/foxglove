@@ -38,6 +38,7 @@ mod split;
 pub mod stream_io;
 mod stream_view;
 pub mod streams;
+mod tab_keys;
 pub mod tray;
 pub mod tree;
 pub mod view;

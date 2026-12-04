@@ -474,8 +474,8 @@ fn the_wrong_shapes_are_ui_prop() {
         rejected.len() == 1 && rejected[0].error == "ui.prop"
     };
     for props in [
-        json!({"send": "Send"}),
-        json!({"send": "Send", "multiline": false}),
+        json!({"send": "Send", "secret": true}),
+        json!({"send": "  "}),
         json!({"send": "  ", "multiline": true}),
         json!({"send": true, "multiline": true}),
         json!({"send": null, "multiline": true}),

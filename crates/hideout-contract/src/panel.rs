@@ -198,7 +198,8 @@ fn longest_string(v: &serde_json::Value) -> usize {
 
 /// Whether `opens` is a button target: `page`, `page#<node id>` or `settings` (spec v1.4),
 /// `apps` (the Apps page, at the module's own row) or `panel:<id>` (one of the module's own
-/// `page` panels, spec v1.31), with `#<node id>` for a node in it (spec v1.32).
+/// `page` panels, spec v1.31), with `#<node id>` for a node in it (spec v1.32), or
+/// `here#<node id>` for a node of the button's own panel (spec v1.35).
 pub fn opens_ok(opens: &str) -> bool {
     let node_ok = |n: &str| !n.is_empty() && n.len() <= 128 && !n.contains('#');
     if let Some(panel) = opens.strip_prefix("panel:") {
@@ -209,7 +210,7 @@ pub fn opens_ok(opens: &str) -> bool {
     }
     match opens.split_once('#') {
         None => matches!(opens, "page" | "settings" | "apps"),
-        Some(("page", node)) => node_ok(node),
+        Some(("page" | "here", node)) => node_ok(node),
         Some(_) => false,
     }
 }
@@ -219,9 +220,13 @@ fn positive(v: &serde_json::Value) -> bool {
     v.as_f64().is_some_and(|n| n.is_finite() && n > 0.0)
 }
 
+/// The least and the most lines a streamed text's `rows` may ask for (§5.4, v1.35).
+pub const STREAM_ROWS: (u64, u64) = (6, 60);
+
 /// Checks the v1.5 props of one node (§5.2, §5.4): a `canvas` declares its `width` and `height`
 /// and an `image` its `aspect` and `width` as numbers above 0; an image's `scaling` is a string;
-/// a text's `mono` is a boolean; a stream node's `stale_after_ms` is a whole number above 0; a
+/// a text's `mono` is a boolean; a streamed text's `rows` is a whole number within
+/// [`STREAM_ROWS`] (v1.35); a stream node's `stale_after_ms` is a whole number above 0; a
 /// streamed `image` has a non-empty `label`.
 fn check_stream_props(node: &Node) -> Result<(), String> {
     let sizes: &[&str] = match node.kind.as_str() {
@@ -239,6 +244,17 @@ fn check_stream_props(node: &Node) -> Result<(), String> {
     }
     if node.kind == "text" && node.props.get("mono").is_some_and(|v| !v.is_boolean()) {
         return Err("mono is true or false".into());
+    }
+    if matches!(node.kind.as_str(), "text" | "markdown") {
+        if let Some(rows) = node.props.get("rows") {
+            if node.stream_name().is_none() {
+                return Err("rows is for a streamed text".into());
+            }
+            let (low, high) = STREAM_ROWS;
+            if !rows.as_u64().is_some_and(|n| (low..=high).contains(&n)) {
+                return Err(format!("rows is a whole number from {low} to {high}"));
+            }
+        }
     }
     if STREAM_NODES.contains(&node.kind.as_str()) {
         if let Some(ms) = node.props.get("stale_after_ms") {
@@ -319,7 +335,8 @@ fn check_secret_props(node: &Node) -> Result<(), String> {
 }
 
 /// Checks the v1.32 `send` prop of a `text_input` (§5.2): the words of the hub's own button, a
-/// string with something in it, on a `multiline: true` field only.
+/// string with something in it. Since v1.35 the field may be of one line; never a `secret` one,
+/// which has the hub's own button.
 fn check_send_props(node: &Node) -> Result<(), String> {
     if node.kind != "text_input" {
         return Ok(());
@@ -329,8 +346,8 @@ fn check_send_props(node: &Node) -> Result<(), String> {
     };
     if !send.as_str().is_some_and(|s| !s.trim().is_empty()) {
         Err("send is the button's words".into())
-    } else if node.props.get("multiline") != Some(&serde_json::Value::Bool(true)) {
-        Err("send is for a multiline field".into())
+    } else if node.props.get("secret") == Some(&serde_json::Value::Bool(true)) {
+        Err("a secret field has no send".into())
     } else {
         Ok(())
     }
@@ -460,13 +477,15 @@ fn diff_over(node: &Node, limits: &Limits) -> Option<&'static str> {
 
 /// Checks the v1.34 `report` prop of `tabs` and `home` prop of `text_input` (§5.2): booleans.
 fn check_marks(node: &Node) -> Result<(), String> {
-    let key = match node.kind.as_str() {
-        "tabs" => "report",
-        "text_input" => "home",
-        _ => return Ok(()),
+    let keys: &[&str] = match node.kind.as_str() {
+        "tabs" => &["report", "keys"],
+        "text_input" => &["home"],
+        _ => &[],
     };
-    if node.props.get(key).is_some_and(|v| !v.is_boolean()) {
-        return Err(format!("{key} is true or false"));
+    for key in keys {
+        if node.props.get(*key).is_some_and(|v| !v.is_boolean()) {
+            return Err(format!("{key} is true or false"));
+        }
     }
     Ok(())
 }
@@ -494,7 +513,7 @@ fn check_pick(slot: Slot, node: &Node) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks the v1.4, v1.5, v1.29 and v1.31 to v1.34 props of one node (§5.2): `tone` is a string; a
+/// Checks the v1.4, v1.5, v1.29 and v1.31 to v1.35 props of one node (§5.2): `tone` is a string; a
 /// button's `disabled` is a boolean; a button has at most one of `opens` (a target of its own
 /// module), `action` (an action id), `launch` (a `[[launch]]` id, on the `page` panel only) and
 /// `pick`; the v1.34 nodes and props;
@@ -554,7 +573,8 @@ fn check_props(
     if let Some(o) = opens {
         if !o.as_str().is_some_and(opens_ok) {
             return bad(format!(
-                "opens {o} is not page, page#<node>, settings, apps or panel:<id>[#<node>]"
+                "opens {o} is not page, page#<node>, here#<node>, settings, apps or \
+                 panel:<id>[#<node>]"
             ));
         }
     }
@@ -614,6 +634,7 @@ pub fn validate_known(
     let mut streams = 0;
     let mut buttons = 0;
     let mut homes = 0;
+    let mut keyed = 0;
     let split = page_split(&panel.tree);
     let pane = split.and_then(|s| s.children.first());
     let mut stack = vec![(&panel.tree, 1usize)];
@@ -677,6 +698,15 @@ pub fn validate_known(
                 return fail(
                     ErrorId::UiProp,
                     format!("{}/{}: one field of a panel is home", panel.id, node.id),
+                );
+            }
+        }
+        if node.kind == "tabs" && node.props.get("keys") == Some(&true.into()) {
+            keyed += 1;
+            if keyed > 1 {
+                return fail(
+                    ErrorId::UiProp,
+                    format!("{}/{}: one tabs of a panel has keys", panel.id, node.id),
                 );
             }
         }

@@ -100,8 +100,10 @@ pub fn panel_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawReport
 pub fn page_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> DrawReport {
     let all = ui.available_rect_before_wrap();
     crate::home::before(host, ui.ctx(), key);
+    crate::tab_keys::before(host, ui, key, all);
     let report = page_tree(host, ui, key, quiet);
     crate::home::after(host, ui.ctx(), key, ui.layer_id(), all);
+    crate::tab_keys::after(host, ui.ctx(), key, ui.layer_id(), all);
     report
 }
 
@@ -699,6 +701,10 @@ fn draw_panel(
     };
     // A cold page's tree is the hub's: the node a button asked for waits for the app's.
     if !matches!(panel.state, PanelState::Cold { .. }) {
+        // A split page took it before it chose the pane on screen.
+        if body.part.is_none() {
+            d.view.take_here(tree);
+        }
         d.view.reveal_focus(tree);
     }
     let mut columns = SliderColumns::default();
@@ -1058,7 +1064,14 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 }
                 match (action, opens) {
                     (Some(action), _) => d.go.push(Go::Action { module, action }),
-                    (None, Some(target)) => d.go.push(Go::Open { module, target }),
+                    (None, Some(target)) => match target.strip_prefix("here#") {
+                        // The panel's own node (v1.35): the hub shows it; nothing is sent.
+                        Some(node) => {
+                            d.view.here = Some(node.to_string());
+                            ui.ctx().request_repaint();
+                        }
+                        None => d.go.push(Go::Open { module, target }),
+                    },
                     (None, None) => {
                         if let Some(to) = refocus {
                             d.view.refocus = Some(to.to_string());
@@ -1583,13 +1596,27 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
         .unwrap_or(0);
     let mut pick = chosen;
     let mut clicked = false;
+    let keys = n.props.get("keys") == Some(&Value::Bool(true));
+    // **Alt+N** asked for a tab (v1.35): it counts as a click, and its first control takes the
+    // focus.
+    let asked = match &d.view.tab_key {
+        Some((id, i)) if id == &n.id => Some(*i),
+        _ => None,
+    };
+    if asked.is_some() {
+        d.view.tab_key = None;
+    }
+    let asked = asked.filter(|i| *i < n.children.len() && ui.is_enabled());
     ui.horizontal(|ui| {
         for (i, c) in n.children.iter().enumerate() {
             let name = s(&c.props, "title")
                 .or(s(&c.props, "label"))
                 .unwrap_or(&c.id)
                 .to_string();
-            let r = ui.selectable_label(i == chosen, name);
+            let mut r = ui.selectable_label(i == chosen, name);
+            if keys && i < crate::tab_keys::KEYS.len() {
+                r = r.on_hover_text(format!("Alt+{}", i + 1));
+            }
             d.rects.insert(format!("{}#{}", n.id, c.id), r.rect);
             if r.clicked() {
                 pick = i;
@@ -1597,6 +1624,10 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
             }
         }
     });
+    if let Some(i) = asked {
+        pick = i;
+        clicked = true;
+    }
     if pick != chosen || !d.view.tab.contains_key(&n.id) {
         d.view.tab.insert(n.id.clone(), n.children[pick].id.clone());
     }
@@ -1616,7 +1647,27 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
         }
     }
     ui.separator();
+    if asked.is_none() {
+        node(ui, &n.children[pick], d);
+        return;
+    }
+    // The next widget that can take the focus is the tab's first control.
+    ui.memory_mut(|m| {
+        if let Some(had) = m.focused() {
+            m.surrender_focus(had);
+        }
+        m.move_focus(egui::FocusDirection::Next);
+    });
     node(ui, &n.children[pick], d);
+    // A tab with no control leaves the focus nowhere, not on whatever is drawn after it.
+    let first = ui.memory_mut(|m| {
+        m.move_focus(egui::FocusDirection::None);
+        m.focused()
+    });
+    if let Some(r) = first.and_then(|id| ui.ctx().read_response(id)) {
+        r.scroll_to_me(None);
+    }
+    ui.ctx().request_repaint();
 }
 
 /// Width of a `secret` field, as the settings form's secret rows draw theirs.
@@ -1674,8 +1725,8 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
     }
 }
 
-/// A plain `text_input`: its `label` drawn above it names it, and with `send` (v1.32) the hub's
-/// own button beside a multi-line one sends what is typed.
+/// A plain `text_input`: its `label` drawn above it names it, and with `send` (v1.32; on a
+/// one-line field since v1.35) the hub's own button beside it sends what is typed.
 fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mut Draw) {
     let multiline = p.get("multiline").and_then(Value::as_bool).unwrap_or(false);
     let send = send_words(p);
@@ -1762,6 +1813,11 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
     };
     // A page New just made starts in the field that sends.
     if button.is_some() && std::mem::take(&mut d.view.compose) {
+        r.request_focus();
+    }
+    // A one-line field with `send` keeps the focus over **Enter**, blank or not, and over a
+    // press of its button (v1.35).
+    if !multiline && button.as_ref().is_some_and(|b| enter || b.clicked()) {
         r.request_focus();
     }
     match button {

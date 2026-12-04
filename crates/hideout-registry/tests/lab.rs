@@ -225,10 +225,10 @@ name = "Example lab plugin"
 version = "2.0.0"
 kind = "service"
 family = "foxglove"
-hub = "1.12"
+hub = "1.13"
 run = ["example.exe"]
 permissions = ["devices.read"]
-a_key_from_hub_1_12 = true
+a_key_from_hub_1_13 = true
 "#;
 
 /// #1096: a lab module whose manifest asks for a newer hub is listed from its head only (id,
@@ -243,7 +243,7 @@ fn a_newer_hub_lab_module_is_listed_from_its_head_and_never_launches() {
     reg.load_lab();
     assert_eq!(reg.lab_report.len(), 1, "{:?}", reg.lab_report);
     assert!(
-        reg.lab_report[0].contains("needs hub 1.12") && reg.lab_report[0].contains("not started"),
+        reg.lab_report[0].contains("needs hub 1.13") && reg.lab_report[0].contains("not started"),
         "{:?}",
         reg.lab_report
     );
@@ -267,7 +267,7 @@ fn a_newer_hub_lab_module_is_listed_from_its_head_and_never_launches() {
     // An older major isn't "needs a newer hub": still not loaded, as before.
     std::fs::write(
         dir.join("module.toml"),
-        NEWER_TOML.replace("\"1.12\"", "\"0.9\""),
+        NEWER_TOML.replace("\"1.13\"", "\"0.9\""),
     )
     .unwrap();
     let mut reg = Registry::open(&home, false).unwrap();
@@ -291,8 +291,8 @@ fn an_installed_newer_hub_manifest_is_named_from_its_head_and_its_install_refuse
     let served = NEWER_TOML
         .replace(ID, "org.example.kiln")
         .replace("\"foxglove\"", "\"third-party\"")
-        .replace("\"1.12\"", "\"1.0\"")
-        .replace("a_key_from_hub_1_12 = true\n", "");
+        .replace("\"1.13\"", "\"1.0\"")
+        .replace("a_key_from_hub_1_13 = true\n", "");
     std::fs::write(src.join("module.toml"), &served).unwrap();
     std::fs::write(src.join("example.exe"), b"stand-in").unwrap();
     let mut reg = Registry::open(&home, true).unwrap();
@@ -301,7 +301,7 @@ fn an_installed_newer_hub_manifest_is_named_from_its_head_and_its_install_refuse
     let installed = reg.module_dir("org.example.kiln", "2.0.0");
     std::fs::write(
         installed.join("module.toml"),
-        served.replace("\"1.0\"", "\"1.12\"") + "a_key_from_hub_1_12 = true\n",
+        served.replace("\"1.0\"", "\"1.13\"") + "a_key_from_hub_1_13 = true\n",
     )
     .unwrap();
     let reg = Registry::open(&home, true).unwrap();
@@ -317,7 +317,7 @@ fn an_installed_newer_hub_manifest_is_named_from_its_head_and_its_install_refuse
     std::fs::write(
         newer.join("module.toml"),
         served
-            .replace("\"1.0\"", "\"1.12\"")
+            .replace("\"1.0\"", "\"1.13\"")
             .replace("2.0.0", "2.1.0"),
     )
     .unwrap();

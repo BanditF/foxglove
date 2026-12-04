@@ -1,6 +1,7 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.34** (v1.33 plus the `split` and `diff` nodes, `pick` on a
+Status: spec, contract version **1.35** (v1.34 plus `send` on a one-line `text_input`, `rows` on
+streamed text, `keys` on `tabs` and the button target `opens: "here#<node id>"`, #1698; v1.34 was v1.33 plus the `split` and `diff` nodes, `pick` on a
 button, `report` on `tabs`, `home` on `text_input`, `follow_end` on a split's first pane and a New
 button on a child group, #1695; v1.33 was v1.32 plus child pages, a list under a `page` panel
 whose rows open as pages, the `follow_end` prop of a page and `panel` and `node` on
@@ -33,6 +34,10 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.35** (#1698, what a terminal pane needs), hub 1.12: `send` on a one-line `text_input`,
+  `rows` on a streamed `text` or `markdown`, `keys` on `tabs` and the button target
+  `opens: "here#<node id>"` (§5.2, §5.4). All additive: no message, no manifest key, no
+  permission and no new error id.
 - **1.34** (#1695, a page in two panes and what a side pane shows), hub 1.11: the node types
   `split` and `diff`, the button props `pick` and `pick_title`, `report` on `tabs`, `home` on
   `text_input` and `follow_end` on a split's first pane (§5.2), the `ui.event` kinds `picked` and
@@ -1325,7 +1330,13 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   contract 1.4 to 1.30 refuses a panel with either v1.31 value (`ui.prop`), so a module sends
   them only to a hub of 1.8 or later (`hub` in the handshake), and a button that sends
   `ui.event` to an older one. The same holds for `panel:<id>#<node id>` and a hub below 1.9
-  (`panel:<id>` is its fallback on 1.8).
+  (`panel:<id>` is its fallback on 1.8). (v1.35) `"here#<node id>"`, with a node id as for
+  `panel:<id>#<node id>`, brings that node of the button's own panel into view: the hub shows the
+  `tabs`, sections and `split` pane that hold it and scrolls to it, once. It works in a child page
+  (§5.10), whose id `panel:` can't name. A node that isn't there: nothing happens. The button
+  sends no `ui.event`; a `tabs` with `report` that changes tab this way tells its new tab, as
+  below. A hub below 1.12 refuses a panel with `here#` (`ui.prop`), so a module sends it only to
+  `hub` 1.12.
 - **`action` (v1.4)** on `button`: the button is that `[[actions]]` entry. A click sends
   `action.invoke {action, source: "panel"}` (§8.8), the same call a bound key sends, and is
   queued like a key press while the module restarts (UX3). The hub shows the bound key as a chip
@@ -1384,7 +1395,7 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - **`label` on `text_input` (v1.32)** is drawn above the field and is its accessible name, as
   on a `secret` field. A hub of contract 1.31 or older ignores it on a plain field, so a `hint`
   should still make sense alone there.
-- **`send` (v1.32)** on a `text_input` with `multiline: true`: the words of a send button the hub
+- **`send` (v1.32)** on a `text_input`: the words of a send button the hub
   draws beside the field, or below it where they would not fit beside it (for example "Send"; the
   module draws none). The words are the button's accessible name. The button is enabled when the
   field holds more than blank space. A press, or Ctrl+Enter, sends the text once as the `submit`
@@ -1392,9 +1403,13 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   a press from the keyboard the focus goes back to the field. The field empties once the event
   is queued; a send that is not queued, refused, or unanswered when the module goes away keeps the
   text (§5.3), so the module need not put it back. A `send` that isn't a string with a
-  non-blank word, or on a field that isn't `multiline: true`, is `ui.prop`. A hub of contract
-  1.31 or older ignores the prop (Ctrl+Enter still sends there), so a module MAY send it to any
+  non-blank word, or on a `secret` field, is `ui.prop`. A hub of contract 1.31 or older ignores
+  the prop (Ctrl+Enter still sends there), so a module MAY send it on a multiline field to any
   hub, and one that relies on the hub to keep refused text asks `hub` 1.9.
+  (v1.35) On a field of one line, Enter or a press sends the text once, with blank text neither
+  sends anything, the field empties and the focus stays in it (after a press too), ready for the
+  next line. Hubs of 1.9 to 1.11 refuse `send` on a field that isn't `multiline: true`
+  (`ui.prop`), so a module sends that only to `hub` 1.12.
 - **`secret` (v1.31)** on `text_input`: `true` draws a masked single-line field for a password or
   key, with a **Save** button of the hub's own beside it, enabled when something is typed (the
   module draws none). `label`, drawn above it, is its accessible name; `hint` and `description`
@@ -1405,7 +1420,7 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   patch that removes the node or its `secret` drops it too). Enter or **Save** sends it once as the
   `submit` value of `ui.event`; after that the keyboard goes to the `live` value `focus_after`
   names, if any. `secret` is read from the tree, never from `bind`. A `secret` node can't have
-  `value` or `multiline: true`, and `secret` must be a boolean: otherwise `ui.prop`. A module MUST
+  `value`, `multiline: true` or (v1.35) `send`, and `secret` must be a boolean: otherwise `ui.prop`. A module MUST
   NOT send `secret` to a hub below 1.8 (an older hub ignores the prop and would draw the text in
   clear).
 - **`follow_end` (v1.33)** on the root of a `page` panel's tree: `true` opens the page at its
@@ -1428,8 +1443,9 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   child's `title` (or `label`). The share, whether the second pane is hidden, the pane on screen
   while narrow and where each pane is scrolled are view state (§5.6) by node id. A node an
   `opens` names puts its pane on screen. The hub's **Keys** and **Settings** sections (§4.7) follow
-  the second pane. A hub below 1.11 draws "needs a newer Hideout", so a module sends `split` only
-  to `hub` 1.11.
+  the second pane. A hub below 1.11 does not know `split` (it draws "needs a newer Hideout", or
+  refuses the whole page when a pane holds `follow_end`), so a module sends `split` only to `hub`
+  1.11.
 - **`diff` (v1.34)** shows lines of a change, in the monospace face, one row each. `lines` is a
   list of `[kind, text]` with `kind` one of `add`, `del`, `same` and `gap`; `start`, optional, is
   `[old, new]`, the line numbers of the first line in the old and new file, from which the hub
@@ -1456,6 +1472,14 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   or the narrow switch moves to the other pane), the value is empty (`""`), once; the tab is told
   again when the pane comes back.
   Not a boolean: `ui.prop`. An older hub ignores it.
+- **`keys` (v1.35)** on `tabs`: `true` gives the first nine children **Alt+1** to **Alt+9**
+  while the focus is anywhere in that panel's page, a text field in it included, or nowhere. The
+  key shows that child, moves the focus to the first control in it (to nothing, when it has none)
+  and scrolls to it; each tab's tooltip names its key. Only Alt with a digit counts: with Ctrl
+  (AltGr too) or Shift the key is not the page's, and **Ctrl+1** to **Ctrl+9** stay the hub's.
+  The keys do nothing while a dialog, menu or list of the hub is open, or while the focus is
+  outside the page. A `report` `tabs` sends its `tab` event as for a click. At most one per
+  panel; a second one, or a value that isn't a boolean, is `ui.prop`. An older hub ignores it.
 - **`home` (v1.34)** on a `text_input`, at most one per panel: **Esc** with the focus in the page,
   but not in a text field, moves the focus to this field. **Esc** that closes an open menu or list
   does only that. Not a boolean, or a second field with `true`, is `ui.prop`. An older hub
@@ -1474,7 +1498,8 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - (v1.32) The `submit` of a field with `send` (§5.2) that is refused gets its text back: the hub
   puts it in the field again, above anything typed since, with the caret at the end. So does one
   still unanswered when the module goes away or registers as a new instance. A module that takes
-  the message answers `ui.event` with a result.
+  the message answers `ui.event` with a result. (v1.35) A field of one line gets the refused text
+  in front of anything typed since, with a space between them.
 - (v1.31) A `slider` with `commit: "release"` sends one `change` when the pointer lets go, none
   while it is dragged, and one for each keyboard or assistive step. Escape during a drag does not
   cancel it: the value under the pointer is sent.
@@ -1484,7 +1509,8 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - (v1.34) A folder chosen with a `pick` button comes as `ui.event` with the button's `panel` and
   `node`, `kind = "picked"` and `value` the full path (§5.2). It is a path on the user's disk, so
   neither side logs it. A `tabs` node with `report` sends `kind = "tab"`, `value` the id of the
-  child on screen.
+  child on screen. (v1.35) When an `opens` or **Alt+N** changes the tab, the event follows at the
+  next draw; of nested `tabs`, the outer one's comes first.
 - `ui.asset.put {hash, mime, data}` uploads an image once, keyed by SHA-256, at most 256 KiB.
   Nodes refer to it by hash. (v1.7) The hub's panel host answers it: the router passes the call
   on and sends its answer back, `{}` once stored, or error -32602 with `data.id` `ui.limits`
@@ -1523,6 +1549,10 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
 - **Text streams (v1.5).** Frames append (§8.4 kind 3); replacing or clearing is a patch of the
   node's `text` (§5.3), and the stream keeps appending after it. Appended text has its own cap
   (§5.5), past which the hub drops the oldest whole lines.
+- **`rows` (v1.35)** on a streamed `text` or `markdown`: the height of its box in lines of its
+  face (monospace with `mono`), a whole number from 6 to 60; without it the box is 240 layout
+  pixels high at most. Another value, or `rows` on a `text` or `markdown` without a `stream`, is
+  `ui.prop`. An older hub ignores it.
 - **Hidden and back (v1.5).** The hub keeps a text node's text while the panel is hidden; what the
   module appended meanwhile never arrived. The hub sends `ui.visibility visible` (§5.9) before it
   opens the panel's streams again, and applies a patch the module sent before its answer to a
@@ -1556,8 +1586,8 @@ Some nodes take a `stream` prop naming one of the module's channels (§8.4):
   count and table rows each have a cap, published with the schema. (v1.4) The `tone`, `opens` and
   `action` props (§5.2) are checked the same way, on the tree after a patch too; so are (v1.5) the
   box sizes, `scaling`, `mono`, `stale_after_ms` and a streamed image's `label` (§5.2, §5.4). (v1.31)
-  So are the `slider` and `color` props and `secret` (§5.2), (v1.32) `send`, and (v1.34) `split`,
-  `diff`, `pick`, `report` and `home`. Over a cap: that panel is
+  So are the `slider` and `color` props and `secret` (§5.2), (v1.32) `send`, (v1.34) `split`,
+  `diff`, `pick`, `report` and `home`, and (v1.35) `rows` and `keys`. Over a cap: that panel is
   rejected (`ui.limits`), the others register.
 - **`diff` caps (v1.34):** at most 400 lines in one node, and the text of its lines together at
   most the node text cap.
@@ -3430,6 +3460,8 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   (v1.33) Spec 1.33 is `hub` 1.10 (child pages, §5.10, `follow_end`, §5.2, and `panel` and
   `node` on `channel.create`, §8.4). (v1.34) Spec 1.34 is `hub` 1.11 (`split`, `diff`, `pick`,
   `report`, `home` and `follow_end` on a split's first pane, §5.2, and a group's `new`, §5.10).
+  (v1.35) Spec 1.35 is `hub` 1.12 (`send` on a one-line `text_input`, `keys` on `tabs` and the
+  button target `here#<node id>`, §5.2, and `rows` on streamed text, §5.4).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -4091,7 +4123,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `permission.caller` | (#1178) a grant request over the control pipe from a process that may not grant (inside a module's Job Object, or not `hideout.exe`) |
 | `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]`; (v1.33) a patch to a child page that isn't open |
 | `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile; v1.33: a `ui.children` list with too many groups or rows; v1.34: a `diff` with too many lines or too much text) |
-| `ui.prop` | (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.prop` | (v1.35) a `rows` on a `text` or `markdown` that isn't a whole number from 6 to 60 or has no `stream`, a `keys` that isn't a boolean, a second `tabs` with `keys`, a `send` on a `secret` field; (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or (until v1.35) on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
 | `ui.gone` | (v1.33) a module's answer to `ui.child.open` for a child that no longer exists (`data.id`) |
 | `ui.action` | (v1.4) a button `action` that names no `[[actions]]` entry of the module |
 | `ui.launch` | (v1.29) a button `launch` that names no `[[launch]]` entry of the module |
@@ -4174,7 +4206,12 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `panels/invalid/split-below-column.json`, `panels/invalid/split-ratio-wide.json`,
 `panels/invalid/diff-too-many-lines.json`, `panels/invalid/diff-unknown-kind.json`,
 `panels/invalid/button-pick-and-opens.json`, `panels/invalid/two-homes.json` and
-`transcripts/ui/child-open-group.json`). The vectors are
+`transcripts/ui/child-open-group.json`; v1.35: `panels/valid/terminal.json`,
+`panels/valid/send-single-line.json`, `panels/invalid/send-secret.json`,
+`panels/invalid/rows-too-few.json`, `panels/invalid/rows-too-many.json`,
+`panels/invalid/rows-not-streamed.json`, `panels/invalid/two-keyed-tabs.json`,
+`panels/invalid/tabs-keys-not-bool.json` and
+`panels/invalid/button-opens-here-empty-node.json`). The vectors are
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).

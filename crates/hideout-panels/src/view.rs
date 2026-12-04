@@ -45,6 +45,14 @@ pub struct ViewState {
     /// A node to bring into view on the next draw (a button's `opens = "page#<node>"`, v1.4);
     /// a `section` there opens. Cleared once drawn.
     pub focus: Option<String>,
+    /// A node a button's `opens = "here#<node>"` asked for (v1.35): the next draw shows it, if
+    /// the panel has it.
+    pub(crate) here: Option<String>,
+    /// The `tabs` with `keys` (v1.35), by id, and the child **Alt+N** asked for, until drawn.
+    pub(crate) tab_key: Option<(String, usize)>,
+    /// What had the focus in the page, at its last draw, so that **Alt+N** stays the page's when
+    /// the focused widget is scrolled out of sight.
+    pub(crate) page_focus: Option<egui::Id>,
     /// `focus` is new: the next draw selects the tabs and opens the sections that hold it, once
     /// (v1.32), so the user can leave them again.
     pub(crate) reveal: bool,
@@ -88,16 +96,31 @@ impl ViewState {
         self.restore = true;
     }
 
+    /// Turns the node a `here#` button asked for into the node to bring into view. A node the
+    /// panel doesn't have does nothing.
+    pub(crate) fn take_here(&mut self, tree: &Node) {
+        if let Some(id) = self.here.take() {
+            if crate::tree::path_to(tree, &id).is_some() {
+                self.focus = Some(id);
+                self.reveal = true;
+            }
+        }
+    }
+
     /// Selects the tabs and opens the sections that hold the node `focus` names, so it is drawn.
     pub(crate) fn reveal_focus(&mut self, tree: &Node) {
         if !std::mem::take(&mut self.reveal) {
             return;
         }
-        let Some(path) = self
-            .focus
-            .as_deref()
-            .and_then(|id| crate::tree::path_to(tree, id))
-        else {
+        if let Some(id) = self.focus.clone() {
+            self.show(tree, &id);
+        }
+    }
+
+    /// Selects the tabs and opens the sections that hold the node `id`. A `tabs` with `report`
+    /// whose tab changes this way tells its new tab at the next draw.
+    pub(crate) fn show(&mut self, tree: &Node, id: &str) {
+        let Some(path) = crate::tree::path_to(tree, id) else {
             return;
         };
         let mut n = tree;
@@ -105,7 +128,13 @@ impl ViewState {
             let child = &n.children[i];
             match n.kind.as_str() {
                 "tabs" => {
-                    self.tab.insert(n.id.clone(), child.id.clone());
+                    let was = self.tab.insert(n.id.clone(), child.id.clone());
+                    let was = was
+                        .filter(|w| n.children.iter().any(|c| &c.id == w))
+                        .or_else(|| n.children.first().map(|c| c.id.clone()));
+                    if was.as_ref() != Some(&child.id) {
+                        self.reported.remove(&n.id);
+                    }
                 }
                 "section" => {
                     self.open.insert(n.id.clone(), true);
