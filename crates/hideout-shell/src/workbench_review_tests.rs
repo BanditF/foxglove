@@ -92,7 +92,11 @@ struct Bench {
 
 impl Bench {
     fn at(dir: PathBuf) -> Self {
-        let v = vector();
+        Self::with(dir, vector())
+    }
+
+    /// A hub whose feed serves the reply `v` holds.
+    fn with(dir: PathBuf, v: Value) -> Self {
         let (router, feed) = channel();
         let feed = Replying {
             feed,
@@ -421,39 +425,45 @@ fn scenes() -> Vec<(&'static str, Bench)> {
     out
 }
 
+/// The pictures of `b` at 100% and 150% in both themes, files `{name}-{percent}-{theme}.png`.
+/// False when there is no system font to draw with.
+fn draw_for_review(name: &str, b: &mut Bench) -> bool {
+    for (ppp, percent) in [(1.0, 100), (1.5, 150)] {
+        for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+            let mut settled = vec![Vec::new(); 4];
+            if b.wheel != 0.0 {
+                settled.push(vec![
+                    Event::PointerMoved(egui::pos2(170.0, 500.0)),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, b.wheel),
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            // The scroll comes to rest.
+            settled.resize(60, Vec::new());
+            let size = b.size;
+            let draw = |c: &egui::Context| b.hub.frame(c);
+            let (w, h) = (scaled(size.0, ppp), scaled(size.1, ppp));
+            let Some(rgba) = rasterise_scaled(theme, ppp, (w, h), settled, draw) else {
+                eprintln!("no system font; render test skipped");
+                return false;
+            };
+            save_png(&format!("{name}-{percent}-{tag}.png"), w, h, rgba);
+        }
+    }
+    true
+}
+
 #[test]
 fn renders_the_workbench_for_review() {
     for (name, mut b) in scenes() {
-        for (ppp, percent) in [(1.0, 100), (1.5, 150)] {
-            for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
-                let mut settled = vec![Vec::new(); 4];
-                if b.wheel != 0.0 {
-                    settled.push(vec![
-                        Event::PointerMoved(egui::pos2(170.0, 500.0)),
-                        Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: egui::vec2(0.0, b.wheel),
-                            modifiers: Default::default(),
-                        },
-                    ]);
-                }
-                // The scroll comes to rest.
-                settled.resize(60, Vec::new());
-                let size = b.size;
-                let draw = |c: &egui::Context| b.hub.frame(c);
-                let Some(rgba) = rasterise_scaled(
-                    theme,
-                    ppp,
-                    (scaled(size.0, ppp), scaled(size.1, ppp)),
-                    settled,
-                    draw,
-                ) else {
-                    eprintln!("no system font; render test skipped");
-                    return;
-                };
-                let (w, h) = (scaled(size.0, ppp), scaled(size.1, ppp));
-                save_png(&format!("f3-{name}-{percent}-{tag}.png"), w, h, rgba);
-            }
+        if !draw_for_review(&format!("f3-{name}"), &mut b) {
+            return;
         }
     }
 }
+
+#[path = "workbench_projects_tests.rs"]
+mod projects;
