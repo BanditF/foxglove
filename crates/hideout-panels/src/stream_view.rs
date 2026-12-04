@@ -378,6 +378,20 @@ pub(crate) fn image(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Strea
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, &desc));
 }
 
+/// The tallest a streamed text's box grows: 240 px, or `rows` lines of its face.
+fn height(ui: &Ui, rows: Option<u64>, mono: bool) -> f32 {
+    let Some(rows) = rows else {
+        return 240.0;
+    };
+    let face = if mono {
+        egui::TextStyle::Monospace
+    } else {
+        egui::TextStyle::Body
+    };
+    let (least, most) = hideout_contract::panel::STREAM_ROWS;
+    rows.clamp(least, most) as f32 * ui.text_style_height(&face)
+}
+
 /// A streamed `text` or `markdown` node: the node's text plus what the stream appended, follow
 /// at the bottom, Copy, and "Earlier text was trimmed." after a trim. Never announced per frame.
 pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut StreamDraw) {
@@ -392,6 +406,8 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
         all.push_str(&s.text);
     }
     let mono = p.get("mono").and_then(Value::as_bool) == Some(true);
+    // `rows` (v1.35): the box grows to that many lines of its face.
+    let rows = p.get("rows").and_then(Value::as_u64);
     let look = d.look(&k);
     let muted = matches!(look, Look::LastSeen(_) | Look::Stopped);
     let trimmed = s.is_some_and(|s| s.trimmed);
@@ -441,7 +457,7 @@ pub(crate) fn text(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Stream
                             &k.panel.panel,
                             &k.node,
                         ))
-                        .max_height(240.0)
+                        .max_height(height(ui, rows, mono))
                         .stick_to_bottom(true)
                         .auto_shrink([false, true]);
                     if jump {

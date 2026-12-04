@@ -94,7 +94,7 @@ fn the_hub_says_it_serves_1_10() {
         "initialize",
         json!({"client":{"name":"t","version":"1"},"api":{}}),
     );
-    assert_eq!(sends(&out, c)[0]["result"]["hub"], "1.11");
+    assert_eq!(sends(&out, c)[0]["result"]["hub"], "1.12");
 }
 
 #[test]

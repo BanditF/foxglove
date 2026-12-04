@@ -310,13 +310,12 @@ pub(crate) fn has_send(node: &Node) -> bool {
     node.kind == "text_input" && send_words(&node.props).is_some()
 }
 
-/// The words of a field's send button: `send` on a `multiline` field (v1.32).
+/// The words of a field's send button: `send` (v1.32; on a one-line field since v1.35).
 pub(crate) fn send_words(props: &Map<String, Value>) -> Option<&str> {
     props
         .get("send")
         .and_then(Value::as_str)
         .filter(|w| !w.trim().is_empty())
-        .filter(|_| props.get("multiline") == Some(&Value::Bool(true)))
 }
 
 /// What a field with `send` held, kept until the app answers its `submit`, so that a refusal
@@ -326,6 +325,8 @@ struct Draft {
     instance: String,
     node: String,
     text: String,
+    /// The field has one line: refused text joins newer text with a space.
+    one_line: bool,
 }
 
 impl std::fmt::Debug for Draft {
@@ -1893,6 +1894,9 @@ impl PanelHost {
                 .insert(i.node.clone(), i.value.clone());
         }
         self.latest.insert((i.key.clone(), i.node.clone()), seq);
+        let one_line = send
+            && tree::find(&self.panels[idx].tree, &i.node)
+                .is_some_and(|n| n.props.get("multiline") != Some(&Value::Bool(true)));
         // A `send` field empties only now that its event is on the way: input dropped above
         // stays where it was typed (v1.32).
         if let (true, Value::String(text)) = (send, &i.value) {
@@ -1910,6 +1914,7 @@ impl PanelHost {
                     instance: self.panels[idx].instance.clone(),
                     node: i.node.clone(),
                     text: text.clone(),
+                    one_line,
                 },
             );
         }
@@ -1997,7 +2002,8 @@ impl PanelHost {
         *typed = if typed.is_empty() {
             d.text
         } else {
-            format!("{}\n{typed}", d.text)
+            let between = if d.one_line { ' ' } else { '\n' };
+            format!("{}{between}{typed}", d.text)
         };
         view.caret_end.insert(d.node);
     }

@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.34",
+  "contract": "1.35",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -2218,7 +2218,7 @@
         "8.7",
         "8.1"
       ],
-      "note": "A hub minor the hub does not serve (1.11 against the served minor; v1.33 serves 1.10) gets error 7 and the connection closes.",
+      "note": "A hub minor the hub does not serve (1.13 against the served minor; v1.35 serves 1.12) gets error 7 and the connection closes.",
       "result": "valid",
       "final": {
         "state": "refused",
@@ -4341,14 +4341,82 @@
       "result": "valid",
       "note": "A multiline field with the hub's send button (v1.32) and a button that opens a panel at a node."
     },
-    "panels/invalid/send-single-line.json": {
+    "panels/valid/send-single-line.json": {
+      "spec": [
+        "5.2"
+      ],
+      "result": "valid",
+      "note": "send on a field of one line (v1.35)."
+    },
+    "panels/valid/terminal.json": {
+      "spec": [
+        "5.2"
+      ],
+      "result": "valid",
+      "note": "v1.35: a one-line send, rows on streamed text and markdown, tabs with keys and a button that opens here#<node>."
+    },
+    "panels/invalid/rows-too-few.json": {
       "spec": [
         "5.2",
         "15"
       ],
       "result": "invalid",
       "id": "ui.prop",
-      "note": "send (v1.32) is for a multiline field."
+      "note": "(v1.35) rows is at least 6."
+    },
+    "panels/invalid/rows-too-many.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.35) rows is at most 60."
+    },
+    "panels/invalid/rows-not-streamed.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.35) rows is for a streamed text."
+    },
+    "panels/invalid/two-keyed-tabs.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.35) one tabs of a panel has keys."
+    },
+    "panels/invalid/tabs-keys-not-bool.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.35) keys is true or false."
+    },
+    "panels/invalid/button-opens-here-empty-node.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.35) here# names a node."
+    },
+    "panels/invalid/send-secret.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.35) a secret field has no send."
     },
     "panels/invalid/send-not-words.json": {
       "spec": [
