@@ -205,7 +205,7 @@ pub(crate) fn before_cards(
     pending: Vec<crate::card::Card>,
     area: egui::ScrollArea,
 ) -> egui::ScrollArea {
-    let asked = view.focus.is_some() || view.here.is_some();
+    let asked = view.focus.clone().or_else(|| view.here.clone());
     crate::card::before(&mut view.cards, pending, asked, area)
 }
 
@@ -748,6 +748,10 @@ fn draw_panel(
             d.view.take_here(tree);
         }
         d.view.reveal_focus(tree);
+    }
+    // A node a running app's page doesn't have is not waited for: the page stays as it is.
+    if panel.state == PanelState::Live {
+        d.view.drop_missing_focus(tree);
     }
     let mut columns = SliderColumns::default();
     slider_columns(ui, shown, d, &mut columns);

@@ -1306,7 +1306,12 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   `"pixel"` (whole-number steps, no blur, for pixel art and 1-bit screens). An unknown word draws
   as `smooth`; a `scaling` that isn't a string is `ui.prop`.
 - **`mono` (v1.5)** on `text`: `true` draws it in the theme's monospace face (logs, code); `false`,
-  the default, in the body face. Not a boolean: `ui.prop`.
+  the default, in the body face. Not a boolean: `ui.prop`. Where the hub wraps a line of `mono`
+  text that has no `stream`, it paints a mark at the end of the row; the words are read and copied
+  as sent.
+- **Blocks with buttons (drawing only, nothing to send):** in a `column`, two children next to
+  each other that are each a `column` with a `row` of `button`s of its own have a line between
+  them. A card that waits in a `follow_end` area (below) is drawn with an edge.
 - **`bind`:** points a prop at a fact (`fact:keyboard.layer`). The hub fills it from its cache and
   redraws only on change.
 - `id` MUST be unique in the panel and stable across registrations (view state is keyed by it).

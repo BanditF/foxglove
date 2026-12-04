@@ -207,6 +207,50 @@ impl Bench {
             x0 >= 0.0 && y0 >= 0.0 && x1 <= f64::from(self.size.0) && y1 <= f64::from(self.size.1)
         })
     }
+
+    /// Whether the words `text` are painted, wholly inside the clip they are painted in.
+    fn painted(&self, text: &str) -> bool {
+        self.clips(text)
+            .into_iter()
+            .any(|(clip, words)| clip.expand(1.0).contains_rect(words))
+    }
+
+    /// Whether the control `label` is wholly inside the clip of the area its words are painted
+    /// in: on screen where the area scrolls, not just within the window.
+    fn in_area(&self, label: &str) -> bool {
+        self.bounds(label).is_some_and(|(x0, y0, x1, y1)| {
+            let control = egui::Rect::from_min_max(
+                egui::pos2(x0 as f32, y0 as f32),
+                egui::pos2(x1 as f32, y1 as f32),
+            );
+            self.clips(label)
+                .into_iter()
+                .any(|(clip, _)| clip.expand(1.0).contains_rect(control))
+        })
+    }
+
+    /// The clip and the place of each painting of exactly `text` in the last frame.
+    fn clips(&self, text: &str) -> Vec<(egui::Rect, egui::Rect)> {
+        fn walk(
+            shape: &egui::Shape,
+            clip: egui::Rect,
+            text: &str,
+            out: &mut Vec<(egui::Rect, egui::Rect)>,
+        ) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, clip, text, out)),
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    out.push((clip, t.galley.rect.translate(t.pos.to_vec2())));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in &self.out.shapes {
+            walk(&c.shape, c.clip_rect, text, &mut out);
+        }
+        out
+    }
 }
 
 fn page_names() -> Vec<String> {
@@ -268,11 +312,8 @@ fn stop_run_and_the_cards_buttons_are_inside_the_window() {
             // A card the window can't hold opens at its start, its buttons further down.
             let title = "Claude wants to run a command";
             let at = b.words_at(title).unwrap_or_else(|| panic!("{name} {tag}"));
-            assert!(
-                at.1 >= 0.0 && at.3 <= f64::from(size.1),
-                "{name} {tag}: the start, {at:?}"
-            );
-            let whole = b.inside("Deny");
+            assert!(b.painted(title), "{name} {tag}: the start, {at:?}");
+            let whole = b.in_area("Deny");
             println!("{name} {tag}: whole {whole}");
             match name {
                 "card_short" => assert!(whole, "{tag}"),
@@ -280,12 +321,12 @@ fn stop_run_and_the_cards_buttons_are_inside_the_window() {
                 _ => {}
             }
             if !whole {
-                assert!(!b.inside("Allow"), "{name} {tag}");
+                assert!(!b.in_area("Allow"), "{name} {tag}");
                 b.scroll_down((at.0 as f32 + 5.0, at.3 as f32 + 40.0));
             }
-            assert!(b.inside("Deny"), "{name} {tag}: {:?}", b.bounds("Deny"));
+            assert!(b.in_area("Deny"), "{name} {tag}: {:?}", b.bounds("Deny"));
             assert_eq!(
-                b.inside("Allow"),
+                b.in_area("Allow"),
                 name != "card_too_long",
                 "{name} {tag}: {:?}",
                 b.bounds("Allow")

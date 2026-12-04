@@ -13,7 +13,8 @@ use std::collections::HashSet;
 pub(crate) struct Cards {
     /// The cards in the tree now, in its order.
     pending: Vec<Card>,
-    /// The cards that have been drawn once: each is brought to its start at most once.
+    /// The cards whose start has been on screen, or was brought there: no card is brought up
+    /// twice.
     seen: HashSet<String>,
     /// The card whose start the next draw shows.
     show: Option<String>,
@@ -21,8 +22,8 @@ pub(crate) struct Cards {
     reading: Option<(String, f32)>,
     /// The next draw goes back to the end, at this offset.
     again: Option<f32>,
-    /// The draw under way was asked to show some other node, which wins.
-    asked: bool,
+    /// The node the draw under way was asked to show, which wins if the area draws it.
+    asked: Option<String>,
 }
 
 impl Cards {
@@ -79,11 +80,15 @@ fn has_diff(n: &Node) -> bool {
 pub(crate) fn before(
     cards: &mut Cards,
     pending: Vec<Card>,
-    asked: bool,
+    asked: Option<String>,
     area: egui::ScrollArea,
 ) -> egui::ScrollArea {
     cards.pending = pending;
     cards.asked = asked;
+    // A card that left is new when its id comes back.
+    cards
+        .seen
+        .retain(|id| cards.pending.iter().any(|p| &p.id == id));
     if cards.show.as_ref().is_some_and(|id| !cards.is_pending(id)) {
         cards.show = None;
     }
@@ -139,22 +144,31 @@ pub(crate) fn after(
             }
         }
     }
+    let asked = cards
+        .asked
+        .take()
+        .is_some_and(|t| t == crate::sections::SETTINGS_ID || rects.contains_key(&t));
     let mut first = None;
     for Card { id, change } in &cards.pending {
         let Some(r) = rects.get(id) else {
             continue;
         };
-        if !cards.seen.insert(id.clone()) {
+        if cards.seen.contains(id) {
             continue;
         }
         let (start, stop) = (r.top() - drawn.top, r.bottom() - drawn.top);
+        if start >= drawn.offset - 0.5 && start < drawn.offset + drawn.view {
+            cards.seen.insert(id.clone());
+            continue;
+        }
         // The end would cut its start off, and shows some of it or stops just short of it.
         let cut = at_end && start < end - 0.5 && stop > end - drawn.view;
         if first.is_none() && !change && cut {
             first = Some(id.clone());
         }
     }
-    if let Some(id) = first.filter(|_| !cards.asked) {
+    if let Some(id) = first.filter(|_| !asked) {
+        cards.seen.insert(id.clone());
         cards.show = Some(id);
         cards.reading = None;
         ctx.request_repaint();

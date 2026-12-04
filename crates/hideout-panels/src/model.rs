@@ -1407,6 +1407,8 @@ impl PanelHost {
             }
             // Text typed in a field before it became `secret` leaves the view state.
             v.text.retain(|node, _| !secret.contains(node.as_str()));
+            // A card removed by this patch is new if a later one brings its id back.
+            v.cards.retain(&crate::view::ids(&self.panels[i].tree));
         }
     }
 

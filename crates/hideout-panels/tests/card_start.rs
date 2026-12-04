@@ -269,10 +269,85 @@ fn a_user_who_scrolled_up_is_left_there() {
     let at = w.offset("talk");
     w.add(card(60));
     assert_eq!(w.offset("talk"), at);
-    // Back at the end later, the card is not brought up again.
-    w.wheel(-9000.0);
+    // Read down to from above, its start has been on screen: it is not brought up.
+    for _ in 0..30 {
+        w.wheel(-150.0);
+    }
     w.add(label("after", "More"));
     assert!(w.at_end() && w.shows("Allow"));
+}
+
+/// A second card, told apart by its heading.
+fn second(rows: usize) -> Value {
+    let mut c = card(rows);
+    c["id"] = json!("ask2");
+    c["children"][0] = label("heading2", "And this one?");
+    c["children"][1]["id"] = json!("command2");
+    c["children"][2] = json!({"type": "row", "id": "answers2", "children": [
+        {"type": "button", "id": "allow2", "props": {"label": "Allow too"}}]});
+    c
+}
+
+#[test]
+fn a_card_that_waited_behind_another_shows_its_start() {
+    // It comes while the first is read, or with it.
+    for together in [false, true] {
+        for shape in [Area::Page, Area::Pane] {
+            let mut w = window!(shape, lines("h", 40));
+            if together {
+                w.patch(json!([
+                    {"op": "insert", "node": "talk", "tree": card(60)},
+                    {"op": "insert", "node": "talk", "tree": second(25)}]));
+            } else {
+                w.add(card(60));
+                w.add(second(25));
+            }
+            // Whichever is shown first, answering it brings up the start of the other.
+            let first = w.shows("Run this command?");
+            let (answered, heading, button) = if first {
+                ("ask", "And this one?", "Allow too")
+            } else {
+                ("ask2", "Run this command?", "Allow")
+            };
+            assert!(first || w.shows("And this one?"), "{:?}", w.seen);
+            w.remove(answered);
+            assert!(w.shows(heading), "{together}: {:?}", w.seen);
+            assert!(!w.shows(button) && !w.again, "{together}: {:?}", w.seen);
+        }
+    }
+}
+
+#[test]
+fn a_card_that_comes_back_under_the_same_id_shows_its_start() {
+    let mut w = window!(Area::Page, lines("h", 40));
+    w.add(card(60));
+    w.remove("ask");
+    w.add(card(60));
+    assert!(
+        w.shows("Run this command?") && !w.shows("Allow"),
+        "{:?}",
+        w.seen
+    );
+}
+
+#[test]
+fn a_node_asked_for_that_is_not_there_does_not_hold_cards_back() {
+    for target in ["page#nowhere", "settings"] {
+        let mut w = window!(Area::Page, lines("h", 40));
+        w.host.navigate(M, target);
+        w.settle();
+        w.add(card(60));
+        assert!(w.shows("Run this command?"), "{target}: {:?}", w.seen);
+        assert!(!w.shows("Allow"), "{target}");
+    }
+}
+
+#[test]
+fn a_node_asked_for_wins_over_a_card_that_comes_with_it() {
+    let mut w = window!(Area::Page, lines("h", 40));
+    w.host.navigate(M, "page#h3");
+    w.add(card(60));
+    assert!(w.shows("Line 3") && !w.at_end(), "{:?}", w.seen);
 }
 
 #[test]

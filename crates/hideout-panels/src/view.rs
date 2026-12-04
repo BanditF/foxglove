@@ -110,6 +110,16 @@ impl ViewState {
         }
     }
 
+    /// Forgets a `focus` that names no node of `tree`; the hub's Settings is not a node.
+    pub(crate) fn drop_missing_focus(&mut self, tree: &Node) {
+        let missing = self.focus.as_deref().is_some_and(|id| {
+            id != crate::sections::SETTINGS_ID && crate::tree::path_to(tree, id).is_none()
+        });
+        if missing {
+            self.focus = None;
+        }
+    }
+
     /// Selects the tabs and opens the sections that hold the node `focus` names, so it is drawn.
     pub(crate) fn reveal_focus(&mut self, tree: &Node) {
         if !std::mem::take(&mut self.reveal) {
