@@ -1943,10 +1943,11 @@ fn canvas(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Draw) {
     let h = f(p, "height").unwrap_or(200.0).clamp(1.0, 4096.0) as f32;
     let streamed = n.stream_name().is_some();
     let k = StreamKey::new(d.key.clone(), &n.id);
+    // A still canvas keeps its own size, shrunk (to half at most) where the page is narrower.
     let scale = if streamed {
         stream_view::canvas_scale(ui, w, h)
     } else {
-        1.0
+        (ui.available_width() / w).clamp(0.5, 1.0)
     };
     let (area, resp) = ui.allocate_exact_size(Vec2::new(w, h) * scale, Sense::click());
     let painter = ui.painter_at(area);
@@ -1985,7 +1986,9 @@ fn canvas(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Draw) {
                     rect.min,
                     egui::Align2::LEFT_TOP,
                     s(sp, "text").unwrap_or_default(),
-                    egui::FontId::proportional(f(sp, "size").unwrap_or(13.0) as f32),
+                    egui::FontId::proportional(
+                        f(sp, "size").unwrap_or(13.0) as f32 * scale.min(1.0),
+                    ),
                     fg,
                 );
             }
@@ -2000,6 +2003,8 @@ fn canvas(ui: &mut Ui, n: &Node, p: &Map<String, Value>, d: &mut Draw) {
     }
     if streamed {
         stream_view::canvas_marks(ui, area, n, p, &resp, &mut d.stream());
+    } else if let Some(label) = s(p, "label").filter(|l| !l.is_empty()) {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, label));
     }
     if let Some(id) = hit {
         d.emit(&n.id, "click", Value::String(id), false);

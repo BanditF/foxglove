@@ -151,6 +151,21 @@ fn layers() -> Layers {
     }
 }
 
+/// The page with the key preview of what its card reports.
+fn previewed(mut v: LightingView) -> LightingView {
+    let rgb = v.card.as_ref().and_then(|c| c.state);
+    v.preview = Some(preview::tests::sample(rgb));
+    v
+}
+
+fn right_unread() -> LightingView {
+    let mut v = on();
+    if let Some(s) = v.card.as_mut().and_then(|c| c.state.as_mut()) {
+        s.right = None;
+    }
+    v
+}
+
 /// Every state, by the name the hub's vectors give it.
 pub fn states() -> Vec<(&'static str, LightingView)> {
     let waiting = LightingView {
@@ -230,6 +245,11 @@ pub fn states() -> Vec<(&'static str, LightingView)> {
         ("paused, resume from the tray", paused(false)),
         ("declined", declined(true)),
         ("declined, older hub", declined(false)),
+        ("key preview, a still colour", previewed(view(card(0, 68)))),
+        ("key preview, a moving effect", previewed(view(card(3, 68)))),
+        ("key preview, lights off", previewed(off())),
+        ("key preview, right half not read", previewed(right_unread())),
+        ("key preview, nothing read", previewed(unreadable())),
     ]
 }
 
@@ -916,4 +936,21 @@ fn an_id_is_always_the_same_control_and_a_new_reading_is_a_patch() {
         foxglove_plugin::ui::diff(&tree(&on()), &tree(&missing())).is_some(),
         "a reading that goes missing is a patch on a 1.8 hub"
     );
+}
+
+#[test]
+fn the_key_preview_sits_above_the_keyboard_on_hubs_from_1_8() {
+    let v = previewed(on());
+    let seen = ids(&tree(&v));
+    let at = |id: &str| seen.iter().position(|i| i == id);
+    assert!(at(preview::CANVAS) > at("lt-state"));
+    assert!(at(preview::CANVAS) < at(preview::LINE));
+    assert!(at(preview::LINE) < at("lt-keyboard"));
+    let older = LightingView {
+        hub_1_8: false,
+        ..v.clone()
+    };
+    assert!(find(&tree(&older), preview::CANVAS).is_none());
+    let paused = LightingView { paused: true, ..v };
+    assert!(find(&tree(&paused), preview::CANVAS).is_none());
 }

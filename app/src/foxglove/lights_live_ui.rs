@@ -24,7 +24,7 @@ use super::theme;
 /// The drawing's height: a share of the card's width, within these (min, max).
 const HEIGHT: (f32, f32) = (84.0, 180.0);
 /// A key that is off: the dark plate every key sits on.
-const PLATE: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x20);
+pub(crate) const PLATE: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x20);
 /// A lit key never shows darker than this share of full value: a dim key must still read as lit.
 const FLOOR: u8 = 96;
 
@@ -478,7 +478,7 @@ pub(crate) fn held(ctx: &egui::Context, id: egui::Id, front: bool, now: Keys) ->
 
 /// A lit key's colour on screen: lifted by a perceptual curve so a 60% orange still reads as
 /// orange, and never darker than [`FLOOR`], so a dim key reads as lit.
-fn lit(c: Color32) -> Color32 {
+pub(crate) fn lit(c: Color32) -> Color32 {
     let lift = |v: u8| (255.0 * (f32::from(v) / 255.0).powf(0.75)).round() as u8;
     let c = Color32::from_rgb(lift(c.r()), lift(c.g()), lift(c.b()));
     let top = c.r().max(c.g()).max(c.b());

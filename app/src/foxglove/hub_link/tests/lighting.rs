@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::*;
+use foxglove_link::protocol::RgbState;
+use crate::foxglove::hub_lighting::preview::{self, Preview};
 use crate::foxglove::hub_lighting::{words as w, Layers, LAYERS};
 use crate::foxglove::hub_lights::{Desk, Wake};
 use crate::foxglove::keyboard_settings as ks;
@@ -29,6 +31,8 @@ struct State {
     layers: Layers,
     /// Saving the settings fails.
     unsaved: bool,
+    /// The left half's brightness in each report a preview was asked from.
+    previewed: Vec<Option<u8>>,
 }
 
 #[derive(Clone)]
@@ -53,6 +57,7 @@ impl Fake {
                 sweep: false,
             },
             unsaved: false,
+            previewed: Vec::new(),
         })))
     }
 
@@ -81,6 +86,10 @@ impl Desk for Fake {
             s.paused = false;
             s.resumed += 1;
         });
+    }
+    fn preview(&self, rgb: Option<&RgbState>) -> Option<Preview> {
+        self.with(|s| s.previewed.push(rgb.map(|r| r.left.brightness)));
+        Some(preview::tests::sample(rgb.copied()))
     }
     fn openable(&self) -> bool {
         self.with(|s| s.openable)
@@ -559,4 +568,25 @@ fn the_app_that_provides_the_lights_is_found() {
     assert_eq!(rig.link.lights_owner(), Some("bandit-hud".into()));
     rig.link.off = Vec::new();
     assert_eq!(rig.link.lights_owner(), None);
+}
+
+#[test]
+fn the_key_preview_is_drawn_from_the_report_and_asks_the_keyboard_nothing() {
+    let desk = Fake::new();
+    let reported = desk.with(|s| s.view.state.unwrap().left.brightness);
+    let mut rig = page(&desk, &granted(), &board());
+    assert!(lighting(&rig).contains(preview::CANVAS), "{}", lighting(&rig));
+    // A change on its way is drawn on the controls, not on the keys: they are what was read.
+    assert_eq!(used(&mut rig, "lt-brightness", "change", json!(40)), Ok(()));
+    desk.acted();
+    desk.with(|s| s.previewed.clear());
+    redraw(&mut rig, &board());
+    assert_eq!(desk.with(|s| s.previewed.clone()), [Some(reported)]);
+    // A click on the drawing is no control: nothing is asked and nothing is drawn again.
+    let reads = desk.reads();
+    rig.link.take_panels_stale();
+    assert_eq!(used(&mut rig, preview::CANVAS, "click", Value::Null), Ok(()));
+    assert!(!rig.link.take_panels_stale());
+    assert_eq!(desk.acted(), []);
+    assert_eq!(desk.reads(), reads);
 }

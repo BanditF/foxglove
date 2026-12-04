@@ -18,6 +18,8 @@ use super::lights_page as lp;
 use super::lights_palette as pal;
 use super::palette_file;
 
+pub mod preview;
+
 /// The panel's id, as `module.toml` declares it.
 pub const PANEL: &str = "lighting";
 /// Its title.
@@ -213,6 +215,8 @@ pub struct LightingView {
     pub custom_open: bool,
     /// `None`: no Layers section.
     pub layers: Option<Layers>,
+    /// The keys in their colours now; `None`: no preview.
+    pub preview: Option<preview::Preview>,
 }
 
 impl LightingView {
@@ -460,6 +464,10 @@ fn controls(v: &LightingView, card: &lp::View, kids: &mut Vec<Value>) {
         kids.push(ui::event_button("lt-stop-scene", w::STOP_SCENE));
     }
     result(v, shows, true, kids);
+    // A hub before 1.8 gets the page as it was.
+    if let Some(p) = v.preview.as_ref().filter(|_| v.hub_1_8) {
+        kids.extend(preview::nodes(p));
+    }
     kids.push(keyboard(v, card));
     if let Some(layers) = &v.layers {
         kids.push(layer_section(layers, v.hub_1_8));

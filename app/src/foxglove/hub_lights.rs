@@ -17,6 +17,7 @@ use std::time::Instant;
 use foxglove_link::protocol::{RgbHalf, RgbState};
 use serde_json::Value;
 
+use super::hub_lighting::preview::{self, Preview};
 use super::hub_lighting::{words as w, Failure, Layers, LightingView, Windows, LAYERS};
 use super::hub_panels::Source;
 use super::keyboard_settings as ks;
@@ -35,6 +36,9 @@ pub trait Desk: Send {
     fn view(&self) -> lp::View;
     fn paused(&self) -> bool;
     fn resume(&self);
+    /// The keys in the colours the report `rgb` and whoever holds the lights give them, from
+    /// what is already read.
+    fn preview(&self, rgb: Option<&RgbState>) -> Option<Preview>;
     /// The keyboard is open, whatever the hub's record says.
     fn openable(&self) -> bool;
     /// Foxglove's picks show through Windows Dynamic Lighting.
@@ -66,6 +70,10 @@ impl Desk for App {
     }
     fn resume(&self) {
         super::pause::set(false);
+    }
+    fn preview(&self, rgb: Option<&RgbState>) -> Option<Preview> {
+        let live = super::lights_live_ui::live_now(rgb, super::key_layout::current());
+        preview::of(&live, rgb)
     }
     fn openable(&self) -> bool {
         super::devices::keyboard_key().is_some()
@@ -257,6 +265,10 @@ impl Lights {
     fn build(&self) -> Option<LightingView> {
         let desk = self.desk.as_ref()?;
         let mut card = desk.view();
+        // From the report alone: a change on its way is no reading of the keys.
+        let preview = (self.connected == Some(true))
+            .then(|| desk.preview(card.state.as_ref()))
+            .flatten();
         if let Some(state) = &mut card.state {
             draw(state, &self.pending);
         }
@@ -288,6 +300,7 @@ impl Lights {
                     current: self.layer,
                     ..l
                 }),
+            preview,
         })
     }
 
@@ -297,6 +310,10 @@ impl Lights {
         let Some(page) = self.build() else {
             return Ok(());
         };
+        // The preview is a picture: a click on it asks for nothing.
+        if node == preview::CANVAS {
+            return Ok(());
+        }
         // Whatever the answer, the page may have been behind.
         self.stale = true;
         if (node, kind) == ("lt-custom", "change") {
