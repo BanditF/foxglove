@@ -248,7 +248,10 @@ pub fn states() -> Vec<(&'static str, LightingView)> {
         ("key preview, a still colour", previewed(view(card(0, 68)))),
         ("key preview, a moving effect", previewed(view(card(3, 68)))),
         ("key preview, lights off", previewed(off())),
-        ("key preview, right half not read", previewed(right_unread())),
+        (
+            "key preview, right half not read",
+            previewed(right_unread()),
+        ),
         ("key preview, nothing read", previewed(unreadable())),
     ]
 }

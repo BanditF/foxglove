@@ -15603,6 +15603,5370 @@
         }
       ],
       "state": "Lighting: declined, older hub"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Solid · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-preview-well",
+                    "props": {
+                      "color": "#34343c",
+                      "h": 142.0,
+                      "w": 440.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-0",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-1",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-2",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-3",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-4",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-5",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-6",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-7",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-8",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-9",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 8.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-10",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 36.8
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-11",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 65.5
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-12",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 11.6
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-13",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 40.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-14",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 69.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-15",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-16",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-17",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-18",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 113.9,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-19",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 142.6,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-20",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 171.4,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-0",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-1",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-2",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-3",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-4",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-5",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-6",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-7",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-8",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-9",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 8.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-10",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 36.8
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-11",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 65.5
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-12",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 11.6
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-13",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 40.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-14",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 69.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-15",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-16",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-17",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-18",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 300.8,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-19",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 272.1,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-20",
+                    "props": {
+                      "color": "#bf9d74",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 243.3,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  }
+                ],
+                "id": "lt-preview",
+                "props": {
+                  "height": 142.0,
+                  "label": "Key preview: the lights as last read.",
+                  "width": 440.0
+                },
+                "type": "canvas"
+              },
+              {
+                "id": "lt-preview-line",
+                "props": {
+                  "text": "Key preview: the lights as last read."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Solid"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: key preview, a still colour"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Swirl · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Both halves match."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-preview-well",
+                    "props": {
+                      "color": "#34343c",
+                      "h": 142.0,
+                      "w": 440.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-0",
+                    "props": {
+                      "color": "#c48845",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-1",
+                    "props": {
+                      "color": "#c48845",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-2",
+                    "props": {
+                      "color": "#c48845",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-3",
+                    "props": {
+                      "color": "#9ebf42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-4",
+                    "props": {
+                      "color": "#9ebf42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-5",
+                    "props": {
+                      "color": "#9ebf42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-6",
+                    "props": {
+                      "color": "#3ebf7a",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-7",
+                    "props": {
+                      "color": "#3ebf7a",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-8",
+                    "props": {
+                      "color": "#3ebf7a",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-9",
+                    "props": {
+                      "color": "#3ca8c1",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 8.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-10",
+                    "props": {
+                      "color": "#3ca8c1",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 36.8
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-11",
+                    "props": {
+                      "color": "#3ca8c1",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 65.5
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-12",
+                    "props": {
+                      "color": "#5b48bf",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 11.6
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-13",
+                    "props": {
+                      "color": "#5b48bf",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 40.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-14",
+                    "props": {
+                      "color": "#5b48bf",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 69.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-15",
+                    "props": {
+                      "color": "#bf45b7",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-16",
+                    "props": {
+                      "color": "#bf45b7",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-17",
+                    "props": {
+                      "color": "#bf45b7",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-18",
+                    "props": {
+                      "color": "#3c75c1",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 113.9,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-19",
+                    "props": {
+                      "color": "#954dbf",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 142.6,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-20",
+                    "props": {
+                      "color": "#be4b86",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 171.4,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-0",
+                    "props": {
+                      "color": "#be4b86",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-1",
+                    "props": {
+                      "color": "#be4b86",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-2",
+                    "props": {
+                      "color": "#be4b86",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-3",
+                    "props": {
+                      "color": "#954dbf",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-4",
+                    "props": {
+                      "color": "#954dbf",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-5",
+                    "props": {
+                      "color": "#954dbf",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-6",
+                    "props": {
+                      "color": "#3c75c1",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-7",
+                    "props": {
+                      "color": "#3c75c1",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-8",
+                    "props": {
+                      "color": "#3c75c1",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-9",
+                    "props": {
+                      "color": "#3ebfaa",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 8.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-10",
+                    "props": {
+                      "color": "#3ebfaa",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 36.8
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-11",
+                    "props": {
+                      "color": "#3ebfaa",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 65.5
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-12",
+                    "props": {
+                      "color": "#67bf42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 11.6
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-13",
+                    "props": {
+                      "color": "#67bf42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 40.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-14",
+                    "props": {
+                      "color": "#67bf42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 69.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-15",
+                    "props": {
+                      "color": "#c0b743",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-16",
+                    "props": {
+                      "color": "#c0b743",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-17",
+                    "props": {
+                      "color": "#c0b743",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-18",
+                    "props": {
+                      "color": "#3ebf7a",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 300.8,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-19",
+                    "props": {
+                      "color": "#9ebf42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 272.1,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-20",
+                    "props": {
+                      "color": "#c48845",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 243.3,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  }
+                ],
+                "id": "lt-preview",
+                "props": {
+                  "height": 142.0,
+                  "label": "Key preview: the lights as last read. The effect moves; this is a still picture.",
+                  "width": 440.0
+                },
+                "type": "canvas"
+              },
+              {
+                "id": "lt-preview-line",
+                "props": {
+                  "text": "Key preview: the lights as last read. The effect moves; this is a still picture."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Swirl"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour-own",
+                    "props": {
+                      "text": "Swirl makes its own colours. Brightness and speed still apply."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: key preview, a moving effect"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "off",
+                  "value": "Off"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "The keyboard's lights are off."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-preview-well",
+                    "props": {
+                      "color": "#34343c",
+                      "h": 142.0,
+                      "w": 440.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-0",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-1",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-2",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-3",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-4",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-5",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-6",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-7",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-8",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-9",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 8.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-10",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 36.8
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-11",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 65.5
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-12",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 11.6
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-13",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 40.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-14",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 69.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-15",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-16",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-17",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-18",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 113.9,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-19",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 142.6,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-20",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 171.4,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-0",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-1",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-2",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-3",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-4",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-5",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-6",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-7",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-8",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-9",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 8.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-10",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 36.8
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-11",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 65.5
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-12",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 11.6
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-13",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 40.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-14",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 69.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-15",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-16",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-17",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-18",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 300.8,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-19",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 272.1,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-20",
+                    "props": {
+                      "color": "#1c1c20",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 243.3,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  }
+                ],
+                "id": "lt-preview",
+                "props": {
+                  "height": 142.0,
+                  "label": "Key preview: the lights are off.",
+                  "width": 440.0
+                },
+                "type": "canvas"
+              },
+              {
+                "id": "lt-preview-line",
+                "props": {
+                  "text": "Key preview: the lights are off."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-layers-help",
+                    "props": {
+                      "text": "Each layer's colour shows in the layer overlay and the layer sweep."
+                    },
+                    "type": "label"
+                  },
+                  {
+                    "id": "lt-layer-0",
+                    "props": {
+                      "label": "Layer 0 · Base (now)",
+                      "name": "Layer 0 · Base (now)",
+                      "value": "#535353"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-1",
+                    "props": {
+                      "label": "Layer 1 · Nav",
+                      "name": "Layer 1 · Nav",
+                      "value": "#508c73"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-2",
+                    "props": {
+                      "label": "Layer 2",
+                      "name": "Layer 2",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-3",
+                    "props": {
+                      "label": "Layer 3",
+                      "name": "Layer 3",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-4",
+                    "props": {
+                      "label": "Layer 4",
+                      "name": "Layer 4",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-5",
+                    "props": {
+                      "label": "Layer 5",
+                      "name": "Layer 5",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-6",
+                    "props": {
+                      "label": "Layer 6",
+                      "name": "Layer 6",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-layer-7",
+                    "props": {
+                      "label": "Layers 7 and up",
+                      "name": "Layers 7 and up",
+                      "value": "#7f7f7f"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-sweep",
+                    "props": {
+                      "label": "Sweep on layer change",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-sweep-help",
+                    "props": {
+                      "text": "Shows while a scene runs."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-layers",
+                "props": {
+                  "title": "Layers"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: key preview, lights off"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "active",
+                  "value": "Breathe · 68 %"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-halves",
+                "props": {
+                  "text": "Right half: not read yet"
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-preview-well",
+                    "props": {
+                      "color": "#34343c",
+                      "h": 142.0,
+                      "w": 440.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-0",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-1",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-2",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-3",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 22.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-4",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 51.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-5",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 79.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-6",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-7",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-8",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-9",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 8.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-10",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 36.8
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-11",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 65.5
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-12",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 11.6
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-13",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 40.4
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-14",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 69.1
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-15",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 15.2
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-16",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 43.9
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-17",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 72.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-18",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 113.9,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-19",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 142.6,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-20",
+                    "props": {
+                      "color": "#bf7d42",
+                      "h": 25.3,
+                      "w": 25.3,
+                      "x": 171.4,
+                      "y": 108.7
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-1-0-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-0-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 46.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-0-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 401.5,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-0-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 425.3,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-1-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-1-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 74.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-1-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 401.5,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-1-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 425.3,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-2-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-2-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 103.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-2-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 401.5,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-2-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 425.3,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-3-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-3-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 46.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-3-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 372.7,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-3-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 396.5,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-4-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-4-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 74.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-4-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 372.7,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-4-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 396.5,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-5-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-5-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 103.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-5-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 372.7,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-5-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 396.5,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-6-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-6-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 39.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-6-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 343.9,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-6-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 367.8,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-7-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-7-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 67.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-7-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 343.9,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-7-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 367.8,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-8-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-8-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 96.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-8-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 343.9,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-8-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 367.8,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-9-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-9-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 31.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-9-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 315.2,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-9-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 339.0,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-10-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-10-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 60.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-10-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 315.2,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-10-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 339.0,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-11-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-11-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 89.3
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-11-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 315.2,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-11-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 339.0,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-12-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-12-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 35.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-12-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 286.4,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-12-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 310.2,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-13-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-13-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 64.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-13-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 286.4,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-13-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 310.2,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-14-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-14-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 92.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-14-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 286.4,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-14-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 310.2,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-15-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-15-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 39.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-15-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 257.7,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-15-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 281.5,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-16-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-16-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 67.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-16-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 257.7,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-16-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 281.5,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-17-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-17-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 96.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-17-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 257.7,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-17-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 281.5,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-18-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 300.8,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-18-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 300.8,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-18-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 300.8,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-18-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 324.6,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-19-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 272.1,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-19-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 272.1,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-19-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 272.1,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-19-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 295.9,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-20-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 243.3,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-20-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 243.3,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-20-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 243.3,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-20-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 267.1,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  }
+                ],
+                "id": "lt-preview",
+                "props": {
+                  "height": 142.0,
+                  "label": "Key preview: the lights as last read. Outlined keys have no reading. The effect moves; this is a still picture.",
+                  "width": 440.0
+                },
+                "type": "canvas"
+              },
+              {
+                "id": "lt-preview-line",
+                "props": {
+                  "text": "Key preview: the lights as last read. Outlined keys have no reading. The effect moves; this is a still picture."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-on",
+                    "props": {
+                      "label": "Lights",
+                      "value": true
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ],
+                      "value": "Breathe"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %",
+                      "value": 68.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5",
+                      "value": 2.0
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ],
+                      "value": "#f08a3c"
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: key preview, right half not read"
+    },
+    {
+      "panels": [
+        {
+          "icon": "lights",
+          "id": "lighting",
+          "slot": "page",
+          "title": "Lighting",
+          "tree": {
+            "children": [
+              {
+                "id": "lt-intro",
+                "props": {
+                  "text": "Changes show on the keyboard at once."
+                },
+                "type": "label"
+              },
+              {
+                "id": "lt-state",
+                "props": {
+                  "live": true,
+                  "tone": "neutral",
+                  "value": "Lights not reported"
+                },
+                "type": "value"
+              },
+              {
+                "id": "lt-why",
+                "props": {
+                  "text": "This keyboard's firmware doesn't report its lights. Changes still go to it."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "id": "lt-preview-well",
+                    "props": {
+                      "color": "#34343c",
+                      "h": 142.0,
+                      "w": 440.0,
+                      "x": 0.0,
+                      "y": 0.0
+                    },
+                    "type": "key"
+                  },
+                  {
+                    "id": "lt-preview-0-0-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-0-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 46.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-0-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 13.2,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-0-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 37.0,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-1-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-1-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 74.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-1-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 13.2,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-1-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 37.0,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-2-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-2-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 13.2,
+                      "y": 103.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-2-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 13.2,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-2-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 37.0,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-3-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-3-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 46.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-3-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 42.0,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-3-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 65.8,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-4-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-4-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 74.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-4-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 42.0,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-4-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 65.8,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-5-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-5-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 42.0,
+                      "y": 103.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-5-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 42.0,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-5-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 65.8,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-6-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-6-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 39.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-6-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 70.7,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-6-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 94.6,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-7-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-7-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 67.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-7-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 70.7,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-7-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 94.6,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-8-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-8-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 70.7,
+                      "y": 96.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-8-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 70.7,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-8-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 94.6,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-9-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-9-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 31.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-9-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 99.5,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-9-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 123.3,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-10-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-10-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 60.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-10-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 99.5,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-10-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 123.3,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-11-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-11-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 99.5,
+                      "y": 89.3
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-11-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 99.5,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-11-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 123.3,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-12-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-12-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 35.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-12-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 128.3,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-12-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 152.1,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-13-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-13-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 64.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-13-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 128.3,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-13-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 152.1,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-14-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-14-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 128.3,
+                      "y": 92.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-14-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 128.3,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-14-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 152.1,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-15-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-15-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 39.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-15-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 157.0,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-15-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 180.8,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-16-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-16-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 67.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-16-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 157.0,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-16-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 180.8,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-17-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-17-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 157.0,
+                      "y": 96.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-17-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 157.0,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-17-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 180.8,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-18-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 113.9,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-18-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 113.9,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-18-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 113.9,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-18-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 137.7,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-19-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 142.6,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-19-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 142.6,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-19-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 142.6,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-19-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 166.4,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-20-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 171.4,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-20-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 171.4,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-20-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 171.4,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-0-20-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 195.2,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-0-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-0-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 46.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-0-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 401.5,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-0-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 425.3,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-1-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-1-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 74.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-1-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 401.5,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-1-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 425.3,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-2-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-2-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 401.5,
+                      "y": 103.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-2-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 401.5,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-2-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 425.3,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-3-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-3-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 46.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-3-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 372.7,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-3-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 396.5,
+                      "y": 22.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-4-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-4-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 74.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-4-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 372.7,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-4-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 396.5,
+                      "y": 51.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-5-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-5-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 372.7,
+                      "y": 103.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-5-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 372.7,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-5-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 396.5,
+                      "y": 79.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-6-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-6-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 39.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-6-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 343.9,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-6-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 367.8,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-7-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-7-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 67.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-7-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 343.9,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-7-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 367.8,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-8-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-8-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 343.9,
+                      "y": 96.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-8-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 343.9,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-8-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 367.8,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-9-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-9-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 31.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-9-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 315.2,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-9-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 339.0,
+                      "y": 8.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-10-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-10-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 60.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-10-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 315.2,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-10-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 339.0,
+                      "y": 36.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-11-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-11-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 315.2,
+                      "y": 89.3
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-11-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 315.2,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-11-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 339.0,
+                      "y": 65.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-12-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-12-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 35.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-12-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 286.4,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-12-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 310.2,
+                      "y": 11.6
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-13-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-13-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 64.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-13-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 286.4,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-13-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 310.2,
+                      "y": 40.4
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-14-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-14-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 286.4,
+                      "y": 92.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-14-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 286.4,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-14-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 310.2,
+                      "y": 69.1
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-15-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-15-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 39.0
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-15-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 257.7,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-15-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 281.5,
+                      "y": 15.2
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-16-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-16-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 67.8
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-16-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 257.7,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-16-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 281.5,
+                      "y": 43.9
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-17-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-17-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 257.7,
+                      "y": 96.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-17-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 257.7,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-17-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 281.5,
+                      "y": 72.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-18-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 300.8,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-18-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 300.8,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-18-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 300.8,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-18-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 324.6,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-19-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 272.1,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-19-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 272.1,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-19-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 272.1,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-19-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 295.9,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-20-top",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 243.3,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-20-bottom",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 1.5,
+                      "w": 25.3,
+                      "x": 243.3,
+                      "y": 132.5
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-20-left",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 243.3,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  },
+                  {
+                    "id": "lt-preview-1-20-right",
+                    "props": {
+                      "color": "#a6a6ae",
+                      "h": 25.3,
+                      "w": 1.5,
+                      "x": 267.1,
+                      "y": 108.7
+                    },
+                    "type": "rect"
+                  }
+                ],
+                "id": "lt-preview",
+                "props": {
+                  "height": 142.0,
+                  "label": "Key preview: no colours read, so the keys are outlines.",
+                  "width": 440.0
+                },
+                "type": "canvas"
+              },
+              {
+                "id": "lt-preview-line",
+                "props": {
+                  "text": "Key preview: no colours read, so the keys are outlines."
+                },
+                "type": "label"
+              },
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "id": "lt-turn-on",
+                        "props": {
+                          "label": "Turn lights on"
+                        },
+                        "type": "button"
+                      },
+                      {
+                        "id": "lt-turn-off",
+                        "props": {
+                          "label": "Turn lights off"
+                        },
+                        "type": "button"
+                      }
+                    ],
+                    "id": "lt-switch",
+                    "type": "row"
+                  },
+                  {
+                    "id": "lt-effect",
+                    "props": {
+                      "label": "Effect",
+                      "options": [
+                        "Solid",
+                        "Breathe",
+                        "Spectrum",
+                        "Swirl"
+                      ]
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-brightness",
+                    "props": {
+                      "commit": "release",
+                      "label": "Brightness",
+                      "max": 100.0,
+                      "min": 0.0,
+                      "step": 1.0,
+                      "suffix": " %"
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-speed",
+                    "props": {
+                      "commit": "release",
+                      "label": "Speed",
+                      "max": 5.0,
+                      "min": 1.0,
+                      "step": 1.0,
+                      "suffix": " of 5"
+                    },
+                    "type": "slider"
+                  },
+                  {
+                    "id": "lt-colour",
+                    "props": {
+                      "label": "Colour",
+                      "picker": false,
+                      "swatches": [
+                        {
+                          "name": "Bandit orange",
+                          "value": "#f08a3c"
+                        },
+                        {
+                          "name": "Ember",
+                          "value": "#ff5f3c"
+                        },
+                        {
+                          "name": "Amber",
+                          "value": "#f0d23c"
+                        },
+                        {
+                          "name": "Pine",
+                          "value": "#5fc48e"
+                        },
+                        {
+                          "name": "Steel blue",
+                          "value": "#7fb0e0"
+                        },
+                        {
+                          "name": "White",
+                          "value": "#e6e6e6"
+                        }
+                      ]
+                    },
+                    "type": "color"
+                  },
+                  {
+                    "id": "lt-custom",
+                    "props": {
+                      "label": "Custom colour",
+                      "value": false
+                    },
+                    "type": "toggle"
+                  },
+                  {
+                    "id": "lt-palette",
+                    "props": {
+                      "label": "Palette",
+                      "options": [
+                        "Bandit",
+                        "Steel",
+                        "Steel Bold",
+                        "Dusk",
+                        "Dusk Bold",
+                        "Foxglove",
+                        "Foxglove Bold",
+                        "Ember",
+                        "Ember Bold",
+                        "Tide palette",
+                        "Nightshade palette",
+                        "Frost palette"
+                      ],
+                      "value": "Bandit"
+                    },
+                    "type": "choice"
+                  },
+                  {
+                    "id": "lt-palette-help",
+                    "props": {
+                      "text": "Picks the colours the swatches and palette effects use."
+                    },
+                    "type": "label"
+                  }
+                ],
+                "id": "lt-keyboard",
+                "props": {
+                  "title": "Keyboard: Eyelash Corne"
+                },
+                "type": "section"
+              },
+              {
+                "id": "lt-more",
+                "props": {
+                  "label": "More in Foxglove settings"
+                },
+                "type": "button"
+              }
+            ],
+            "id": "lt-page",
+            "type": "column"
+          }
+        }
+      ],
+      "state": "Lighting: key preview, nothing read"
     }
   ]
 }
