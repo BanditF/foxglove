@@ -608,10 +608,9 @@ fn a_focused_button_that_leaves_with_its_card_does_not_hold_the_next() {
     assert!(w.ctx.read_response(focused).unwrap().rect.height() < 40.0);
     let mut next = second(25);
     next["children"][1]["props"]["text"] = card(60)["children"][1]["props"]["text"].clone();
-    // A line between, so the new buttons don't take over the old one's place.
+    // The new buttons take the old ones' place, and not the keyboard with it.
     w.patch(json!([
         {"op": "remove", "node": "ask"},
-        {"op": "insert", "node": "talk", "tree": label("between", "Ran")},
         {"op": "insert", "node": "talk", "tree": next}]));
     assert!(w.shows("And this one?"), "{:?}", w.seen);
     assert!(!w.again);

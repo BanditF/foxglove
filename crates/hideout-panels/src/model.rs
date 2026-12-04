@@ -9,7 +9,7 @@ use crate::view::ViewState;
 use hideout_contract::capability::SecretsAccess;
 use hideout_contract::error::{Error, ErrorId};
 use hideout_contract::messages::{
-    Badge, PatchOp, UiBadge, UiEvent, UiPatch, UiVisibility, Visibility,
+    Badge, PatchOp, PatchOpKind, UiBadge, UiEvent, UiPatch, UiVisibility, Visibility,
 };
 use hideout_contract::module::{clean_line, Module, Slot};
 use hideout_contract::panel::{
@@ -1227,6 +1227,7 @@ impl PanelHost {
             let (badge, badge_count) =
                 kept.map_or((Badge::None, None), |o| (o.badge, o.badge_count));
             let view = self.views.entry(key.clone()).or_default();
+            view.registered(kept.map(|o| &o.tree), &p.tree);
             view.rebuilt(&p.tree);
             // The hub's page gave way to the app's own: the focus on its button follows to the
             // app's button for the same entry (v1.30).
@@ -1407,8 +1408,18 @@ impl PanelHost {
             }
             // Text typed in a field before it became `secret` leaves the view state.
             v.text.retain(|node, _| !secret.contains(node.as_str()));
+            let tree = &self.panels[i].tree;
+            // What a patch inserts is new, also under an id it removed just before.
+            for op in ops.iter().filter(|o| o.op == PatchOpKind::Insert) {
+                let sub = op.tree.clone().map(serde_json::from_value::<Node>);
+                if let Some(Ok(sub)) = sub {
+                    v.arrived(&sub);
+                }
+            }
             // A card removed by this patch is new if a later one brings its id back.
-            v.cards.retain(&crate::view::ids(&self.panels[i].tree));
+            let ids = crate::view::ids(tree);
+            v.cards.retain(&ids);
+            v.forget_born(&ids);
         }
     }
 
