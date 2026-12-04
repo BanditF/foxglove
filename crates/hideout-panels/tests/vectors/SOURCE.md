@@ -49,5 +49,18 @@ reply after the page came on screen again. No approval card for Claude Code: tha
 Terminal pane and command cards; see `SOURCE-terminal.md`. `vulpes.json` and `vulpes.module.toml`
 were compared with `df74c73` and are the same.
 
+`workbench-plugins.json` is what Thicket at `0ea9893` (Arete#758, not merged when captured;
+includes Arete#756, Build and Run tests) really sends for the plugin loop (foxglove#1699):
+`plugin_pages` and `plugin_lists` (the Workbench page's Plugin projects section: the form, with and
+without Rust, each refusal, the created card and what follows Done, long names and folders, hubs
+1.11 and 1.10) and `pages` and `lists` (the Terminal pane of a plugin project, hubs 1.12 and 1.11:
+no command saved, saved, refused and cleared, a 300-character command, Build and Run tests in each
+state). It was captured by driving the module with that commit's own test rigs
+(`tests/test_hideout_starter.py`, `tests/test_hideout_terminal_pane.py` and the rigs they build
+on): temporary folders, a stand-in for the commands (no process is started), a moved clock, no
+network. Folder paths are replaced by made-up ones under `C:\Users\fox` and random ids by counted
+ones. `vulpes.json` was copied again from this commit (two values now say "Model server");
+`vulpes.module.toml` is unchanged.
+
 The file names keep `vulpes`. The manifest's id is `thicket`; the vector's `module` field is still
 `vulpes`. Tests use `thicket` and cover the old id `vulpes`, which Hideout still accepts.
