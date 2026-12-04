@@ -10,8 +10,8 @@ from typing import Any, ClassVar, Literal, Optional, Union
 
 from ._model import Model
 
-HUB = '1.13'
-SPEC = '1.36'
+HUB = '1.14'
+SPEC = '1.37'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -508,6 +508,34 @@ class InitializeTool(Model):
     }
 
 
+LaunchBy = Literal['you', 'hideout']
+LAUNCHBY_SPEC = ('enum', ('you', 'hideout'))
+
+
+LaunchState = Literal['starting', 'running', 'stopped']
+LAUNCHSTATE_SPEC = ('enum', ('starting', 'running', 'stopped'))
+
+
+@dataclass(kw_only=True)
+class LaunchFact(Model):
+    """The fact `module.<id>.launch.<entry>` (§7.8, spec v1.37): published by the hub alone, `null`
+once there is nothing to say of the entry. Every field is there; `exit` is `null` unless the
+program is `stopped` and its exit code is known."""
+
+    by: LaunchBy
+    exit: Optional[int] = None
+    since: str
+    state: LaunchState
+
+    FIELDS: ClassVar[dict] = {
+        'by': ('by', ('ref', 'LaunchBy')),
+        'exit': ('exit', ('opt', 'int')),
+        'since': ('since', 'str'),
+        'state': ('state', ('ref', 'LaunchState')),
+    }
+    CLOSED: ClassVar[bool] = True
+
+
 DrainReason = Literal['update', 'rollback', 'reload', 'disable', 'remove']
 DRAINREASON_SPEC = ('enum', ('update', 'rollback', 'reload', 'disable', 'remove'))
 
@@ -912,11 +940,15 @@ class ModuleLaunch(Model):
     """`[[launch]]` (§4.11, spec v1.29, `hub = "1.6"`): a program the app declares, which only the
 user's press on the app's page starts."""
 
+    address: Optional[str] = None
+    hosted: Optional[bool] = None
     id: str
     label: Optional[str] = None
     run: list[str]
 
     FIELDS: ClassVar[dict] = {
+        'address': ('address', ('opt', 'str')),
+        'hosted': ('hosted', 'bool'),
         'id': ('id', 'str'),
         'label': ('label', ('opt', 'str')),
         'run': ('run', ('list', 'str')),
@@ -1256,6 +1288,7 @@ TYPES = {
     'messages.HubShow': HubShow,
     'messages.InitializeModule': InitializeModule,
     'messages.InitializeTool': InitializeTool,
+    'messages.LaunchFact': LaunchFact,
     'messages.ModuleDrain': ModuleDrain,
     'messages.ModuleGrants': ModuleGrants,
     'messages.ModuleIdParams': ModuleIdParams,

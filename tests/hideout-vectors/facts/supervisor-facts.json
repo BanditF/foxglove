@@ -1,5 +1,5 @@
 {
-  "description": "The facts the supervisor publishes besides module.<id>.state and .reason (.restart, .recovery, .previous, .failed) (7.8, v1.4), .revoked (v1.6) and .check (v1.9). Each row: a fact key, a value, and whether a reader accepts it.",
+  "description": "The facts the supervisor publishes besides module.<id>.state and .reason (.restart, .recovery, .previous, .failed) (7.8, v1.4), .revoked (v1.6), .check (v1.9) and .launch.<entry> (v1.37). Each row: a fact key, a value, and whether a reader accepts it.",
   "vectors": [
     {
       "fact": "module.foxglove.example-art.restart",
@@ -196,6 +196,100 @@
       },
       "result": "invalid",
       "note": "reason is always there (it may be empty)."
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": {
+        "state": "starting",
+        "since": "14:02",
+        "exit": null,
+        "by": "you"
+      },
+      "result": "valid",
+      "note": "The user pressed Start. (v1.37)"
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": {
+        "state": "running",
+        "since": "14:02",
+        "exit": null,
+        "by": "hideout"
+      },
+      "result": "valid",
+      "note": "Started by Hideout: at its own start or after a rebuild."
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": {
+        "state": "stopped",
+        "since": "14:09",
+        "exit": 1,
+        "by": "you"
+      },
+      "result": "valid",
+      "note": "Stopped, with the code the program ended with."
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": null,
+      "result": "valid",
+      "note": "Nothing to say of the entry."
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": {
+        "state": "running",
+        "since": "14:02",
+        "by": "you"
+      },
+      "result": "invalid",
+      "note": "exit is always there (null unless stopped)."
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": {
+        "state": "running",
+        "since": "14:02",
+        "exit": 0,
+        "by": "you"
+      },
+      "result": "invalid",
+      "note": "An exit code only once stopped."
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": {
+        "state": "running",
+        "since": "14:02",
+        "exit": null,
+        "by": "app"
+      },
+      "result": "invalid",
+      "note": "by is you or hideout: an app never starts it."
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": {
+        "state": "crash-stopped",
+        "since": "14:02",
+        "exit": null,
+        "by": "you"
+      },
+      "result": "invalid",
+      "note": "A kept program is not a module: three states only."
+    },
+    {
+      "fact": "module.foxglove.example-art.launch.web-ui",
+      "value": {
+        "state": "running",
+        "since": "14:02",
+        "exit": null,
+        "by": "you",
+        "pid": 4120
+      },
+      "result": "invalid",
+      "note": "No other fields."
     }
   ]
 }

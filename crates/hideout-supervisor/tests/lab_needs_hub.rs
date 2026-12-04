@@ -50,8 +50,8 @@ fn a_newer_hub_lab_module_reads_needs_hub_and_never_runs() {
         dir.join("module.toml"),
         format!(
             "id = \"{ID}\"\nname = \"Kiln\"\nversion = \"2.0.0\"\nkind = \"service\"\n\
-             family = \"third-party\"\nhub = \"1.14\"\nvisibility = \"private\"\n\
-             run = [\"cmd.exe\", \"/d\", \"/c\", \"exit 0\"]\nglaze_from_hub_1_14 = true\n"
+             family = \"third-party\"\nhub = \"1.15\"\nvisibility = \"private\"\n\
+             run = [\"cmd.exe\", \"/d\", \"/c\", \"exit 0\"]\nglaze_from_hub_1_15 = true\n"
         ),
     )
     .unwrap();
@@ -78,7 +78,7 @@ fn a_newer_hub_lab_module_reads_needs_hub_and_never_runs() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 
     assert!(
-        report.iter().any(|l| l.contains("needs hub 1.14")),
+        report.iter().any(|l| l.contains("needs hub 1.15")),
         "{report:?}"
     );
     assert!(listed, "not in the inventory: {report:?}");
