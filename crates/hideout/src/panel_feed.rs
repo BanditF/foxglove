@@ -73,7 +73,12 @@ struct Shared {
     launcher: Arc<Mutex<Option<Launcher>>>,
     starts: Arc<Mutex<Starts>>,
     next_tray: Arc<AtomicU64>,
+    /// Told the id of an app whose page came on screen.
+    opened: Arc<Mutex<Option<Opened>>>,
 }
+
+/// What [`RouterSide::on_opened`] is told with.
+type Opened = Box<dyn Fn(&str) + Send>;
 
 /// The real notifier: a toast with **Open <Module>**.
 fn toast(n: Notice) {
@@ -290,6 +295,7 @@ pub fn feed_with(hub: Hub, notifier: Notifier) -> (RouterSide, HubFeed) {
         launcher: Arc::new(Mutex::new(None)),
         starts: Arc::default(),
         next_tray: Arc::new(AtomicU64::new(FIRST_TRAY_TAG)),
+        opened: Arc::default(),
     };
     (
         RouterSide(shared.clone()),
@@ -377,6 +383,11 @@ impl RouterSide {
     /// What a `launch` button's press starts programs with, once the supervisor runs.
     pub fn set_launcher(&self, launcher: Launcher) {
         *self.0.launcher.lock().unwrap() = Some(launcher);
+    }
+
+    /// Who else is told when an app's page comes on screen.
+    pub fn on_opened(&self, told: impl Fn(&str) + Send + 'static) {
+        *self.0.opened.lock().unwrap() = Some(Box::new(told));
     }
 
     /// Hands a module's manifest to the panel host.
@@ -798,6 +809,9 @@ impl PanelFeed for HubFeed {
     /// when the module waits for `open` and isn't connected.
     fn opened(&mut self, module: &str) {
         self.hub.act(|r| r.panel_opened(module));
+        if let Some(told) = self.shared.opened.lock().unwrap().as_ref() {
+            told(module);
+        }
     }
 
     /// Bound keys (§4.6): each module with one starts when it isn't running.

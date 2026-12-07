@@ -99,6 +99,12 @@ pub const OLDER_TURN_OFF_FIRST: &str = "Older file found. Turn it off, then go b
 pub fn off_older() -> String {
     "Off \u{b7} older file found".to_string()
 }
+/// Under the row of a dev-folder app whose own file differs from Hideout's copy; `button` is
+/// the row's button ([`UPDATE_IN_HIDEOUT`], or [`go_back`] for an older version).
+pub fn app_file_changed(button: &str) -> String {
+    format!("Its app file changed. Press {button} to use it.")
+}
+
 /// The stopped row of an app whose file is older than the one Hideout holds.
 pub const OLDER_FILE_FOUND: &str = "Older file found";
 /// The row while a Turn off pressed for an update hasn't finished.
@@ -833,6 +839,8 @@ pub fn every_string() -> Vec<String> {
         restarted_row(Some("20:41")),
         restarted_row(None),
         restarted_said("Art"),
+        app_file_changed(UPDATE_IN_HIDEOUT),
+        app_file_changed(&go_back("1.0")),
         COULDNT_RESTART_TO_APPLY.into(),
         stopped_to_apply_row(),
         stopped_to_apply_said("Art"),

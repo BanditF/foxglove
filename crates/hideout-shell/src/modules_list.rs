@@ -686,6 +686,41 @@ pub fn kept_changed_words(r: &mut Row) {
     });
 }
 
+/// The row of a dev-folder app whose own file differs from Hideout's copy, after
+/// [`row_changed_older`] was told it changed (`older`: as there). Its line says so and its
+/// button is **Update in Hideout**, also while it runs: the press turns it off first. A row
+/// that needs something else of the user keeps its own words.
+pub fn app_file_changed_words(r: &mut Row, older: Option<&str>) {
+    use hideout_supervisor::words as w;
+    if r.removal.is_some() || r.held.is_some() || r.off_unsaved.is_some() {
+        return;
+    }
+    let label = older.map_or_else(|| w::UPDATE_IN_HIDEOUT.to_string(), w::go_back);
+    let runs = [w::CHANGED_TURN_OFF_FIRST, w::OLDER_TURN_OFF_FIRST].contains(&r.state.as_str());
+    match r.primary.as_ref().map(|p| p.does) {
+        Some(Does::TurnOff) if runs => {
+            r.state = "On".into();
+            r.primary = primary(&label, Does::UpdateInHideout);
+        }
+        Some(Does::UpdateInHideout) => {
+            if [w::off_changed(), w::off_older()].contains(&r.state) {
+                r.state = "Off".into();
+            }
+        }
+        _ => return,
+    }
+    r.label = words::row_label(&r.name, &r.state);
+    r.check_note = Some(words::app_file_changed(&label));
+}
+
+/// The row of a dev-folder app whose own file can't be used: `line` under it, nothing else
+/// changed.
+pub fn app_file_unreadable_words(r: &mut Row, line: &str) {
+    if r.removal.is_none() {
+        r.check_note = Some(line.to_string());
+    }
+}
+
 /// The line under a row stopped with its Off not saved (#1553); a line already there (a refused
 /// Start again) stays in its place. `folder`: Hideout's own folder.
 pub fn off_unsaved_words(r: &mut Row, folder: &str) {

@@ -476,6 +476,11 @@ pub fn start(
         let side = side.clone();
         fresh.set_waker(move || side.wake());
     }
+    // An app's page coming on screen: the Apps page reads a dev-folder app's own file again.
+    {
+        let fresh = fresh.clone();
+        side.on_opened(move |id| fresh.put_look(id));
+    }
     // A Remove that waited for its module to stop and then failed: the page shows the error.
     {
         let (fresh, side) = (fresh.clone(), side.clone());
@@ -594,6 +599,10 @@ fn watch_inventory(
     let mut late = std::collections::BTreeSet::<String>::new();
     // R3: the rebuild watches follow the enrolled apps; synced at start and at each change.
     let mut rebuilds = <crate::rebuild_start::Watches>::default();
+    let settled: crate::rebuild_start::Settled = {
+        let fresh = fresh.clone();
+        std::sync::Arc::new(move |id: &str| fresh.put_look(id))
+    };
     // Which addition of each app the last read held (`Installed::addition`).
     let mut additions = BTreeMap::new();
     // The last read here failed: what a form was told meanwhile may be old.
@@ -601,7 +610,7 @@ fn watch_inventory(
     // A marker `--adopt` left while no hub watched: every form starts fresh anyway.
     let _ = std::fs::remove_file(at.join(crate::adopt::RECHECK_MARKER));
     if let Ok(reg) = hideout_registry::Registry::open_from_env(&at) {
-        rebuilds.sync(&reg, &sup);
+        rebuilds.sync(&reg, &sup, &settled);
         additions = additions_of(&reg);
         note_on_its_own(&reg, &own);
     }
@@ -710,7 +719,7 @@ fn watch_inventory(
             sup.reread_off();
             note_needs_hub_names(&reg);
             note_on_its_own(&reg, &own);
-            rebuilds.sync(&reg, &sup);
+            rebuilds.sync(&reg, &sup, &settled);
             // Added but not in the registry yet (a lab folder whose manifest isn't written):
             // kept, so a change of only files inside it is read again.
             waiting.retain(|id| !reg.inventory.modules.contains_key(id));

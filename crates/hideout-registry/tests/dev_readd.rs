@@ -136,6 +136,80 @@ fn an_enrolled_app_removed_and_adopted_again_is_a_new_app() {
     assert!(reg.dev_folder_of(ID).is_some());
 }
 
+/// The app file rewritten to run `exe` with `args`, as a developer's edit does.
+fn rewrite(f: &Fx, name: &str, exe: &Path, args: &[&str]) {
+    let mut run = vec![format!(
+        "\"{}\"",
+        exe.display().to_string().replace('\\', "/")
+    )];
+    run.extend(args.iter().map(|a| format!("\"{a}\"")));
+    std::fs::write(
+        f.folder.join("module.toml"),
+        format!(
+            "id = \"{ID}\"
+name = \"{name}\"
+version = \"1.0.0\"
+kind = \"adopted\"
+             family = \"foxglove\"
+hub = \"1.0\"
+run = [{}]
+api = {{ foxglove = \"1.0\" }}
+             permissions = [\"hub.notify\", \"ui.window\"]
+",
+            run.join(", ")
+        ),
+    )
+    .unwrap();
+}
+
+/// An enrolled app registered again from a changed app file (Update in Hideout, #1700) stays
+/// enrolled only when the file still runs the program the Allow was for, with the same
+/// arguments. Another program in the same dev folder, or other arguments, end the enrolment
+/// and the next check asks again.
+#[test]
+fn a_new_app_file_keeps_the_enrolment_only_for_the_allowed_program() {
+    let enrolled = |f: &Fx| {
+        let reg = Registry::open(&f.home, true).unwrap();
+        (
+            reg.inventory.modules[ID].identity.is_some(),
+            reg.dev_folder_of(ID).is_some(),
+        )
+    };
+    // The same program and arguments, a new name: still enrolled, the grants kept.
+    let mut f = fx("carry-same");
+    allow(&mut f.reg, "dialog");
+    rewrite(&f, "Foxglove Two", &f.exe, &[]);
+    f.reg
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    assert_eq!(enrolled(&f), (true, true));
+    assert!(!f.reg.inventory.modules[ID].granted.is_empty());
+    assert_eq!(f.reg.void_if_changed(ID, NOW).unwrap(), None);
+
+    // Another program inside the same dev folder: the enrolment ends, the check asks again.
+    let mut f = fx("carry-other-exe");
+    allow(&mut f.reg, "dialog");
+    let other = f.exe.with_file_name("other.exe");
+    std::fs::write(&other, b"another program").unwrap();
+    rewrite(&f, "Foxglove", &other, &[]);
+    f.reg
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    assert_eq!(enrolled(&f), (false, false));
+    assert!(f.reg.void_if_changed(ID, NOW).unwrap().is_some());
+    assert!(f.reg.inventory.modules[ID].granted.is_empty());
+
+    // The same program with other arguments: the enrolment ends too.
+    let mut f = fx("carry-args");
+    allow(&mut f.reg, "dialog");
+    rewrite(&f, "Foxglove", &f.exe, &["--serve"]);
+    f.reg
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    assert_eq!(enrolled(&f), (false, false));
+    assert!(f.reg.void_if_changed(ID, NOW).unwrap().is_some());
+}
+
 /// One answer for every drive.
 #[derive(Clone, Copy)]
 struct Drives {
