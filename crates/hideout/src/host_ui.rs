@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hideout_acl::HUB_FILE_WAIT;
+use hideout_contract::messages::LaunchBy;
 use hideout_contract::module::LaunchAddress;
 use hideout_registry::dev_folder::path_within;
 use hideout_registry::{DevFlags, Failure, Registry};
@@ -30,6 +31,7 @@ use hideout_shell::host_strip::{
     self as words, HostApps, HostClick, HostControl, HostNotes, Note, Waker,
 };
 use hideout_shell::settings_writer::Unfinished;
+use hideout_supervisor::driver::Supervisor;
 
 /// A read older than this is taken again on the next frame that comes anyway.
 const FRESH: Duration = Duration::from_secs(5);
@@ -52,6 +54,34 @@ pub trait HostEngine: Send + Sync {
     fn log_path(&self, id: &str, entry: &str) -> PathBuf;
     /// Called when a row or a log changes.
     fn set_waker(&self, wake: Waker);
+}
+
+/// The supervisor's hosting (F14) as the strip's engine. The ids it is handed are the ones
+/// [`RegistryHost`] kept from the app file, never text from facts, logs or an app.
+pub struct SupervisorEngine(pub Supervisor);
+
+impl HostEngine for SupervisorEngine {
+    fn start(&self, id: &str, entry: &str) -> Result<(), String> {
+        self.0.host_start(id, entry, LaunchBy::You)
+    }
+    fn stop(&self, id: &str, entry: &str) {
+        self.0.host_stop(id, entry);
+    }
+    fn restart(&self, id: &str, entry: &str) -> Result<(), String> {
+        self.0.host_restart(id, entry)
+    }
+    fn has_log(&self, id: &str, entry: &str) -> bool {
+        self.0.host_view(id, entry).has_log
+    }
+    fn log(&self, id: &str, entry: &str) -> Vec<String> {
+        self.0.host_log(id, entry)
+    }
+    fn log_path(&self, id: &str, entry: &str) -> PathBuf {
+        self.0.host_log_path(id, entry)
+    }
+    fn set_waker(&self, wake: Waker) {
+        self.0.set_host_waker(wake);
+    }
 }
 
 /// Opens things for the user: the address in the browser, a log file, the Apps page.
@@ -164,9 +194,7 @@ impl RegistryHost {
         }
     }
 
-    /// What starts and stops the programs (the supervisor's hosting). Only tests pass one
-    /// until the hosting engine (F14, PR 1740) is wired in `main.rs`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// What starts and stops the programs: the supervisor's hosting ([`SupervisorEngine`]).
     pub fn with_engine(mut self, e: Arc<dyn HostEngine>) -> Self {
         self.engine = Some(e);
         self

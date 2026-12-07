@@ -76,6 +76,8 @@ struct Started {
     _lock: Option<hideout_supervisor::win::Handle>,
     _router: Option<hideout_router::server::Hub>,
     hooks: Option<Box<dyn hideout_shell::TabHooks>>,
+    /// The supervisor's hosting, for the strip on an app's page (slice 8 F15).
+    host_engine: Option<std::sync::Arc<dyn host_ui::HostEngine>>,
     /// The Modules page's fact reader (the router's cache).
     facts: Option<modules_page::Facts>,
     /// The Modules page's buttons (the supervisor).
@@ -285,6 +287,7 @@ fn start(
                 _lock: None,
                 _router: None,
                 hooks: None,
+                host_engine: None,
                 facts: None,
                 actions: None,
                 start_normally: None,
@@ -352,6 +355,9 @@ fn start(
         start_normally: Some(start_normally),
         run_on_its_own,
         _router: Some(router),
+        host_engine: Some(std::sync::Arc::new(host_ui::SupervisorEngine(
+            supervisor.clone(),
+        ))),
         hooks: Some(Box::new(router_start::Hooks(supervisor))),
         panels: Some(Box::new(feed)),
         owner: true,
@@ -427,12 +433,13 @@ fn main() {
     }
     // The strip on an app's page, the ribbon's In progress group and the Apps rows' ribbon
     // menu (slice 8 F15): one control, the hub that holds the router only, like Add an app....
-    // Its rows wait for the hosting engine.
     let host = started._router.is_some().then(|| {
-        host_ui::SharedHost::new(host_ui::RegistryHost::new(
-            paths.root.clone(),
-            Box::new(host_ui::WindowsOpener),
-        ))
+        let mut h =
+            host_ui::RegistryHost::new(paths.root.clone(), Box::new(host_ui::WindowsOpener));
+        if let Some(e) = started.host_engine.take() {
+            h = h.with_engine(e);
+        }
+        host_ui::SharedHost::new(h)
     });
     let mut pages = modules_page::pages(
         modules_page::installed(&paths.root),
