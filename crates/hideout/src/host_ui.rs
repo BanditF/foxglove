@@ -15,7 +15,7 @@
 //! seconds old.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -164,7 +164,9 @@ impl RegistryHost {
         }
     }
 
-    /// What starts and stops the programs (the supervisor's hosting).
+    /// What starts and stops the programs (the supervisor's hosting). Only tests pass one
+    /// until the hosting engine (F14, PR 1740) is wired in `main.rs`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn with_engine(mut self, e: Arc<dyn HostEngine>) -> Self {
         self.engine = Some(e);
         self
@@ -637,7 +639,7 @@ impl HostControl for SharedHost {
 
 /// The ids in `notes` with a line, for tests.
 #[cfg(test)]
-fn row_lines(n: &HostNotes) -> BTreeSet<String> {
+fn row_lines(n: &HostNotes) -> std::collections::BTreeSet<String> {
     n.rows.values().map(|n| n.text.clone()).collect()
 }
 
