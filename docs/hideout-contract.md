@@ -1262,8 +1262,8 @@ button reads "Start" and the app's name. A `label` in a manifest that says a `hu
   needs a current Allow for that file, and an app allowed for one run only starts nothing this
   way.
 - What starts is not supervised: it runs outside the hub's Job Objects, inherits no handle
-  and gets none of `HIDEOUT_PIPE`, `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE` or `HIDEOUT_HUB_PID`.
-  The hub neither stops nor restarts it. A hub that can't start it that way refuses.
+  and gets no variable whose name starts with `HIDEOUT_` (so none of `HIDEOUT_PIPE`,
+  `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE` or `HIDEOUT_HUB_PID`). The hub neither stops nor restarts it. A hub that can't start it that way refuses.
 - The hub tells the app the outcome (§5.3). The app shows the refusal's words and finds out
   for itself whether its program is running.
 - Another press of the same entry while it is being started, or within 1 s of a start, is the
@@ -1292,12 +1292,21 @@ What holds for a hosted entry, in every build, with no environment variable chan
   timer, a tray or key action, the palette, MCP, lab control or an outside program. This
   replaces, for these two cases only, the rule above that nothing but a press starts it.
 - Nothing starts while the app is off, withdrawn, not installed, waiting for the user's OK or
-  held by safe mode, and a hub that serves lab control starts none.
-- It gets none of `HIDEOUT_PIPE`, `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE` or `HIDEOUT_HUB_PID`, and
-  inherits only the handles that carry its own output.
+  held by safe mode, or while a newer build of a running app waits to be started, and a hub
+  that serves lab control starts none. A saved switch is only a wish: the start at hub start
+  and the start after a rebuild make every one of these checks, and the file check, again.
+- It gets no variable whose name starts with `HIDEOUT_` (so none of `HIDEOUT_PIPE`,
+  `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE` or `HIDEOUT_HUB_PID`), and inherits only two pipe ends: the one that carries its own output and an input with nothing
+  in it. It runs without a window, in the app's own folder (the nearest folder at or above the
+  program holding this app's manifest, else the program's own folder).
 - The user can stop it, which ends every process it started. Turning the app off, removing it,
-  a withdrawal and the hub ending do the same.
-- What it writes is untrusted: shown as plain text, capped per line and in total.
+  a withdrawal and the hub ending do the same, and so does the program's own end: what it
+  started does not outlive it.
+- What it writes is untrusted: shown as plain text, capped per line and in total, kept in
+  `logs\<id>@<entry>.log` (a name no app's own log has).
+- It is its app's own code: it, and what it starts, count as the app's processes for every
+  check that refuses a module's processes (the control pipe's caller check,
+  `permission.caller`, §6.4).
 - The user's choices about it (§7.3) allow nothing.
 
 ## 5. Panels across the process boundary
@@ -2494,9 +2503,12 @@ error 5.
   Not now (a preference, never a grant);
 - (v1.37) `[modules.<id>] start_with_hideout`, the ids of the app's `hosted` entries (§4.11) the
   user switched **Start with Hideout** on for, and `[ribbon] added`, the ids of the apps the user
-  chose **Add to ribbon** for. Only the handler of the user's own click writes either: no app,
+  chose **Add to ribbon** for. Only the handler of the user's own click writes either (adding
+  an app may only take names off **Start with Hideout**, below): no app,
   method, pipe, lab control, command line, adoption, update or installer step. A list that is
-  anything but valid ids reads as empty. Removing an app removes both for it. Neither is a
+  anything but valid ids reads as empty. Removing an app removes both for it. Adding an app
+  afresh (not the same program again) clears its `start_with_hideout`, and adding it again clears
+  each name whose entry is gone, no longer `hosted`, or has another `run`. Neither is a
   permission: a name in `start_with_hideout` starts nothing that fails the checks of §4.11;
 - `autostart`, the main window's placement, theme;
 - `[dev]`: `on` (v1.36, the **Use dev folders** switch; anything but `true` is off), `folders` (the

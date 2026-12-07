@@ -496,9 +496,9 @@ fn log_or_nul(log: Option<File>) -> io::Result<File> {
     }
 }
 
-/// An anonymous pipe, (read end, write end), neither end inheritable: [`Container::start`]
-/// makes the child's end so only for the start. Synchronous, as a child's stdio expects.
-fn anonymous_pipe() -> io::Result<(File, File)> {
+/// An anonymous pipe, (read end, write end), neither end inheritable: whoever starts a child
+/// makes its end so only for the start. Synchronous, as a child's stdio expects.
+pub(crate) fn anonymous_pipe() -> io::Result<(File, File)> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::System::Pipes::CreatePipe;

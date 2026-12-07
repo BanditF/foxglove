@@ -790,6 +790,13 @@ impl Policy {
         self.slots.get(id).map(|s| s.state)
     }
 
+    /// Whether the `Ev::Rebuilt` handled at `now` was taken as a restart of `id`.
+    pub fn took_rebuild(&self, id: &str, now: Instant) -> bool {
+        self.slots
+            .get(id)
+            .is_some_and(|s| s.rebuilds.back() == Some(&now))
+    }
+
     /// Whether the policy holds `id` as on (`None`: not known).
     pub fn enabled(&self, id: &str) -> Option<bool> {
         self.slots.get(id).map(|s| s.enabled)

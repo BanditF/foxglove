@@ -4,6 +4,10 @@
 //! (`[modules.<id>] start_with_hideout`). Only the handler of the user's click writes either; no
 //! router method, app request, pipe or lab verb, command line, adoption, update or installer step
 //! may. Neither allows anything, and nothing here starts a program.
+//!
+//! One thing besides a click may take a name off the start list, never put one on: registering
+//! an app ([`Registry::register_adopted`]) drops every name of an app added afresh, and each
+//! name whose entry is gone, no longer `hosted`, or runs another program or other arguments.
 
 use crate::inventory::ADOPTED;
 use crate::permission::io_invalid;
@@ -27,6 +31,27 @@ impl Registry {
     /// wish only: whoever starts one checks it like any other start.
     pub fn starts_with_hideout(&self, id: &str) -> Vec<String> {
         self.hub.start_with_hideout(id)
+    }
+
+    /// Takes `entries` of `id` off the start list. Only a registration calls it, before it saves
+    /// the record: a failure leaves the app as it was.
+    pub(crate) fn drop_stale_start_wishes(
+        &mut self,
+        id: &str,
+        entries: &[String],
+    ) -> Result<(), Failure> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.change_hub_file(|disk| {
+            if !disk.drop_start_wishes(id, entries) {
+                return Err(io_invalid(ODD_APP));
+            }
+            Ok((true, ()))
+        })?;
+        self.hub.drop_start_wishes(id, entries);
+        log::info!("registry: {id}: start with Hideout cleared for {entries:?}");
+        Ok(())
     }
 
     /// Saves **Add to ribbon** for the user's own click. Putting on needs an installed app;

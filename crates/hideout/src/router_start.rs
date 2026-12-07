@@ -455,6 +455,21 @@ pub fn start(
     // Activate events wait in the channel for the events thread below.
     hub.act(|r| r.activation_due(None));
     sup.set_notifier(notifier(sup.clone(), home));
+    // Programs an app's page keeps running (§4.11, v1.37): nothing starts from a page under lab
+    // control; the switch pass reads the saved settings on a thread of its own.
+    {
+        let paths = paths.clone();
+        sup.set_host_gate(std::sync::Arc::new(move || {
+            hideout_shell::lab_control::enabled(&paths)
+        }));
+        let sup = sup.clone();
+        let started = std::thread::Builder::new()
+            .name("hosted-at-start".into())
+            .spawn(move || sup.host_at_start());
+        if let Err(e) = started {
+            log::warn!("router: kept programs not started with Hideout: {e}");
+        }
+    }
     // Check for updates (#1026) and the catalog fetch (#1049): a normal hub fetches each
     // source once now and the module's source on Check for updates (no source configured:
     // nothing is fetched and the check reads "Couldn't check"). A lab hub reads no trust; its

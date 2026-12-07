@@ -705,11 +705,17 @@ struct Inner {
     /// entries ([`Supervisor::follow_catalog`]): an older read never replaces a newer one.
     /// Taken after `judging`, before the router's lock.
     catalog_view: Mutex<()>,
+    /// Programs the apps' pages keep running (§4.11, `hosted`): [`host`].
+    host: host::Hosting,
 }
 
 // The lab hub's update and quarantine verbs (#1096).
 #[path = "driver_lab.rs"]
 pub mod lab;
+
+// Programs an app's page keeps running (§4.11, `hosted`, v1.37).
+#[path = "driver_host.rs"]
+pub mod host;
 
 /// What [`Supervisor::launch`] answers when the manifest's `hub` isn't served (§7.8 needs-hub).
 const NEEDS_HUB: &str = "manifest.hub";
@@ -1182,6 +1188,7 @@ impl Supervisor {
             lab: lab::LabState::default(),
             judging: Mutex::new(()),
             catalog_view: Mutex::new(()),
+            host: host::Hosting::default(),
         }));
         {
             // A turn-off finds the supervisor of its hub folder here ([`revoke_items_in`]).
@@ -1582,6 +1589,8 @@ impl Supervisor {
     /// one still live anyway is kept (logged) until it ends, and the next start settles it.
     /// Answers whether anything was dropped.
     pub fn forget(&self, id: &str) -> bool {
+        // What its page kept running ends with its record, even while an instance runs.
+        self.host_forget(id);
         if self.0.live.lock().unwrap().contains_key(id) {
             log::warn!("supervisor: {id} left the inventory but still runs; kept");
             return false;
@@ -1937,12 +1946,17 @@ impl Supervisor {
                 return;
             }
         };
-        let cmds = self
-            .0
-            .policy
-            .lock()
-            .unwrap()
-            .handle(Ev::Rebuilt { id: id.into() }, Instant::now());
+        let (cmds, taken) = {
+            let now = Instant::now();
+            let mut policy = self.0.policy.lock().unwrap();
+            let cmds = policy.handle(Ev::Rebuilt { id: id.into() }, now);
+            (cmds, policy.took_rebuild(id, now))
+        };
+        // The app's kept programs stop first, so the new build's files can be moved into
+        // place, and start again once the app runs (§4.11).
+        if taken {
+            self.host_rebuild_taken(id);
+        }
         // Keep the pin only when something stops or starts for it, or a stop for an earlier
         // build is under way (the newest verified build is the one that starts).
         let acts = cmds
@@ -2343,6 +2357,10 @@ impl Supervisor {
     /// declared program and starts it apart from the hub ([`crate::launch_button`]). `Err` is
     /// the line the app shows. Only that press may reach this.
     pub fn launch_declared(&self, id: &str, launch: &str) -> Result<(), String> {
+        // A `hosted` entry starts kept by the hub, as its row's Start would (v1.37).
+        if self.is_hosted(id, launch) {
+            return self.host_start(id, launch, hideout_contract::messages::LaunchBy::You);
+        }
         let off = {
             let c = self.choices();
             let policy = self.0.policy.lock().unwrap();
@@ -2610,8 +2628,10 @@ impl Supervisor {
         if self.0.live.lock().unwrap().contains_key(id) {
             return Err(format!("{id} is still running"));
         }
-        // Nothing an ended instance left behind outlives the Remove (#1450).
+        // Nothing an ended instance left behind outlives the Remove (#1450), nor a program
+        // its page kept running.
         self.end_retired(id);
+        self.host_end_app(id, Duration::from_secs(5));
         launch_hook(&format!("removing {id}"));
         let mut reg = Registry::open_from_env(&self.0.home).map_err(|e| format!("{e:?}"))?;
         let done = reg
@@ -2749,10 +2769,14 @@ impl Supervisor {
                 return true;
             }
         }
-        let live = self.0.live.lock().unwrap();
-        live.values()
-            .filter_map(|l| l.job.as_ref())
-            .any(|j| j.holds(p).unwrap_or(true))
+        let in_live = {
+            let live = self.0.live.lock().unwrap();
+            live.values()
+                .filter_map(|l| l.job.as_ref())
+                .any(|j| j.holds(p).unwrap_or(true))
+        };
+        // A program an app's page keeps, and what it started (§4.11).
+        in_live || self.host_holds(p)
     }
 
     /// Test hook: jobs kept after their instance ended.
@@ -3439,7 +3463,9 @@ impl Supervisor {
                     if let Ok(reg) = Registry::open_from_env(&self.0.home) {
                         self.feed_kept(&reg, &id);
                     }
-                    match self.launch(&id, prepared) {
+                    let launched = self.launch(&id, prepared);
+                    self.host_after_launch(&id, launched.is_ok());
+                    match launched {
                         Ok(()) => {}
                         Err(r) if r == NEEDS_HUB => {
                             log::warn!("supervisor: {id} not started: needs a newer hub");
@@ -3602,6 +3628,7 @@ impl Supervisor {
                 }
             }
         }
+        self.host_sweep();
         let _ = self.0.nudge.lock().unwrap().send(());
     }
 

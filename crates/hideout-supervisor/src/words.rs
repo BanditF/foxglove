@@ -1672,9 +1672,113 @@ pub fn not_carried(why: NotCarried, folder: &str) -> String {
     }
 }
 
+// A program an app's page keeps running (§4.11, `hosted`): its row and what is said once.
+
+/// The row of an entry never started in this run.
+pub const HOST_STOPPED: &str = "Stopped";
+pub const HOST_STARTING: &str = "Starting\u{2026}";
+/// The row's name for an entry without a label.
+pub const HOST_PROGRAM: &str = "Program";
+/// Safe mode holds the app.
+pub const HOST_SAFE_MODE: &str = "Safe mode is on. Press Start normally in the Apps page.";
+/// A newer build of the app waits to be started (the `launch` button's line).
+pub const HOST_NEW_BUILD_SHORT: &str =
+    "A new build is waiting. Restart it in Apps, then try again.";
+/// The hub is under lab control.
+pub const HOST_LAB: &str = "Hideout is under lab control, so it starts nothing from here.";
+
+/// A newer build of `app` waits to be started (the row's line).
+pub fn host_new_build(app: &str) -> String {
+    format!("A new build of {app} is waiting. Restart {app} in Apps, then press Start.")
+}
+
+/// The row of a running entry; `at` is the local time of day it started.
+pub fn host_running(at: &str, by_hideout: bool) -> String {
+    if by_hideout {
+        format!("Running since {at} \u{b7} started with Hideout")
+    } else {
+        format!("Running since {at}")
+    }
+}
+
+/// The row of an entry that ended; `exit` only when it ended on its own with a failure.
+pub fn host_stopped_at(at: &str, exit: Option<u32>) -> String {
+    match exit {
+        Some(code) => format!(
+            "Stopped at {at} \u{b7} exit code {code}. Show the log to see why, then press Start."
+        ),
+        None => format!("Stopped at {at}"),
+    }
+}
+
+/// The row of an entry stopped because its app was turned off, while it still is.
+pub fn host_stopped_off(app: &str) -> String {
+    format!("Stopped because {app} is off. Turn it on in Apps, then press Start.")
+}
+
+/// Said once when an entry named `name` starts or ends.
+pub fn host_said_running(name: &str) -> String {
+    format!("{name} running")
+}
+
+pub fn host_said_stopped(name: &str, exit: Option<u32>) -> String {
+    match exit {
+        Some(code) => format!("{name} stopped with exit code {code}"),
+        None => format!("{name} stopped"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §3.1: the rows of a kept program, word for word, and no banned word in any of them.
+    #[test]
+    fn a_kept_programs_lines_say_what_to_do() {
+        assert_eq!(host_running("14:02", false), "Running since 14:02");
+        assert_eq!(
+            host_running("09:12", true),
+            "Running since 09:12 \u{b7} started with Hideout"
+        );
+        assert_eq!(host_stopped_at("14:10", None), "Stopped at 14:10");
+        assert_eq!(
+            host_stopped_at("14:10", Some(1)),
+            "Stopped at 14:10 \u{b7} exit code 1. Show the log to see why, then press Start."
+        );
+        assert_eq!(
+            host_stopped_off("hello"),
+            "Stopped because hello is off. Turn it on in Apps, then press Start."
+        );
+        assert_eq!(
+            host_said_stopped("Web page", Some(1)),
+            "Web page stopped with exit code 1"
+        );
+        let lines = [
+            HOST_STOPPED.to_string(),
+            HOST_STARTING.into(),
+            HOST_PROGRAM.into(),
+            HOST_SAFE_MODE.into(),
+            HOST_NEW_BUILD_SHORT.into(),
+            HOST_LAB.into(),
+            host_new_build("hello"),
+            host_running("09:12", true),
+            host_stopped_at("14:10", Some(3)),
+            host_stopped_off("hello"),
+            host_said_running("Web page"),
+            host_said_stopped("Web page", None),
+        ];
+        for l in &lines {
+            let low = l.to_lowercase();
+            for banned in [
+                "module", "plugin", "provider", "runner", "grant", "hash", "host", "launch",
+                "manifest", "sideload",
+            ] {
+                assert!(!low.contains(banned), "{l:?} says {banned:?}");
+            }
+        }
+        assert!(HOST_NEW_BUILD_SHORT.len() <= 64 && HOST_LAB.len() <= 64);
+        assert!(HOST_SAFE_MODE.len() <= 64);
+    }
 
     #[test]
     fn a_button_named_in_a_sentence_loses_its_ellipsis() {
