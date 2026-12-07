@@ -15,6 +15,12 @@ use hideout_supervisor::driver::Supervisor;
 
 use crate::panel_feed::{self, HubFeed};
 
+/// An app added from its own file (`kind = "adopted"`): the ones whose installed file may name
+/// pages Hideout's copy lacks (#1743).
+fn adopted(m: &hideout_contract::module::Module) -> bool {
+    m.kind == hideout_contract::module::Kind::Adopted
+}
+
 /// What an outside tool is granted when it connects (S1): only the free set
 /// (`capability::tool_class`: read-only state, nothing personal). Everything else is left out;
 /// the router says so in words when the tool then calls it. A lab hub (`lab`: own folder, own
@@ -402,8 +408,15 @@ pub fn start(
     // Modules that join or leave later add and drop their names through the same control
     // (the inventory watch, #1111).
     apps.set_modules(manifests.iter().map(|m| (m.id.clone(), m.watched_apps())));
+    // An app's pages are drawn from the start, also one its installed file added since it was
+    // added to Hideout (#1743). One look for every app, at start only.
+    let found = if manifests.iter().any(adopted) {
+        crate::installed_pages::found(home)
+    } else {
+        Vec::new()
+    };
     for m in manifests {
-        side.manifest(m);
+        side.manifest(crate::installed_pages::with_installed_here(home, m, &found));
     }
     // The inventory watch starts at the end, once the supervisor runs (#1054).
     let gone = side.clone();
@@ -724,6 +737,12 @@ fn watch_inventory(
                 if let Some(m) = sup.learn_from(&reg, &id) {
                     if let Some(m) = m {
                         apps.set_module(&m.id, m.watched_apps());
+                        let m = if adopted(&m) {
+                            let found = crate::installed_pages::found(&at);
+                            crate::installed_pages::with_installed_here(&at, m, &found)
+                        } else {
+                            m
+                        };
                         side.manifest(m);
                     }
                     late.insert(id);

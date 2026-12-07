@@ -2821,6 +2821,22 @@ impl Hub {
         }
     }
 
+    /// Whether the app is on and allowed: not turned off and not waiting for the user's OK. Its
+    /// hub-made pages (the cold page, v1.30) are on the ribbon only then (#1743); a press on one
+    /// starts the app by its `open` activation, through the usual checks.
+    fn may_start(&self, module: &str) -> bool {
+        match self.panels.module_state(module) {
+            Some("off" | "stopped") => false,
+            Some("install-failed") => {
+                self.panels
+                    .fact(&format!("module.{module}.failed"))
+                    .and_then(serde_json::Value::as_str)
+                    != Some("ok")
+            }
+            _ => true,
+        }
+    }
+
     /// The launcher's entries, top to bottom: the hub's pages and the apps' pages on the ribbon;
     /// the apps' pages under In progress; then the pages kept at the bottom (Settings).
     fn rail_entries(&self) -> (Vec<RailEntry>, Vec<RailEntry>, Vec<RailEntry>) {
@@ -2852,6 +2868,9 @@ impl Hub {
             self.panels
                 .in_slot(Slot::Page)
                 .filter(|p| &p.key.module == module)
+                // A page the hub made from the app's file is on the ribbon only while the app is
+                // on and allowed (#1743).
+                .filter(|p| !p.cold || self.may_start(module))
                 .map(|p| {
                     let look = self.panel_look(p, false);
                     RailEntry {
@@ -4826,6 +4845,10 @@ mod host_ui;
 #[cfg(test)]
 #[path = "host_strip_tests.rs"]
 mod host_tests;
+
+#[cfg(test)]
+#[path = "ribbon_cold_tests.rs"]
+mod ribbon_cold_tests;
 
 #[cfg(test)]
 #[path = "shell_tests.rs"]

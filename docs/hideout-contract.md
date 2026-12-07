@@ -43,6 +43,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   `[ribbon] added` and `[modules.<id>] start_with_hideout` in `hideout.toml`, written only for the
   user's own click (§7.3); the facts `module.<id>.launch.<entry>` (§7.8). No message, no
   permission and no new error id.
+- **1.37, clarification** (#1743, an app's pages on the ribbon before it runs), hub-side only:
+  the cold page (§2.4) is also made for a `page` panel that the app's installed file declares and
+  the hub's copy does not, when that file names the same id, version and program; and a cold page
+  is on the ribbon only while the app is on and allowed. No message, no manifest key, no new
+  version.
 - **1.36** (#1699, a switch for dev folders), hub 1.13: `[dev] on` in `hideout.toml`, written only
   by the hub's Settings > Developer switch, turns dev folders on in any build; `HIDEOUT_DEV_MODE=1`
   keeps doing so in builds with lab switches, and the installed hub still ignores it and
@@ -677,6 +682,18 @@ The hub MUST NOT contain:
   a `launch` press with "Safe mode is on. Press Start normally in the Apps page." and starts
   nothing, whatever page the press came from. (v1.37) The button of a `hosted` entry starts it as
   a hosted one (§4.11).
+- **The cold page on the ribbon (clarification, #1743):** the hub's copy of an adopted app's file
+  is taken when the app is added or updated, and an update is offered only for another version
+  or program. So at its start, and when an app joins, the hub also reads the installed file it
+  would find for the app (the same finder as its Found card) and, when that file names the same
+  id, version and program, makes a cold page for each `page` panel without `when` that the file
+  declares and the copy does not: its `id`, `title` and `icon` only. It writes nothing, changes
+  no page the copy has, and takes nothing else from that file; how the app starts, its grants
+  and its record stay the copy's. A cold page is on the ribbon only while the app is on and
+  allowed (its state is not `off`, nor `install-failed` with `failed` `ok`). Showing it is the
+  `open` activation (§4.6), so a press starts an app that declares `open`, through the same
+  checks as any start (§7.6); the page then says it is starting, and a failed start shows the
+  "Couldn't start" card with its reason and **Try again**.
 - **Optimistic input:** toggles, choices and sliders change at once in the hub and send
   `ui.event`. If the module refuses, the hub restores the old value and shows the reason inline.
   A node with `confirm: true` opts out (for example Flash).

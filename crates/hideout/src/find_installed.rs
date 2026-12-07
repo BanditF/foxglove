@@ -377,7 +377,7 @@ impl PeerPaths for InstalledPeers {
 }
 
 /// The manifest text for `f`, with this PC's exe and version filled in.
-fn manifest_text(m: &dyn Machine, p: &Product, f: &Found) -> Result<String, String> {
+pub(crate) fn manifest_text(m: &dyn Machine, p: &Product, f: &Found) -> Result<String, String> {
     let template = match &p.manifest {
         ManifestSource::Builtin(t) => t.clone(),
         ManifestSource::InstallFolder(rel) => {
@@ -689,7 +689,8 @@ pub fn machine_for(home: &Path, real: Box<dyn Machine>) -> Box<dyn Machine> {
     }
 }
 
-struct NoFiles;
+/// A PC with nothing on it: no records, no files.
+pub(crate) struct NoFiles;
 impl Machine for NoFiles {
     fn registry_string(&self, _: &str, _: &str) -> Option<String> {
         None
