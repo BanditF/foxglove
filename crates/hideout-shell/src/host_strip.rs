@@ -62,6 +62,15 @@ pub const START_WITH_BUSY: &str =
     "Hideout was busy, so Start with Hideout stayed as it was. Try again in a moment.";
 /// Start with Hideout on an app whose page has no engine to start it with (this Hideout).
 pub const START_LATER: &str = "This Hideout can't start it yet. Update Hideout, then try again.";
+/// **Open log file** before the program has written anything.
+pub const NO_LOG_FILE: &str =
+    "There is no log file yet. It starts when the program writes something; try again then.";
+/// **Open in browser** that Windows didn't do.
+pub const OPEN_ADDRESS_FAILED: &str =
+    "Windows couldn't open it. Copy the address and paste it into your browser.";
+/// **Open log file** that Windows didn't do.
+pub const OPEN_LOG_FAILED: &str =
+    "Windows couldn't open the log file. Show log, then Copy, to read it here.";
 
 /// Lines a log box shows (the newest).
 pub const LOG_LINES: usize = 400;
@@ -108,9 +117,14 @@ pub fn copy_name(label: &str) -> String {
     format!("Copy the address of {label}")
 }
 
-/// **Open in browser**'s accessible name.
+/// **Open in browser**'s accessible name: its visible words first.
 pub fn open_name(label: &str) -> String {
-    format!("Open {label} in your browser")
+    format!("{OPEN_IN_BROWSER}: {label}")
+}
+
+/// The log box's **Copy**: which log it copies.
+pub fn copy_log_name(label: &str) -> String {
+    format!("Copy the log of {label}")
 }
 
 /// The row of a running entry; `since` is the local time of day it started.
@@ -486,13 +500,20 @@ pub trait HostControl {
     fn can_start(&self) -> bool;
     /// Whether the entry has a log to show.
     fn has_log(&mut self, id: &str, entry: &str) -> bool;
+    /// Why the latest start of the entry, the user's or Hideout's own (Start with Hideout, a
+    /// restart after a build), started nothing, as the engine says it; `None` once it starts.
+    fn refusal(&mut self, _id: &str, _entry: &str) -> Option<String> {
+        None
+    }
     /// The entry's last log lines, oldest first.
     fn log(&mut self, id: &str, entry: &str) -> Vec<String>;
     /// The user's click. Only these clicks change a saved choice or start or stop anything.
     fn click(&mut self, c: HostClick);
     /// **Open in browser**: hands the address to Windows. Takes only a parsed address, never
     /// text, so nothing but its rebuilt URL can be opened.
-    fn open_address(&mut self, a: &LaunchAddress);
+    fn open_address(&mut self, id: &str, entry: &str, a: &LaunchAddress);
+    /// The row of the entry changed phase: a line left by a press is over.
+    fn phase_changed(&mut self, _id: &str, _entry: &str) {}
     /// How to ask for a frame once a save or the program's output changes off the window's
     /// thread.
     fn on_answer(&mut self, _wake: Waker) {}
@@ -521,12 +542,12 @@ pub fn ribbon_order(shown: &[String], apps: &HostApps) -> (Vec<String>, Vec<Stri
 pub use draw::strip_ui;
 
 /// **Open in browser**: hands the address's rebuilt text, whole, to Windows. Takes only a
-/// parsed address, so nothing else can be opened from here.
+/// parsed address, so nothing else can be opened from here. Whether Windows took it.
 #[cfg(windows)]
-pub fn open_in_browser(a: &LaunchAddress) {
+pub fn open_in_browser(a: &LaunchAddress) -> bool {
     let url = a.to_string();
     log::info!("open in browser: {url}");
-    crate::platform::open_url(&url);
+    crate::platform::try_open_url(&url)
 }
 
 #[cfg(windows)]
@@ -736,7 +757,7 @@ mod draw {
                     });
             });
         ui.horizontal_wrapped(|ui| {
-            if button(ui, COPY, true).clicked() {
+            if named(ui, COPY, copy_log_name(&r.label)).clicked() {
                 acts.push(StripAct::CopyLog(r.entry.clone()));
             }
             if button(ui, OPEN_LOG_FILE, true).clicked() {

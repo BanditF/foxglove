@@ -10,14 +10,16 @@
 //! takes them from disk again.
 //!
 //! Starting and stopping is the [`HostEngine`]'s (the supervisor's hosting): without one the
-//! strip shows its stage line only. Nothing here polls: the registry is read again when the apps
-//! shown change, after a save, or on a frame that comes anyway once the last read is a few
-//! seconds old.
+//! strip shows its stage line only. Nothing here polls: the registry is read again when an app
+//! is asked for that the last read didn't know, after a save, or on a frame that comes anyway
+//! once the last read is a few seconds old. The engine's rows and logs are asked again only after
+//! its waker told of a change.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,7 +37,8 @@ use hideout_supervisor::driver::Supervisor;
 
 /// A read older than this is taken again on the next frame that comes anyway.
 const FRESH: Duration = Duration::from_secs(5);
-/// A line older than this is gone.
+/// A line that is not a refusal is gone after this; a refusal stays until the row's next press
+/// or its next phase.
 const NOTE_LIFE: Duration = Duration::from_secs(30);
 /// The name of a thread that makes a save which found the settings file held, or a start.
 const WRITER: &str = "hideout-host-writer";
@@ -47,13 +50,24 @@ pub trait HostEngine: Send + Sync {
     fn start(&self, id: &str, entry: &str) -> Result<(), String>;
     fn stop(&self, id: &str, entry: &str);
     fn restart(&self, id: &str, entry: &str) -> Result<(), String>;
-    fn has_log(&self, id: &str, entry: &str) -> bool;
+    /// What the row needs beyond the fact: whether there is a log, and why the latest start
+    /// (the user's or Hideout's own) started nothing.
+    fn view(&self, id: &str, entry: &str) -> EngineRow;
     /// The last lines, oldest first.
     fn log(&self, id: &str, entry: &str) -> Vec<String>;
     /// The entry's log file, for **Open log file**.
     fn log_path(&self, id: &str, entry: &str) -> PathBuf;
     /// Called when a row or a log changes.
     fn set_waker(&self, wake: Waker);
+}
+
+/// [`HostEngine::view`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngineRow {
+    pub has_log: bool,
+    /// The row's line ("A new build of hello is waiting. Restart hello in Apps, then press
+    /// Start."); `None` once a start goes ahead.
+    pub refusal: Option<String>,
 }
 
 /// The supervisor's hosting (F14) as the strip's engine. The ids it is handed are the ones
@@ -70,8 +84,12 @@ impl HostEngine for SupervisorEngine {
     fn restart(&self, id: &str, entry: &str) -> Result<(), String> {
         self.0.host_restart(id, entry)
     }
-    fn has_log(&self, id: &str, entry: &str) -> bool {
-        self.0.host_view(id, entry).has_log
+    fn view(&self, id: &str, entry: &str) -> EngineRow {
+        let v = self.0.host_view(id, entry);
+        EngineRow {
+            has_log: v.has_log,
+            refusal: v.refusal,
+        }
     }
     fn log(&self, id: &str, entry: &str) -> Vec<String> {
         self.0.host_log(id, entry)
@@ -84,10 +102,11 @@ impl HostEngine for SupervisorEngine {
     }
 }
 
-/// Opens things for the user: the address in the browser, a log file, the Apps page.
+/// Opens things for the user: the address in the browser, a log file, the Apps page. The first
+/// two say whether Windows took it.
 pub trait Opener {
-    fn address(&self, a: &LaunchAddress);
-    fn file(&self, path: &Path);
+    fn address(&self, a: &LaunchAddress) -> bool;
+    fn file(&self, path: &Path) -> bool;
     fn apps_page(&self);
 }
 
@@ -97,12 +116,12 @@ pub struct WindowsOpener;
 
 #[cfg(windows)]
 impl Opener for WindowsOpener {
-    fn address(&self, a: &LaunchAddress) {
-        hideout_shell::host_strip::open_in_browser(a);
+    fn address(&self, a: &LaunchAddress) -> bool {
+        hideout_shell::host_strip::open_in_browser(a)
     }
 
-    fn file(&self, path: &Path) {
-        hideout_shell::open_hub_file(path);
+    fn file(&self, path: &Path) -> bool {
+        hideout_shell::open_hub_file(path)
     }
 
     fn apps_page(&self) {
@@ -116,18 +135,23 @@ pub struct RegistryHost {
     mode: Option<DevFlags>,
     engine: Option<Arc<dyn HostEngine>>,
     opener: Box<dyn Opener>,
-    /// The last read: the apps it was for, what it found, and when.
-    read: Option<(Vec<String>, HostApps, Instant)>,
+    /// The last read: the ids it covers (the installed apps then, and every id asked for since),
+    /// what it found, and when. One read serves every caller, whatever list each passes.
+    read: Option<(BTreeSet<String>, HostApps, Instant)>,
+    /// Registry reads made, for tests.
+    reads: usize,
     /// Lines per app: the stage line's, and each row's.
     stage: BTreeMap<String, (Note, Instant)>,
     rows: BTreeMap<(String, String), (Note, Instant)>,
     /// Saves and starts on their way, each with where its answer comes.
     waiting: Vec<Waiting>,
     wake: Waker,
-    /// Whether an entry has a log, as last asked of the engine; asked again after the engine
-    /// told of a change (`changed`), not on every frame.
-    has_logs: BTreeMap<(String, String), bool>,
-    changed: Arc<std::sync::atomic::AtomicBool>,
+    /// What the engine last said of an entry and its log, each with the change count it was
+    /// asked at: asked again only once the engine told of a change, not on every frame.
+    views: BTreeMap<(String, String), (u64, EngineRow)>,
+    logs: BTreeMap<(String, String), (u64, Vec<String>)>,
+    /// Counts the engine's changes (its waker).
+    changes: Arc<AtomicU64>,
 }
 
 /// A save the strip asked for: the user's click.
@@ -185,12 +209,14 @@ impl RegistryHost {
             engine: None,
             opener,
             read: None,
+            reads: 0,
             stage: BTreeMap::new(),
             rows: BTreeMap::new(),
             waiting: Vec::new(),
             wake: Arc::new(|| {}),
-            has_logs: BTreeMap::new(),
-            changed: Arc::default(),
+            views: BTreeMap::new(),
+            logs: BTreeMap::new(),
+            changes: Arc::default(),
         }
     }
 
@@ -215,10 +241,12 @@ impl RegistryHost {
             .ok()
     }
 
-    /// The saved choices and the dev-folder apps, read now. An unreadable registry has none.
-    fn read_apps(&self) -> HostApps {
+    /// The saved choices and the dev-folder apps, read now, with the ids read (the installed
+    /// apps). An unreadable registry has none.
+    fn read_apps(&mut self) -> (HostApps, BTreeSet<String>) {
+        self.reads += 1;
         let Some(reg) = Self::open(&self.home, self.mode) else {
-            return HostApps::default();
+            return (HostApps::default(), BTreeSet::new());
         };
         let mut apps = HostApps {
             added: reg.ribbon_added(),
@@ -252,7 +280,48 @@ impl RegistryHost {
                 .unwrap_or(dev);
             apps.dev.insert(id.clone(), folder);
         }
+        let ids = reg.inventory.modules.keys().cloned().collect();
+        (apps, ids)
+    }
+
+    /// The last read, taken again when it is older than [`FRESH`], after a save, or when `ids`
+    /// has an app it didn't cover.
+    fn fresh_apps(&mut self, ids: &[String]) -> HostApps {
+        if let Some((known, apps, at)) = &mut self.read {
+            if at.elapsed() < FRESH && ids.iter().all(|i| known.contains(i)) {
+                return apps.clone();
+            }
+        }
+        let (apps, mut known) = self.read_apps();
+        // Every id asked for before stays covered: two callers never take turns reading.
+        if let Some((was, _, _)) = self.read.take() {
+            known.extend(was);
+        }
+        known.extend(ids.iter().cloned());
+        self.read = Some((known, apps.clone(), Instant::now()));
         apps
+    }
+
+    /// What the engine says of the entry, asked again only after a change it told of.
+    fn engine_row(&mut self, id: &str, entry: &str) -> EngineRow {
+        let now = self.changes.load(Ordering::Acquire);
+        let k = (id.to_string(), entry.to_string());
+        if let Some((at, row)) = self.views.get(&k) {
+            if *at == now {
+                return row.clone();
+            }
+        }
+        if !self.kept(id, entry) {
+            return EngineRow::default();
+        }
+        let Some(e) = &self.engine else {
+            return EngineRow::default();
+        };
+        let mut row = e.view(id, entry);
+        // A log once there stays there.
+        row.has_log |= self.views.get(&k).is_some_and(|(_, r)| r.has_log);
+        self.views.insert(k, (now, row.clone()));
+        row
     }
 
     /// Makes `job` off the window's thread; its answer is taken on a later frame.
@@ -478,8 +547,7 @@ impl RegistryHost {
     /// app file says (the last read): the only ids handed to the engine.
     fn kept(&mut self, id: &str, entry: &str) -> bool {
         if self.read.is_none() {
-            let apps = self.read_apps();
-            self.read = Some((Vec::new(), apps, Instant::now()));
+            self.fresh_apps(&[]);
         }
         self.read.as_ref().is_some_and(|(_, apps, _)| {
             apps.hosted
@@ -492,20 +560,14 @@ impl RegistryHost {
 impl HostControl for RegistryHost {
     fn apps(&mut self, ids: &[String]) -> HostApps {
         self.take_answers();
-        match &self.read {
-            Some((was, apps, at)) if was == ids && at.elapsed() < FRESH => apps.clone(),
-            _ => {
-                let apps = self.read_apps();
-                self.read = Some((ids.to_vec(), apps.clone(), Instant::now()));
-                apps
-            }
-        }
+        self.fresh_apps(ids)
     }
 
     fn notes(&mut self, id: &str) -> HostNotes {
         self.take_answers();
-        self.stage.retain(|_, (_, at)| at.elapsed() < NOTE_LIFE);
-        self.rows.retain(|_, (_, at)| at.elapsed() < NOTE_LIFE);
+        let keep = |(n, at): &(Note, Instant)| n.error || at.elapsed() < NOTE_LIFE;
+        self.stage.retain(|_, v| keep(v));
+        self.rows.retain(|_, v| keep(v));
         let mut n = HostNotes {
             stage: self.stage.get(id).map(|(n, _)| n.clone()),
             ..HostNotes::default()
@@ -532,30 +594,43 @@ impl HostControl for RegistryHost {
     }
 
     fn has_log(&mut self, id: &str, entry: &str) -> bool {
-        if self
-            .changed
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
-            self.has_logs.clear();
-        }
-        let k = (id.to_string(), entry.to_string());
-        if let Some(&known) = self.has_logs.get(&k) {
-            return known;
-        }
-        let has =
-            self.kept(id, entry) && self.engine.as_ref().is_some_and(|e| e.has_log(id, entry));
-        self.has_logs.insert(k, has);
-        has
+        self.engine_row(id, entry).has_log
+    }
+
+    fn refusal(&mut self, id: &str, entry: &str) -> Option<String> {
+        self.engine_row(id, entry).refusal
     }
 
     fn log(&mut self, id: &str, entry: &str) -> Vec<String> {
+        let now = self.changes.load(Ordering::Acquire);
+        let k = (id.to_string(), entry.to_string());
+        if let Some((at, lines)) = self.logs.get(&k) {
+            if *at == now {
+                return lines.clone();
+            }
+        }
         if !self.kept(id, entry) {
             return Vec::new();
         }
-        self.engine
+        let lines = self
+            .engine
             .as_ref()
             .map(|e| e.log(id, entry))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.logs.insert(k, (now, lines.clone()));
+        lines
+    }
+
+    fn phase_changed(&mut self, id: &str, entry: &str) {
+        let k = (id.to_string(), entry.to_string());
+        // A line a press on its way will leave still comes.
+        let waiting = self.waiting.iter().any(|w| match &w.job {
+            Job::Start(a, e) | Job::Restart(a, e) => a == id && e == entry,
+            _ => false,
+        });
+        if !waiting {
+            self.rows.remove(&k);
+        }
     }
 
     fn click(&mut self, c: HostClick) {
@@ -602,25 +677,33 @@ impl HostControl for RegistryHost {
             }
             HostClick::OpenLogFile { id, entry } => {
                 // The engine's own name for the file, never anything from the log's text.
-                if let Some(e) = &self.engine {
-                    let path = e.log_path(&id, &entry);
-                    self.opener.file(&path);
+                let Some(path) = self.engine.as_ref().map(|e| e.log_path(&id, &entry)) else {
+                    return;
+                };
+                let job = Job::Start(id, entry);
+                if !path.is_file() {
+                    self.say(&job, note(words::NO_LOG_FILE, false));
+                } else if !self.opener.file(&path) {
+                    self.say(&job, note(words::OPEN_LOG_FAILED, true));
                 }
             }
             HostClick::OpenApps => self.opener.apps_page(),
         }
     }
 
-    fn open_address(&mut self, a: &LaunchAddress) {
-        self.opener.address(a);
+    fn open_address(&mut self, id: &str, entry: &str, a: &LaunchAddress) {
+        if !self.opener.address(a) {
+            let job = Job::Start(id.to_string(), entry.to_string());
+            self.say(&job, note(words::OPEN_ADDRESS_FAILED, true));
+        }
     }
 
     fn on_answer(&mut self, wake: Waker) {
         if let Some(e) = &self.engine {
-            // Only notes the change and asks for a frame: it never calls back into the engine.
-            let (changed, then) = (self.changed.clone(), wake.clone());
+            // Only counts the change and asks for a frame: it never calls back into the engine.
+            let (changes, then) = (self.changes.clone(), wake.clone());
             e.set_waker(Arc::new(move || {
-                changed.store(true, std::sync::atomic::Ordering::Release);
+                changes.fetch_add(1, Ordering::AcqRel);
                 then();
             }));
         }
@@ -651,14 +734,20 @@ impl HostControl for SharedHost {
     fn has_log(&mut self, id: &str, entry: &str) -> bool {
         self.0.borrow_mut().has_log(id, entry)
     }
+    fn refusal(&mut self, id: &str, entry: &str) -> Option<String> {
+        self.0.borrow_mut().refusal(id, entry)
+    }
+    fn phase_changed(&mut self, id: &str, entry: &str) {
+        self.0.borrow_mut().phase_changed(id, entry)
+    }
     fn log(&mut self, id: &str, entry: &str) -> Vec<String> {
         self.0.borrow_mut().log(id, entry)
     }
     fn click(&mut self, c: HostClick) {
         self.0.borrow_mut().click(c)
     }
-    fn open_address(&mut self, a: &LaunchAddress) {
-        self.0.borrow_mut().open_address(a)
+    fn open_address(&mut self, id: &str, entry: &str, a: &LaunchAddress) {
+        self.0.borrow_mut().open_address(id, entry, a)
     }
     fn on_answer(&mut self, wake: Waker) {
         self.0.borrow_mut().on_answer(wake)

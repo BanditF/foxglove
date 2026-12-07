@@ -46,6 +46,7 @@ struct FakeHost {
     can: bool,
     log: Vec<String>,
     has_log: bool,
+    refusal: Option<String>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -57,6 +58,7 @@ impl FakeHost {
             can: true,
             log: Vec::new(),
             has_log: false,
+            refusal: None,
             seen: Arc::default(),
         }
     }
@@ -75,13 +77,16 @@ impl HostControl for FakeHost {
     fn has_log(&mut self, _: &str, _: &str) -> bool {
         self.has_log
     }
+    fn refusal(&mut self, _: &str, _: &str) -> Option<String> {
+        self.refusal.clone()
+    }
     fn log(&mut self, _: &str, _: &str) -> Vec<String> {
         self.log.clone()
     }
     fn click(&mut self, c: HostClick) {
         self.seen.lock().unwrap().clicks.push(c);
     }
-    fn open_address(&mut self, a: &LaunchAddress) {
+    fn open_address(&mut self, _: &str, _: &str, a: &LaunchAddress) {
         self.seen.lock().unwrap().opened.push(a.to_string());
     }
     fn on_answer(&mut self, _: Waker) {}
@@ -539,7 +544,7 @@ fn a_running_row_shows_copies_and_opens_only_the_rebuilt_address() {
     let n = labels(&out);
     for want in [
         "Copy the address of Web page",
-        "Open Web page in your browser",
+        "Open in browser: Web page",
         "Start with Hideout",
     ] {
         assert!(n.contains(&want.to_string()), "{want}: {n:?}");
@@ -655,6 +660,7 @@ fn the_log_box_shows_plain_lines_and_keeps_its_state() {
     );
     assert!(!t.contains(&"line 0".to_string()) && !t.contains(&"line 50".to_string()));
     assert!(t.contains(&"Open log file".to_string()));
+    assert!(labels(&out).contains(&"Copy the log of Web page".to_string()));
     let out = click(&ctx, &mut hub, "Copy");
     let c = copied(&out);
     // The first Copy drawn is the address's; the box's Copy follows it.
@@ -678,6 +684,35 @@ fn the_log_box_shows_plain_lines_and_keeps_its_state() {
     let _ = click(&ctx, &mut hub, "Hide log");
     let out = frames(&ctx, &mut hub, 1100.0, vec![]);
     assert!(!drawn(&out).contains(&"eviltxt".to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A start no press made (Start with Hideout, a restart after a build) that the engine refused
+/// shows its reason on the row, with the row's own Start; a press's line gives way to it.
+#[test]
+fn a_refusal_no_press_made_shows_on_the_row() {
+    let ctx = ctx();
+    let dir = temp_dir("refused");
+    let mut fake = FakeHost::new();
+    let why = "A new build of hello is waiting. Restart hello in Apps, then press Start.";
+    fake.refusal = Some(why.into());
+    fake.notes.rows.insert(
+        "web".into(),
+        Note {
+            text: "older line".into(),
+            error: true,
+        },
+    );
+    let mut hub = hub(&dir, &fake, None);
+    let out = frames(&ctx, &mut hub, 1100.0, vec![]);
+    let t = drawn(&out);
+    assert!(t.contains(&"Stopped".to_string()) && t.contains(&"Start".to_string()));
+    assert!(t.contains(&why.to_string()), "{t:?}");
+    assert!(!t.contains(&"older line".to_string()));
+    assert!(
+        labels(&out).contains(&why.to_string()),
+        "said politely, as drawn"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

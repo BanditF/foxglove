@@ -85,7 +85,15 @@ impl Hub {
             let on = start_with.contains(&l.id);
             let mut r = host::row_view(l, &app, fact, off, has_log, on);
             r.saving = notes.saving.contains(&l.id);
-            r.note = notes.rows.get(&l.id).cloned();
+            // The engine's own reason first (also for a start no press made: Start with
+            // Hideout, a restart after a build), else the line a press left.
+            r.note = h
+                .refusal(module, &l.id)
+                .map(|why| Note {
+                    text: host::plain(&why, 600),
+                    error: true,
+                })
+                .or_else(|| notes.rows.get(&l.id).cloned());
             let key = (module.to_string(), l.id.clone());
             if self.host_view.copied.as_ref() == Some(&key) {
                 r.note = Some(Note {
@@ -115,6 +123,9 @@ impl Hub {
             // Said once when it changes; never on first sight, never per log line.
             if let Some(was) = self.host_view.seen.insert(k, kind) {
                 if was != kind {
+                    if let Some(h) = self.host.as_mut() {
+                        h.phase_changed(&module, &r.entry);
+                    }
                     if let Some(said) = r.phase.said(&r.label) {
                         self.say(said, Said::Main);
                     }
@@ -128,7 +139,7 @@ impl Hub {
 
     fn host_act(&mut self, ctx: &egui::Context, module: &str, v: &StripView, act: StripAct) {
         let key = |entry: &str| (module.to_string(), entry.to_string());
-        if !matches!(act, StripAct::CopyAddress(_)) {
+        if !matches!(act, StripAct::CopyAddress(_) | StripAct::CopyLog(_)) {
             self.host_view.copied = None;
         }
         match act {
@@ -152,7 +163,7 @@ impl Hub {
             }
             StripAct::OpenAddress(entry) => {
                 if let (Some(a), Some(h)) = (running_address(v, &entry), self.host.as_mut()) {
-                    h.open_address(&a);
+                    h.open_address(module, &entry, &a);
                 }
             }
             StripAct::CopyLog(entry) => {
@@ -163,6 +174,7 @@ impl Hub {
                     .and_then(|r| r.log.clone())
                     .unwrap_or_default();
                 ctx.copy_text(lines.join("\n"));
+                self.host_view.copied = Some(key(&entry));
             }
         }
     }

@@ -4753,11 +4753,13 @@ pub fn open_module_log(home: &std::path::Path, module: &str) {
 
 /// Opens a hub file for the user in the app Windows opens it with (a kept program's log,
 /// slice 8 F15): the path is the caller's own, never text from the file.
-pub fn open_hub_file(file: &std::path::Path) {
-    if let Err(e) =
-        hideout_supervisor::win::spawn(std::process::Command::new("explorer.exe").arg(file))
-    {
-        log::warn!("open {}: {e}", file.display());
+pub fn open_hub_file(file: &std::path::Path) -> bool {
+    match hideout_supervisor::win::spawn(std::process::Command::new("explorer.exe").arg(file)) {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("open {}: {e}", file.display());
+            false
+        }
     }
 }
 

@@ -58,27 +58,50 @@ struct Seen {
     apps_page: usize,
 }
 
+/// Records what it is asked to open; with `fails`, Windows took none of it.
 #[derive(Clone, Default)]
-struct FakeOpener(Arc<Mutex<Seen>>);
+struct FakeOpener(Arc<Mutex<Seen>>, bool);
+
+impl FakeOpener {
+    fn failing() -> FakeOpener {
+        FakeOpener(Arc::default(), true)
+    }
+}
 
 impl Opener for FakeOpener {
-    fn address(&self, a: &LaunchAddress) {
+    fn address(&self, a: &LaunchAddress) -> bool {
         self.0.lock().unwrap().opened.push(a.to_string());
+        !self.1
     }
-    fn file(&self, path: &Path) {
+    fn file(&self, path: &Path) -> bool {
         self.0.lock().unwrap().files.push(path.to_path_buf());
+        !self.1
     }
     fn apps_page(&self) {
         self.0.lock().unwrap().apps_page += 1;
     }
 }
 
-/// An engine that records presses and answers with `refuse` when set.
+/// An engine that records presses and answers with `refuse` when set; `refusal` is the row's
+/// own line (a start no press made); it counts the reads of rows and logs.
 #[derive(Default)]
 struct FakeEngine {
     presses: Mutex<Vec<String>>,
     refuse: Mutex<Option<String>>,
+    refusal: Mutex<Option<String>>,
     lines: Vec<String>,
+    /// The log file; none: a path where nothing is.
+    log_file: Option<PathBuf>,
+    asked: Mutex<(usize, usize)>,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl FakeEngine {
+    /// What the engine's waker does on a change.
+    fn changed(&self) {
+        let w = self.waker.lock().unwrap().clone();
+        (w.expect("no waker"))();
+    }
 }
 
 impl HostEngine for FakeEngine {
@@ -102,16 +125,25 @@ impl HostEngine for FakeEngine {
             .push(format!("restart {id} {entry}"));
         Ok(())
     }
-    fn has_log(&self, _: &str, _: &str) -> bool {
-        !self.lines.is_empty()
+    fn view(&self, _: &str, _: &str) -> EngineRow {
+        self.asked.lock().unwrap().0 += 1;
+        EngineRow {
+            has_log: !self.lines.is_empty(),
+            refusal: self.refusal.lock().unwrap().clone(),
+        }
     }
     fn log(&self, _: &str, _: &str) -> Vec<String> {
+        self.asked.lock().unwrap().1 += 1;
         self.lines.clone()
     }
     fn log_path(&self, id: &str, entry: &str) -> PathBuf {
-        PathBuf::from(format!("C:/engine/logs/{id}@{entry}.log"))
+        self.log_file
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(format!("C:/engine/nothing/{id}@{entry}.log")))
     }
-    fn set_waker(&self, _: Waker) {}
+    fn set_waker(&self, w: Waker) {
+        *self.waker.lock().unwrap() = Some(w);
+    }
 }
 
 fn host(home: &Path) -> (RegistryHost, FakeOpener) {
@@ -322,11 +354,17 @@ fn presses_go_to_the_engine_and_a_refusal_is_the_rows_line() {
 #[test]
 fn only_a_parsed_address_is_opened_and_the_log_file_is_the_engines() {
     let a = added("open");
-    let engine = Arc::new(FakeEngine::default());
+    let logs = temp("open-logs");
+    let file = logs.join(format!("{ID}@web.log"));
+    std::fs::write(&file, b"Serving\n").unwrap();
+    let engine = Arc::new(FakeEngine {
+        log_file: Some(file.clone()),
+        ..FakeEngine::default()
+    });
     let (c, o) = host(&a.home);
     let mut c = c.with_engine(engine.clone());
     let addr = LaunchAddress::parse("http://127.0.0.1:43001/").unwrap();
-    c.open_address(&addr);
+    c.open_address(ID, "web", &addr);
     c.click(HostClick::OpenLogFile {
         id: ID.into(),
         entry: "web".into(),
@@ -334,11 +372,108 @@ fn only_a_parsed_address_is_opened_and_the_log_file_is_the_engines() {
     c.click(HostClick::OpenApps);
     let seen = o.0.lock().unwrap();
     assert_eq!(seen.opened, ["http://127.0.0.1:43001/"]);
-    assert_eq!(
-        seen.files,
-        [PathBuf::from(format!("C:/engine/logs/{ID}@web.log"))]
-    );
+    assert_eq!(seen.files, [file]);
     assert_eq!(seen.apps_page, 1);
+    drop(seen);
+    assert!(c.notes(ID).rows.is_empty(), "nothing to say when it opened");
+}
+
+/// Open log file before there is a file says so and opens nothing; Open in browser or Open
+/// log file that Windows didn't do says what to do instead.
+#[test]
+fn opening_nothing_or_failing_to_open_tells_the_user() {
+    let a = added("open-fail");
+    let engine = Arc::new(FakeEngine::default());
+    let (c, o) = host(&a.home);
+    let mut c = c.with_engine(engine.clone());
+    c.click(HostClick::OpenLogFile {
+        id: ID.into(),
+        entry: "web".into(),
+    });
+    assert!(o.0.lock().unwrap().files.is_empty());
+    assert_eq!(
+        row_lines(&c.notes(ID)),
+        BTreeSet::from([words::NO_LOG_FILE.to_string()])
+    );
+
+    let logs = temp("open-fail-logs");
+    let file = logs.join(format!("{ID}@web.log"));
+    std::fs::write(&file, b"x\n").unwrap();
+    let engine = Arc::new(FakeEngine {
+        log_file: Some(file),
+        ..FakeEngine::default()
+    });
+    let o = FakeOpener::failing();
+    let mut c = RegistryHost::new(a.home.to_path_buf(), Box::new(o.clone()))
+        .with_mode(false)
+        .with_engine(engine);
+    c.click(HostClick::OpenLogFile {
+        id: ID.into(),
+        entry: "web".into(),
+    });
+    assert_eq!(
+        row_lines(&c.notes(ID)),
+        BTreeSet::from([words::OPEN_LOG_FAILED.to_string()])
+    );
+    c.open_address(
+        ID,
+        "web",
+        &LaunchAddress::parse("http://127.0.0.1:43001/").unwrap(),
+    );
+    assert_eq!(
+        row_lines(&c.notes(ID)),
+        BTreeSet::from([words::OPEN_ADDRESS_FAILED.to_string()])
+    );
+    // A refusal stays until the row's next phase (or press).
+    c.phase_changed(ID, "web");
+    assert!(c.notes(ID).rows.is_empty());
+}
+
+/// The strip and the Apps page ask with different lists on every frame: one read serves both;
+/// only an app the read didn't cover reads again.
+#[test]
+fn alternating_callers_read_the_registry_once() {
+    let a = added("reads");
+    let (mut c, _) = host(&a.home);
+    let pages = vec!["hideout.apps".to_string(), ID.to_string()];
+    let rows = vec![ID.to_string()];
+    for _ in 0..5 {
+        assert!(c.apps(&pages).hosted.contains_key(ID));
+        assert!(c.apps(&rows).hosted.contains_key(ID));
+    }
+    assert_eq!(c.reads, 1);
+    let _ = c.apps(&["vulpes.new".to_string()]);
+    let _ = c.apps(&pages);
+    let _ = c.apps(&["vulpes.new".to_string()]);
+    assert_eq!(c.reads, 2);
+}
+
+/// What the engine says of a row (its log, a refusal no press made) and its log lines are asked
+/// once, then again only after the engine told of a change.
+#[test]
+fn the_engines_row_and_log_are_asked_again_only_after_a_change() {
+    let a = added("view");
+    let line = "A new build of hello is waiting. Restart hello in Apps, then press Start.";
+    let engine = Arc::new(FakeEngine {
+        lines: vec!["x".into()],
+        refusal: Mutex::new(Some(line.into())),
+        ..FakeEngine::default()
+    });
+    let (c, _) = host(&a.home);
+    let mut c = c.with_engine(engine.clone());
+    let _wakes = wakes(&mut c);
+    for _ in 0..10 {
+        assert_eq!(c.refusal(ID, "web").as_deref(), Some(line));
+        assert!(c.has_log(ID, "web"));
+        assert_eq!(c.log(ID, "web"), ["x"]);
+    }
+    assert_eq!(*engine.asked.lock().unwrap(), (1, 1));
+    *engine.refusal.lock().unwrap() = None;
+    engine.changed();
+    assert_eq!(c.refusal(ID, "web"), None);
+    assert!(c.has_log(ID, "web"));
+    let _ = c.log(ID, "web");
+    assert_eq!(*engine.asked.lock().unwrap(), (2, 2));
 }
 
 /// Only an installed app's hosted entries, as the registry has them, reach the engine: an
