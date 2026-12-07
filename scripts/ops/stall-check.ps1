@@ -264,7 +264,13 @@ $facts.test_flag = (Test-Path $testPath)
 # Jobs: what actually runs (the Hub and stall-check never count).
 if ($JobsJson) { $jobs = @($JobsJson | ConvertFrom-Json | ForEach-Object { $_ }) }
 else {
-    $jobs = @(Get-Process cargo, rustc, hideout-fuzz, python, llmster -ErrorAction SilentlyContinue |
+    # Long-lived by design, never a stuck job: the installed Thicket hub (python under Programs\Thicket) and
+    # On-call's bounded idle waiters (worktrees\_tools\oncall-*when-idle*.py, each with its own time limit).
+    $skip = @{}
+    Get-CimInstance Win32_Process -Filter "name like 'python%'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.ExecutablePath -like '*\Programs\Thicket\*' -or $_.CommandLine -match 'thicket(\.exe)?"?\s+hub' -or $_.CommandLine -match 'oncall-[\w-]*when-idle[\w-]*\.py'
+    } | ForEach-Object { $skip[[int]$_.ProcessId] = $true }
+    $jobs = @(Get-Process cargo, rustc, hideout-fuzz, python, llmster -ErrorAction SilentlyContinue | Where-Object { -not $skip[$_.Id] } |
         ForEach-Object { [pscustomobject]@{ name = $_.ProcessName; minutes = (Get-MinSince $_.StartTime $now) } })
 }
 $facts.jobs = @($jobs)
