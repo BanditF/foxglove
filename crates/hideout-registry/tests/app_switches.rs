@@ -226,6 +226,53 @@ fn removing_an_app_takes_its_choices_with_it() {
     }
 }
 
+/// What must hold (F14): a saved Start with Hideout is for the program and arguments the user
+/// saw. Registering the same app again keeps it; an entry whose `run` changed loses it, and so
+/// does every entry of an app added afresh (another program under the id).
+#[test]
+fn a_registration_drops_a_start_wish_that_went_stale() {
+    let mut a = added("stale");
+    let folder = a._folder.to_path_buf();
+    a.reg.set_start_with_hideout(ID, "web", true).unwrap();
+    // The same again: kept.
+    a.reg
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    assert_eq!(reopened(&a.home).starts_with_hideout(ID), ["web"]);
+    // Other arguments for `web`: dropped.
+    let text = std::fs::read_to_string(folder.join("module.toml")).unwrap();
+    let changed = text.replace("'serve']", "'serve', '--open']");
+    assert_ne!(changed, text);
+    std::fs::write(folder.join("module.toml"), &changed).unwrap();
+    a.reg
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    assert!(reopened(&a.home).starts_with_hideout(ID).is_empty());
+    // Set again, then another program under the id: dropped.
+    let mut reg = reopened(&a.home);
+    reg.set_start_with_hideout(ID, "web", true).unwrap();
+    let other = temp("stale-other");
+    std::fs::write(other.join("hub.exe"), b"another program").unwrap();
+    let old_exe = a
+        ._install
+        .join("hub.exe")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let new_exe = other
+        .join("hub.exe")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    std::fs::write(
+        folder.join("module.toml"),
+        changed.replace(&old_exe, &new_exe),
+    )
+    .unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
+    assert!(reopened(&a.home).starts_with_hideout(ID).is_empty());
+}
+
 /// A `service` app that arrives as a folder (sideload here, and so also a catalog copy) may not
 /// declare an entry at all; only an app file being added may (§3).
 #[test]

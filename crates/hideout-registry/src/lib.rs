@@ -1425,6 +1425,27 @@ impl Registry {
                 (Some(a.clone()), Some(a))
             }
         };
+        // A saved Start with Hideout is for the program and arguments the user saw: an app added
+        // afresh starts with none, and an entry that changed loses its name (§7.3).
+        let stale: Vec<String> = {
+            let wished = self.starts_with_hideout(&m.id);
+            if fresh.is_some() {
+                wished
+            } else {
+                let before = self.manifest(&m.id);
+                wished
+                    .into_iter()
+                    .filter(|e| {
+                        let was = before
+                            .as_ref()
+                            .and_then(|b| b.launches.iter().find(|l| &l.id == e));
+                        let now = m.launches.iter().find(|l| &l.id == e);
+                        !matches!((was, now), (Some(w), Some(n)) if n.hosted && w.run == n.run)
+                    })
+                    .collect()
+            }
+        };
+        self.drop_stale_start_wishes(&m.id, &stale)?;
         let mut checked = listed_as(old.as_ref());
         // Done before the record's copy of the file is replaced: should anything after this
         // stop, the record that stays no longer reads the earlier app's secrets, whatever its

@@ -10,6 +10,8 @@
 //! - [`driver::Supervisor`] (Windows) carries it out: a named Job Object per instance, the
 //!   launch check the router runs at `initialize` (pid and exe hash, §8.2 v1.3),
 //!   `run\instances.json` and adoption.
+//! - [`host`] is what a `hosted` `[[launch]]` entry's program leaves to look at (§4.11);
+//!   [`driver::host`] starts and stops those programs.
 
 pub mod attest;
 pub mod bisect;
@@ -20,6 +22,7 @@ pub mod diagnostics;
 pub mod driver;
 #[cfg(windows)]
 pub mod finder;
+pub mod host;
 pub mod instances;
 #[cfg(windows)]
 pub mod launch_button;

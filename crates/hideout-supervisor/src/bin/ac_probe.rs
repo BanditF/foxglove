@@ -19,6 +19,18 @@
 //!   given, then a `done` line, and waits to be ended (60 s at most).
 //! - `--job-rights`: for each handle it holds on a job, asks for a duplicate with each right and
 //!   says refused, or what the new handle grants. Nothing is done to a job. Then it exits 0.
+//! - `--hosted <file> <what> [<code>]`, a program a page keeps (tests/host.rs): says
+//!   `hello from the probe` on its output and `and on its error output` on its error output
+//!   (after its report, for `report`), then by `what`:
+//!   - `report`: writes to the file the names of the `HIDEOUT_*` variables it was given, the
+//!     handles it holds that a child of it would inherit, its output handle, what reading its
+//!     input gave, and its working folder, then a `done` line; then waits to be ended (60 s at
+//!     most).
+//!   - `exit`: exits with `code` at once.
+//!   - `wait`: waits to be ended (60 s at most).
+//!   - `child`: starts a copy of itself, without a window, that says its pid and waits (60 s at
+//!     most); says `child <pid>`, then waits to be ended (60 s at most).
+//!   - `burst`: writes 2 MiB of lines, then exits 0.
 
 use std::time::Duration;
 
@@ -41,6 +53,13 @@ fn main() {
         "--report" => report(&arg(2)),
         #[cfg(windows)]
         "--job-rights" => job_rights::report(),
+        #[cfg(windows)]
+        "--hosted" => hosted(&arg(2), &arg(3), &arg(4)),
+        #[cfg(windows)]
+        "--hosted-child" => {
+            println!("{}", std::process::id());
+            std::thread::sleep(Duration::from_secs(60));
+        }
         _ => {
             if let Some(p) = args.get(2).filter(|p| *p != "-") {
                 outside(p);
@@ -63,6 +82,92 @@ fn report(file: &str) {
         let _ = std::fs::rename(&part, file);
     }
     std::thread::sleep(Duration::from_secs(60));
+}
+
+/// `--hosted` (see the top of this file).
+#[cfg(windows)]
+fn hosted(file: &str, what: &str, code: &str) {
+    use std::io::Write;
+    if what == "report" {
+        hosted_report(file);
+    }
+    println!("hello from the probe");
+    eprintln!("and on its error output");
+    let _ = std::io::stdout().flush();
+    match what {
+        "exit" => std::process::exit(code.parse().unwrap_or(0)),
+        "child" => {
+            use std::os::windows::process::CommandExt;
+            let me = std::env::current_exe().expect("own path");
+            // CREATE_NO_WINDOW: never a console of its own.
+            let started = std::process::Command::new(me)
+                .arg("--hosted-child")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn();
+            match started {
+                Ok(mut c) => {
+                    use std::io::BufRead;
+                    let mut pid = String::new();
+                    if let Some(out) = c.stdout.take() {
+                        let _ = std::io::BufReader::new(out).read_line(&mut pid);
+                    }
+                    println!("child {}", pid.trim());
+                    let _ = std::io::stdout().flush();
+                }
+                Err(e) => eprintln!("probe: no child: {e}"),
+            }
+        }
+        "burst" => {
+            let line = format!("{}\n", "z".repeat(1023));
+            let mut out = std::io::stdout().lock();
+            for _ in 0..2048 {
+                if out.write_all(line.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            let _ = out.flush();
+            return;
+        }
+        _ => {}
+    }
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// What `--hosted <file> report` writes.
+#[cfg(windows)]
+fn hosted_report(file: &str) {
+    use std::io::Read;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+    let mut out: String = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().to_uppercase())
+        .filter(|k| k.starts_with("HIDEOUT_"))
+        .map(|k| format!("env {k}\n"))
+        .collect();
+    for h in job_rights::held() {
+        let mut flags = 0u32;
+        // SAFETY: a handle this process holds; a valid out-pointer.
+        if unsafe { GetHandleInformation(h, &mut flags) } != 0 && flags & HANDLE_FLAG_INHERIT != 0 {
+            out.push_str(&format!("inherits {:#x}\n", h as usize));
+        }
+    }
+    let stdout = std::io::stdout().as_raw_handle();
+    out.push_str(&format!("output {:#x}\n", stdout as usize));
+    let input = std::io::stdin().as_raw_handle();
+    out.push_str(&format!("input-handle {:#x}\n", input as usize));
+    let mut input = Vec::new();
+    let read = std::io::stdin().take(16).read_to_end(&mut input);
+    out.push_str(&format!("input {:?} {}\n", read.is_ok(), input.len()));
+    let cwd = std::env::current_dir().unwrap_or_default();
+    out.push_str(&format!("cwd {}\n", cwd.display()));
+    out.push_str("done\n");
+    let part = format!("{file}.part");
+    if std::fs::write(&part, out).is_ok() {
+        let _ = std::fs::rename(&part, file);
+    }
 }
 
 enum Mode {
@@ -267,7 +372,7 @@ mod job_rights {
 
     /// The handles this process holds, from the kernel's list of them: trying values blindly
     /// ends a contained process (it may not name a handle it doesn't have).
-    fn held() -> Vec<HANDLE> {
+    pub(super) fn held() -> Vec<HANDLE> {
         let mut buf = vec![0usize; 1 << 16];
         // SAFETY: an aligned buffer of the size given, for ProcessHandleInformation.
         let status = unsafe {

@@ -302,6 +302,36 @@ impl HubConfig {
         true
     }
 
+    /// Takes `entries` out of [`HubConfig::start_with_hideout`] of `id`, and nothing else. `false`,
+    /// with nothing changed, when `modules` or `modules.<id>` is not a table. Only a registration
+    /// that makes the saved names stale calls it ([`crate::Registry::register_adopted`]).
+    pub fn drop_start_wishes(&mut self, id: &str, entries: &[String]) -> bool {
+        let Some(modules) = self.table.get_mut("modules") else {
+            return true;
+        };
+        let toml::Value::Table(modules) = modules else {
+            return false;
+        };
+        let Some(m) = modules.get_mut(id) else {
+            return true;
+        };
+        let toml::Value::Table(m) = m else {
+            return false;
+        };
+        let mut list: Vec<String> = m
+            .get("start_with_hideout")
+            .and_then(toml::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.retain(|x| !entries.contains(x));
+        put_list(m, "start_with_hideout", list);
+        true
+    }
+
     /// Drops what the file keeps about a removed app: its table and its place on the ribbon.
     pub fn forget(&mut self, id: &str) {
         if let Some(toml::Value::Table(modules)) = self.table.get_mut("modules") {

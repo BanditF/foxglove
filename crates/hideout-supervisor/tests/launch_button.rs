@@ -260,9 +260,10 @@ fn a_started_program_is_out_of_the_job_with_no_handle_and_no_handed_value() {
     assert_eq!((peeked, error), (0, ERROR_BROKEN_PIPE), "inherited");
     let said = said.expect("the probe reported");
     let names: Vec<&str> = said.lines().collect();
-    assert!(names.contains(&"done") && names.contains(&"HIDEOUT_REPORT_KEPT"));
+    // No `HIDEOUT_` value at all: the handed ones nor any other.
+    assert!(names.contains(&"done"), "{names:?}");
     assert!(
-        !names.contains(&"HIDEOUT_TOKEN") && !names.contains(&"HIDEOUT_PIPE"),
+        !names.iter().any(|n| n.starts_with("HIDEOUT_")),
         "{names:?}"
     );
     let _ = std::fs::remove_dir_all(&b);
