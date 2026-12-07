@@ -606,15 +606,18 @@ this. The app then serves no `foxglove-<user>` pipe; the hub serves that alias a
   published by the module).
 - **The keyboard without its id (#1736):** with `devices.list` not served, a caller of the hub
   can't learn the keyboard's id, so `health.read` and `lights.page` (`FOR_THE_KEYBOARD` in
-  `hub_link.rs`) may leave `device` out there: the module answers for the first keyboard of its
-  own `devices.list`, the one a standalone client picks. What must hold: the router checks the
-  caller's permission (`devices.read`) before the module is asked, as for every served call; the
-  id is never returned to the caller; a call that names a device is passed on unchanged; the
-  standalone pipe still requires `device`. `foxglove-lab` (its `app_api::wire`) reads health
-  this way when `initialize` says `app: "hideout"` and `devices.list` answers -32601, asks only
+  `hub_link.rs`) may leave `device` out there: the module answers for the keyboard it holds its
+  own host link to (`Devices::host_keyboard`), never another device such as a VIA board; with
+  none, error 2. What must hold: the router checks the caller's permission (`devices.read`)
+  before the module is asked, as for every served call; the id is never returned to the caller,
+  so an error on a call the module filled in has fixed words and the handler's code, nothing of
+  its message or data; a call that names a device is passed on unchanged; the standalone pipe
+  still requires `device`. `foxglove-lab` (its `app_api::wire`) reads health this way when
+  `initialize` says `app: "hideout"` and `devices.list` answers -32601, asks only
   `devices.read` (plus `art.write` for `art.select`), shows a refusal (error 5) in the words of
-  its `data.reason`, and says a step the hub doesn't pass to Foxglove (`art.*`,
-  `behaviors.list`) needs Foxglove on its own.
+  its `data.reason`, says a step nothing in the hub provides (`art.*`, `behaviors.list`) needs
+  Foxglove on its own, and prints the other end's words only without control, direction or
+  invisible characters, cut at 300 characters.
 
 - **The hub asks a standalone copy to quit (API 1.17, first-run FR5):** `app.hand_over {}` asks a
   standalone Foxglove to hand back what it holds and exit cleanly, as the tray's Quit does, so the

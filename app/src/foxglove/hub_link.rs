@@ -576,12 +576,14 @@ fn provider_of(key: &str) -> &str {
 /// The hub routes no `devices.*` call to this module (see [`SERVED`]), so a caller of the hub has
 /// no way to learn the id these calls ask for: `foxglove-lab health`, which reads the keyboard's
 /// health through `health.read`, failed at `devices.list` (-32601). Without `device` the module
-/// fills in the first keyboard of its own `devices.list`, the one a standalone client picks.
+/// fills in the keyboard it holds its own host link to (`Devices::host_keyboard`), never another
+/// device (a VIA board).
 ///
 /// What must hold: nothing here widens what a caller may do. The router has already checked the
-/// caller's permission for the method (`devices.read` for both) exactly as before; the id is
-/// looked up inside the module and never returned to the caller; a call that names a device is
-/// passed on unchanged, and the standalone pipe still requires the id.
+/// caller's permission for the method (`devices.read` for both) exactly as before; a call that
+/// names a device is passed on unchanged, and the standalone pipe still requires the id. The id
+/// is never returned to the caller: an error on a call the module filled in is answered in fixed
+/// words ([`FILLED_FAILED`]) with the handler's code and nothing of its message or data.
 pub const FOR_THE_KEYBOARD: &[&str] = &["health.read", "lights.page"];
 
 /// The app's handler for one routed call (it may block for seconds).
@@ -590,41 +592,49 @@ fn run_handler(
     method: &str,
     params: Value,
 ) -> Result<Value, RpcError> {
-    let params = for_the_keyboard(devices, method, params)?;
-    devices
-        .call_from(ROUTED_CONN, method, params)
-        .map_err(|e| RpcError {
-            code: i64::from(e.code),
-            message: e.message,
-            data: e.data,
-        })
+    let (params, filled) = for_the_keyboard(devices, method, params)?;
+    devices.call_from(ROUTED_CONN, method, params).map_err(|e| {
+        if filled {
+            RpcError::new(i64::from(e.code), FILLED_FAILED)
+        } else {
+            RpcError {
+                code: i64::from(e.code),
+                message: e.message,
+                data: e.data,
+            }
+        }
+    })
 }
 
-/// `params` with `device` set to the keyboard this module serves, for a [`FOR_THE_KEYBOARD`]
-/// call that names none; any other call as it came. No keyboard: DISCONNECTED, as the
-/// standalone handler answers for a keyboard that isn't there.
+/// What a caller is told when no keyboard is there for a call the module would fill in.
+pub const NO_KEYBOARD: &str = "no keyboard with Foxglove's host link";
+
+/// What a caller is told when a call the module filled in failed: the handler's own message
+/// could name the id, so it is not passed on (the code is).
+pub const FILLED_FAILED: &str = "the keyboard with Foxglove's host link couldn't answer this call";
+
+/// `params` with `device` set to the keyboard this module holds its host link to, for a
+/// [`FOR_THE_KEYBOARD`] call that names none, and whether it was filled in; any other call as it
+/// came. No such keyboard: DISCONNECTED ([`NO_KEYBOARD`]), as the standalone handler answers for
+/// a keyboard that isn't there, and the handler is not asked.
 fn for_the_keyboard(
     devices: &dyn foxglove_plugin_host::Devices,
     method: &str,
     params: Value,
-) -> Result<Value, RpcError> {
+) -> Result<(Value, bool), RpcError> {
     let named = params.get("device").is_some_and(|d| !d.is_null());
     if !FOR_THE_KEYBOARD.contains(&method) || named {
-        return Ok(params);
+        return Ok((params, false));
     }
     let id = devices
-        .call_from(ROUTED_CONN, "devices.list", json!({}))
-        .ok()
-        .and_then(|list| list["devices"][0]["id"].as_str().map(str::to_string))
-        .ok_or_else(|| {
-            RpcError::new(code::DISCONNECTED, "no keyboard with Foxglove's host link")
-        })?;
+        .host_keyboard()
+        .ok_or_else(|| RpcError::new(code::DISCONNECTED, NO_KEYBOARD))?;
     let mut params = match params {
         Value::Object(_) => params,
         _ => json!({}),
     };
     params["device"] = json!(id);
-    Ok(params)
+    Ok((params, true))
 }
 
 /// One routed call waiting for the worker.

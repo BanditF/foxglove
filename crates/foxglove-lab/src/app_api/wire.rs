@@ -76,8 +76,9 @@ impl std::fmt::Display for NotShared {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}: Foxglove runs inside Hideout, which doesn't pass this call to it. To run this \
-             step, use Run Foxglove on its own in Hideout's tray menu, then run the step again",
+            "{}: Hideout answered that nothing it runs provides this call (Foxglove inside \
+             Hideout serves only part of its API). To run this step, use Run Foxglove on its own \
+             in Hideout's tray menu, then run the step again",
             self.0
         )
     }
@@ -129,26 +130,71 @@ pub fn exchange(
     ask(method, params)?.map_err(|e| refused(method, e, hosted))
 }
 
-/// An error answer as the lab reports it.
+/// The most characters of the other end's words the lab shows (a refusal's reason or an error
+/// message); longer text is cut and ends in an ellipsis.
+pub const MAX_WORDS: usize = 300;
+
+/// A character that could hide or reorder what the terminal shows: control characters (ESC and
+/// line breaks among them), direction marks and overrides, invisible format characters. The same
+/// set as the app's `spoofing_char` (app/src/foxglove/api.rs).
+fn spoofing_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+/// Text from whoever answers on the app's address, made safe to print: what must hold is that
+/// it can't move the cursor, change colours, reverse or hide text, or fill the screen. Those
+/// characters become spaces, runs of spaces one, and it is cut at [`MAX_WORDS`].
+pub fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    for c in text.chars() {
+        let c = if spoofing_char(c) { ' ' } else { c };
+        if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
+            continue;
+        }
+        if n == MAX_WORDS {
+            out.push('\u{2026}');
+            break;
+        }
+        out.push(c);
+        n += 1;
+    }
+    out.trim_end().to_string()
+}
+
+/// An error answer as the lab reports it. The other end's words go through [`plain`].
 pub fn refused(method: &str, e: Error, hosted: bool) -> anyhow::Error {
     let reason = e
         .data
         .as_ref()
         .and_then(|d| d["reason"].as_str())
-        .filter(|r| !r.trim().is_empty())
-        .map(str::to_string);
+        .map(plain)
+        .filter(|r| !r.is_empty());
+    let message = plain(&e.message);
     match e.code {
-        code::VERSION => VersionMismatch(e.message).into(),
+        code::VERSION => VersionMismatch(message).into(),
         code::DENIED => Denied {
             method: method.into(),
-            reason: reason.unwrap_or(e.message),
+            reason: reason.unwrap_or(message),
             hosted,
         }
         .into(),
         code::METHOD_NOT_FOUND if hosted => NotShared(method.into()).into(),
         c => match reason {
-            Some(r) => anyhow!("{method}: {} (code {c}): {r}", e.message),
-            None => anyhow!("{method}: {} (code {c})", e.message),
+            Some(r) => anyhow!("{method}: {message} (code {c}): {r}"),
+            None => anyhow!("{method}: {message} (code {c})"),
         },
     }
 }
@@ -281,6 +327,40 @@ mod tests {
         );
         assert!(e.downcast_ref::<NotShared>().is_none());
         assert!(e.to_string().contains("-32601"));
+    }
+
+    #[test]
+    fn the_other_ends_words_cannot_steer_the_terminal() {
+        // ESC sequences, a direction override, a line break and a zero-width space.
+        let sly = "Allow it\u{1b}[2J\u{1b}[31m in \u{202E}edih\u{202C} Apps\nOK\u{200B}!";
+        let e = refused("health.read", err(code::DENIED, sly, Some(sly)), true);
+        let d = e.downcast_ref::<Denied>().unwrap();
+        for s in [d.reason.as_str(), e.to_string().as_str()] {
+            assert!(!s.chars().any(spoofing_char), "{s:?}");
+        }
+        assert_eq!(d.reason, "Allow it [2J [31m in edih Apps OK !");
+        // The message too, on every arm.
+        for code in [code::VERSION, code::BACKEND] {
+            let e = refused("art.status", err(code, sly, None), false);
+            assert!(!e.to_string().chars().any(spoofing_char), "{e}");
+        }
+        // Long words are cut.
+        let long = "x".repeat(5000);
+        let e = refused(
+            "health.read",
+            err(code::DENIED, "denied", Some(&long)),
+            true,
+        );
+        let d = e.downcast_ref::<Denied>().unwrap();
+        assert_eq!(d.reason.chars().count(), MAX_WORDS + 1);
+        assert!(d.reason.ends_with('\u{2026}'));
+        // Nothing left: the message stands in.
+        let e = refused(
+            "health.read",
+            err(code::DENIED, "denied", Some("\u{1b}\u{202E}")),
+            true,
+        );
+        assert_eq!(e.downcast_ref::<Denied>().unwrap().reason, "denied");
     }
 
     #[test]

@@ -721,6 +721,11 @@ fn client_name_of(conn: u64) -> String {
 }
 
 impl Devices for AppDevices {
+    fn host_keyboard(&self) -> Option<String> {
+        use foxglove_devices::Device as _;
+        keyboard().map(|k| k.info().id.to_string())
+    }
+
     fn hello(&self, conn: u64, client_name: &str) {
         CLIENT_NAMES
             .lock()

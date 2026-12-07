@@ -16,11 +16,17 @@ use super::*;
 mod lab_wire;
 
 const KEYBOARD_ID: &str = "kb-1";
+/// A VIA board's id: `devices.list` names it too, and it is never the one filled in.
+const VIA_ID: &str = "via-3434:0250-sSERIAL42";
 
-/// The app's handlers with one keyboard: `devices.list` names it, `health.read` answers for it
-/// alone. Records what reached them.
+/// The app's handlers: `host` is the keyboard with Foxglove's host link (if any), `devices.list`
+/// also names a VIA board (first, when there is no host keyboard), and `health.read` /
+/// `lights.page` answer for the host keyboard alone. `fail_naming_it`: the handler fails with a
+/// message that names the id it was given. Records what reached the handlers.
 #[derive(Default)]
 struct OneKeyboard {
+    host: Option<&'static str>,
+    fail_naming_it: bool,
     seen: Mutex<Vec<(String, Value)>>,
 }
 
@@ -39,6 +45,10 @@ fn health() -> Health {
 }
 
 impl foxglove_plugin_host::Devices for OneKeyboard {
+    fn host_keyboard(&self) -> Option<String> {
+        self.host.map(str::to_string)
+    }
+
     fn call_from(
         &self,
         _conn: u64,
@@ -49,24 +59,43 @@ impl foxglove_plugin_host::Devices for OneKeyboard {
             .lock()
             .unwrap()
             .push((method.into(), params.clone()));
-        let fail = |code, message: &str| foxglove_plugin_api::rpc::Error {
+        let fail = |code, message: String| foxglove_plugin_api::rpc::Error {
             code,
-            message: message.into(),
-            data: None,
+            message,
+            data: Some(json!({ "device": params["device"] })),
         };
+        let device = params["device"].as_str().unwrap_or("");
         match method {
-            "devices.list" => Ok(json!({"devices": [{"id": KEYBOARD_ID, "name": "Corne",
-                "kind": "keyboard", "backend": "foxglove", "connected": true, "caps": []}]})),
-            "health.read" | "lights.page" if params["device"] == KEYBOARD_ID => Ok(json!(health())),
-            "health.read" | "lights.page" => Err(fail(2, "no keyboard with Foxglove's host link")),
-            _ => Err(fail(-32601, "no method")),
+            "devices.list" => {
+                let ids: Vec<&str> = [VIA_ID].into_iter().chain(self.host).collect();
+                Ok(json!({ "devices": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>() }))
+            }
+            "health.read" | "lights.page" if self.fail_naming_it => {
+                Err(fail(6, format!("the read of {device} timed out")))
+            }
+            "health.read" | "lights.page" if self.host == Some(device) => Ok(json!(health())),
+            "health.read" | "lights.page" => Err(fail(
+                2,
+                format!("no keyboard {device} with Foxglove's host link"),
+            )),
+            _ => Err(fail(-32601, "no method".into())),
         }
     }
 }
 
 /// The hub hosting Foxglove (handshake done) with `approve` deciding for outside tools.
 fn hosted(approve: hideout_router::Approver) -> (Rig, Arc<OneKeyboard>) {
-    let app = Arc::new(OneKeyboard::default());
+    hosted_with(
+        approve,
+        OneKeyboard {
+            host: Some(KEYBOARD_ID),
+            ..Default::default()
+        },
+    )
+}
+
+fn hosted_with(approve: hideout_router::Approver, app: OneKeyboard) -> (Rig, Arc<OneKeyboard>) {
+    let app = Arc::new(app);
     let g = granted_all();
     let g: Vec<&str> = g.iter().map(String::as_str).collect();
     let mut rig = Rig::approving(&g, TOKEN, approve);
@@ -104,11 +133,65 @@ fn lab_health_reads_through_the_hub_with_foxglove_hosted() {
     let h: Health = serde_json::from_value(v).unwrap();
     assert_eq!(h, health());
     // The hub kept devices.list out (the lab's own one never reached the app); the module
-    // looked its keyboard up itself and the handler got the id.
+    // filled in its host keyboard and the handler got that id.
     let seen = app.seen.lock().unwrap();
     let names: Vec<&str> = seen.iter().map(|(m, _)| m.as_str()).collect();
-    assert_eq!(names, ["devices.list", "health.read"], "{seen:?}");
-    assert_eq!(seen[1].1["device"], KEYBOARD_ID);
+    assert_eq!(names, ["health.read"], "{seen:?}");
+    assert_eq!(seen[0].1["device"], KEYBOARD_ID);
+}
+
+#[test]
+fn lights_page_reads_through_the_hub_without_a_device() {
+    let (mut rig, app) = hosted(Box::new(|_, a| a.to_vec()));
+    let t = rig.tool(&["devices.read"]);
+    let r = rig.call(&t, "lights.page", json!({}));
+    assert!(r["result"].is_object(), "{r}");
+    assert_eq!(app.seen.lock().unwrap()[0].1["device"], KEYBOARD_ID);
+}
+
+#[test]
+fn no_reply_to_a_call_the_module_filled_in_names_the_id() {
+    // Answered, a handler that fails naming the id, and no host keyboard (a VIA board listed
+    // first): none of the replies carries an id.
+    let cases = [
+        (Some(KEYBOARD_ID), false, None),
+        (Some(KEYBOARD_ID), true, Some(6)),
+        (None, false, Some(2)),
+    ];
+    for (host, fail_naming_it, code) in cases {
+        let app = OneKeyboard {
+            host,
+            fail_naming_it,
+            ..Default::default()
+        };
+        let (mut rig, app) = hosted_with(Box::new(|_, a| a.to_vec()), app);
+        let t = rig.tool(&["devices.read"]);
+        for m in FOR_THE_KEYBOARD {
+            let r = rig.call(&t, m, json!({}));
+            let text = r.to_string();
+            assert!(
+                !text.contains(KEYBOARD_ID) && !text.contains(VIA_ID),
+                "{m} {host:?}: {text}"
+            );
+            match code {
+                None => assert!(r["result"].is_object(), "{r}"),
+                Some(c) => {
+                    assert_eq!(error_code(&r), c, "{r}");
+                    let words = if c == 2 && host.is_none() {
+                        NO_KEYBOARD
+                    } else {
+                        FILLED_FAILED
+                    };
+                    assert_eq!(r["error"]["message"], words, "{r}");
+                    assert!(r["error"].get("data").is_none(), "{r}");
+                }
+            }
+        }
+        // No host keyboard: the VIA board is never filled in, and the handler isn't asked.
+        if host.is_none() {
+            assert!(app.seen.lock().unwrap().is_empty());
+        }
+    }
 }
 
 #[test]
@@ -126,6 +209,11 @@ fn a_call_that_names_its_keyboard_is_passed_on_as_it_came() {
     let t = rig.tool(&["devices.read"]);
     let r = rig.call(&t, "health.read", json!({"device": "another"}));
     assert_eq!(error_code(&r), 2, "{r}");
+    // Not filled in: the handler's own words, as standalone.
+    assert_eq!(
+        r["error"]["message"],
+        "no keyboard another with Foxglove's host link"
+    );
     let seen = app.seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "no lookup: {seen:?}");
     assert_eq!(seen[0].1, json!({"device": "another"}));
