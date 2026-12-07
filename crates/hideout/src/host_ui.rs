@@ -48,6 +48,8 @@ pub trait HostEngine: Send + Sync {
     fn has_log(&self, id: &str, entry: &str) -> bool;
     /// The last lines, oldest first.
     fn log(&self, id: &str, entry: &str) -> Vec<String>;
+    /// The entry's log file, for **Open log file**.
+    fn log_path(&self, id: &str, entry: &str) -> PathBuf;
     /// Called when a row or a log changes.
     fn set_waker(&self, wake: Waker);
 }
@@ -96,6 +98,10 @@ pub struct RegistryHost {
     /// Saves and starts on their way, each with where its answer comes.
     waiting: Vec<Waiting>,
     wake: Waker,
+    /// Whether an entry has a log, as last asked of the engine; asked again after the engine
+    /// told of a change (`changed`), not on every frame.
+    has_logs: BTreeMap<(String, String), bool>,
+    changed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A save the strip asked for: the user's click.
@@ -157,6 +163,8 @@ impl RegistryHost {
             rows: BTreeMap::new(),
             waiting: Vec::new(),
             wake: Arc::new(|| {}),
+            has_logs: BTreeMap::new(),
+            changed: Arc::default(),
         }
     }
 
@@ -439,6 +447,22 @@ fn app_folder(exe: &Path, dev: &str) -> Option<String> {
     Some(exe.parent()?.display().to_string())
 }
 
+impl RegistryHost {
+    /// Whether `entry` is a `hosted` entry of the installed app `id`, as the registry's current
+    /// app file says (the last read): the only ids handed to the engine.
+    fn kept(&mut self, id: &str, entry: &str) -> bool {
+        if self.read.is_none() {
+            let apps = self.read_apps();
+            self.read = Some((Vec::new(), apps, Instant::now()));
+        }
+        self.read.as_ref().is_some_and(|(_, apps, _)| {
+            apps.hosted
+                .get(id)
+                .is_some_and(|l| l.iter().any(|(e, _)| e == entry))
+        })
+    }
+}
+
 impl HostControl for RegistryHost {
     fn apps(&mut self, ids: &[String]) -> HostApps {
         self.take_answers();
@@ -482,10 +506,26 @@ impl HostControl for RegistryHost {
     }
 
     fn has_log(&mut self, id: &str, entry: &str) -> bool {
-        self.engine.as_ref().is_some_and(|e| e.has_log(id, entry))
+        if self
+            .changed
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.has_logs.clear();
+        }
+        let k = (id.to_string(), entry.to_string());
+        if let Some(&known) = self.has_logs.get(&k) {
+            return known;
+        }
+        let has =
+            self.kept(id, entry) && self.engine.as_ref().is_some_and(|e| e.has_log(id, entry));
+        self.has_logs.insert(k, has);
+        has
     }
 
     fn log(&mut self, id: &str, entry: &str) -> Vec<String> {
+        if !self.kept(id, entry) {
+            return Vec::new();
+        }
         self.engine
             .as_ref()
             .map(|e| e.log(id, entry))
@@ -494,6 +534,21 @@ impl HostControl for RegistryHost {
 
     fn click(&mut self, c: HostClick) {
         self.take_answers();
+        // Only an installed app's hosted entries, as the registry has them now, reach the
+        // engine: never ids from facts, log text or an app's message.
+        let entry_of = |c: &HostClick| match c {
+            HostClick::Start { id, entry }
+            | HostClick::Stop { id, entry }
+            | HostClick::Restart { id, entry }
+            | HostClick::OpenLogFile { id, entry } => Some((id.clone(), entry.clone())),
+            _ => None,
+        };
+        if let Some((id, entry)) = entry_of(&c) {
+            if !self.kept(&id, &entry) {
+                log::warn!("host strip: {id}: {entry} is not an entry Hideout keeps: ignored");
+                return;
+            }
+        }
         match c {
             HostClick::AddToRibbon(id) => self.save(Save::Ribbon { id, on: true }),
             HostClick::MoveToInProgress(id) => self.save(Save::Ribbon { id, on: false }),
@@ -520,9 +575,11 @@ impl HostControl for RegistryHost {
                 }
             }
             HostClick::OpenLogFile { id, entry } => {
-                // Both ids passed the app file's grammar; the file is the engine's log.
-                let path = self.home.join("logs").join(format!("{id}.{entry}.log"));
-                self.opener.file(&path);
+                // The engine's own name for the file, never anything from the log's text.
+                if let Some(e) = &self.engine {
+                    let path = e.log_path(&id, &entry);
+                    self.opener.file(&path);
+                }
             }
             HostClick::OpenApps => self.opener.apps_page(),
         }
@@ -534,7 +591,12 @@ impl HostControl for RegistryHost {
 
     fn on_answer(&mut self, wake: Waker) {
         if let Some(e) = &self.engine {
-            e.set_waker(wake.clone());
+            // Only notes the change and asks for a frame: it never calls back into the engine.
+            let (changed, then) = (self.changed.clone(), wake.clone());
+            e.set_waker(Arc::new(move || {
+                changed.store(true, std::sync::atomic::Ordering::Release);
+                then();
+            }));
         }
         self.wake = wake;
     }

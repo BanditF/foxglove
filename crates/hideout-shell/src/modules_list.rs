@@ -2221,6 +2221,7 @@ mod tests {
     #[test]
     fn needs_you_first_then_a_to_z_then_off() {
         let mk = |name: &str, stopped: bool, off: bool| Row {
+            ribbon: None,
             id: name.to_lowercase(),
             name: name.into(),
             version: "1".into(),

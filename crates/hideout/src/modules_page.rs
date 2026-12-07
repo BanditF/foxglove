@@ -3960,6 +3960,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         assert!(page.installed[0].dev && page.installed[0].adopted);
         (page, fresh, log)

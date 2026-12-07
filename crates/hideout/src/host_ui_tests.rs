@@ -107,6 +107,9 @@ impl HostEngine for FakeEngine {
     fn log(&self, _: &str, _: &str) -> Vec<String> {
         self.lines.clone()
     }
+    fn log_path(&self, id: &str, entry: &str) -> PathBuf {
+        PathBuf::from(format!("C:/engine/logs/{id}@{entry}.log"))
+    }
     fn set_waker(&self, _: Waker) {}
 }
 
@@ -316,9 +319,11 @@ fn presses_go_to_the_engine_and_a_refusal_is_the_rows_line() {
 }
 
 #[test]
-fn only_a_parsed_address_is_opened_and_the_log_file_is_the_entrys() {
+fn only_a_parsed_address_is_opened_and_the_log_file_is_the_engines() {
     let a = added("open");
-    let (mut c, o) = host(&a.home);
+    let engine = Arc::new(FakeEngine::default());
+    let (c, o) = host(&a.home);
+    let mut c = c.with_engine(engine.clone());
     let addr = LaunchAddress::parse("http://127.0.0.1:43001/").unwrap();
     c.open_address(&addr);
     c.click(HostClick::OpenLogFile {
@@ -330,9 +335,50 @@ fn only_a_parsed_address_is_opened_and_the_log_file_is_the_entrys() {
     assert_eq!(seen.opened, ["http://127.0.0.1:43001/"]);
     assert_eq!(
         seen.files,
-        [a.home.join("logs").join(format!("{ID}.web.log"))]
+        [PathBuf::from(format!("C:/engine/logs/{ID}@web.log"))]
     );
     assert_eq!(seen.apps_page, 1);
+}
+
+/// Only an installed app's hosted entries, as the registry has them, reach the engine: an
+/// entry Hideout only starts, one that isn't there, another app or an odd id goes nowhere.
+#[test]
+fn only_the_registrys_kept_entries_reach_the_engine() {
+    let a = added("ids");
+    let engine = Arc::new(FakeEngine {
+        lines: vec!["x".into()],
+        ..FakeEngine::default()
+    });
+    let (c, o) = host(&a.home);
+    let mut c = c.with_engine(engine.clone());
+    for (id, entry) in [
+        (ID, "window"),
+        (ID, "nothing"),
+        ("vulpes.gone", "web"),
+        (ID, "..\\..\\x"),
+    ] {
+        let (id, entry) = (id.to_string(), entry.to_string());
+        c.click(HostClick::Start {
+            id: id.clone(),
+            entry: entry.clone(),
+        });
+        c.click(HostClick::Stop {
+            id: id.clone(),
+            entry: entry.clone(),
+        });
+        c.click(HostClick::Restart {
+            id: id.clone(),
+            entry: entry.clone(),
+        });
+        c.click(HostClick::OpenLogFile {
+            id: id.clone(),
+            entry: entry.clone(),
+        });
+        assert!(!c.has_log(&id, &entry) && c.log(&id, &entry).is_empty());
+    }
+    assert!(engine.presses.lock().unwrap().is_empty());
+    assert!(o.0.lock().unwrap().files.is_empty());
+    assert!(c.has_log(ID, "web"));
 }
 
 #[test]
