@@ -8,6 +8,7 @@ use hideout_router::{ConnId, ModuleEntry, Origin, Out, Router, Settings};
 
 use super::*;
 
+mod lab_health;
 mod lighting;
 
 const TOKEN: &str = "tok-secret-7";
@@ -238,7 +239,12 @@ impl Rig {
 
     /// The hub holds `hub_token` for the module; the link says `TOKEN`.
     fn with(granted: &[&str], hub_token: &str) -> Rig {
-        let mut router = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+        Rig::approving(granted, hub_token, Box::new(|_, a| a.to_vec()))
+    }
+
+    /// [`Rig::with`], with `approve` deciding what an outside tool gets.
+    fn approving(granted: &[&str], hub_token: &str, approve: hideout_router::Approver) -> Rig {
+        let mut router = Router::new(Settings::default(), approve);
         router.add_module(adopted_entry(granted));
         let m = Module::parse(&manifest(r"C:\x\foxglove.exe"), &Context::default()).unwrap();
         router.apply_manifest(&m);

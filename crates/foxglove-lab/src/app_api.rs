@@ -5,6 +5,8 @@
 //! read timeout. The behavior ids come from its `behaviors.list` too (#639), so the lab needn't
 //! open the Studio port the app may hold. `art.select` changes something, so the app takes it
 //! only in a lab run of a lab build, or once the user allowed this app file (#1449).
+//! Inside Hideout (#1736) the same calls go to the hub, which serves the app's address and hosts
+//! Foxglove; [`wire`] has what changes there and how a refusal is told.
 use anyhow::{anyhow, Result};
 use foxglove_plugin_api::methods::ArtStatus;
 use serde_json::{json, Value};
@@ -43,34 +45,8 @@ pub fn built_in_label(set_count: u8, set: i8) -> String {
         .map_or_else(|| format!("Set {set}"), |s| s.label)
 }
 
-/// The API the lab asks for: the oldest that has what it calls (`art.select` / `art.status`,
-/// 1.6, #630), not the newest this build knows. A lab built on a newer tree (#669's 1.7) then
-/// still works with an app that speaks 1.6, and an older app is BLOCKED by name, not a FAIL.
-pub const NEEDS: foxglove_plugin_api::Version = foxglove_plugin_api::Version { major: 1, minor: 6 };
-
-/// The running app doesn't serve [`NEEDS`]: its message names the app's version (code 7).
-#[derive(Debug)]
-pub struct VersionMismatch(pub String);
-impl std::fmt::Display for VersionMismatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(
-            f,
-            "{} (foxglove-lab asks for API {NEEDS}): run the app built from this tree",
-            self.0
-        )
-    }
-}
-impl std::error::Error for VersionMismatch {}
-
-/// The app refused a call for want of a permission (code 5): its message says what to allow.
-#[derive(Debug)]
-pub struct Denied(pub String);
-impl std::fmt::Display for Denied {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for Denied {}
+mod wire;
+pub use wire::{exchange, permissions, Answer, Denied, NotShared, VersionMismatch, HUB_APP, NEEDS};
 
 /// The app over its named pipe; one connection per call.
 pub struct Pipe;
@@ -83,7 +59,7 @@ fn call(method: &'static str, params: Value) -> Result<Value> {
         .map_err(|e| anyhow!("Foxglove's local API isn't reachable: {e}"))?;
     let mut read = BufReader::new(write.try_clone()?);
     let mut next = 0;
-    let mut ask = |method: &str, params: Value| -> Result<Value> {
+    let mut ask = |method: &str, params: Value| -> Result<Answer> {
         next += 1;
         writeln!(
             write,
@@ -98,37 +74,13 @@ fn call(method: &'static str, params: Value) -> Result<Value> {
             let Ok(r) = serde_json::from_str::<Response>(&line) else {
                 continue;
             };
-            return match r.outcome {
+            return Ok(match r.outcome {
                 Outcome::Result(v) => Ok(v),
-                Outcome::Error(e) if e.code == foxglove_plugin_api::rpc::code::VERSION => {
-                    Err(VersionMismatch(e.message).into())
-                }
-                Outcome::Error(e) if e.code == foxglove_plugin_api::rpc::code::DENIED => {
-                    Err(Denied(format!("{method}: {} (code {})", e.message, e.code)).into())
-                }
-                Outcome::Error(e) => Err(anyhow!("{method}: {} (code {})", e.message, e.code)),
-            };
+                Outcome::Error(e) => Err(e),
+            });
         }
     };
-    ask(
-        "initialize",
-        json!({
-            "api": NEEDS.to_string(),
-            "client": {"name": "foxglove-lab", "version": env!("CARGO_PKG_VERSION")},
-            "permissions": ["devices.read", "art.write"],
-        }),
-    )?;
-    let devices: foxglove_plugin_api::methods::Devices =
-        serde_json::from_value(ask("devices.list", json!({}))?)?;
-    let device = devices
-        .devices
-        .first()
-        .ok_or_else(|| anyhow!("the app has no keyboard with Foxglove's host link"))?
-        .id
-        .clone();
-    let mut params = params;
-    params["device"] = json!(device);
-    ask(method, params)
+    exchange(&mut ask, method, params)
 }
 
 #[cfg(not(windows))]
