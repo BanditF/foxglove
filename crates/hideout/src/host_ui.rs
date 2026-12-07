@@ -72,11 +72,7 @@ impl Opener for WindowsOpener {
     }
 
     fn file(&self, path: &Path) {
-        let r =
-            hideout_supervisor::win::spawn(std::process::Command::new("explorer.exe").arg(path));
-        if let Err(e) = r {
-            log::warn!("open {}: {e}", path.display());
-        }
+        hideout_shell::open_hub_file(path);
     }
 
     fn apps_page(&self) {
