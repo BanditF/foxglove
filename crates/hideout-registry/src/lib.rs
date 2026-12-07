@@ -1497,7 +1497,15 @@ impl Registry {
                     // Registering again keeps the user's grant as it is: it is checked against
                     // the program's path and hash at every launch, never carried by the id.
                     keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
-                    identity: None,
+                    // The same app registered again from a new app file (Update in Hideout,
+                    // #1700) stays enrolled in its dev folder while its Allow still holds: the
+                    // enrolment is checked against the program's place at every use, and the
+                    // carry rules decide what asks again. A renamed app, or one whose Allow
+                    // was voided above, starts over.
+                    identity: old
+                        .as_ref()
+                        .filter(|o| moved_from.is_none() && o.bound.is_some())
+                        .and_then(|o| o.identity.clone()),
                     addition,
                 };
                 inv.modules.insert(m.id.clone(), entry);

@@ -48,6 +48,7 @@ pub mod words {
     // Each refusal ends with a next step that Browse can do from where it is shown.
     pub const NOT_READ: &str =
         "That app's file couldn't be read. Reinstall the app, then try again.";
+    pub const NEEDS_NEWER: &str = "That app needs a newer Hideout. Update Hideout, then try again.";
     pub const NOT_ADDABLE: &str =
         "That app can't be added to Hideout. To add a different app, choose its folder.";
     /// Also shown when the folder is on this PC but the app it names is on another drive.
@@ -482,6 +483,12 @@ fn is_manifest_file(p: &Path) -> bool {
         .is_some_and(|n| n.eq_ignore_ascii_case("module.toml"))
 }
 
+/// Whether an app file asks for a newer Hideout than this one. Not every `manifest.hub` error
+/// does: a file that declares too old a version for what it uses fails with it too.
+fn needs_newer(text: &str) -> bool {
+    Head::parse(text).is_ok_and(|h| h.needs_newer_hub())
+}
+
 /// The app described by the manifest in `at`: the folder, the manifest file, or a folder with
 /// the manifest one level down in `hideout\`. Plain-words error when it is not an addable app.
 pub fn from_folder(m: &dyn Machine, home: &Path, at: &Path) -> Result<Candidate, String> {
@@ -504,8 +511,13 @@ pub fn from_folder(m: &dyn Machine, home: &Path, at: &Path) -> Result<Candidate,
         .find_map(|f| m.read_text(&f.join("module.toml")).map(|t| (f, t)))
         .ok_or_else(|| words::NO_FILE.to_string())?;
     // An app file being added: a `service` one may declare `[[launch]]` (§3).
-    let module =
-        Module::parse(&text, &Context::app_file()).map_err(|_| words::NOT_READ.to_string())?;
+    let module = Module::parse(&text, &Context::app_file()).map_err(|_| {
+        if needs_newer(&text) {
+            words::NEEDS_NEWER.to_string()
+        } else {
+            words::NOT_READ.to_string()
+        }
+    })?;
     let program = match module.kind {
         Kind::Adopted => {
             let program = module
@@ -1094,7 +1106,7 @@ pub fn dev_file(m: &dyn Machine, home: &Path, id: &str) -> Option<DevFile> {
             let Some(text) = m.read_text(&at.join("module.toml")) else {
                 continue;
             };
-            match Module::parse(&text, &Context::default()) {
+            match Module::parse(&text, &Context::app_file()) {
                 Ok(module) if module.id == id => {
                     return held_against(m, home, &top, &at, id, &e.version, &held);
                 }
@@ -1104,7 +1116,11 @@ pub fn dev_file(m: &dyn Machine, home: &Path, id: &str) -> Option<DevFile> {
                 Err(why) => {
                     let other = Head::parse(&text).is_ok_and(|h| h.id != id);
                     if !other && broken.is_none() {
-                        broken = Some(unreadable(&at, &why.message));
+                        broken = Some(if needs_newer(&text) {
+                            DevFile::Unreadable(words::NEEDS_NEWER.into())
+                        } else {
+                            unreadable(&at, &why.message)
+                        });
                     }
                 }
             }
@@ -1135,7 +1151,7 @@ fn held_against(
     if c.id != id || !inside(folder, top) {
         return None;
     }
-    let service = Module::parse(text, &Context::default()).is_ok_and(|x| x.kind == Kind::Service);
+    let service = Module::parse(text, &Context::app_file()).is_ok_and(|x| x.kind == Kind::Service);
     let would = match c.program.as_deref() {
         Some(p) if service => adopted_text(text, p).ok()?,
         _ => text.clone(),
@@ -1161,7 +1177,15 @@ fn unreadable(folder: &Path, why: &str) -> DevFile {
     };
     let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     DevFile::Unreadable(words::app_file_unreadable(
-        &plain(&folder.display().to_string(), 200),
+        // In the PC's own separators, however the app file wrote its program's path.
+        &plain(
+            &folder
+                .components()
+                .collect::<PathBuf>()
+                .display()
+                .to_string(),
+            200,
+        ),
         plain(first, 120).trim().trim_end_matches('.'),
     ))
 }
@@ -1923,13 +1947,35 @@ pub(crate) mod tests {
         assert!(line.ends_with(". Fix it, then press Build."), "{line}");
         assert_eq!(line.lines().count(), 1);
         assert_eq!(held(), before);
-        // Another app's file in the folder says nothing about this one.
-        std::fs::write(d.app.join("module.toml"), "id = \"other\"\n").unwrap();
+        // Another app's file in the folder says nothing about this one, read or not.
+        std::fs::write(
+            d.app.join("module.toml"),
+            "id = \"example.other\"\nname = \"Other\"\nversion = \"1.0.0\"\nhub = \"1.0\"\nkind = 5\n",
+        )
+        .unwrap();
         assert!(look().is_none());
         // With Use dev folders off the app is not a dev-folder app now: nothing is read for it.
         d.write("Foxglove Two", "\"hub.notify\"");
         d.registry().set_dev_on(false).unwrap();
         assert!(look().is_none());
+    }
+
+    /// An app file for a newer Hideout says to update Hideout, when it is added and when a dev
+    /// folder's copy changes to one. A file that is only wrong does not.
+    #[test]
+    fn an_app_file_for_a_newer_hideout_says_to_update_hideout() {
+        let d = dev_app("newer", false);
+        let file = d.app.join("module.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let add = || from_folder(&Disk, &d.home, &d.app).map(|_| ()).unwrap_err();
+        std::fs::write(&file, text.replace("hub = \"1.0\"", "hub = \"99.0\"")).unwrap();
+        assert_eq!(add(), words::NEEDS_NEWER);
+        assert!(matches!(
+            dev_file(&Disk, &d.home, DEV_APP),
+            Some(DevFile::Unreadable(line)) if line == words::NEEDS_NEWER
+        ));
+        std::fs::write(&file, text.replace("hub = \"1.0\"", "hub = \"one\"")).unwrap();
+        assert_eq!(add(), words::NOT_READ);
     }
 
     pub(crate) struct Pick(pub(crate) Option<PathBuf>);

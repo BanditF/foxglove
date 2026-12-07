@@ -3915,9 +3915,9 @@ mod tests {
             frame(&mut page);
         }
         assert_eq!(line_of(&mut page), None);
-        // A settled rebuild, or the app's page shown: a look is put.
+        // A settled rebuild, or the app's page shown: a look is put, and the open page reads.
         fresh.put_look(DEV_APP);
-        page.background();
+        frame(&mut page);
         let row = page.rows().0.remove(0);
         assert_eq!(row.check_note.as_deref(), Some(FILE_CHANGED));
         assert_eq!(row.state, "Off");
@@ -3950,6 +3950,7 @@ mod tests {
     fn update_on_a_running_dev_app_registers_and_restarts_it() {
         use crate::discover::tests::{dev_app, DEV_APP};
         use hideout_shell::modules_list::Does;
+        use hideout_shell::Page;
         let d = dev_app("restart", true);
         let (mut page, fresh, log) = dev_update_page(&d);
         d.write("Foxglove Two", "\"hub.notify\"");
@@ -3988,6 +3989,7 @@ mod tests {
     #[test]
     fn a_new_permission_in_a_dev_apps_file_asks_first() {
         use crate::discover::tests::{dev_app, DEV_APP};
+        use hideout_shell::Page;
         let d = dev_app("asks", true);
         let (mut page, fresh, log) = dev_update_page(&d);
         d.write("Foxglove", "\"hub.notify\", \"ui.window\"");
@@ -4012,6 +4014,7 @@ mod tests {
     #[test]
     fn a_dev_apps_file_swapped_before_the_press_is_refused() {
         use crate::discover::tests::{dev_app, DEV_APP};
+        use hideout_shell::Page;
         let d = dev_app("swapped", true);
         let (mut page, fresh, log) = dev_update_page(&d);
         d.write("Foxglove Two", "\"hub.notify\"");
