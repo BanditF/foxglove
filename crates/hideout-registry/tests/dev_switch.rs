@@ -140,7 +140,10 @@ fn only_the_developer_page_calls_the_switch_writer() {
                 inside = l != "}";
                 continue;
             }
-            if test_only && l.starts_with("mod ") && l.ends_with('{') {
+            if test_only
+                && l.trim_start_matches("pub(crate) ").starts_with("mod ")
+                && l.ends_with('{')
+            {
                 (test_only, inside) = (false, true);
                 continue;
             }
