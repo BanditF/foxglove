@@ -32,6 +32,8 @@ mod find_installed;
 mod grant_queue;
 mod handover;
 #[cfg(windows)]
+mod host_ui;
+#[cfg(windows)]
 mod https;
 #[cfg(windows)]
 mod inventory_watch;
@@ -423,6 +425,15 @@ fn main() {
     if let Some(f) = &started.finder {
         watch_search(f, start_in_tray);
     }
+    // The strip on an app's page, the ribbon's In progress group and the Apps rows' ribbon
+    // menu (slice 8 F15): one control, the hub that holds the router only, like Add an app....
+    // Its rows wait for the hosting engine.
+    let host = started._router.is_some().then(|| {
+        host_ui::SharedHost::new(host_ui::RegistryHost::new(
+            paths.root.clone(),
+            Box::new(host_ui::WindowsOpener),
+        ))
+    });
     let mut pages = modules_page::pages(
         modules_page::installed(&paths.root),
         started.facts.take(),
@@ -461,6 +472,7 @@ fn main() {
                 }),
             )
         }),
+        host.clone(),
     );
     // Access: the same permissions by thing, at the launcher's foot above Settings. Only the
     // hub that holds the router (it turns items off there first).
@@ -560,6 +572,7 @@ fn main() {
             .finder
             .clone()
             .map(|f| std::sync::Arc::new(FinderUi(f)) as hideout_shell::FinderHost),
+        host: host.map(|h| Box::new(h) as Box<dyn hideout_shell::host_strip::HostControl>),
     };
     if let Err(e) = hideout_shell::run(opts) {
         log::error!("hub stopped: {e}");

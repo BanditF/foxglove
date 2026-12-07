@@ -50,6 +50,7 @@ pub mod done_card;
 #[cfg(windows)]
 pub mod exit_watch;
 pub mod handover;
+pub mod host_strip;
 #[cfg(windows)]
 pub mod hotkeys;
 #[cfg(windows)]

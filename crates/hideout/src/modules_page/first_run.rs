@@ -339,6 +339,7 @@ impl Fx {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         Fx {
             base,
