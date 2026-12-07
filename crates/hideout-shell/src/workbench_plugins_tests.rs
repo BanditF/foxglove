@@ -133,7 +133,11 @@ impl Bench {
     }
 }
 
-const SECTIONS: usize = 19;
+const SECTIONS: usize = 20;
+
+fn sent_tree<'a>(b: &'a Bench, name: &str) -> &'a Value {
+    &b.v["plugin_pages"][name]
+}
 
 #[test]
 fn thickets_plugin_sections_are_taken_and_drawn_whole() {
@@ -151,7 +155,9 @@ fn thickets_plugin_sections_are_taken_and_drawn_whole() {
             "{name}: refused"
         );
         assert!(!b.says("Needs a newer Hideout"), "{name}");
-        let cut = b.cut(&name);
+        // A closed section (Thicket closes it once an app exists) draws only its heading.
+        let closed = node(sent_tree(&b, &name), "np-section").unwrap()["props"]["open"] == false;
+        let cut = if closed { Vec::new() } else { b.cut(&name) };
         if !cut.is_empty() {
             bad.push(format!("{name}: {cut:?} said {:?}", b.said()));
         }
@@ -363,6 +369,11 @@ fn choices_go_to_the_next_line_where_they_dont_fit() {
 
 /// The pictures of `b`, a wheel turned to the end at `wheel` first.
 fn picture(name: &str, b: &mut Bench, wheel: Option<(f32, f32)>) -> bool {
+    picture_as("ux-workbench7-proposed", name, b, wheel)
+}
+
+/// [`picture`] with the files' first part.
+fn picture_as(prefix: &str, name: &str, b: &mut Bench, wheel: Option<(f32, f32)>) -> bool {
     for (ppp, percent) in [(1.0, 100), (1.5, 150)] {
         for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
             let mut settled = vec![Vec::new(); 8];
@@ -384,12 +395,7 @@ fn picture(name: &str, b: &mut Bench, wheel: Option<(f32, f32)>) -> bool {
                 eprintln!("no system font; render test skipped");
                 return false;
             };
-            save_png(
-                &format!("ux-workbench7-proposed-{name}-{percent}-{tag}.png"),
-                w,
-                h,
-                rgba,
-            );
+            save_png(&format!("{prefix}-{name}-{percent}-{tag}.png"), w, h, rgba);
         }
     }
     true
@@ -523,4 +529,77 @@ fn renders_the_plugin_loop_for_review() {
             }
         }
     }
+}
+
+/// Slice 8 (#1700, F17): the Workbench page's Apps you make section and the New app card with
+/// Thicket's T16 words (`ux-workbench8-proposed-wb-*.png`): open and closed, the card on hub
+/// 1.14 (six steps) and 1.13 (seven, with the update line), and the step 6 line at 400 points;
+/// and the Terminal pane's changed words (`ux-workbench8-proposed-term-*.png`). Drawn with
+/// `HIDEOUT_REVIEW_DIR` set; the words and the place of Done are checked on every run.
+#[test]
+fn renders_the_slice8_workbench_for_review() {
+    let all = std::env::var_os("HIDEOUT_REVIEW_DIR").is_some();
+    let prefix = "ux-workbench8-proposed";
+    let mut bad = Vec::new();
+    for (scene, name, size) in [
+        ("wb-form", "form", WIDE),
+        ("wb-closed", "after_done", WIDE),
+        ("wb-created", "created", WIDE),
+        ("wb-created-hub113", "hub113_created", WIDE),
+        ("wb-created-second", "created_second", WIDE),
+        ("wb-created-hub111", "hub111_created", WIDE),
+        ("wb-created-long-name", "created_long_name", WIDE),
+        ("wb-form-400", "form", (400, 800)),
+        ("wb-closed-400", "after_done", (400, 800)),
+        ("wb-created-400", "created", (400, 800)),
+        ("wb-created-hub113-400", "hub113_created", (400, 800)),
+        ("wb-created-long-name-400", "created_long_name", (400, 800)),
+    ] {
+        // Nothing cut or past the window's sides, in a window tall enough for all of it.
+        if name != "after_done" {
+            let tall = section(&format!("cut8-{scene}"), name, (size.0, 4000));
+            let cut = tall.cut(name);
+            if !cut.is_empty() {
+                bad.push(format!("{scene}: cut {cut:?}"));
+            }
+        }
+        let mut b = section(&format!("png8-{scene}"), name, size);
+        let tree = &b.v["plugin_pages"][name];
+        if node(tree, "np-step-web").is_some() && size == WIDE && !b.in_area("Done") {
+            bad.push(format!("{scene}: Done off screen"));
+        }
+        if all && !picture_as(prefix, scene, &mut b, None) {
+            return;
+        }
+    }
+    for (scene, page, size, commands) in [
+        ("term-commands-empty", "plugin_none_saved", WIDE, true),
+        ("term-commands-too-long", "plugin_save_too_long", WIDE, true),
+        (
+            "term-hub111-commands-empty",
+            "hub111_plugin_none_saved",
+            WIDE,
+            true,
+        ),
+        (
+            "term-commands-empty-400",
+            "plugin_none_saved",
+            (400, 800),
+            true,
+        ),
+    ] {
+        let mut b = pane(&format!("png8-{scene}"), page, size, commands);
+        let end = (size != LONG).then_some((size.0 as f32 - 100.0, 400.0));
+        if all && !picture_as(prefix, scene, &mut b, end) {
+            return;
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{}",
+        bad.join(
+            "
+"
+        )
+    );
 }

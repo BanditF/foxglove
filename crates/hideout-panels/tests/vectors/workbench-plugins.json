@@ -8,21 +8,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -69,7 +69,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -312,21 +312,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -373,7 +373,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -616,21 +616,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -677,7 +677,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -920,21 +920,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -981,7 +981,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -1224,21 +1224,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -1285,7 +1285,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -1528,21 +1528,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -1589,7 +1589,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -1832,21 +1832,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -1870,7 +1870,7 @@
        "id": "np-state",
        "props": {
         "label": "Status",
-        "value": "Pick a project folder inside your user folder, not the folder itself.",
+        "value": "Pick a folder inside your user folder, not that one.",
         "tone": "attention",
         "live": true
        }
@@ -1893,7 +1893,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -2136,21 +2136,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -2197,7 +2197,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -2440,21 +2440,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -2501,7 +2501,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -2744,21 +2744,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -2805,7 +2805,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -3047,6 +3047,255 @@
     }
    ]
   },
+  "hub110_update": {
+   "type": "column",
+   "id": "workbench",
+   "children": [
+    {
+     "type": "section",
+     "id": "np-section",
+     "props": {
+      "title": "Apps you make"
+     },
+     "children": [
+      {
+       "type": "label",
+       "id": "np-update",
+       "props": {
+        "text": "Update Hideout to start an app here."
+       }
+      }
+     ]
+    },
+    {
+     "type": "markdown",
+     "id": "wb-heading",
+     "props": {
+      "text": "**Engines**"
+     }
+    },
+    {
+     "type": "choice",
+     "id": "e-engine",
+     "props": {
+      "label": "Engine for new conversations",
+      "options": [
+       "Claude · API key"
+      ],
+      "value": "Claude · API key"
+     }
+    },
+    {
+     "type": "section",
+     "id": "e-claude",
+     "props": {
+      "title": "Claude · API key"
+     },
+     "children": [
+      {
+       "type": "label",
+       "id": "e-saved",
+       "props": {
+        "text": "Key: Saved"
+       }
+      },
+      {
+       "type": "row",
+       "id": "e-key-buttons",
+       "children": [
+        {
+         "type": "button",
+         "id": "e-change",
+         "props": {
+          "label": "Change"
+         }
+        },
+        {
+         "type": "button",
+         "id": "e-remove",
+         "props": {
+          "label": "Remove key"
+         }
+        }
+       ]
+      },
+      {
+       "type": "value",
+       "id": "e-status",
+       "props": {
+        "label": "Status",
+        "value": "Not checked yet. Press Test.",
+        "tone": "neutral",
+        "live": true
+       }
+      },
+      {
+       "type": "row",
+       "id": "e-test-buttons",
+       "children": [
+        {
+         "type": "button",
+         "id": "e-test",
+         "props": {
+          "label": "Test",
+          "focus_after": "e-status"
+         }
+        }
+       ]
+      },
+      {
+       "type": "choice",
+       "id": "e-model",
+       "props": {
+        "label": "Claude model for new conversations",
+        "options": [
+         "Claude Sonnet 5.5",
+         "Claude Opus 5.5"
+        ],
+        "value": "Claude Opus 5.5"
+       }
+      },
+      {
+       "type": "choice",
+       "id": "e-thinking",
+       "props": {
+        "label": "Thinking for new conversations",
+        "options": [
+         "Light",
+         "Normal",
+         "Deep"
+        ],
+        "value": "Normal"
+       }
+      },
+      {
+       "type": "label",
+       "id": "e-fallback",
+       "props": {
+        "text": "If Claude declines a request, a related Claude model may finish it. You are billed for what each one wrote."
+       }
+      }
+     ]
+    },
+    {
+     "type": "section",
+     "id": "e-local",
+     "props": {
+      "title": "Local · on this PC"
+     },
+     "children": [
+      {
+       "type": "text_input",
+       "id": "e-address-0",
+       "props": {
+        "label": "Server address",
+        "hint": "http://127.0.0.1:1234/v1",
+        "focus_after": "e-local-status",
+        "send": "Find models",
+        "multiline": true
+       }
+      },
+      {
+       "type": "value",
+       "id": "e-local-status",
+       "props": {
+        "label": "Status",
+        "value": "Add the address of a model server on this PC, then press Find models.",
+        "tone": "off",
+        "live": true
+       }
+      },
+      {
+       "type": "label",
+       "id": "e-local-note",
+       "props": {
+        "text": "Nothing leaves this PC. The server decides when to unload its model; Free GPU on the AI page unloads it now."
+       }
+      }
+     ]
+    },
+    {
+     "type": "section",
+     "id": "e-cc",
+     "props": {
+      "title": "Claude Code · own sign-in"
+     },
+     "children": [
+      {
+       "type": "value",
+       "id": "e-cc-status",
+       "props": {
+        "label": "Status",
+        "value": "Not checked yet. Press Check.",
+        "tone": "neutral",
+        "live": true
+       }
+      },
+      {
+       "type": "row",
+       "id": "e-cc-buttons",
+       "children": [
+        {
+         "type": "button",
+         "id": "e-cc-check",
+         "props": {
+          "label": "Check",
+          "focus_after": "e-cc-status"
+         }
+        }
+       ]
+      },
+      {
+       "type": "choice",
+       "id": "e-cc-switch",
+       "props": {
+        "label": "Use Claude Code in the Workbench",
+        "options": [
+         "On",
+         "Off"
+        ],
+        "value": "Off"
+       }
+      },
+      {
+       "type": "label",
+       "id": "e-cc-off",
+       "props": {
+        "text": "Claude Code is off for the Workbench. Conversations on it wait until you turn it on."
+       }
+      },
+      {
+       "type": "choice",
+       "id": "e-cc-model",
+       "props": {
+        "label": "Claude Code model for new conversations",
+        "options": [
+         "Claude Code's default",
+         "Opus",
+         "Sonnet",
+         "Haiku"
+        ],
+        "value": "Claude Code's default"
+       }
+      },
+      {
+       "type": "label",
+       "id": "e-cc-note",
+       "props": {
+        "text": "Claude Code runs with your own sign-in and your plan's limits. Hideout never sees your sign-in. Sign in or out in Claude Code itself."
+       }
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "id": "wb-pick",
+     "props": {
+      "text": "Pick a conversation in the list, or press New conversation."
+     }
+    }
+   ]
+  },
   "hub111_form": {
    "type": "column",
    "id": "workbench",
@@ -3055,21 +3304,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -3115,7 +3364,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -3359,7 +3608,7 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
@@ -3367,16 +3616,9 @@
        "id": "np-state",
        "props": {
         "label": "Status",
-        "value": "hello created",
+        "value": "Created hello in C:\\Users\\fox\\dev\\hello.",
         "tone": "ok",
         "live": true
-       }
-      },
-      {
-       "type": "label",
-       "id": "np-made",
-       "props": {
-        "text": "Created hello in C:\\Users\\fox\\dev\\hello."
        }
       },
       {
@@ -3395,9 +3637,16 @@
       },
       {
        "type": "label",
+       "id": "np-step-update",
+       "props": {
+        "text": "3. Update Hideout: this version can't add hello."
+       }
+      },
+      {
+       "type": "label",
        "id": "np-step-dev",
        "props": {
-        "text": "3. Once: in Hideout's Settings, under Developer, turn on Use dev folders, press Add a folder… and choose C:\\Users\\fox\\dev."
+        "text": "4. Once: in Hideout's Settings, under Developer, turn on Use dev folders, press Add a folder… and choose C:\\Users\\fox\\dev."
        }
       },
       {
@@ -3408,7 +3657,7 @@
          "type": "label",
          "id": "np-step-add",
          "props": {
-          "text": "4. In Apps, press Add an app…, then Browse…, choose C:\\Users\\fox\\dev\\hello, then press Allow and start."
+          "text": "5. In Apps, press Add an app…, then Browse…, choose C:\\Users\\fox\\dev\\hello, then press Allow and start."
          }
         },
         {
@@ -3422,25 +3671,26 @@
        ]
       },
       {
-       "type": "row",
-       "id": "np-change-row",
-       "children": [
-        {
-         "type": "label",
-         "id": "np-step-change",
-         "props": {
-          "text": "5. Then ask Claude for a change and press Build. Hideout restarts hello with the new build, and its page changes."
-         }
-        },
-        {
-         "type": "button",
-         "id": "np-done",
-         "props": {
-          "label": "Done",
-          "focus_after": "np-state"
-         }
-        }
-       ]
+       "type": "label",
+       "id": "np-step-change",
+       "props": {
+        "text": "6. Then ask Claude for a change and press Build. Hideout restarts hello with the new build, and its page changes."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-web",
+       "props": {
+        "text": "7. On hello's page in Hideout, press Start under Web page. Its address shows there."
+       }
+      },
+      {
+       "type": "button",
+       "id": "np-done",
+       "props": {
+        "label": "Done",
+        "focus_after": "np-state"
+       }
       }
      ]
     },
@@ -3673,7 +3923,7 @@
     }
    ]
   },
-  "hub110_update": {
+  "hub113_created": {
    "type": "column",
    "id": "workbench",
    "children": [
@@ -3681,14 +3931,88 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
-       "type": "label",
-       "id": "np-update",
+       "type": "value",
+       "id": "np-state",
        "props": {
-        "text": "Update Hideout to start a plugin project here."
+        "label": "Status",
+        "value": "Created hello in C:\\Users\\fox\\dev\\hello.",
+        "tone": "ok",
+        "live": true
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-open",
+       "props": {
+        "text": "1. Open it: under hello in the list, press New conversation."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-build",
+       "props": {
+        "text": "2. In its Terminal tab, press Build. The first Build downloads what it needs and takes a few minutes."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-update",
+       "props": {
+        "text": "3. Update Hideout: this version can't add hello."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-dev",
+       "props": {
+        "text": "4. Once: in Hideout's Settings, under Developer, turn on Use dev folders, press Add a folder… and choose C:\\Users\\fox\\dev."
+       }
+      },
+      {
+       "type": "row",
+       "id": "np-add-row",
+       "children": [
+        {
+         "type": "label",
+         "id": "np-step-add",
+         "props": {
+          "text": "5. In Apps, press Add an app…, then Browse…, choose C:\\Users\\fox\\dev\\hello, then press Allow and start."
+         }
+        },
+        {
+         "type": "button",
+         "id": "np-apps",
+         "props": {
+          "label": "Open Apps",
+          "opens": "apps"
+         }
+        }
+       ]
+      },
+      {
+       "type": "label",
+       "id": "np-step-change",
+       "props": {
+        "text": "6. Then ask Claude for a change and press Build. Hideout restarts hello with the new build, and its page changes."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-web",
+       "props": {
+        "text": "7. On hello's page in Hideout, press Start under Web page. Its address shows there."
+       }
+      },
+      {
+       "type": "button",
+       "id": "np-done",
+       "props": {
+        "label": "Done",
+        "focus_after": "np-state"
        }
       }
      ]
@@ -3817,8 +4141,7 @@
         "label": "Server address",
         "hint": "http://127.0.0.1:1234/v1",
         "focus_after": "e-local-status",
-        "send": "Find models",
-        "multiline": true
+        "send": "Find models"
        }
       },
       {
@@ -3930,7 +4253,7 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
@@ -3938,16 +4261,9 @@
        "id": "np-state",
        "props": {
         "label": "Status",
-        "value": "hello created",
+        "value": "Created hello in C:\\Users\\fox\\dev\\hello.",
         "tone": "ok",
         "live": true
-       }
-      },
-      {
-       "type": "label",
-       "id": "np-made",
-       "props": {
-        "text": "Created hello in C:\\Users\\fox\\dev\\hello."
        }
       },
       {
@@ -3993,25 +4309,26 @@
        ]
       },
       {
-       "type": "row",
-       "id": "np-change-row",
-       "children": [
-        {
-         "type": "label",
-         "id": "np-step-change",
-         "props": {
-          "text": "5. Then ask Claude for a change and press Build. Hideout restarts hello with the new build, and its page changes."
-         }
-        },
-        {
-         "type": "button",
-         "id": "np-done",
-         "props": {
-          "label": "Done",
-          "focus_after": "np-state"
-         }
-        }
-       ]
+       "type": "label",
+       "id": "np-step-change",
+       "props": {
+        "text": "5. Then ask Claude for a change and press Build. Hideout restarts hello with the new build, and its page changes."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-web",
+       "props": {
+        "text": "6. On hello's page in Hideout, press Start under Web page. Its address shows there."
+       }
+      },
+      {
+       "type": "button",
+       "id": "np-done",
+       "props": {
+        "label": "Done",
+        "focus_after": "np-state"
+       }
       }
      ]
     },
@@ -4251,21 +4568,22 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make",
+      "open": false
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -4312,7 +4630,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -4555,7 +4873,7 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
@@ -4563,16 +4881,9 @@
        "id": "np-state",
        "props": {
         "label": "Status",
-        "value": "my-clock created",
+        "value": "Created my-clock in C:\\Users\\fox\\dev\\my-clock.",
         "tone": "ok",
         "live": true
-       }
-      },
-      {
-       "type": "label",
-       "id": "np-made",
-       "props": {
-        "text": "Created my-clock in C:\\Users\\fox\\dev\\my-clock."
        }
       },
       {
@@ -4611,25 +4922,26 @@
        ]
       },
       {
-       "type": "row",
-       "id": "np-change-row",
-       "children": [
-        {
-         "type": "label",
-         "id": "np-step-change",
-         "props": {
-          "text": "4. Then ask Claude for a change and press Build. Hideout restarts My Clock with the new build, and its page changes."
-         }
-        },
-        {
-         "type": "button",
-         "id": "np-done",
-         "props": {
-          "label": "Done",
-          "focus_after": "np-state"
-         }
-        }
-       ]
+       "type": "label",
+       "id": "np-step-change",
+       "props": {
+        "text": "4. Then ask Claude for a change and press Build. Hideout restarts My Clock with the new build, and its page changes."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-web",
+       "props": {
+        "text": "5. On My Clock's page in Hideout, press Start under Web page. Its address shows there."
+       }
+      },
+      {
+       "type": "button",
+       "id": "np-done",
+       "props": {
+        "label": "Done",
+        "focus_after": "np-state"
+       }
       }
      ]
     },
@@ -4869,21 +5181,21 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
        "type": "markdown",
        "id": "np-heading",
        "props": {
-        "text": "**New plugin project**"
+        "text": "**New app**"
        }
       },
       {
        "type": "label",
        "id": "np-about",
        "props": {
-        "text": "A plugin is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
+        "text": "An app is a small program with its own page in Hideout. This starts one from a working example that you then change with Claude. It is written in Rust."
        }
       },
       {
@@ -4930,7 +5242,7 @@
           "label": "Choose folder…",
           "focus_after": "np-state",
           "pick": "folder",
-          "pick_title": "Choose where plugin projects go"
+          "pick_title": "Choose where your apps go"
          }
         }
        ]
@@ -5173,7 +5485,7 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
@@ -5181,16 +5493,9 @@
        "id": "np-state",
        "props": {
         "label": "Status",
-        "value": "hello created",
+        "value": "Created hello in C:\\Users\\fox\\Documents\\Work in progress\\keyboard and desk tools\\experiments kept for later\\a_folder_name_that_has_no_place_to_break_anywhere_in_it_because_somebody_typed_it_that_way_2026\\plugins for the left and right half\\second attempt\\dev\\hello.",
         "tone": "ok",
         "live": true
-       }
-      },
-      {
-       "type": "label",
-       "id": "np-made",
-       "props": {
-        "text": "Created hello in C:\\Users\\fox\\Documents\\Work in progress\\keyboard and desk tools\\experiments kept for later\\a_folder_name_that_has_no_place_to_break_anywhere_in_it_because_somebody_typed_it_that_way_2026\\plugins for the left and right half\\second attempt\\dev\\hello."
        }
       },
       {
@@ -5236,25 +5541,26 @@
        ]
       },
       {
-       "type": "row",
-       "id": "np-change-row",
-       "children": [
-        {
-         "type": "label",
-         "id": "np-step-change",
-         "props": {
-          "text": "5. Then ask Claude for a change and press Build. Hideout restarts hello with the new build, and its page changes."
-         }
-        },
-        {
-         "type": "button",
-         "id": "np-done",
-         "props": {
-          "label": "Done",
-          "focus_after": "np-state"
-         }
-        }
-       ]
+       "type": "label",
+       "id": "np-step-change",
+       "props": {
+        "text": "5. Then ask Claude for a change and press Build. Hideout restarts hello with the new build, and its page changes."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-web",
+       "props": {
+        "text": "6. On hello's page in Hideout, press Start under Web page. Its address shows there."
+       }
+      },
+      {
+       "type": "button",
+       "id": "np-done",
+       "props": {
+        "label": "Done",
+        "focus_after": "np-state"
+       }
       }
      ]
     },
@@ -5494,7 +5800,7 @@
      "type": "section",
      "id": "np-section",
      "props": {
-      "title": "Plugin projects"
+      "title": "Apps you make"
      },
      "children": [
       {
@@ -5502,16 +5808,9 @@
        "id": "np-state",
        "props": {
         "label": "Status",
-        "value": "abcdefghijklmnopqrstuvwxyzabcdefghijklmn created",
+        "value": "Created abcdefghijklmnopqrstuvwxyzabcdefghijklmn in C:\\Users\\fox\\Documents\\Work in progress\\keyboard and desk tools\\experiments kept for later\\a_folder_name_that_has_no_place_to_break_anywhere_in_it_because_somebody_typed_it_that_way_2026\\plugins for the left and right half\\second attempt\\dev\\abcdefghijklmnopqrstuvwxyzabcdefghijklmn.",
         "tone": "ok",
         "live": true
-       }
-      },
-      {
-       "type": "label",
-       "id": "np-made",
-       "props": {
-        "text": "Created abcdefghijklmnopqrstuvwxyzabcdefghijklmn in C:\\Users\\fox\\Documents\\Work in progress\\keyboard and desk tools\\experiments kept for later\\a_folder_name_that_has_no_place_to_break_anywhere_in_it_because_somebody_typed_it_that_way_2026\\plugins for the left and right half\\second attempt\\dev\\abcdefghijklmnopqrstuvwxyzabcdefghijklmn."
        }
       },
       {
@@ -5557,25 +5856,26 @@
        ]
       },
       {
-       "type": "row",
-       "id": "np-change-row",
-       "children": [
-        {
-         "type": "label",
-         "id": "np-step-change",
-         "props": {
-          "text": "5. Then ask Claude for a change and press Build. Hideout restarts abcdefghijklmnopqrstuvwxyzabcdefghijklmn with the new build, and its page changes."
-         }
-        },
-        {
-         "type": "button",
-         "id": "np-done",
-         "props": {
-          "label": "Done",
-          "focus_after": "np-state"
-         }
-        }
-       ]
+       "type": "label",
+       "id": "np-step-change",
+       "props": {
+        "text": "5. Then ask Claude for a change and press Build. Hideout restarts abcdefghijklmnopqrstuvwxyzabcdefghijklmn with the new build, and its page changes."
+       }
+      },
+      {
+       "type": "label",
+       "id": "np-step-web",
+       "props": {
+        "text": "6. On abcdefghijklmnopqrstuvwxyzabcdefghijklmn's page in Hideout, press Start under Web page. Its address shows there."
+       }
+      },
+      {
+       "type": "button",
+       "id": "np-done",
+       "props": {
+        "label": "Done",
+        "focus_after": "np-state"
+       }
       }
      ]
     },
@@ -5929,6 +6229,18 @@
     }
    ]
   },
+  "hub110_update": {
+   "panel": "workbench",
+   "new": "New conversation",
+   "groups": [
+    {
+     "id": "noproject",
+     "title": "No project",
+     "note": "No conversations yet.",
+     "rows": []
+    }
+   ]
+  },
   "hub111_form": {
    "panel": "workbench",
    "new": "New conversation",
@@ -5946,7 +6258,7 @@
    "new": "New conversation",
    "groups": [
     {
-     "id": "p-000000000019",
+     "id": "p-000000000001",
      "title": "hello",
      "note": "C:\\Users\\fox\\dev\\hello",
      "new": "New conversation",
@@ -5960,10 +6272,17 @@
     }
    ]
   },
-  "hub110_update": {
+  "hub113_created": {
    "panel": "workbench",
    "new": "New conversation",
    "groups": [
+    {
+     "id": "p-000000000002",
+     "title": "hello",
+     "note": "C:\\Users\\fox\\dev\\hello",
+     "new": "New conversation",
+     "rows": []
+    },
     {
      "id": "noproject",
      "title": "No project",
@@ -5977,7 +6296,7 @@
    "new": "New conversation",
    "groups": [
     {
-     "id": "p-000000000020",
+     "id": "p-000000000003",
      "title": "hello",
      "note": "C:\\Users\\fox\\dev\\hello",
      "new": "New conversation",
@@ -5996,7 +6315,7 @@
    "new": "New conversation",
    "groups": [
     {
-     "id": "p-000000000020",
+     "id": "p-000000000003",
      "title": "hello",
      "note": "C:\\Users\\fox\\dev\\hello",
      "new": "New conversation",
@@ -6015,14 +6334,14 @@
    "new": "New conversation",
    "groups": [
     {
-     "id": "p-000000000021",
+     "id": "p-000000000004",
      "title": "my-clock",
      "note": "C:\\Users\\fox\\dev\\my-clock",
      "new": "New conversation",
      "rows": []
     },
     {
-     "id": "p-000000000020",
+     "id": "p-000000000003",
      "title": "hello",
      "note": "C:\\Users\\fox\\dev\\hello",
      "new": "New conversation",
@@ -6053,7 +6372,7 @@
    "new": "New conversation",
    "groups": [
     {
-     "id": "p-000000000022",
+     "id": "p-000000000005",
      "title": "hello",
      "note": "C:\\Users\\fox\\Documents\\Work in progress…ed_it_that_way_2026\\plugins for the left and right half\\second attempt\\dev\\hello",
      "new": "New conversation",
@@ -6072,9 +6391,16 @@
    "new": "New conversation",
    "groups": [
     {
-     "id": "p-000000000023",
+     "id": "p-000000000006",
      "title": "abcdefghijklmnopqrstuvwxyzabcdefghijklmn",
      "note": "C:\\Users\\fox\\Documents\\Work in progress… left and right half\\second attempt\\dev\\abcdefghijklmnopqrstuvwxyzabcdefghijklmn",
+     "new": "New conversation",
+     "rows": []
+    },
+    {
+     "id": "p-000000000005",
+     "title": "hello",
+     "note": "C:\\Users\\fox\\Documents\\Work in progress…ed_it_that_way_2026\\plugins for the left and right half\\second attempt\\dev\\hello",
      "new": "New conversation",
      "rows": []
     },
@@ -6332,7 +6658,7 @@
               "type": "label",
               "id": "term-project-none",
               "props": {
-               "text": "Save a command you run often as Build or Tests."
+               "text": "Save a command you run often as Build or Run tests."
               }
              },
              {
@@ -7304,7 +7630,7 @@
               "id": "term-set-state",
               "props": {
                "label": "Status",
-               "value": "That command is too long to run here. Shorten it, or put it in a script file in the project.",
+               "value": "Build command: That command is too long to run here. Shorten it, or put it in a script file in the project.",
                "tone": "attention",
                "live": true
               }
@@ -7628,7 +7954,7 @@
               "id": "term-set-state",
               "props": {
                "label": "Status",
-               "value": "That command holds a character that can't be run. Type it again.",
+               "value": "Build command: That command holds a character that can't be run. Type it again.",
                "tone": "attention",
                "live": true
               }
@@ -14784,7 +15110,7 @@
               "type": "label",
               "id": "term-project-none",
               "props": {
-               "text": "Save a command you run often as Build or Tests."
+               "text": "Save a command you run often as Build or Run tests."
               }
              },
              {
@@ -14792,7 +15118,7 @@
               "id": "term-set-build-0",
               "props": {
                "label": "Build command",
-               "hint": "A PowerShell command, e.g. cargo build. Enter saves it; blank clears it."
+               "hint": "A PowerShell command, e.g. cargo build. Enter saves it."
               }
              },
              {
@@ -14800,14 +15126,14 @@
               "id": "term-set-test-0",
               "props": {
                "label": "Test command",
-               "hint": "A PowerShell command, e.g. cargo test. Enter saves it; blank clears it."
+               "hint": "A PowerShell command, e.g. cargo test. Enter saves it."
               }
              },
              {
               "type": "label",
               "id": "term-project-note",
               "props": {
-               "text": "Build and Run tests run these in hello, as you. Claude can't change them."
+               "text": "Build and Run tests run these in hello, as you. Claude can't change them. Empty a field and press Enter to clear it."
               }
              }
             ]
@@ -15084,7 +15410,7 @@
               "id": "term-set-build-2",
               "props": {
                "label": "Build command",
-               "hint": "A PowerShell command, e.g. cargo build. Enter saves it; blank clears it.",
+               "hint": "A PowerShell command, e.g. cargo build. Enter saves it.",
                "value": "powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1"
               }
              },
@@ -15093,7 +15419,7 @@
               "id": "term-set-test-2",
               "props": {
                "label": "Test command",
-               "hint": "A PowerShell command, e.g. cargo test. Enter saves it; blank clears it.",
+               "hint": "A PowerShell command, e.g. cargo test. Enter saves it.",
                "value": "cargo test"
               }
              },
@@ -15111,7 +15437,7 @@
               "type": "label",
               "id": "term-project-note",
               "props": {
-               "text": "Build and Run tests run these in hello, as you. Claude can't change them."
+               "text": "Build and Run tests run these in hello, as you. Claude can't change them. Empty a field and press Enter to clear it."
               }
              }
             ]

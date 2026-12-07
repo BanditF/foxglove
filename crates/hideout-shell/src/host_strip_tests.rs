@@ -851,3 +851,7 @@ fn the_apps_row_names_what_runs() {
     );
     assert!(apps.running(OTHER, facts).is_empty());
 }
+
+// The review pictures of slice 8 (F17): `ux-workbench8-proposed-*.png`.
+#[path = "workbench8_renders_tests.rs"]
+mod renders;

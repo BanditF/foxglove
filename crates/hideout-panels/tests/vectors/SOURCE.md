@@ -49,18 +49,24 @@ reply after the page came on screen again. No approval card for Claude Code: tha
 Terminal pane and command cards; see `SOURCE-terminal.md`. `vulpes.json` and `vulpes.module.toml`
 were compared with `df74c73` and are the same.
 
-`workbench-plugins.json` is what Thicket at `0ea9893` (Arete#758, not merged when captured;
-includes Arete#756, Build and Run tests) really sends for the plugin loop (foxglove#1699):
-`plugin_pages` and `plugin_lists` (the Workbench page's Plugin projects section: the form, with and
-without Rust, each refusal, the created card and what follows Done, long names and folders, hubs
-1.11 and 1.10) and `pages` and `lists` (the Terminal pane of a plugin project, hubs 1.12 and 1.11:
-no command saved, saved, refused and cleared, a 300-character command, Build and Run tests in each
-state). It was captured by driving the module with that commit's own test rigs
-(`tests/test_hideout_starter.py`, `tests/test_hideout_terminal_pane.py` and the rigs they build
-on): temporary folders, a stand-in for the commands (no process is started), a moved clock, no
-network. Folder paths are replaced by made-up ones under `C:\Users\fox` and random ids by counted
-ones. `vulpes.json` was copied again from this commit (two values now say "Model server");
-`vulpes.module.toml` is unchanged.
+`workbench-plugins.json` holds the plugin loop (foxglove#1699) and its slice 8 words (foxglove#1700).
+`plugin_pages` and `plugin_lists` are what Thicket at `7d145b6` (Arete#760 as merged, T16: "Apps
+you make", "New app", the card's Web page step, the section closed once an app exists) really sends
+for the Workbench page's Apps you make section: the form, with and without Rust, each refusal, the
+created card on hubs 1.14 (six steps), 1.13 (`hub113_created`, seven: it says to update Hideout
+first) and 1.11, what follows Done (the section closed), a second app, long names and folders, and
+hub 1.10. They were captured by driving the module with that commit's own rigs
+(`tests/test_hideout_starter.py`'s `Section` and the rigs it builds on): temporary folders, no
+process, no socket, no network. The user folder is replaced by `C:\Users\fox` (a project's list
+note is cut from that made-up folder, as Thicket cuts the real one) and project ids by counted ones.
+`pages` and `lists` (the Terminal pane of an app project, hubs 1.12 and 1.11: no command saved,
+saved, refused and cleared, a 300-character command, Build and Run tests in each state) are the
+`0ea9893` capture (Arete#758 before merge) with the words `7d145b6` changed in them, taken from that
+commit's `terminal_pane` constants: "Build or Run tests" in the no-command line; on hub 1.11 the
+fields' ". Enter saves it." and the note's " Empty a field and press Enter to clear it."; and a
+refused save named by its field ("Build command: ..."; the capture refused the Build field). Nothing
+else that page draws changed between the two commits. `vulpes.json` and `vulpes.module.toml` are
+unchanged at `7d145b6`.
 
 The file names keep `vulpes`. The manifest's id is `thicket`; the vector's `module` field is still
 `vulpes`. Tests use `thicket` and cover the old id `vulpes`, which Hideout still accepts.

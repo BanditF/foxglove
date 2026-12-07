@@ -360,7 +360,7 @@ fn rasterise_in(
 
 /// [`rasterise_in`] at a display scale: a window of `size` pixels, laid out in `size / scale`
 /// points.
-fn rasterise_scaled(
+pub(super) fn rasterise_scaled(
     theme: ThemeChoice,
     scale: f32,
     (w, h): (u32, u32),
@@ -504,13 +504,13 @@ fn rasterise_scaled(
 }
 
 /// Points to pixels.
-fn scaled(points: u32, ppp: f32) -> u32 {
+pub(super) fn scaled(points: u32, ppp: f32) -> u32 {
     (points as f32 * ppp).round() as u32
 }
 
 /// Writes into `HIDEOUT_REVIEW_DIR`, else into `<target>\tmp\review`, never a folder other
 /// builds share.
-fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
+pub(super) fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
     let dir = std::env::var_os("HIDEOUT_REVIEW_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(crate::scratch::review_dir);
