@@ -2054,15 +2054,28 @@ impl foxglove_lab::app_api::AppArt for FakeApp {
         })
     }
 }
-/// An app that refuses `art.select` for want of the user's yes (#1449).
-struct RefusingApp;
+/// An app that refuses `art.select` for want of the user's yes (#1449); `hosted`: Hideout,
+/// which hosts it, refused (#1736).
+struct RefusingApp {
+    hosted: bool,
+}
+const HUB_WORDS: &str = "Hideout hasn't let foxglove-lab change the keyboard's art yet. Open Hideout, go to Apps and press Review on its line.";
 impl foxglove_lab::app_api::AppArt for RefusingApp {
     fn select_built_in(
         &self,
         _: &str,
         _: Duration,
     ) -> Result<foxglove_plugin_api::methods::ArtStatus> {
-        Err(foxglove_lab::app_api::Denied("art.select: not permitted (code 5)".into()).into())
+        Err(foxglove_lab::app_api::Denied {
+            method: "art.select".into(),
+            reason: if self.hosted {
+                HUB_WORDS.into()
+            } else {
+                "not permitted".into()
+            },
+            hosted: self.hosted,
+        }
+        .into())
     }
     fn status(&self, _: Duration) -> Result<foxglove_plugin_api::methods::ArtStatus> {
         anyhow::bail!("not reached")
@@ -2246,7 +2259,7 @@ fn art_select_goes_through_the_app_while_it_runs() {
     fake.replies
         .borrow_mut()
         .extend([hello(2, 4), art(5, 0, 17), art(5, 0, 17)]);
-    let refused = RefusingApp;
+    let refused = RefusingApp { hosted: false };
     let cat = catalog();
     let dir = Temp::new();
     let mut r = Runner::new(
@@ -2269,6 +2282,37 @@ fn art_select_goes_through_the_app_while_it_runs() {
             "Foxglove didn't let foxglove-lab do this. If it's waiting in Foxglove, Settings, \
              Other apps on this PC, allow it, then run the step again."
         ),
+        "{}",
+        result.message
+    );
+    assert_eq!(selects(&fake), 0);
+
+    // Inside Hideout (#1736): BLOCKED in the hub's words, which name what to allow and where.
+    let fake = Fake::default();
+    fake.replies
+        .borrow_mut()
+        .extend([hello(2, 4), art(5, 0, 17), art(5, 0, 17)]);
+    let refused = RefusingApp { hosted: true };
+    let dir = Temp::new();
+    let mut r = Runner::new(
+        &fake,
+        &cat,
+        Hello {
+            version: 1,
+            capabilities: 20,
+            ..Default::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        true,
+        &dir.0,
+    );
+    r.app = Some(&refused);
+    let result = r.case(&case("[{art_select={set=1,restore=false}}]"), true);
+    assert_eq!(result.status, Status::Blocked, "{}", result.message);
+    assert!(
+        result.message.contains("Hideout refused foxglove-lab")
+            && result.message.contains(HUB_WORDS)
+            && !result.message.contains("Settings, Other apps"),
         "{}",
         result.message
     );

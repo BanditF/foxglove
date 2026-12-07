@@ -41,6 +41,13 @@ pub trait Devices: Send + Sync {
         self.call(method, params)
     }
 
+    /// The id of the keyboard the app holds its own host link to, while one is connected: what
+    /// a call through the Hideout hub that leaves `device` out means (#1736). Only the module
+    /// reads it, to fill the call in; it is never sent to a caller. `None` by default.
+    fn host_keyboard(&self) -> Option<String> {
+        None
+    }
+
     /// A connection finished `initialize`: its number and the name the client gave itself. The
     /// name is the client's own word, untrusted text.
     fn hello(&self, conn: u64, client_name: &str) {

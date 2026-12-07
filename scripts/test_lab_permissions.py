@@ -167,7 +167,11 @@ class WhatTheScriptsAsk(unittest.TestCase):
         self.assertEqual([p for p in labkit.LAB_PERMISSIONS if p not in asked], [])
 
     def test_the_lab_tool_asks_for_nothing_outside_the_list(self):
-        lists = re.findall(r'"permissions": \[([^\]]*)\]', read('crates/foxglove-lab/src/app_api.rs'))
+        # What each call asks for is in `permissions` of the lab's wire (#1736).
+        wire = read('crates/foxglove-lab/src/app_api/wire.rs')
+        body = wire[wire.index('pub fn permissions('):]
+        body = body[:body.index('\n}')]
+        lists = re.findall(r'&\[([^\]]*)\]', body)
         self.assertTrue(lists)
         for found in lists:
             asks = re.findall(r'"([^"]*)"', found)

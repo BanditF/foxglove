@@ -51,13 +51,20 @@ const NOT_ALLOWED: &str = "Foxglove didn't let foxglove-lab do this. If it's wai
      Settings, Other apps on this PC, allow it, then run the step again.";
 
 /// An app API error, BLOCKED when the running app doesn't speak the lab's API (a lab/app pair
-/// from different trees, #669's gate) or doesn't let the lab make the call, else as it came.
+/// from different trees, #669's gate), doesn't let the lab make the call, or runs inside Hideout,
+/// which doesn't pass the call to it (#1736), else as it came. A refusal by Hideout keeps the
+/// hub's words: they name the permission and where to allow it.
 fn app_error(path: &str, e: anyhow::Error) -> anyhow::Error {
-    if e.downcast_ref::<crate::app_api::Denied>().is_some() {
-        Blocked(NOT_ALLOWED.into()).into()
+    if let Some(d) = e.downcast_ref::<crate::app_api::Denied>() {
+        if d.hosted {
+            Blocked(format!("{path}: {d}")).into()
+        } else {
+            Blocked(NOT_ALLOWED.into()).into()
+        }
     } else if e
         .downcast_ref::<crate::app_api::VersionMismatch>()
         .is_some()
+        || e.downcast_ref::<crate::app_api::NotShared>().is_some()
     {
         Blocked(format!("{path}: {e:#}")).into()
     } else {
