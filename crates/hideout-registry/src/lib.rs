@@ -1437,6 +1437,18 @@ impl Registry {
         }
         let dir = self.module_dir(&m.id, &m.version);
         let base = self.home.join("modules").join(&m.id);
+        // What an Allow must have been given for, for a dev-folder enrolment to stay: this
+        // program's place (as an Allow names it) and these arguments.
+        let place = keyboard::place_of(&exe)
+            .map(|p| p.path)
+            .unwrap_or_else(|_| exe.to_string_lossy().into_owned());
+        let args: Vec<String> = m.run.iter().flatten().skip(1).cloned().collect();
+        let allowed_for = |b: &inventory::Bound| {
+            !b.void
+                && !b.exe_sha256.is_empty()
+                && keyboard::same_path(&b.exe_path, &place)
+                && b.run_args == args
+        };
         // Everything carried over comes from the record as it is at the save, so a permission
         // turned off while this ran stays off.
         self.change_inventory_then(
@@ -1498,13 +1510,15 @@ impl Registry {
                     // the program's path and hash at every launch, never carried by the id.
                     keyboard: old.as_ref().and_then(|o| o.keyboard.clone()),
                     // The same app registered again from a new app file (Update in Hideout,
-                    // #1700) stays enrolled in its dev folder while its Allow still holds: the
-                    // enrolment is checked against the program's place at every use, and the
-                    // carry rules decide what asks again. A renamed app, or one whose Allow
-                    // was voided above, starts over.
+                    // #1700) stays enrolled in its dev folder only while its Allow holds for
+                    // exactly what the new file runs: a live binding, the same program path
+                    // and the same arguments. Another program, even in the same dev folder,
+                    // other arguments, a renamed app or a voided Allow start over and ask.
                     identity: old
                         .as_ref()
-                        .filter(|o| moved_from.is_none() && o.bound.is_some())
+                        .filter(|o| {
+                            moved_from.is_none() && o.bound.as_ref().is_some_and(allowed_for)
+                        })
                         .and_then(|o| o.identity.clone()),
                     addition,
                 };

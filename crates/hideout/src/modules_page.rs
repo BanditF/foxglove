@@ -759,7 +759,9 @@ impl ModulesPage {
                     // The next try: the row's earlier line goes, however this one ends.
                     self.ask.clear_turn_on_failed(&id);
                     if let Some(d) = self.discover.as_mut() {
-                        d.state.update_after_off.take_if(|p| *p == id);
+                        if d.state.update_after_off.take_if(|p| *p == id).is_some() {
+                            d.state.pressed = None;
+                        }
                     }
                     let done: TurnDone = match &self.fresh {
                         Some(fresh) => fresh.turned_done(&id, does),
@@ -1402,6 +1404,9 @@ impl ModulesPage {
         self.on_click(Click::Primary(id.to_string(), Does::TurnOff));
         if let Some(d) = self.discover.as_mut() {
             d.state.update_after_off = Some(id.to_string());
+            // The file the user pressed for: a newer one read while the app stops isn't it.
+            let text = d.state.update_candidate(id).and_then(|c| c.text.clone());
+            d.state.pressed = text.map(|t| (id.to_string(), t));
         }
         self.update_when_off();
     }
@@ -1504,6 +1509,14 @@ impl ModulesPage {
             .as_ref()
             .and_then(|d| d.state.update_candidate(id))
             .cloned();
+        // A running dev app's update goes on once it is off, for the file that was pressed for.
+        let pressed = self
+            .discover
+            .as_mut()
+            .and_then(|d| d.state.pressed.take_if(|(p, _)| p == id))
+            .map(|(_, text)| text);
+        let swapped =
+            pressed.is_some_and(|t| candidate.as_ref().and_then(|c| c.text.as_ref()) != Some(&t));
         let dev = self
             .discover
             .as_ref()
@@ -1583,7 +1596,15 @@ impl ModulesPage {
                     .manifest(id)
             })
             .is_some_and(|m| !m.secrets.is_empty());
-        let updated = self.discover.as_mut().and_then(|d| d.set_up(id, &ids));
+        let updated = match self.discover.as_mut() {
+            // Refused as a file changed during the add is: nothing is registered.
+            Some(d) if swapped => {
+                d.state.note = Some(crate::discover::Note::error(found::changed(&name_now)));
+                None
+            }
+            Some(d) => d.set_up(id, &ids),
+            None => None,
+        };
         let Some(updated) = updated else {
             // The file may no longer be the one that was offered: the row says what it is now.
             self.look(&[id.to_string()]);

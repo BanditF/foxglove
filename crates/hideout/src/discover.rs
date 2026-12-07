@@ -75,11 +75,24 @@ pub mod words {
     pub fn not_saved(name: &str) -> String {
         format!("Hideout couldn't save {name}. Try again.")
     }
-    /// The app's file changed between the look and the add.
-    /// The row line of a dev-folder app whose own file can't be used.
+    /// The row line of a dev-folder app whose own file can't be read.
     pub fn app_file_unreadable(folder: &str, why: &str) -> String {
         format!("Its app file in {folder} can't be read: {why}. Fix it, then press Build.")
     }
+    /// The row line of a dev-folder app whose own file reads but can't be used as it is.
+    pub fn app_file_unusable(folder: &str, why: &str) -> String {
+        format!("Its app file in {folder} can't be used: {why}. Fix it, then press Build.")
+    }
+    /// The row line of a dev-folder app whose own file names a program not built yet.
+    pub fn app_file_no_program(folder: &str) -> String {
+        format!(
+            "Its app file in {folder} names a program that isn't there. Press Build, then \
+             press Update in Hideout."
+        )
+    }
+    /// The row line of a dev-folder app whose own file is for a newer Hideout.
+    pub const APP_FILE_NEEDS_NEWER: &str =
+        "Its app file needs a newer Hideout. Update Hideout, then press Update in Hideout.";
 
     /// After a running dev-folder app was updated and started again.
     pub fn updated_restarted(name: Option<&str>) -> String {
@@ -89,6 +102,7 @@ pub mod words {
         )
     }
 
+    /// The app's file changed between the look and the add.
     pub fn changed(name: &str) -> String {
         format!("{name} changed while Hideout was adding it. Try again.")
     }
@@ -1117,7 +1131,7 @@ pub fn dev_file(m: &dyn Machine, home: &Path, id: &str) -> Option<DevFile> {
                     let other = Head::parse(&text).is_ok_and(|h| h.id != id);
                     if !other && broken.is_none() {
                         broken = Some(if needs_newer(&text) {
-                            DevFile::Unreadable(words::NEEDS_NEWER.into())
+                            DevFile::Unreadable(words::APP_FILE_NEEDS_NEWER.into())
                         } else {
                             unreadable(&at, &why.message)
                         });
@@ -1142,7 +1156,7 @@ fn held_against(
 ) -> Option<DevFile> {
     let mut c = match from_folder(m, home, at) {
         Ok(c) => c,
-        Err(why) => return Some(unreadable(at, &why)),
+        Err(why) => return Some(unusable(m, at, &why)),
     };
     let (Origin::Folder(folder), Some(text)) = (&c.origin, &c.text) else {
         return None;
@@ -1153,7 +1167,17 @@ fn held_against(
     }
     let service = Module::parse(text, &Context::app_file()).is_ok_and(|x| x.kind == Kind::Service);
     let would = match c.program.as_deref() {
-        Some(p) if service => adopted_text(text, p).ok()?,
+        Some(p) if service => match adopted_text(text, p) {
+            Ok(t) => t,
+            // Add an app would refuse it too: the developer is told, not left without a line.
+            Err(why) => {
+                let why = why.trim_start_matches("module.toml: ");
+                return Some(DevFile::Unreadable(words::app_file_unusable(
+                    &shown_path(at),
+                    &plain(why, 120),
+                )));
+            }
+        },
         _ => text.clone(),
     };
     if would.as_bytes() == held {
@@ -1164,28 +1188,66 @@ fn held_against(
     Some(DevFile::Changed(Box::new(c)))
 }
 
-/// The line for an app file in `folder` that can't be used, with `why` cut to its first line.
+/// `s` as one line of plain text: no control or direction characters, at most `most` of the
+/// rest.
+fn plain(s: &str, most: usize) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{061c}'
+                        | '\u{feff}'
+                )
+        })
+        .take(most)
+        .collect()
+}
+
+/// A folder as a row line shows it: in the PC's own separators, however the app file wrote its
+/// program's path, as plain text.
+fn shown_path(folder: &Path) -> String {
+    plain(
+        &folder
+            .components()
+            .collect::<PathBuf>()
+            .display()
+            .to_string(),
+        200,
+    )
+}
+
+/// The line for an app file in `folder` that reads but that Add an app refuses (`why`, in its
+/// Browse words): one next step for a row, never a Browse one.
+fn unusable(m: &dyn Machine, folder: &Path, why: &str) -> DevFile {
+    let at = shown_path(folder);
+    // A program the file names that isn't there (not built yet, or renamed): build it.
+    let missing = m
+        .read_text(&folder.join("module.toml"))
+        .and_then(|t| Module::parse(&t, &Context::app_file()).ok())
+        .and_then(|module| module.run?.into_iter().next())
+        .is_some_and(|run0| m.canonical(&folder.join(run0)).is_none());
+    DevFile::Unreadable(if missing {
+        words::app_file_no_program(&at)
+    } else if why == words::INSIDE_HUB {
+        words::app_file_unusable(&at, "its program is in Hideout's own folder")
+    } else if why == words::NOT_THIS_PC {
+        words::app_file_unusable(&at, "its program must be on this PC's own drive")
+    } else {
+        words::app_file_unusable(&at, "its program must be inside the app's folder")
+    })
+}
+
+/// The line for an app file in `folder` that can't be read, with `why` cut to its first line.
 fn unreadable(folder: &Path, why: &str) -> DevFile {
-    let plain = |s: &str, most: usize| -> String {
-        s.chars()
-            .filter(|c| {
-                !c.is_control()
-                    && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
-            .take(most)
-            .collect()
-    };
     let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     DevFile::Unreadable(words::app_file_unreadable(
-        // In the PC's own separators, however the app file wrote its program's path.
-        &plain(
-            &folder
-                .components()
-                .collect::<PathBuf>()
-                .display()
-                .to_string(),
-            200,
-        ),
+        &shown_path(folder),
         plain(first, 120).trim().trim_end_matches('.'),
     ))
 }
@@ -1241,6 +1303,8 @@ pub struct AddApp {
     pub dev: BTreeMap<String, DevFile>,
     /// A running dev-folder app whose Update in Hideout waits for it to be off.
     pub update_after_off: Option<String>,
+    /// That app's id and the app file text Update in Hideout was pressed for.
+    pub pressed: Option<(String, String)>,
     /// The Apps page was drawn in the frame before this one, and in this one.
     pub on_screen: bool,
     pub drawn: bool,
@@ -1972,10 +2036,69 @@ pub(crate) mod tests {
         assert_eq!(add(), words::NEEDS_NEWER);
         assert!(matches!(
             dev_file(&Disk, &d.home, DEV_APP),
-            Some(DevFile::Unreadable(line)) if line == words::NEEDS_NEWER
+            Some(DevFile::Unreadable(line)) if line == words::APP_FILE_NEEDS_NEWER
         ));
         std::fs::write(&file, text.replace("hub = \"1.0\"", "hub = \"one\"")).unwrap();
         assert_eq!(add(), words::NOT_READ);
+    }
+
+    /// A dev app's file that reads but names a program not built yet gets one row step: build,
+    /// then update. Never a Browse step from Add an app.
+    #[test]
+    fn a_dev_apps_file_naming_a_missing_program_says_to_build_it() {
+        let d = dev_app("missing", false);
+        let file = d.app.join("module.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("/out/foxglove.exe"), "{text}");
+        std::fs::write(&file, text.replace("/out/foxglove.exe", "/out/gone.exe")).unwrap();
+        let Some(DevFile::Unreadable(line)) = dev_file(&Disk, &d.home, DEV_APP) else {
+            panic!("no line");
+        };
+        assert_eq!(
+            line,
+            words::app_file_no_program(&d.app.display().to_string()),
+            "{line}"
+        );
+        for browse in [words::NOT_THIS_PC, words::NOT_ADDABLE, words::INSIDE_HUB] {
+            assert!(!line.contains(browse), "{line}");
+        }
+    }
+
+    /// A dev app's `service` file is compared as an add would register it (rewritten as
+    /// adopted): changed is offered, the same staged text is not, and one that Add would refuse
+    /// says so under the row.
+    #[test]
+    fn a_dev_apps_service_file_is_compared_as_it_would_be_staged() {
+        let d = dev_app("service", false);
+        let file = d.app.join("module.toml");
+        let service = format!(
+            "id = \"{DEV_APP}\"\nname = \"Foxglove\"\nversion = \"1.0.0\"\nkind = \"service\"\n\
+             family = \"foxglove\"\nhub = \"1.14\"\nrun = [\"out/foxglove.exe\"]\n\
+             api = {{ foxglove = \"1.0\" }}\npermissions = [\"hub.notify\"]\n"
+        );
+        std::fs::write(&file, &service).unwrap();
+        assert!(
+            matches!(dev_file(&Disk, &d.home, DEV_APP), Some(DevFile::Changed(_))),
+            "a changed service file is offered"
+        );
+        // Updated through the add path, Hideout's copy is the staged one: nothing to offer, and
+        // the app is still a dev-folder app (same program, same arguments).
+        let Some(DevFile::Changed(c)) = dev_file(&Disk, &d.home, DEV_APP) else {
+            panic!("not offered");
+        };
+        add(&Disk, &d.home, &d.root.join("stage"), &c, NOW, &no_move).unwrap();
+        assert!(d.registry().dev_folder_of(DEV_APP).is_some());
+        assert!(dev_file(&Disk, &d.home, DEV_APP).is_none());
+        // A launch that doesn't start the app's own program: Add refuses it (the contract
+        // already does), and the row says so instead of showing nothing.
+        let launch =
+            format!("{service}\n[[launch]]\nid = \"web\"\nrun = [\"out/other.exe\", \"serve\"]\n");
+        std::fs::write(&file, launch).unwrap();
+        let Some(DevFile::Unreadable(line)) = dev_file(&Disk, &d.home, DEV_APP) else {
+            panic!("no line");
+        };
+        assert!(line.contains("own run[0]"), "{line}");
+        assert!(line.ends_with(". Fix it, then press Build."), "{line}");
     }
 
     pub(crate) struct Pick(pub(crate) Option<PathBuf>);
