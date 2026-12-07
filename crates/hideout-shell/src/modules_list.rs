@@ -571,6 +571,9 @@ pub struct Row {
     pub off_unsaved: Option<words::OffUnsaved>,
     /// The row's menu offers **Start again** ([`Does::StartAgainOn`]), apart from Remove.
     pub can_start_again: bool,
+    /// An app from a dev folder (slice 8 F15): whether it is on the ribbon. Its menu offers
+    /// **Move to In progress** or **Add to ribbon**. None for any other app.
+    pub ribbon: Option<bool>,
 }
 
 /// What a click on the page asks for.
@@ -598,6 +601,8 @@ pub enum Click {
     FindCulprit,
     /// The banner's **Copy diagnostics** (no module would start: it's Hideout itself).
     CopyDiagnostics,
+    /// A dev-folder app's menu: **Add to ribbon** (true) or **Move to In progress** (false).
+    Ribbon(String, bool),
 }
 
 /// The safe-mode banner's link to the search (#1033).
@@ -635,6 +640,17 @@ pub struct Top<'a> {
     /// Whether this hub can remove a module (a supervisor runs); without one the menu is not
     /// offered.
     pub can_remove: bool,
+}
+
+/// An on app's row with entries Hideout keeps running (slice 8 F15): "On, Web page running"
+/// (a middle dot on screen), on the row and in its accessible name. Other states keep theirs.
+pub fn host_words(r: &mut Row, running: &[String]) {
+    if running.is_empty() || r.state != "On" {
+        return;
+    }
+    let line = crate::host_strip::row_running(&r.state, running);
+    r.label = words::row_label(&r.name, &line.replace(" \u{b7} ", ", "));
+    r.state = line;
 }
 
 /// A row's words during a search (#1033): `on` is `Some(true)` for a module on in this round,
@@ -1119,6 +1135,7 @@ pub fn row_changed_older(
         .flatten()
         .or_else(|| refused.clone());
     let mut row = Row {
+        ribbon: None,
         removal: None,
         turn_on_note: None,
         can_turn_off,
@@ -1590,6 +1607,18 @@ pub fn page_ui_with_head(
                                                 let id = r.id.clone();
                                                 click =
                                                     Some(Click::Primary(id, Does::StartAgainOn));
+                                                ui.close();
+                                            }
+                                            ui.separator();
+                                        }
+                                        if let Some(on) = r.ribbon {
+                                            let words = if on {
+                                                crate::host_strip::MOVE_TO_IN_PROGRESS
+                                            } else {
+                                                crate::host_strip::ADD_TO_RIBBON
+                                            };
+                                            if ui.button(words).clicked() {
+                                                click = Some(Click::Ribbon(r.id.clone(), !on));
                                                 ui.close();
                                             }
                                             ui.separator();
@@ -2192,6 +2221,7 @@ mod tests {
     #[test]
     fn needs_you_first_then_a_to_z_then_off() {
         let mk = |name: &str, stopped: bool, off: bool| Row {
+            ribbon: None,
             id: name.to_lowercase(),
             name: name.into(),
             version: "1".into(),

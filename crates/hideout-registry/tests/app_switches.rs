@@ -294,8 +294,8 @@ fn an_installed_service_app_may_not_declare_an_entry() {
 }
 
 /// Every line of shipped Rust that names a writer of either choice: the registry's own two
-/// layers. The shell's click handlers join this list and nothing else may: no router method,
-/// app request, pipe or lab verb, command line, adoption, update or installer step.
+/// layers and the shell's click handler. Nothing else may: no router method, app request, pipe
+/// or lab verb, command line, adoption, update or installer step.
 #[test]
 fn only_the_listed_lines_write_the_two_choices() {
     /// The lines outside comments and outside a file's own test modules (rustfmt closes one
@@ -359,6 +359,9 @@ fn only_the_listed_lines_write_the_two_choices() {
             ("crates/hideout-registry/src/app_switches.rs", 3),
             // The definition of the file layer.
             ("crates/hideout-registry/src/hub_config.rs", 1),
+            // The shell's click handler (slice 8 F15): `Save::run`, for a click on the host
+            // strip (Add to ribbon, Start with Hideout) or an Apps row's menu.
+            ("crates/hideout/src/host_ui.rs", 1),
         ];
         let want: Vec<(String, usize)> = want.iter().map(|(f, n)| (f.to_string(), *n)).collect();
         assert_eq!(found, want, "{writer}");

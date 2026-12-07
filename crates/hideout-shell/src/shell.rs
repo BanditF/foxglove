@@ -80,6 +80,30 @@ struct RailEntry {
     title: String,
     icon: &'static str,
     look: Option<Look>,
+    /// Under the In progress divider (slice 8 F15): a corner mark, and its name says so.
+    in_progress: bool,
+}
+
+/// The thin line above the In progress group (slice 8 F15), named "In progress" for a screen
+/// reader.
+fn in_progress_divider(ui: &mut egui::Ui, t: &Tokens) {
+    ui.add_space(2.0);
+    let (r, resp) =
+        ui.allocate_exact_size(egui::vec2(crate::kit::RAIL_ITEM, 9.0), egui::Sense::hover());
+    let y = r.center().y;
+    ui.painter().line_segment(
+        [
+            egui::pos2(r.left() + 6.0, y),
+            egui::pos2(r.right() - 6.0, y),
+        ],
+        egui::Stroke::new(1.0_f32, c(t.border)),
+    );
+    let resp = resp.on_hover_text(crate::host_strip::IN_PROGRESS);
+    ui.ctx().accesskit_node_builder(resp.id, |n| {
+        n.set_role(egui::accesskit::Role::Splitter);
+        n.set_label(crate::host_strip::IN_PROGRESS);
+    });
+    ui.add_space(2.0);
 }
 
 /// The state mark on a rail icon's top right corner, as on its tab: the red warning mark when
@@ -129,6 +153,9 @@ pub struct ShellOptions {
     /// Finding the module that breaks Hideout (§7.10, #1033): the bar at the top of the pages
     /// and the tray's items. `None` on a hub without a supervisor.
     pub finder: Option<FinderHost>,
+    /// The strip on an app's page and the ribbon's In progress group (slice 8 F15): what its
+    /// presses do. `None`: no strip and one flat ribbon.
+    pub host: Option<Box<dyn crate::host_strip::HostControl>>,
 }
 
 /// What **Start normally** runs (the supervisor ends safe mode and starts the modules).
@@ -461,6 +488,7 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
     let finder = opts.finder;
     *FINDER.lock().unwrap_or_else(|e| e.into_inner()) = finder.clone();
     let hooks = opts.hooks;
+    let host = opts.host;
     let start_in_tray = opts.start_in_tray;
     let first_title = pages
         .first()
@@ -551,6 +579,12 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
                 f.set_waker(Box::new(move || wake_ctx.request_repaint()));
             }
             hub.search = finder;
+            // The strips' saves and the programs' output ask for a frame when they change.
+            hub.host = host;
+            if let Some(h) = hub.host.as_mut() {
+                let wake_ctx = ctx.clone();
+                h.on_answer(Arc::new(move || wake_ctx.request_repaint()));
+            }
             // Choose file for file settings: the Windows picker (tests leave it out).
             hub.panels.picker = Some(hideout_panels::model::Picker(Box::new(platform::pick_file)));
             // A `pick` button on an app's page (v1.34): the Windows folder picker.
@@ -942,6 +976,10 @@ struct Hub {
     hotkeys: Option<crate::hotkeys::Hotkeys>,
     /// The list column beside the rail (§5.10).
     column: column::Column,
+    /// The host strip's control (slice 8 F15); `None` without one.
+    host: Option<Box<dyn crate::host_strip::HostControl>>,
+    /// The strips' view state and the saved ribbon choices last read.
+    host_view: host_ui::HostView,
 }
 
 /// A line the status strip shows for a while (#1012.4): [`NOTICE_FOR`] of the main window on
@@ -1308,6 +1346,8 @@ impl Hub {
             removed_notice: None,
             hotkeys: None,
             column: column::Column::new(column),
+            host: None,
+            host_view: host_ui::HostView::default(),
         }
     }
 
@@ -2781,14 +2821,15 @@ impl Hub {
         }
     }
 
-    /// The launcher's entries, top to bottom: the hub's pages, the modules' pages, then the pages
-    /// kept at the bottom (Settings).
-    fn rail_entries(&self) -> (Vec<RailEntry>, Vec<RailEntry>) {
+    /// The launcher's entries, top to bottom: the hub's pages and the apps' pages on the ribbon;
+    /// the apps' pages under In progress; then the pages kept at the bottom (Settings).
+    fn rail_entries(&self) -> (Vec<RailEntry>, Vec<RailEntry>, Vec<RailEntry>) {
         let page = |p: &dyn Page| RailEntry {
             target: TabId::page(p.id()),
             title: p.title().to_string(),
             icon: hideout_panels::tray::icon_glyph(p.icon()),
             look: None,
+            in_progress: false,
         };
         let home = self.home_look(false);
         let mut top = vec![RailEntry {
@@ -2796,6 +2837,7 @@ impl Hub {
             title: home.title.clone(),
             icon: home.icon,
             look: Some(home),
+            in_progress: false,
         }];
         top.extend(
             self.pages
@@ -2803,24 +2845,36 @@ impl Hub {
                 .filter(|p| !p.at_bottom())
                 .map(|p| page(p.as_ref())),
         );
-        top.extend(self.panels.in_slot(Slot::Page).map(|p| {
-            let look = self.panel_look(p, false);
-            RailEntry {
-                target: TabId::panel(&p.key.module, &p.key.panel),
-                title: p.title.clone(),
-                icon: look.icon,
-                look: Some(look),
-            }
-        }));
+        // The apps' pages, all pages of one app together: those on the ribbon, then those under
+        // In progress (slice 8 F15).
+        let (above, under) = self.ribbon_modules();
+        let app = |module: &String, in_progress: bool| {
+            self.panels
+                .in_slot(Slot::Page)
+                .filter(|p| &p.key.module == module)
+                .map(|p| {
+                    let look = self.panel_look(p, false);
+                    RailEntry {
+                        target: TabId::panel(&p.key.module, &p.key.panel),
+                        title: p.title.clone(),
+                        icon: look.icon,
+                        look: Some(look),
+                        in_progress,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        top.extend(above.iter().flat_map(|m| app(m, false)));
+        let progress = under.iter().flat_map(|m| app(m, true)).collect();
         let bottom = self.pages.iter().filter(|p| p.at_bottom());
         let bottom = bottom.map(|p| page(p.as_ref()));
-        (top, bottom.collect())
+        (top, progress, bottom.collect())
     }
 
     /// The launcher: a thin rail of icons on the left, one per page. An entry's name and its
     /// state are its tooltip and its accessible name, as on its tab.
     fn rail(&mut self, ctx: &egui::Context, t: &Tokens) {
-        let (top, bottom) = self.rail_entries();
+        let (top, progress, bottom) = self.rail_entries();
         egui::SidePanel::left("hideout.sidebar")
             .resizable(false)
             .exact_width(crate::kit::RAIL)
@@ -2838,6 +2892,12 @@ impl Hub {
                 v.selection.bg_fill = c(crate::kit::raised(t));
                 for e in top {
                     self.rail_item(ui, t, e);
+                }
+                if !progress.is_empty() {
+                    in_progress_divider(ui, t);
+                    for e in progress {
+                        self.rail_item(ui, t, e);
+                    }
                 }
                 // The bottom pages keep their place at the foot of the rail, in reading order.
                 let foot = (bottom.len() + 1) as f32 * (crate::kit::RAIL_ITEM + 4.0);
@@ -2891,6 +2951,11 @@ impl Hub {
             }
             (None, Some(look)) => {
                 let words = summary.words();
+                // "hello, in progress, running".
+                let mut look = look.clone();
+                if e.in_progress {
+                    look.title = crate::host_strip::in_progress_name(&look.title);
+                }
                 (look.accessible_name() + &words, look.tooltip() + &words)
             }
             (None, None) => (e.title.clone(), e.title.clone()),
@@ -2914,6 +2979,16 @@ impl Hub {
             if let Some(look) = &e.look {
                 rail_mark(ui, t, r, &summary.mark(look.clone()));
             }
+        }
+        if e.in_progress {
+            // Under In progress: a small muted mark on the icon's bottom left corner.
+            ui.painter().text(
+                egui::pos2(r.left() + 7.0, r.bottom() - 7.0),
+                egui::Align2::CENTER_CENTER,
+                "\u{270E}",
+                egui::FontId::proportional(10.0),
+                c(t.text_muted),
+            );
         }
         let out = self
             .tabs
@@ -3139,6 +3214,9 @@ impl Hub {
                 );
             }
             Some(Target::Panel(key)) => {
+                // Hideout's own strip first (slice 8 F15): the app's stage and the programs it
+                // keeps running, above everything the app or the supervisor draws.
+                self.host_strip_ui(ui, t, &key);
                 let name = self
                     .panels
                     .panel(&key)
@@ -3709,6 +3787,7 @@ impl Hub {
         }
         // The search's bar first: above the pages and first in tab order (#1033).
         self.search_bar(ctx, &t);
+        self.host_refresh();
         self.rail(ctx, &t);
         // Nothing open (the last page was closed): Home.
         if self.tabs.active().is_none() {
@@ -4672,6 +4751,18 @@ pub fn open_module_log(home: &std::path::Path, module: &str) {
     }
 }
 
+/// Opens a hub file for the user in the app Windows opens it with (a kept program's log,
+/// slice 8 F15): the path is the caller's own, never text from the file.
+pub fn open_hub_file(file: &std::path::Path) -> bool {
+    match hideout_supervisor::win::spawn(std::process::Command::new("explorer.exe").arg(file)) {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("open {}: {e}", file.display());
+            false
+        }
+    }
+}
+
 /// A card on the page: surface fill, border, padding.
 /// [`card`] as a region named `name` (its title), so a screen reader can jump to it and says
 /// what it is (docs/hideout-revoked-ux.md, #1049).
@@ -4727,6 +4818,14 @@ mod column;
 // The supervisor's waiting, needs-hub, quarantined and update states (#983, #1049).
 #[path = "shell_states.rs"]
 mod states;
+
+// The host strip on an app's page and the ribbon's In progress group (slice 8 F15).
+#[path = "shell_host.rs"]
+mod host_ui;
+
+#[cfg(test)]
+#[path = "host_strip_tests.rs"]
+mod host_tests;
 
 #[cfg(test)]
 #[path = "shell_tests.rs"]

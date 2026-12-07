@@ -50,6 +50,7 @@ pub mod done_card;
 #[cfg(windows)]
 pub mod exit_watch;
 pub mod handover;
+pub mod host_strip;
 #[cfg(windows)]
 pub mod hotkeys;
 #[cfg(windows)]
@@ -94,7 +95,7 @@ pub fn pick_folder() -> Option<std::path::PathBuf> {
 }
 #[cfg(windows)]
 pub use shell::{
-    hub_on_screen, open_logs_folder, open_module, open_module_log, open_update_page,
+    hub_on_screen, open_hub_file, open_logs_folder, open_module, open_module_log, open_update_page,
     open_update_page_at, run, show_hub, Finder, FinderHost, Page, RunOnItsOwn, ShellOptions,
     StartNormally, TabHooks,
 };

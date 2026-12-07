@@ -550,6 +550,11 @@ pub fn place_flyout(title: &str, icon: Rect, size: (f32, f32), first: bool) -> b
 
 /// Opens `url` in the user's browser (ShellExecute "open").
 pub fn open_url(url: &str) {
+    try_open_url(url);
+}
+
+/// [`open_url`], and whether Windows took it.
+pub fn try_open_url(url: &str) -> bool {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let r = unsafe {
@@ -565,7 +570,9 @@ pub fn open_url(url: &str) {
     // ShellExecute returns a value above 32 on success.
     if r.0 as isize <= 32 {
         log::warn!("open {url}: ShellExecute {}", r.0 as isize);
+        return false;
     }
+    true
 }
 
 /// Maps `path` read-only for the life of the process (fonts, which egui keeps for good). The

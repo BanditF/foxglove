@@ -410,6 +410,9 @@ pub struct ModulesPage {
     /// Hand-overs that end without a Done card: held by the startup pass, or a plain Turn on
     /// beside an open copy.
     no_card: std::collections::HashSet<String>,
+    /// The host strip's control (slice 8 F15): a dev-folder app's ribbon menu and the line of
+    /// entries Hideout keeps running. `None` on a second hub.
+    host: Option<crate::host_ui::SharedHost>,
 }
 
 /// The announcements the page hands the shell, and what it already told.
@@ -633,7 +636,8 @@ impl ModulesPage {
             | Click::CancelRemove
             | Click::DismissRemove(_)
             | Click::FinishRemove(_)
-            | Click::DismissLeftover(_) => None,
+            | Click::DismissLeftover(_)
+            | Click::Ribbon(..) => None,
         };
         let a = self.actions.as_deref();
         let open = match click {
@@ -671,6 +675,18 @@ impl ModulesPage {
             }
             Click::DismissLeftover(id) => {
                 self.ask.close_leftover(&id);
+                false
+            }
+            // The user's click on a dev-folder app's menu: saved by the strip's control.
+            Click::Ribbon(id, on) => {
+                use hideout_shell::host_strip::{HostClick, HostControl};
+                if let Some(h) = self.host.as_mut() {
+                    h.click(if on {
+                        HostClick::AddToRibbon(id)
+                    } else {
+                        HostClick::MoveToInProgress(id)
+                    });
+                }
                 false
             }
             Click::CancelRemove => {
@@ -2007,6 +2023,23 @@ impl ModulesPage {
                     .take_if(|p| p.does == hideout_shell::modules_list::Does::TurnOn);
             }
         }
+        // Slice 8 F15: a dev-folder app's ribbon menu, and the entries Hideout keeps running.
+        if let Some(h) = self.host.as_mut() {
+            use hideout_shell::host_strip::HostControl;
+            let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+            let apps = h.apps(&ids);
+            for r in &mut rows {
+                if apps.dev.contains_key(&r.id) {
+                    r.ribbon = Some(apps.added.contains(&r.id));
+                }
+                let running = apps.running(&r.id, facts);
+                hideout_shell::modules_list::host_words(r, &running);
+                // A ribbon choice that couldn't be saved says so under the row.
+                if let Some(n) = h.notes(&r.id).stage.filter(|n| n.error) {
+                    r.check_note = Some(n.text);
+                }
+            }
+        }
         hideout_shell::modules_list::order(&mut rows);
         (rows, counting)
     }
@@ -2339,6 +2372,7 @@ pub fn pages(
     grant: Option<crate::keyboard_actions::GrantUi>,
     perm: Option<crate::permission_actions::PermUi>,
     discover: Option<crate::discover::DiscoverUi>,
+    host: Option<crate::host_ui::SharedHost>,
 ) -> Vec<Box<dyn hideout_shell::Page>> {
     // The Allow dialog asks which apps safe mode holds (#1517).
     let perm = match actions.as_deref().and_then(|a| a.held_lookup()) {
@@ -2367,6 +2401,7 @@ pub fn pages(
         off_for_update: Default::default(),
         focus_row: None,
         no_card: Default::default(),
+        host,
     })]
 }
 
@@ -2381,7 +2416,18 @@ mod tests {
 
     #[test]
     fn the_hub_starts_with_only_the_modules_page() {
-        let pages = pages(Vec::new(), None, None, false, None, None, None, None, None);
+        let pages = pages(
+            Vec::new(),
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
         assert_eq!(pages.len(), 1);
         assert_eq!((pages[0].id(), pages[0].title()), (ID, TITLE));
         assert_eq!(
@@ -2424,6 +2470,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         let (rows, counting) = page.rows();
         let words: Vec<_> = rows.iter().map(|r| r.state.as_str()).collect();
@@ -2467,6 +2514,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
         };
@@ -2610,6 +2658,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             discover: None,
         }
     }
@@ -2718,6 +2767,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             discover: None,
         };
         page.after_allow(done(Then::Nothing));
@@ -2759,6 +2809,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             discover: None,
         };
         page.after_allow(Done {
@@ -2807,6 +2858,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             discover: None,
         };
         page.after_allow(Done {
@@ -2859,6 +2911,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             discover: None,
         };
         page.after_allow(Done {
@@ -2919,6 +2972,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
             finder: None,
@@ -2984,6 +3038,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3049,6 +3104,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3123,6 +3179,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         assert!(page.safe_mode());
         let (rows, _) = page.rows();
@@ -3175,6 +3232,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3247,6 +3305,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3305,6 +3364,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3363,6 +3423,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3403,6 +3464,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
             grant: None,
             perm: None,
             finder: None,
@@ -3464,6 +3526,7 @@ mod tests {
                 off_for_update: Default::default(),
                 focus_row: None,
                 no_card: Default::default(),
+                host: None,
                 grant: None,
                 perm: None,
                 finder: None,
@@ -3583,6 +3646,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         assert!(!page.installed[0].enabled && page.installed[0].adopted);
         let (rows, _) = page.rows();
@@ -3815,6 +3879,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         (page, log)
     }
@@ -3895,6 +3960,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         assert!(page.installed[0].dev && page.installed[0].adopted);
         (page, fresh, log)
@@ -5028,6 +5094,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         assert_eq!(page.perm.as_ref().unwrap().tools.rows().len(), 20);
         let ctx = egui::Context::default();
@@ -5301,6 +5368,7 @@ mod tests {
                 off_for_update: Default::default(),
                 focus_row: None,
                 no_card: Default::default(),
+                host: None,
             };
             page.on_click(Click::AskRemove("m.a".into()));
             page.on_click(Click::Remove("m.a".into()));
@@ -5411,6 +5479,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         page.on_click(Click::AskRemove("m.a".into()));
         let _ = page.rows();
@@ -5537,6 +5606,7 @@ mod tests {
                 off_for_update: Default::default(),
                 focus_row: None,
                 no_card: Default::default(),
+                host: None,
             };
             page.on_click(Click::AskRemove(GADGET.into()));
             page.on_click(Click::Remove(GADGET.into()));
@@ -5646,6 +5716,7 @@ mod tests {
                 off_for_update: Default::default(),
                 focus_row: None,
                 no_card: Default::default(),
+                host: None,
             };
             page.on_click(Click::Primary(GADGET.into(), Does::UpdateInHideout));
             let reg = hideout_registry::Registry::open_from_env(&home).unwrap();
@@ -5765,6 +5836,7 @@ mod tests {
             off_for_update: Default::default(),
             focus_row: None,
             no_card: Default::default(),
+            host: None,
         };
         (page, waiting)
     }
