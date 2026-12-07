@@ -2821,20 +2821,13 @@ impl Hub {
         }
     }
 
-    /// Whether the app is on and allowed: not turned off and not waiting for the user's OK. Its
-    /// hub-made pages (the cold page, v1.30) are on the ribbon only then (#1743); a press on one
-    /// starts the app by its `open` activation, through the usual checks.
-    fn may_start(&self, module: &str) -> bool {
-        match self.panels.module_state(module) {
-            Some("off" | "stopped") => false,
-            Some("install-failed") => {
-                self.panels
-                    .fact(&format!("module.{module}.failed"))
-                    .and_then(serde_json::Value::as_str)
-                    != Some("ok")
-            }
-            _ => true,
-        }
+    /// Whether the app's hub-made pages (the cold page, v1.30) are on the ribbon: not while the
+    /// user turned it off (#1743), as a disabled extension leaves the activity bar; its row in
+    /// Apps is the way back. Every other state keeps its greyed item with the line that says
+    /// what to do (waiting for the user's OK included). A press on one starts the app by its
+    /// `open` activation, through the usual checks.
+    fn cold_on_ribbon(&self, module: &str) -> bool {
+        !matches!(self.panels.module_state(module), Some("off" | "stopped"))
     }
 
     /// The launcher's entries, top to bottom: the hub's pages and the apps' pages on the ribbon;
@@ -2868,9 +2861,9 @@ impl Hub {
             self.panels
                 .in_slot(Slot::Page)
                 .filter(|p| &p.key.module == module)
-                // A page the hub made from the app's file is on the ribbon only while the app is
-                // on and allowed (#1743).
-                .filter(|p| !p.cold || self.may_start(module))
+                // A page the hub made from the app's file is not on the ribbon while the app is
+                // off (#1743).
+                .filter(|p| !p.cold || self.cold_on_ribbon(module))
                 .map(|p| {
                     let look = self.panel_look(p, false);
                     RailEntry {

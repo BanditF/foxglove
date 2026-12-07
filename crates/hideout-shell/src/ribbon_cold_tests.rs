@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! An app's ribbon items before it runs (#1743): the pages its file declares are on the ribbon
-//! from Hideout's start while the app is on and allowed; a press opens the hub-made page, which
+//! from Hideout's start unless the app is turned off; a press opens the hub-made page, which
 //! is the `open` activation that starts the app; the page says it is starting, and a failed
 //! start says what happened and what to do next. Window-free, through the real frame code.
 
@@ -185,19 +185,151 @@ fn a_failed_start_says_what_happened_and_what_to_do_next() {
 }
 
 #[test]
-fn only_an_app_that_is_on_and_allowed_gets_the_item() {
-    let dir = temp_dir("on-allowed");
+fn only_an_app_turned_off_loses_the_item() {
+    let dir = temp_dir("off");
     let mut hub = hub(&dir, "off");
     assert!(on_ribbon(&hub).is_empty(), "off");
-    set_state(&mut hub, "stopped");
+    // Off, the choice not saved yet: state `off` and the `off` fact.
+    hub.panels.set_fact(
+        &format!("module.{AI}.off"),
+        json!(hideout_supervisor::words::OffUnsaved::Unsaved.id()),
+    );
     assert!(on_ribbon(&hub).is_empty(), "off, not saved yet");
+    hub.panels
+        .set_fact(&format!("module.{AI}.off"), serde_json::Value::Null);
+    // Waiting for the user's OK (a rebuild changed the program): the greyed item stays, its
+    // page says what to do.
     hub.panels
         .set_fact(&format!("module.{AI}.failed"), json!("ok"));
     set_state(&mut hub, "install-failed");
-    assert!(on_ribbon(&hub).is_empty(), "waits for the user's OK");
+    assert_eq!(on_ribbon(&hub).len(), 2, "waits for the user's OK");
+    let line = hub
+        .panels
+        .panel(&hideout_panels::PanelKey::new(AI, "workbench"))
+        .and_then(|p| p.state.banner("AI"));
+    assert_eq!(
+        line.as_deref(),
+        Some("AI needs your OK. Review it in the Apps page.")
+    );
     hub.panels
         .set_fact(&format!("module.{AI}.failed"), serde_json::Value::Null);
     set_state(&mut hub, "idle");
     assert_eq!(on_ribbon(&hub).len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The rail item's rectangle, by its accessible name's start.
+fn item_rect(out: &egui::FullOutput, name: &str) -> egui::Rect {
+    let update = out.platform_output.accesskit_update.as_ref().unwrap();
+    let b = update
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.role() == egui::accesskit::Role::Tab && n.label().is_some_and(|l| l.starts_with(name))
+        })
+        .and_then(|(_, n)| n.bounds())
+        .unwrap_or_else(|| panic!("no {name} item"));
+    egui::Rect::from_min_max(
+        egui::pos2(b.x0 as f32, b.y0 as f32),
+        egui::pos2(b.x1 as f32, b.y1 as f32),
+    )
+}
+
+#[test]
+fn a_click_on_the_item_opens_its_page_and_starts_the_app() {
+    let ctx = ctx();
+    let dir = temp_dir("click");
+    let mut hub = hub(&dir, "idle");
+    let at = item_rect(&frames(&ctx, &mut hub), "Workbench").center();
+    let input = |events| RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1100.0, 700.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let press = |down| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: down,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = ctx.run(input(vec![egui::Event::PointerMoved(at)]), |c| hub.frame(c));
+    let _ = ctx.run(input(vec![press(true)]), |c| hub.frame(c));
+    let _ = ctx.run(input(vec![press(false)]), |c| hub.frame(c));
+    let _ = frames(&ctx, &mut hub);
+    assert_eq!(hub.tabs.active_id(), Some(&TabId::panel(AI, "workbench")));
+    assert_eq!(hub.panels.take_opened(), [AI], "the open activation");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Thicket's own Workbench page, as it registers it.
+fn register_workbench(hub: &mut Hub) {
+    let params = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "workbench", "slot": "page", "title": "Workbench", "icon": "chat",
+         "tree": {"type": "column", "id": "root", "children": [
+            {"type": "label", "id": "l", "props": {"text": "Thicket's own Workbench."}}]}}]}))
+    .unwrap();
+    hub.panels.register(AI, "AI", None, &params);
+}
+
+/// The label of the node AccessKit says has the focus.
+fn focused_label(out: &egui::FullOutput) -> Option<String> {
+    let u = out.platform_output.accesskit_update.as_ref()?;
+    u.nodes
+        .iter()
+        .find(|(id, _)| *id == u.focus)
+        .and_then(|(_, n)| n.label().map(str::to_string))
+}
+
+#[test]
+fn from_the_keyboard_focus_stays_on_the_item_through_the_swap() {
+    let ctx = ctx();
+    let dir = temp_dir("keys");
+    let mut hub = hub(&dir, "idle");
+    let input = |events| RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1100.0, 700.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let key = |k| egui::Event::Key {
+        key: k,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = frames(&ctx, &mut hub);
+    // Tab along until the Workbench item has the focus, then Enter.
+    let mut on_item = false;
+    for _ in 0..40 {
+        let out = ctx.run(input(vec![key(egui::Key::Tab)]), |c| hub.frame(c));
+        if focused_label(&out).is_some_and(|l| l.starts_with("Workbench")) {
+            on_item = true;
+            break;
+        }
+    }
+    assert!(on_item, "Tab reaches the Workbench item");
+    // The item's own focus id (AccessKit just named it as focused).
+    let focus = ctx.memory(|m| m.focused());
+    assert!(focus.is_some());
+    let _ = ctx.run(input(vec![key(egui::Key::Enter)]), |c| hub.frame(c));
+    let _ = frames(&ctx, &mut hub);
+    assert_eq!(hub.tabs.active_id(), Some(&TabId::panel(AI, "workbench")));
+    assert_eq!(hub.panels.take_opened(), [AI], "the open activation");
+    // Thicket registers its page: it replaces the cold one in place, focus is not dropped.
+    register_workbench(&mut hub);
+    set_state(&mut hub, "running");
+    let out = frames(&ctx, &mut hub);
+    assert!(drawn(&out).iter().any(|s| s == "Thicket's own Workbench."));
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        focus,
+        "focus stays where it was"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

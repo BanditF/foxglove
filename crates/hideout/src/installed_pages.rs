@@ -15,7 +15,12 @@
 
 use std::path::Path;
 
-use hideout_contract::module::{Context, Module, Slot};
+use hideout_contract::module::{clean_line, Context, Module, Slot};
+
+/// The most characters of a page title taken from an installed file.
+const TITLE_CHARS: usize = 40;
+/// The most characters of an icon name taken from it (a name the hub maps to a glyph).
+const ICON_CHARS: usize = 32;
 
 use crate::discover::{self, Candidate, Origin};
 use crate::find_installed::{self, Machine};
@@ -85,6 +90,13 @@ pub fn add_pages(mut held: Module, text: &str, program: Option<&Path>) -> Module
         .into_iter()
         .filter(|p| p.slot == Slot::Page && p.when.is_none())
         .filter(|p| !held.panels.iter().any(|h| h.id == p.id))
+        // The user never saw this file: its words are cleaned and cut like other text another
+        // program wrote, and a page whose title is nothing once cleaned is not taken.
+        .filter_map(|mut p| {
+            p.title = clean_line(&p.title, TITLE_CHARS)?;
+            p.icon = clean_line(&p.icon, ICON_CHARS).unwrap_or_default();
+            Some(p)
+        })
         .collect();
     if !new.is_empty() {
         log::info!(
@@ -198,6 +210,24 @@ mod tests {
         );
         let m = add_pages(held(), &text, None);
         assert_eq!(m, held());
+    }
+
+    #[test]
+    fn a_title_from_the_installed_file_is_cleaned_and_cut() {
+        // TOML escapes: a right-to-left override and a line break in one title, a zero-width
+        // space alone in another.
+        let extra = format!(
+            "[[ui.panels]]\nid = \"long\"\nslot = \"page\"\ntitle = \"Work\\u202Ebench\\n{}\"\n\
+             icon = \"chat\"\n\n[[ui.panels]]\nid = \"blank\"\nslot = \"page\"\n\
+             title = \"\\u200B \"\nicon = \"x\"\n",
+            "x".repeat(80)
+        );
+        let m = add_pages(held(), &file("0.1.0", EXE, false, &extra), None);
+        assert_eq!(pages(&m), ["page", "long"], "a blank title is not taken");
+        let t = &m.panels[1].title;
+        assert!(t.starts_with("Workbench x"), "{t}");
+        assert_eq!(t.chars().count(), TITLE_CHARS);
+        assert!(t.ends_with('\u{2026}'));
     }
 
     #[test]

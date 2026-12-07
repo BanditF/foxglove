@@ -46,8 +46,7 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 - **1.37, clarification** (#1743, an app's pages on the ribbon before it runs), hub-side only:
   the cold page (§2.4) is also made for a `page` panel that the app's installed file declares and
   the hub's copy does not, when that file names the same id, version and program; and a cold page
-  is on the ribbon only while the app is on and allowed. No message, no manifest key, no new
-  version.
+  is not on the ribbon while the app is off. No message, no manifest key, no new version.
 - **1.36** (#1699, a switch for dev folders), hub 1.13: `[dev] on` in `hideout.toml`, written only
   by the hub's Settings > Developer switch, turns dev folders on in any build; `HIDEOUT_DEV_MODE=1`
   keeps doing so in builds with lab switches, and the installed hub still ignores it and
@@ -687,10 +686,12 @@ The hub MUST NOT contain:
   or program. So at its start, and when an app joins, the hub also reads the installed file it
   would find for the app (the same finder as its Found card) and, when that file names the same
   id, version and program, makes a cold page for each `page` panel without `when` that the file
-  declares and the copy does not: its `id`, `title` and `icon` only. It writes nothing, changes
-  no page the copy has, and takes nothing else from that file; how the app starts, its grants
-  and its record stay the copy's. A cold page is on the ribbon only while the app is on and
-  allowed (its state is not `off`, nor `install-failed` with `failed` `ok`). Showing it is the
+  declares and the copy does not: its `id`, and its `title` and `icon` cleaned and cut like other
+  text another program wrote (a page whose title is empty once cleaned is not taken). It writes
+  nothing, changes no page the copy has, and takes nothing else from that file; how the app
+  starts, its grants and its record stay the copy's. A cold page is not on the ribbon while the
+  app is `off` (the user's choice; its row in the Apps page is the way back); in every other
+  state it keeps its greyed item and its line, "needs your OK" included. Showing it is the
   `open` activation (§4.6), so a press starts an app that declares `open`, through the same
   checks as any start (§7.6); the page then says it is starting, and a failed start shows the
   "Couldn't start" card with its reason and **Try again**.
