@@ -1,0 +1,882 @@
+//! The local route (plan A3 §3, slice S2): Claude on this PC through a model server, with no key
+//! and no cloud. Everything about the server, its command-line tool and its models is data
+//! ([`LOCAL_TOML`], `routes/local.toml`); this is the sequence On-call proved in
+//! `local-test-route.ps1`, in Rust:
+//!
+//! 1. **Reservation.** While the GPU is set aside for a game (the `gpu.reserved` fact, or
+//!    Thicket's reservation file) nothing starts.
+//! 2. **Server.** One read of the model list. The server is shared (Hub, 12/08) and the
+//!    Workbench never starts or stops it (Hub, option c; a hub-side start is #1762): when
+//!    nothing answers, Send is refused with what to do in the server. No started-record is
+//!    written, so nothing of Thicket's stops it on our behalf either.
+//! 3. **Model.** The first `[[model]]` that is on this PC and fits the free graphics memory (a
+//!    measured `vram_mib`, else its size and GPU share plus `reserve_mib`); an unknown reading
+//!    counts as fitting. One already loaded is used as it is.
+//! 4. **Load.** Under Thicket's GPU lock (the same byte-0 lock and holder record), `lms load`
+//!    with the idle TTL, the context (always sent: the tool ignores a saved one) and the GPU
+//!    share; then the list is read again for the context it really got.
+//! 5. **Engine.** The route's `[env]`, filled in, for [`hideout_acp::ChildEnv::add_route_env`].
+//!
+//! Only a model loaded here is ever unloaded here ([`LocalRoute::release`]): when the last local
+//! engine closes, when the GPU is set aside for a game and no local reply runs, and when Hideout
+//! quits. The server's own TTL unloads it too, even if Hideout was killed.
+//!
+//! Every outside effect goes through [`Machine`]: the real one ([`real::RealMachine`]) in the
+//! app, a recorder in tests. Nothing here polls: each wait is one event with a time limit.
+
+pub mod http;
+pub mod lock;
+pub mod real;
+pub mod tool;
+pub mod vram;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use hideout_acp::model::Failure;
+use hideout_acp::{Auth, ChildEnv, EngineProblem};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::page::shown_name;
+
+/// The route's data as shipped.
+pub const LOCAL_TOML: &str = include_str!("../routes/local.toml");
+
+/// The most list entries read from the server.
+pub const MAX_LISTED: usize = 500;
+/// The longest model id taken from the server (it is passed to the tool as one argument).
+pub const MAX_ID: usize = 200;
+
+/// `routes/local.toml`, read and checked.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalSpec {
+    /// The server's name, said only where the user must act in it ("LM Studio").
+    pub name: String,
+    /// Where the server answers, on this PC only.
+    pub address: String,
+    /// The tool's path, `%NAME%` expanded from this user's environment.
+    pub lms: String,
+    pub ttl_s: u64,
+    pub check_s: u64,
+    pub load_s: u64,
+    pub unload_s: u64,
+    pub gpu_lock: PathBuf,
+    pub lock_wait_s: u64,
+    pub unload_lock_wait_s: u64,
+    pub reservation: PathBuf,
+    pub reserve_mib: u64,
+    pub default_gpu: String,
+    /// The name each load of ours is given (`{pid}`, `{n}` filled in), so only that instance
+    /// is ever unloaded.
+    pub identifier: String,
+    pub list: ListSpec,
+    pub commands: Commands,
+    pub env: BTreeMap<String, String>,
+    pub model: Vec<ModelSpec>,
+}
+
+/// How the server lists its models.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListSpec {
+    pub path: String,
+    pub list_key: String,
+    pub id_field: String,
+    pub size_field: String,
+    pub loaded_field: String,
+    /// A dotted path inside one loaded instance.
+    pub loaded_context: String,
+}
+
+/// The tool's commands; `{model}`, `{ttl}`, `{context}` and `{gpu}` are filled in.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Commands {
+    pub load: Vec<String>,
+    pub unload: Vec<String>,
+}
+
+/// One model the route may load, the same keys as Thicket's `local_models.toml`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSpec {
+    /// A pattern on the server's id: `*` is anything, case ignored.
+    #[serde(rename = "match")]
+    pub pattern: String,
+    /// What the page says when the server doesn't list it.
+    pub name: String,
+    pub context_length: u64,
+    #[serde(default)]
+    pub gpu_offload: Option<f64>,
+    /// The measured peak on this PC, context included.
+    #[serde(default)]
+    pub vram_mib: Option<u64>,
+}
+
+impl LocalSpec {
+    /// Reads and checks a route file.
+    ///
+    /// What must hold: the address is on this PC (`127.0.0.1`, `localhost` or `[::1]`, a port,
+    /// no path); every `[env]` name is one a route may set; there is at least one model; every
+    /// command has words; every time limit is above 0.
+    pub fn parse(text: &str) -> Result<LocalSpec, EngineProblem> {
+        let s: LocalSpec =
+            toml::from_str(text).map_err(|e| EngineProblem::Spec(e.message().to_string()))?;
+        let bad = |m: &str| Err(EngineProblem::Spec(m.to_string()));
+        if http::loopback(&s.address).is_none() {
+            return bad("the route's address must be a server on this PC");
+        }
+        if s.model.is_empty() {
+            return bad("the route lists no model");
+        }
+        for name in s.env.keys() {
+            if hideout_acp::env::route_env_name(name).is_none() {
+                return Err(EngineProblem::Spec(format!("a route may not set {name}")));
+            }
+        }
+        let c = &s.commands;
+        if [&c.load, &c.unload].iter().any(|v| v.is_empty()) {
+            return bad("every command needs its words");
+        }
+        if [s.ttl_s, s.check_s, s.load_s, s.unload_s, s.lock_wait_s].contains(&0) {
+            return bad("every time limit must be above 0");
+        }
+        let names_ours = |v: &[String]| v.iter().any(|w| w.contains("{identifier}"));
+        if !s.identifier.contains("{n}")
+            || !names_ours(&s.commands.load)
+            || !names_ours(&s.commands.unload)
+        {
+            return bad("loads and unloads name the Workbench's own identifier");
+        }
+        if !s.list.path.starts_with('/') || s.list.path.starts_with("//") {
+            return bad("the list path starts with one /");
+        }
+        Ok(s)
+    }
+
+    /// The shipped route.
+    pub fn shipped() -> LocalSpec {
+        LocalSpec::parse(LOCAL_TOML).expect("the shipped local route is valid")
+    }
+
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
+    /// The GPU share a model loads with ("max" counts as 1.0).
+    fn share(&self, m: &ModelSpec) -> f64 {
+        m.gpu_offload
+            .or_else(|| self.default_gpu.parse::<f64>().ok())
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0)
+    }
+
+    /// `{gpu}` for a model.
+    fn gpu_arg(&self, m: &ModelSpec) -> String {
+        match m.gpu_offload {
+            Some(g) => format!("{:?}", g.clamp(0.0, 1.0)),
+            None => self.default_gpu.clone(),
+        }
+    }
+
+    /// The GPU memory a model needs: its measured peak, else its size times its share plus
+    /// the reserve. None when neither is known.
+    pub fn need_mib(&self, m: &ModelSpec, size_mib: Option<u64>) -> Option<u64> {
+        m.vram_mib.or_else(|| {
+            size_mib.map(|s| (s as f64 * self.share(m)).ceil() as u64 + self.reserve_mib)
+        })
+    }
+
+    /// The `[[model]]` entry the server's `id` is, if any.
+    pub fn entry_for(&self, id: &str) -> Option<&ModelSpec> {
+        self.model.iter().find(|m| glob(&m.pattern, id))
+    }
+}
+
+/// `*` (anything) and `?` (one character) matching, case ignored.
+pub fn glob(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            mark = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
+}
+
+/// How a run of the tool ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    /// It exited with this code.
+    Exited(i32),
+    /// It was still running at its limit and was ended.
+    TimedOut,
+    /// It couldn't be started.
+    NotStarted,
+}
+
+/// The GPU lock, held until dropped.
+pub struct Held(#[allow(dead_code)] Box<dyn Send>);
+
+impl Held {
+    pub fn new(inner: impl Send + 'static) -> Held {
+        Held(Box::new(inner))
+    }
+}
+
+/// Every outside effect of the route. [`real::RealMachine`] in the app; a recorder in tests.
+pub trait Machine {
+    /// One GET of the server's model list: its JSON on 200, else None. Bounded by `limit`.
+    fn list(&self, limit: Duration) -> Option<Value>;
+    /// Whether the server's tool is on this PC (a file check, never a run).
+    fn tool_present(&self) -> bool;
+    /// Runs the tool (load and unload only), hidden, in the app's job, ended at `limit`.
+    fn run_tool(&self, args: &[String], limit: Duration) -> Ran;
+    /// Free graphics memory in MiB, or None when it can't be read (never 0 for unknown).
+    fn free_vram_mib(&self) -> Option<u64>;
+    /// Whether Thicket's reservation file is there.
+    fn reserved_file(&self) -> bool;
+    /// Takes Thicket's GPU lock for `purpose`, waiting at most `wait`. `waiting` is called
+    /// once if it is held by someone else when asked. None when it stayed held.
+    fn lock(&self, purpose: &str, wait: Duration, waiting: &mut dyn FnMut()) -> Option<Held>;
+}
+
+/// One model the server lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: String,
+    pub size_mib: Option<u64>,
+    pub loaded: bool,
+    pub loaded_context: Option<u64>,
+    /// The loaded instances' ids (an identifier given at load, else the model's id).
+    pub instances: Vec<String>,
+}
+
+/// The server's list, read with the route's field names. Entries without a usable id are
+/// skipped: an id is passed to the tool as one argument, so it is one plain line of at most
+/// [`MAX_ID`] characters that doesn't start with `-`.
+pub fn listed(spec: &ListSpec, body: &Value) -> Vec<Listed> {
+    let Some(items) = body.get(&spec.list_key).and_then(Value::as_array) else {
+        return vec![];
+    };
+    items
+        .iter()
+        .take(MAX_LISTED)
+        .filter_map(|e| {
+            let id = e.get(&spec.id_field)?.as_str()?;
+            let ok = !id.is_empty()
+                && id.chars().count() <= MAX_ID
+                && !id.starts_with('-')
+                && !id.chars().any(|c| c.is_control() || c.is_whitespace());
+            if !ok {
+                return None;
+            }
+            let size_mib = e
+                .get(&spec.size_field)
+                .and_then(Value::as_f64)
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .map(|s| (s / (1024.0 * 1024.0)).ceil() as u64);
+            let loaded_v = e.get(&spec.loaded_field);
+            let loaded = match loaded_v {
+                Some(Value::Array(a)) => !a.is_empty(),
+                Some(Value::Bool(b)) => *b,
+                _ => false,
+            };
+            let loaded_context = loaded_v
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|inst| {
+                    spec.loaded_context
+                        .split('.')
+                        .try_fold(inst, |v, k| v.get(k))
+                })
+                .and_then(Value::as_u64)
+                .filter(|c| *c > 0);
+            let instances = loaded_v
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|i| i.get("id").and_then(Value::as_str))
+                        .take(MAX_LISTED)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(Listed {
+                id: id.to_string(),
+                size_mib,
+                loaded,
+                loaded_context,
+                instances,
+            })
+        })
+        .collect()
+}
+
+/// A step of the start, for the conversation's status line (plan A3 §4.2 E).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Another job holds the GPU lock; it is waited for.
+    WaitingGpu,
+    Loading {
+        model: String,
+    },
+}
+
+/// A step's words. Each is drawn in the `active` tone.
+pub fn step_words(step: &Step) -> String {
+    match step {
+        Step::WaitingGpu => "Waiting for the GPU: another AI job is using it.".into(),
+        Step::Loading { model } => format!(
+            "Loading {}. The first load can take a few minutes.",
+            shown_name(model)
+        ),
+    }
+}
+
+/// What the route got ready for one engine start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The server's id of the model loaded ("qwen/qwen4-35b-a3b"): the model's shown name too.
+    pub model: String,
+    /// What the engine asks the server for: the identifier of our own load, else the model's
+    /// id (a model already loaded by someone else).
+    pub api_id: String,
+    /// The context it is loaded with: the server's reading, else the one asked for.
+    pub context: u64,
+    /// The quiet fallback line, when the first choice wasn't used.
+    pub note: Option<String>,
+    /// The server's address: the engine's only base address.
+    pub address: String,
+}
+
+impl Prepared {
+    /// The engine's way to the model: this route's address and its dummy key.
+    pub fn auth(&self) -> Auth {
+        Auth::Route {
+            base_url: self.address.clone(),
+        }
+    }
+
+    /// The route's `[env]`, `{model}` and `{context}` filled in.
+    pub fn env(&self, spec: &LocalSpec) -> Vec<(String, String)> {
+        spec.env
+            .iter()
+            .map(|(k, v)| {
+                let v = v
+                    .replace("{model}", &self.api_id)
+                    .replace("{context}", &self.context.to_string());
+                (k.clone(), v)
+            })
+            .collect()
+    }
+
+    /// Adds the route's variables to a block built with [`Prepared::auth`].
+    pub fn apply(&self, spec: &LocalSpec, env: &mut ChildEnv) -> Result<(), EngineProblem> {
+        env.add_route_env(&self.env(spec))
+    }
+}
+
+/// What the Engines section says about Claude on this PC (plan A3 §4.2 B).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readiness {
+    /// Before the first Test this run.
+    NotChecked,
+    Checking,
+    /// The server answers and lists a route model.
+    Ready,
+    /// The tool is here but the server isn't running: the user starts it in the server.
+    ServerStopped {
+        server: String,
+    },
+    /// No tool and no server answering.
+    NeedsServer {
+        server: String,
+    },
+    /// The server answers, no route model is loaded, and its tool (which loads one) isn't here.
+    ToolMissing {
+        server: String,
+    },
+    /// The server answers but lists none of the route's models.
+    NeedsModel {
+        model: String,
+        server: String,
+    },
+    /// The engine's pinned files aren't there or differ.
+    NotInstalled,
+}
+
+/// Why [`LocalRoute::prepare`] didn't get a model ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotPrepared {
+    /// A refusal, for the turn's failure line with Retry.
+    Refused(Failure),
+    /// The user pressed Stop: the turn ends as stopped, with nothing loaded.
+    Stopped,
+}
+
+impl From<Failure> for NotPrepared {
+    fn from(f: Failure) -> NotPrepared {
+        NotPrepared::Refused(f)
+    }
+}
+
+/// Numbers the loads of this process: `{n}` of the identifier.
+static LOADS: AtomicU64 = AtomicU64::new(0);
+
+/// Why a model wasn't used.
+enum Miss {
+    Missing { name: String },
+    NoFit { name: String, need: u64, free: u64 },
+}
+
+/// The local route, with the models it loaded itself.
+pub struct LocalRoute {
+    pub spec: LocalSpec,
+    ours: BTreeSet<String>,
+}
+
+impl LocalRoute {
+    pub fn new(spec: LocalSpec) -> LocalRoute {
+        LocalRoute {
+            spec,
+            ours: BTreeSet::new(),
+        }
+    }
+
+    /// The models loaded here that may still be loaded.
+    pub fn ours(&self) -> impl Iterator<Item = &str> {
+        self.ours.iter().map(String::as_str)
+    }
+
+    fn fill(
+        &self,
+        words: &[String],
+        model: &str,
+        identifier: &str,
+        m: Option<&ModelSpec>,
+        ctx: u64,
+    ) -> Vec<String> {
+        let gpu = m.map(|m| self.spec.gpu_arg(m)).unwrap_or_default();
+        words
+            .iter()
+            .map(|w| {
+                w.replace("{identifier}", identifier)
+                    .replace("{model}", model)
+                    .replace("{ttl}", &self.spec.ttl_s.to_string())
+                    .replace("{context}", &ctx.to_string())
+                    .replace("{gpu}", &gpu)
+            })
+            .collect()
+    }
+
+    fn reserved(&self, fact: bool, m: &dyn Machine) -> bool {
+        fact || m.reserved_file()
+    }
+
+    /// The server's list. Nothing here starts the server: when nothing answers, the refusal
+    /// says to start it (or that it isn't installed, without its tool).
+    fn server(&self, m: &dyn Machine) -> Result<Value, Failure> {
+        if let Some(body) = m.list(LocalSpec::secs(self.spec.check_s)) {
+            return Ok(body);
+        }
+        let server = self.spec.name.clone();
+        Err(if m.tool_present() {
+            Failure::ServerDown { server }
+        } else {
+            Failure::ServerMissing { server }
+        })
+    }
+
+    /// The model to use from the server's list: the first route model on this PC that fits
+    /// (or is loaded), with the fallback line when it isn't the first.
+    fn pick<'a>(
+        &'a self,
+        list: &'a [Listed],
+        free: &mut dyn FnMut() -> Option<u64>,
+    ) -> Result<(&'a Listed, &'a ModelSpec, Option<String>), Failure> {
+        let mut misses = Vec::new();
+        let mut free_read: Option<Option<u64>> = None;
+        for spec in &self.spec.model {
+            let Some(e) = list.iter().find(|l| glob(&spec.pattern, &l.id)) else {
+                misses.push(Miss::Missing {
+                    name: spec.name.clone(),
+                });
+                continue;
+            };
+            if !e.loaded {
+                let need = self.spec.need_mib(spec, e.size_mib);
+                let free = *free_read.get_or_insert_with(&mut *free);
+                if let (Some(need), Some(free)) = (need, free) {
+                    if need > free {
+                        misses.push(Miss::NoFit {
+                            name: e.id.clone(),
+                            need,
+                            free,
+                        });
+                        continue;
+                    }
+                }
+            }
+            let note = misses.first().map(|miss| {
+                let (first, why) = match miss {
+                    Miss::Missing { name } => (
+                        shown_name(name),
+                        format!("{} isn't on this PC", shown_name(name)),
+                    ),
+                    Miss::NoFit { name, .. } => {
+                        (shown_name(name), "not enough graphics memory".to_string())
+                    }
+                };
+                format!("{} is used instead of {first}: {why}.", shown_name(&e.id))
+            });
+            return Ok((e, spec, note));
+        }
+        let no_fit = misses.iter().find_map(|m| match m {
+            Miss::NoFit { name, need, free } => Some(Failure::NoFit {
+                model: name.clone(),
+                need_mib: *need,
+                free_mib: *free,
+            }),
+            Miss::Missing { .. } => None,
+        });
+        Err(no_fit.unwrap_or_else(|| Failure::ModelMissing {
+            model: self.spec.model[0].name.clone(),
+            server: self.spec.name.clone(),
+        }))
+    }
+
+    /// Gets the server and a model ready for an engine start (plan A3 §3 steps 1-4).
+    /// `reserved_fact` is the hub's `gpu.reserved` as last told. `on_step` hears each step
+    /// for the status line. `stop` is the conversation's Stop: looked at before the lock and
+    /// again before the load, so a pressed Stop loads nothing (the lock's own wait and a load
+    /// already running end at their limits). Refusals carry the words' names; nothing is left
+    /// half-done except a load that ran past its limit (the server's TTL ends that one).
+    pub fn prepare(
+        &mut self,
+        m: &dyn Machine,
+        reserved_fact: bool,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+    ) -> Result<Prepared, NotPrepared> {
+        let reserved = || {
+            Err(NotPrepared::Refused(Failure::GpuReserved {
+                during_reply: false,
+            }))
+        };
+        if self.reserved(reserved_fact, m) {
+            return reserved();
+        }
+        let body = self.server(m)?;
+        let list = listed(&self.spec.list, &body);
+        let (entry, spec, note) = {
+            let (e, s, n) = self.pick(&list, &mut || m.free_vram_mib())?;
+            (e.clone(), s.clone(), n)
+        };
+        let (id, asked) = (entry.id.clone(), spec.context_length);
+        if entry.loaded {
+            return Ok(Prepared {
+                context: entry.loaded_context.unwrap_or(asked),
+                api_id: id.clone(),
+                model: id,
+                note,
+                address: self.spec.address.clone(),
+            });
+        }
+        let server = self.spec.name.clone();
+        // The reservation may have begun since the first check.
+        if m.reserved_file() {
+            return reserved();
+        }
+        if !m.tool_present() {
+            return Err(Failure::ToolMissing { server }.into());
+        }
+        if stop.load(Ordering::SeqCst) {
+            return Err(NotPrepared::Stopped);
+        }
+        let Some(held) = m.lock(
+            "Workbench: load a model",
+            LocalSpec::secs(self.spec.lock_wait_s),
+            &mut || on_step(Step::WaitingGpu),
+        ) else {
+            return Err(Failure::GpuBusy.into());
+        };
+        // Thicket sets the GPU aside while it holds this same lock: what was true before it
+        // was had may not be now.
+        if m.reserved_file() {
+            drop(held);
+            return reserved();
+        }
+        if stop.load(Ordering::SeqCst) {
+            drop(held);
+            return Err(NotPrepared::Stopped);
+        }
+        let identifier = self
+            .spec
+            .identifier
+            .replace("{pid}", &std::process::id().to_string())
+            .replace(
+                "{n}",
+                &(LOADS.fetch_add(1, Ordering::SeqCst) + 1).to_string(),
+            );
+        on_step(Step::Loading { model: id.clone() });
+        let args = self.fill(
+            &self.spec.commands.load,
+            &id,
+            &identifier,
+            Some(&spec),
+            asked,
+        );
+        let ran = m.run_tool(&args, LocalSpec::secs(self.spec.load_s));
+        drop(held);
+        match ran {
+            Ran::Exited(0) => {
+                self.ours.insert(identifier.clone());
+            }
+            Ran::TimedOut => {
+                // It may still finish on the server: ours to unload, and its TTL ends it.
+                self.ours.insert(identifier);
+                return Err(Failure::LoadTimedOut {
+                    model: id,
+                    server,
+                    limit_s: self.spec.load_s,
+                }
+                .into());
+            }
+            Ran::Exited(_) | Ran::NotStarted => {
+                return Err(Failure::LoadFailed { model: id, server }.into())
+            }
+        }
+        let context = m
+            .list(LocalSpec::secs(self.spec.check_s))
+            .map(|b| listed(&self.spec.list, &b))
+            .and_then(|l| l.into_iter().find(|e| e.instances.contains(&identifier)))
+            .and_then(|e| e.loaded_context)
+            .unwrap_or(asked);
+        Ok(Prepared {
+            model: id,
+            api_id: identifier,
+            context,
+            note,
+            address: self.spec.address.clone(),
+        })
+    }
+
+    /// Unloads the loads of ours, by their own identifiers (the last local engine closed, the
+    /// GPU was set aside, Hideout quits): only while the server answers and lists them loaded,
+    /// and only under the GPU lock. When the lock isn't had within `unload_lock_wait_s`
+    /// nothing is unloaded (the server's TTL ends them), so quitting never hangs. The server
+    /// itself is left as it is. True when it unloaded.
+    pub fn release(&mut self, m: &dyn Machine) -> bool {
+        if self.ours.is_empty() {
+            return false;
+        }
+        let ours = std::mem::take(&mut self.ours);
+        let Some(body) = m.list(LocalSpec::secs(self.spec.check_s)) else {
+            return false;
+        };
+        let loaded: Vec<(String, String)> = listed(&self.spec.list, &body)
+            .into_iter()
+            .flat_map(|e| {
+                let id = e.id;
+                e.instances
+                    .into_iter()
+                    .filter(|i| ours.contains(i))
+                    .map(move |i| (id.clone(), i))
+            })
+            .collect();
+        if loaded.is_empty() || !m.tool_present() {
+            return false;
+        }
+        let Some(held) = m.lock(
+            "Workbench: unload its model",
+            LocalSpec::secs(self.spec.unload_lock_wait_s),
+            &mut || {},
+        ) else {
+            return false;
+        };
+        for (id, identifier) in &loaded {
+            let args = self.fill(
+                &self.spec.commands.unload,
+                id,
+                identifier,
+                self.spec.entry_for(id),
+                0,
+            );
+            m.run_tool(&args, LocalSpec::secs(self.spec.unload_s));
+        }
+        drop(held);
+        true
+    }
+
+    /// The GPU was set aside for a game: with no local reply running, the model loaded here is
+    /// unloaded now. A running reply is never cut from here (Thicket's Free GPU ends it, and
+    /// [`during_reservation`] words that). The server stays up.
+    pub fn on_reserved(&mut self, m: &dyn Machine, local_reply_running: bool) -> bool {
+        !local_reply_running && self.release(m)
+    }
+
+    /// The Engines section's Test (plan A3 §4.2 B): one read of the server's list, a file check
+    /// for its tool, and `engine_installed` (the engine's pinned files). It never loads a
+    /// model and never runs the tool.
+    pub fn test(&self, m: &dyn Machine, engine_installed: bool) -> Readiness {
+        if !engine_installed {
+            return Readiness::NotInstalled;
+        }
+        let server = self.spec.name.clone();
+        match m.list(LocalSpec::secs(self.spec.check_s)) {
+            Some(body) => {
+                let list = listed(&self.spec.list, &body);
+                let any = self
+                    .spec
+                    .model
+                    .iter()
+                    .any(|s| list.iter().any(|l| glob(&s.pattern, &l.id)));
+                let loaded = list
+                    .iter()
+                    .any(|l| l.loaded && self.spec.entry_for(&l.id).is_some());
+                if any && !loaded && !m.tool_present() {
+                    Readiness::ToolMissing { server }
+                } else if any {
+                    Readiness::Ready
+                } else {
+                    Readiness::NeedsModel {
+                        model: self.spec.model[0].name.clone(),
+                        server,
+                    }
+                }
+            }
+            // The server is down: whether a model is on this PC isn't known, and not known
+            // is not missing. Its tool is here, so it is installed but not running.
+            None if m.tool_present() => Readiness::ServerStopped { server },
+            None => Readiness::NeedsServer { server },
+        }
+    }
+}
+
+/// A local reply's failure while the GPU is set aside for a game: the reservation's words,
+/// since Thicket's Free GPU unloaded the model under it. Other failures stay as they are.
+pub fn during_reservation(f: Failure, reserved: bool) -> Failure {
+    match f {
+        Failure::EngineStopped | Failure::Offline | Failure::Other(_) if reserved => {
+            Failure::GpuReserved { during_reply: true }
+        }
+        f => f,
+    }
+}
+
+/// `%NAME%` in `text` replaced by `parent(NAME)`; an unknown name stays as written.
+pub fn expand(text: &str, parent: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) if end > 0 => {
+                let name = &after[..end];
+                match parent(name) {
+                    Some(v) => out.push_str(&v),
+                    None => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shipped_route_reads() {
+        let s = LocalSpec::shipped();
+        assert_eq!(s.name, "LM Studio");
+        assert_eq!(s.address, "http://127.0.0.1:1234");
+        assert_eq!(s.ttl_s, 600);
+        assert_eq!(s.model[0].context_length, 262_144);
+        assert_eq!(s.model[0].vram_mib, Some(28_200));
+        assert_eq!(s.model[1].context_length, 32_768);
+        assert_eq!(s.env.len(), hideout_acp::env::ROUTE_ENV_NAMES.len());
+    }
+
+    #[test]
+    fn a_route_file_may_not_name_a_key_or_another_address() {
+        let with = |from: &str, to: &str| LocalSpec::parse(&LOCAL_TOML.replace(from, to));
+        assert!(with("API_TIMEOUT_MS =", "ANTHROPIC_AUTH_TOKEN =").is_err());
+        assert!(with("API_TIMEOUT_MS =", "ANTHROPIC_BASE_URL =").is_err());
+        assert!(with("API_TIMEOUT_MS =", "CLAUDE_CONFIG_DIR =").is_err());
+        assert!(with("http://127.0.0.1:1234", "http://example.com:1234").is_err());
+        assert!(with("http://127.0.0.1:1234", "http://10.0.0.2:1234").is_err());
+        assert!(with("ttl_s = 600", "ttl_s = 0").is_err());
+    }
+
+    #[test]
+    fn globs() {
+        assert!(glob("*qwen4-35b-a3b*", "qwen/Qwen4-35B-A3B"));
+        assert!(glob("*qwen4-35b-a3b*", "qwen4-35b-a3b"));
+        assert!(!glob("*qwen4-35b-a3b*", "qwen/qwen3.8-27b"));
+        assert!(glob("a?c", "abc") && !glob("a?c", "ac"));
+        assert!(glob("*", ""));
+    }
+
+    #[test]
+    fn expands_names_it_knows() {
+        let p = |n: &str| (n == "USERPROFILE").then(|| r"C:\Users\me".to_string());
+        assert_eq!(
+            expand(r"%USERPROFILE%\.lmstudio\bin\lms.exe", &p),
+            r"C:\Users\me\.lmstudio\bin\lms.exe"
+        );
+        assert_eq!(expand("%NOPE%\\x", &p), "%NOPE%\\x");
+        assert_eq!(expand("50% off", &p), "50% off");
+    }
+
+    #[test]
+    fn the_list_is_read_with_the_routes_names_and_odd_ids_are_skipped() {
+        let s = LocalSpec::shipped();
+        let body = serde_json::json!({"models": [
+            {"key": "qwen/qwen4-35b-a3b", "size_bytes": 21474836480u64,
+             "loaded_instances": [{"id": "x", "config": {"context_length": 262144}}]},
+            {"key": "qwen/qwen3.8-27b", "size_bytes": 1048576, "loaded_instances": []},
+            {"key": "--evil"},
+            {"key": "two words"},
+            {"name": "no key"}
+        ]});
+        let l = listed(&s.list, &body);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].size_mib, Some(20480));
+        assert!(l[0].loaded);
+        assert_eq!(l[0].loaded_context, Some(262_144));
+        assert!(!l[1].loaded);
+        assert_eq!(l[1].loaded_context, None);
+    }
+}

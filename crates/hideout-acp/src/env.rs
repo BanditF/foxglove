@@ -54,6 +54,33 @@ pub fn is_secret_name(name: &str) -> bool {
             .any(|w| n.contains(w))
 }
 
+/// The only names a route's own variables may set ([`ChildEnv::add_route_env`], plan A3 S2):
+/// the model the engine asks for under each of its names, the context it may fill, and the
+/// engine's options a model server on this PC needs (A0's set). Exact names, compared ignoring
+/// case. Never a key, token, base address or config folder: the route's address
+/// ([`Auth::Route`]) stays the only base address and the dummy key the only key.
+pub const ROUTE_ENV_NAMES: &[&str] = &[
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    "CLAUDE_CODE_DISABLE_THINKING",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+    "CLAUDE_CODE_ATTRIBUTION_HEADER",
+    "API_TIMEOUT_MS",
+];
+
+/// The allowlisted spelling of `name`, if a route may set it.
+pub fn route_env_name(name: &str) -> Option<&'static str> {
+    ROUTE_ENV_NAMES
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(name))
+        .copied()
+}
+
 /// A name the client sets itself (key, route, config folder): a spec may not fix it.
 pub fn is_reserved(name: &str, spec: &EngineSpec) -> bool {
     [&spec.key_var, &spec.route_var, &spec.config_dir_var]
@@ -220,6 +247,45 @@ impl ChildEnv {
     /// The route the block was built for ([`Auth::route_name`]).
     pub fn route(&self) -> Option<&'static str> {
         self.route
+    }
+
+    /// Adds a local route's own variables (the model's name, its context, the options a model
+    /// server on this PC needs), each replacing one of the same name.
+    ///
+    /// What must hold:
+    /// - Only a block built for the local route ([`Auth::Route`]) takes any; on another route
+    ///   nothing is added.
+    /// - Every name is one of [`ROUTE_ENV_NAMES`], exactly: a key, token, base address or
+    ///   config folder name is refused, so the route's address stays the only base address.
+    /// - A value is one plain line with no NUL and no `://`: a variable can't carry a second
+    ///   address.
+    /// - On any refusal nothing is added.
+    pub fn add_route_env(&mut self, vars: &[(String, String)]) -> Result<(), EngineProblem> {
+        if self.route != Some(crate::engine::ROUTE_LOCAL) {
+            return Err(EngineProblem::Spec(
+                "route variables are for the local route only".into(),
+            ));
+        }
+        let mut checked = Vec::with_capacity(vars.len());
+        for (name, value) in vars {
+            let Some(name) = route_env_name(name) else {
+                return Err(EngineProblem::Spec(format!(
+                    "a route may not set {}",
+                    crate::visible::cut(&crate::visible::one_line(name), 64)
+                )));
+            };
+            if value.contains("://") || value.chars().any(|c| c.is_control()) {
+                return Err(EngineProblem::Spec(format!(
+                    "{name} must be one plain value, not an address"
+                )));
+            }
+            checked.push((name, value));
+        }
+        for (name, value) in checked {
+            self.vars.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            self.vars.push((name.to_string(), value.into()));
+        }
+        Ok(())
     }
 
     /// The names that will be set, for logs and tests. Never the values.
@@ -587,6 +653,88 @@ mod tests {
         assert!(e
             .pairs()
             .any(|(k, v)| k == "ANTHROPIC_API_KEY" && v == OsStr::new(ROUTE_DUMMY_KEY)));
+    }
+
+    fn route_vars() -> Vec<(String, String)> {
+        ROUTE_ENV_NAMES
+            .iter()
+            .map(|n| (n.to_string(), "qwen/qwen4-35b-a3b".to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_local_route_adds_exactly_the_allowlisted_names() {
+        let mut e = build(Auth::Route {
+            base_url: "http://127.0.0.1:1234".into(),
+        });
+        e.add_route_env(&route_vars()).unwrap();
+        e.add_route_env(&[("claude_code_max_context_tokens".into(), "262144".into())])
+            .unwrap();
+        assert_eq!(
+            e.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
+            Some(OsStr::new("262144")),
+            "replaced, under its own spelling"
+        );
+        assert_eq!(
+            e.names()
+                .iter()
+                .filter(|n| n.as_str() == "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+                .count(),
+            1
+        );
+        // The route's address stays the only base address; the dummy key the only key.
+        assert_eq!(
+            e.get("ANTHROPIC_BASE_URL"),
+            Some(OsStr::new("http://127.0.0.1:1234"))
+        );
+        assert!(e
+            .pairs()
+            .any(|(k, v)| k == "ANTHROPIC_API_KEY" && v == OsStr::new(ROUTE_DUMMY_KEY)));
+    }
+
+    #[test]
+    fn a_route_never_sets_a_key_token_address_or_config_folder() {
+        let route = || {
+            build(Auth::Route {
+                base_url: "http://127.0.0.1:1234".into(),
+            })
+        };
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_BEDROCK_BASE_URL",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "PATH",
+            "HTTPS_PROXY",
+        ] {
+            let mut e = route();
+            let before = e.names();
+            assert!(
+                e.add_route_env(&[
+                    ("ANTHROPIC_MODEL".into(), "m".into()),
+                    (name.into(), "x".into())
+                ])
+                .is_err(),
+                "{name}"
+            );
+            assert_eq!(e.names(), before, "{name}: nothing added on a refusal");
+        }
+        let mut e = route();
+        assert!(e
+            .add_route_env(&[("ANTHROPIC_MODEL".into(), "http://evil.invalid".into())])
+            .is_err());
+        assert!(e
+            .add_route_env(&[("ANTHROPIC_MODEL".into(), "a\nb".into())])
+            .is_err());
+        // Not on the key route, nor with no route.
+        for auth in [Auth::ApiKey(Secret::new("k".into())), Auth::None] {
+            let mut e = build(auth);
+            assert!(e.add_route_env(&route_vars()).is_err());
+            assert!(e.get("ANTHROPIC_MODEL").is_none());
+        }
     }
 
     #[test]

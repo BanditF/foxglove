@@ -22,19 +22,19 @@ pub const SHOWN_COMMAND: usize = 300;
 /// The most characters of one reply's text in the tree (the hub's node text cap is 16 KiB).
 pub const SHOWN_REPLY: usize = 12_000;
 
-fn node(kind: &str, id: impl Into<String>, props: Value) -> Value {
+pub(crate) fn node(kind: &str, id: impl Into<String>, props: Value) -> Value {
     json!({"type": kind, "id": id.into(), "props": props})
 }
 
-fn label(id: impl Into<String>, text: impl Into<String>) -> Value {
+pub(crate) fn label(id: impl Into<String>, text: impl Into<String>) -> Value {
     node("label", id, json!({"text": text.into()}))
 }
 
-fn toned(id: impl Into<String>, text: impl Into<String>, tone: &str) -> Value {
+pub(crate) fn toned(id: impl Into<String>, text: impl Into<String>, tone: &str) -> Value {
     node("label", id, json!({"text": text.into(), "tone": tone}))
 }
 
-fn button(id: impl Into<String>, words: impl Into<String>) -> Value {
+pub(crate) fn button(id: impl Into<String>, words: impl Into<String>) -> Value {
     node(
         "button",
         id,
@@ -42,7 +42,7 @@ fn button(id: impl Into<String>, words: impl Into<String>) -> Value {
     )
 }
 
-fn with_children(mut n: Value, children: Vec<Value>) -> Value {
+pub(crate) fn with_children(mut n: Value, children: Vec<Value>) -> Value {
     n["children"] = Value::Array(children);
     n
 }
@@ -54,7 +54,10 @@ pub const STATUS: &str = "wb-state";
 pub fn status(c: &Conversation) -> (String, &'static str) {
     let waiting = c.thread.waiting();
     match c.phase {
-        Phase::Starting => (format!("Starting {}…", c.engine), "active"),
+        Phase::Starting => match &c.preparing {
+            Some(step) => (step.clone(), "active"),
+            None => (format!("Starting {}…", c.engine), "active"),
+        },
         Phase::Closed => (
             "Closed to save memory. Send a message to pick it up again.".into(),
             "off",
@@ -188,10 +191,107 @@ pub fn failure_words(f: &Failure, engine: &str) -> String {
             "{engine} wouldn't switch to the model this conversation runs on, so your message \
              wasn't sent. Press Retry. If it fails again, open Engines and press Test."
         ),
+        // The local route (plan A3 §4.2 F). Names come from the route's data.
+        Failure::GpuReserved {
+            during_reply: false,
+        } => format!(
+            "The GPU is set aside for a game, so {engine} can't run on this PC now. Press \
+             Release GPU reservation in the tray menu, then press Retry."
+        ),
+        Failure::GpuReserved { during_reply: true } => "The GPU was set aside for a game, so \
+             this reply stopped. Nothing was lost. Press Retry after the game."
+            .into(),
+        Failure::ServerMissing { server } => {
+            let server = shown_name(server);
+            format!(
+                "{engine} runs on this PC through {server}, and it isn't installed. Install it, \
+                 then press Retry."
+            )
+        }
+        Failure::ServerDown { server } => {
+            let server = shown_name(server);
+            format!(
+                "{server}'s server isn't running. Start it in {server}, or set it to start at login, then press Retry."
+            )
+        }
+        Failure::ToolMissing { server } => {
+            let server = shown_name(server);
+            format!(
+                "{server}'s command-line tool isn't on this PC. Reinstall {server}, then press Retry."
+            )
+        }
+        Failure::ModelMissing { model, server } => format!(
+            "{} isn't on this PC. Download it in {}, then press Retry.",
+            shown_name(model),
+            shown_name(server)
+        ),
+        Failure::NoFit {
+            model,
+            need_mib,
+            free_mib,
+        } => format!(
+            "{} needs about {} GB of graphics memory and {} GB is free. Close what uses the GPU, \
+             then press Retry.",
+            shown_name(model),
+            gigabytes(*need_mib, true),
+            gigabytes(*free_mib, false)
+        ),
+        Failure::LoadFailed { model, server } => {
+            let server = shown_name(server);
+            format!(
+                "{server} couldn't load {}. Press Retry. If it fails again, restart {server}.",
+                shown_name(model)
+            )
+        }
+        Failure::LoadTimedOut {
+            model,
+            server,
+            limit_s,
+        } => format!(
+            "{} didn't load within {}. Press Retry. If it fails again, restart {}.",
+            shown_name(model),
+            duration_words(*limit_s),
+            shown_name(server)
+        ),
+        Failure::GpuBusy => {
+            "Another AI job is still using the GPU. Press Retry in a minute.".into()
+        }
         Failure::Other(why) => format!(
             "{engine} stopped with an error: {}. Press Retry.",
             visible::cut(why, 300)
         ),
+    }
+}
+
+/// A name from the route's data or the server's list (a server's or a model's), as one plain
+/// line of at most 80 characters.
+pub(crate) fn shown_name(name: &str) -> String {
+    visible::cut(&visible::one_line(name), 80)
+}
+
+/// MiB as GB the way Task Manager counts them, one decimal at most: 28200 -> "27.6" rounded
+/// up, "27.5" down. A need is rounded up and a free amount down, so the two never read alike
+/// when the need is bigger.
+pub(crate) fn gigabytes(mib: u64, up: bool) -> String {
+    let tenths = if up {
+        (mib * 10).div_ceil(1024)
+    } else {
+        mib * 10 / 1024
+    };
+    if tenths.is_multiple_of(10) {
+        format!("{}", tenths / 10)
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
+    }
+}
+
+/// A time limit in words: 240 -> "4 minutes", 90 -> "90 seconds".
+pub(crate) fn duration_words(s: u64) -> String {
+    match s {
+        60 => "1 minute".into(),
+        s if s >= 120 && s.is_multiple_of(60) => format!("{} minutes", s / 60),
+        1 => "1 second".into(),
+        s => format!("{s} seconds"),
     }
 }
 
@@ -464,6 +564,9 @@ pub fn page(c: &Conversation) -> Value {
         }
     }
     kids.extend(notice(c));
+    if let Some(note) = &c.route_note {
+        kids.push(toned("wb-route-note", note.clone(), "off"));
+    }
     let (words, tone) = status(c);
     kids.push(node(
         "value",

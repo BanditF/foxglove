@@ -62,6 +62,10 @@ OPEN = {
         "the test-only fake ACP agent echoing its own *_KEY values for the key canary test; acts on none",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'echo_env'):
         "the test-only fake ACP agent writing its own variable names to stderr for the canary test",
+    ('crates/hideout-workbench/src/route_local/real.rs', 'new'):
+        "expands %NAME% in the local route's tool path (routes/local.toml); reads no switch",
+    ('crates/hideout-workbench/src/route_local/tool.rs', 'run'):
+        "copies only the fixed WINDOWS_VARS list into the model server tool's block; reads no switch",
     ('crates/hideout/src/find_installed.rs', 'env'):
         'system folder variables for finding installed programs; no switch',
 }
