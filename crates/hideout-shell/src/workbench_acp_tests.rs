@@ -3,7 +3,8 @@
 //! `hideout-workbench` builds them (`hideout-panels/tests/vectors/workbench-acp.json`, written by
 //! that crate's `tests/vectors.rs` from A0's real transcript): the engine's state (Starting,
 //! Compacting…, Waiting for you), the context line with and without a reading, cost only on
-//! the key route, the line after the engine left its mode by itself, expired and waiting cards
+//! the key route, the line after the engine left its mode or the route's model by itself (and
+//! Send paused when it won't go back), expired and waiting cards
 //! with cleaned diff, command and plan text. Through the real frame code with a mock feed,
 //! window-free; the review pictures at 100% and 150% in both themes go to `HIDEOUT_REVIEW_DIR`
 //! (files `acp-w2-*.png`).
@@ -55,7 +56,7 @@ fn buttons(node: &Value, out: &mut Vec<String>) {
 #[test]
 fn the_acp_pages_are_taken_and_say_what_they_carry() {
     let pages = names();
-    assert_eq!(pages.len(), 10, "{pages:?}");
+    assert_eq!(pages.len(), 11, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());

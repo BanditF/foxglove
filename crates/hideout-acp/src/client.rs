@@ -47,6 +47,9 @@ pub enum EngineEvent {
     /// The engine moved a session out of its safe mode (or the user's pick) by itself. The
     /// session gets no prompt until [`Engine::reapply_safe`] or [`Engine::set_mode`] succeeds.
     ModeLeft { session: String, mode: String },
+    /// The engine moved a session to a model its route doesn't offer, by itself (a `/model`
+    /// command, say). The session gets no prompt until [`Engine::set_model`] succeeds.
+    ModelLeft { session: String, model: String },
     /// A line the engine wrote to stderr, key-shaped words masked.
     Stderr(String),
     /// The connection ended (the engine exited, closed its pipes, or broke the protocol, for
@@ -68,8 +71,9 @@ pub enum CallError {
     /// The session is not in its safe mode (the engine refused `session/set_mode`, or it was
     /// never set): no prompt goes to it.
     ModeNotSet,
-    /// The session's model is not one its route serves (the engine offers none, refused the
-    /// pin, or the pick is not offered on this route): no prompt goes to it.
+    /// The session's model is not one its route serves (the engine lists no model on a route
+    /// with a rule, offers none the route serves, refused the pin or didn't confirm it, or the
+    /// pick is not offered on this route): no prompt goes to it.
     ModelNotSet,
 }
 
@@ -342,7 +346,9 @@ impl Engine {
                 .map_err(StartError::Io)?,
         );
         let limits = start.limits;
-        let shared = Arc::new(Shared::new(safe_mode, limits.permission));
+        let mut shared = Shared::new(safe_mode, limits.permission);
+        shared.route = route.clone();
+        let shared = Arc::new(shared);
         let (tx, rx) = fmpsc::unbounded::<Cmd>();
         let conn = Conn {
             transport: ByteStreams::new(
@@ -471,8 +477,9 @@ impl Engine {
         self.shared.sessions().insert(
             opened.session.clone(),
             SessionState {
-                // A route with a rule holds prompts until its model is set (pin_model).
-                model_ok: self.route.is_none() || opened.models.is_none(),
+                // A route with a rule holds prompts until its model is set (pin_model); with
+                // no model list to check, it holds them for good (fails closed).
+                model_ok: !self.route.as_ref().is_some_and(|r| r.has_rule()),
                 ..SessionState::opened(opened.modes.as_ref().and_then(|m| m.config_id.clone()))
             },
         );
@@ -507,8 +514,17 @@ impl Engine {
     /// mode, the session's model is set to the route's pin (or, with a filter, kept when
     /// allowed, else the first allowed one), and `opened.models` lists only what the route
     /// allows. Until that succeeds the session gets no prompt ([`CallError::ModelNotSet`]).
+    /// A route with a rule and an engine that lists no models is refused too: nothing could
+    /// be checked. The route's `model_name` says which field names the models it shows.
     fn pin_model(&self, opened: &mut Opened) -> Result<(), CallError> {
-        let (Some(rule), Some(models)) = (self.route.as_ref(), opened.models.as_mut()) else {
+        let Some(rule) = self.route.as_ref() else {
+            return Ok(());
+        };
+        let Some(models) = opened.models.as_mut() else {
+            if rule.has_rule() {
+                log::warn!("acp: the engine lists no models; this route needs one of its own");
+                return Err(CallError::ModelNotSet);
+            }
             return Ok(());
         };
         let ids = models.available.iter().map(|(id, _)| id.as_str());
@@ -521,13 +537,18 @@ impl Engine {
             models.current = id;
         }
         *models = models.only(rule);
+        if let (Some(field), Some(opts)) = (&rule.model_name, opened.raw.get("configOptions")) {
+            models.named_by(opts, "model", field);
+        }
         if let Some(st) = self.shared.sessions().get_mut(&opened.session) {
             st.model_ok = true;
         }
         Ok(())
     }
 
-    /// Sets the session's model config option to `id` and checks the answer lists it.
+    /// Sets the session's model config option to `id` and checks the answer lists it as
+    /// current. An answer without the model option (ACP v1 always sends them) is not a
+    /// confirmation.
     fn send_model(
         &self,
         session: &str,
@@ -546,7 +567,6 @@ impl Engine {
             .map(|m| m.current);
         match (r, now) {
             (Ok(_), Some(cur)) if cur == id => Ok(()),
-            (Ok(_), None) => Ok(()),
             (r, now) => {
                 log::warn!(
                     "acp: the engine refused model {id:?}: {:?} {now:?}",
@@ -557,13 +577,19 @@ impl Engine {
         }
     }
 
-    /// The user picked model `id`. Refused ([`CallError::ModelNotSet`]) when the session's
+    /// The user picked model `id`, or the app sets the session's model again after
+    /// [`EngineEvent::ModelLeft`]. Refused ([`CallError::ModelNotSet`]) when the session's
     /// route doesn't offer it; the session's model stays as it was when the engine refuses.
+    /// Once the engine confirms it, the session may get prompts again.
     pub fn set_model(&self, session: &str, config_id: &str, id: &str) -> Result<(), CallError> {
         if self.route.as_ref().is_some_and(|r| !r.allows(id)) {
             return Err(CallError::ModelNotSet);
         }
-        self.send_model(session, Some(config_id), id)
+        self.send_model(session, Some(config_id), id)?;
+        if let Some(st) = self.shared.sessions().get_mut(session) {
+            st.model_ok = true;
+        }
+        Ok(())
     }
 
     /// Sends a mode change the way the session's modes came (config option, else the legacy

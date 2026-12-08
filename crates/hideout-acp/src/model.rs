@@ -542,7 +542,20 @@ impl ApprovalOption {
         match self.kind {
             OptionKind::AllowOnce => "Allow".into(),
             OptionKind::RejectOnce => "Deny".into(),
-            _ => crate::visible::one_line(&self.name),
+            _ => self.engine_label(),
+        }
+    }
+
+    /// The engine's own name for the option, as one line (a plan card: "Yes, and manually
+    /// approve edits", "No, keep planning"). An empty name falls back to [`Self::label`]'s.
+    pub fn engine_label(&self) -> String {
+        let name = crate::visible::cut(&crate::visible::one_line(self.name.trim()), SHOWN_LINE);
+        if !name.is_empty() {
+            return name;
+        }
+        match self.kind {
+            OptionKind::AllowOnce | OptionKind::AllowAlways => "Allow".into(),
+            _ => "Deny".into(),
         }
     }
 }
@@ -711,6 +724,30 @@ impl Modes {
         crate::visible::cut(&crate::visible::one_line(name), SHOWN_LINE)
     }
 
+    /// The choices of `category` renamed by their `field` (`description`) where they have one,
+    /// from the same config options (a route's [`crate::engine::RouteSpec::model_name`]).
+    pub fn named_by(&mut self, opts: &Value, category: &str, field: &str) {
+        let Some(o) = opts.as_array().and_then(|a| {
+            a.iter()
+                .find(|o| o.get("category").and_then(Value::as_str) == Some(category))
+        }) else {
+            return;
+        };
+        let Some(options) = o.get("options").and_then(Value::as_array) else {
+            return;
+        };
+        for (id, name) in self.available.iter_mut() {
+            let named = options
+                .iter()
+                .find(|x| x.get("value").and_then(Value::as_str) == Some(id.as_str()))
+                .map(|x| str_of(x, field))
+                .filter(|n| !n.trim().is_empty());
+            if let Some(n) = named {
+                *name = n;
+            }
+        }
+    }
+
     /// Only the choices `rule` allows (a route's models).
     pub fn only(&self, rule: &crate::engine::RouteSpec) -> Modes {
         Modes {
@@ -752,14 +789,13 @@ pub enum Failure {
     /// The engine refused to pick the conversation up.
     ResumeRefused,
     /// The engine would not switch the session to its safe mode, so nothing was sent. Words
-    /// (plan §5 style): "Claude Agent couldn't switch this conversation to ask before it acts,
-    /// so your message wasn't sent. Press Retry; if it keeps failing, ask On-call to check the
-    /// engine."
+    /// (plan §5 style): "Claude couldn't switch this conversation to ask before it acts, so
+    /// your message wasn't sent. Press Retry. If it fails again, open Engines and press Test."
     ModeNotSet,
-    /// The engine would not use a model this route serves (a route's pin or filter), so
-    /// nothing was sent. Words: "Claude Agent couldn't switch to a model that runs here, so
-    /// your message wasn't sent. Press Retry; if it keeps failing, ask On-call to check the
-    /// engine."
+    /// The engine would not use a model this route serves (a route's pin or filter, or it
+    /// lists no model to check), so nothing was sent. Words: "Claude wouldn't switch to the
+    /// model this conversation runs on, so your message wasn't sent. Press Retry. If it fails
+    /// again, open Engines and press Test."
     ModelNotSet,
     /// Anything else, with the engine's message (shown as text only).
     Other(String),

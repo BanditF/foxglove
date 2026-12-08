@@ -21,6 +21,10 @@ pub struct EngineSpec {
     pub id: String,
     /// What the user sees ("Claude Agent").
     pub name: String,
+    /// What a conversation calls it in sentences ("Claude is working"), when shorter than
+    /// [`EngineSpec::name`]. See [`EngineSpec::short`].
+    #[serde(default)]
+    pub short_name: Option<String>,
     /// The engine's own version.
     pub version: String,
     /// The program, relative to the install folder.
@@ -97,6 +101,11 @@ pub struct RouteSpec {
     /// A local model's are priced at Anthropic's rates (A0: $6.94 for a local run), so false.
     #[serde(default)]
     pub cost: bool,
+    /// Which field of the engine's model choice names the model on this route: `"name"` (when
+    /// not set) or `"description"`. Local: the engine calls the server's model "Default
+    /// (recommended)" and puts its real name ("qwen/qwen4-35b-a3b[1m]") in the description.
+    #[serde(default)]
+    pub model_name: Option<String>,
 }
 
 /// The engine offers no model a route serves.
@@ -107,6 +116,12 @@ impl RouteSpec {
     /// Whether this route may offer model `id`.
     pub fn allows(&self, id: &str) -> bool {
         self.models.is_empty() || self.models.iter().any(|m| m == id)
+    }
+
+    /// Whether this route restricts models at all (a list or a pin). A route with a rule
+    /// fails closed: a session with no model choice to check gets no prompt.
+    pub fn has_rule(&self) -> bool {
+        !self.models.is_empty() || self.pin.is_some()
     }
 
     /// The model a session showing `available` (ids) with `current` must be switched to, if
@@ -214,6 +229,11 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 impl EngineSpec {
+    /// The name a conversation uses in its sentences: `short_name`, else `name`.
+    pub fn short(&self) -> &str {
+        self.short_name.as_deref().unwrap_or(&self.name)
+    }
+
     /// Reads and checks an `engine.toml`.
     pub fn parse(text: &str) -> Result<EngineSpec, EngineProblem> {
         let spec: EngineSpec =
@@ -282,6 +302,11 @@ impl EngineSpec {
                     "routes.{name}: \"{ROUTE_KEY}\" or \"{ROUTE_LOCAL}\""
                 ));
             }
+            if !matches!(r.model_name.as_deref(), None | Some("name" | "description")) {
+                return spec(format!(
+                    "routes.{name}: model_name is \"name\" or \"description\""
+                ));
+            }
             if let Some(pin) = &r.pin {
                 if !r.allows(pin) {
                     return spec(format!(
@@ -344,6 +369,7 @@ pub(crate) mod tests {
             session_meta: serde_json::Map::new(),
             notes_files: vec![],
             routes: BTreeMap::new(),
+            short_name: None,
         }
     }
 
@@ -383,13 +409,23 @@ pin = "default"
             RouteSpec {
                 models: vec!["default".into()],
                 pin: Some("fable".into()),
-                cost: false,
+                ..RouteSpec::default()
             },
         );
         assert!(bad.check().is_err());
         let mut bad = spec(vec![]);
         bad.routes.insert("cloud".into(), RouteSpec::default());
         assert!(bad.check().is_err());
+        let mut bad = spec(vec![]);
+        bad.routes.insert(
+            ROUTE_LOCAL.into(),
+            RouteSpec {
+                model_name: Some("title".into()),
+                ..RouteSpec::default()
+            },
+        );
+        assert!(bad.check().is_err());
+        assert!(local.has_rule() && !key.has_rule());
     }
 
     #[test]

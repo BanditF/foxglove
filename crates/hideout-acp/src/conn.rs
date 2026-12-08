@@ -118,6 +118,8 @@ pub(crate) struct Shared {
     held: Mutex<HashMap<u64, HeldCard>>,
     next_ticket: AtomicU64,
     pub permission_limit: Duration,
+    /// The start's route rule: a model it doesn't offer, reported by the engine, holds prompts.
+    pub route: Option<crate::engine::RouteSpec>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -132,7 +134,27 @@ impl Shared {
             held: Mutex::default(),
             next_ticket: AtomicU64::new(1),
             permission_limit,
+            route: None,
         }
+    }
+
+    /// The engine reported `session` runs on `model` now. A model its route doesn't offer
+    /// holds the session's prompts until the app sets the model again. Returns true when the
+    /// session left the route's models. Ignored while the model isn't set yet (the pin's
+    /// answer decides, as for modes).
+    fn reported_model(&self, session: &str, model: &str) -> bool {
+        let Some(rule) = self.route.as_ref() else {
+            return false;
+        };
+        let mut all = self.sessions();
+        let Some(st) = all.get_mut(session) else {
+            return false;
+        };
+        if !st.model_ok || rule.allows(model) {
+            return false;
+        }
+        st.model_ok = false;
+        true
     }
 
     pub(crate) fn sessions(&self) -> MutexGuard<'_, HashMap<String, SessionState>> {
@@ -234,6 +256,14 @@ fn reported_mode(update: &Value) -> Option<String> {
     }
 }
 
+/// The model a `config_option_update` reports, if it reports one.
+fn reported_model(update: &Value) -> Option<String> {
+    if update.get("sessionUpdate").and_then(Value::as_str)? != "config_option_update" {
+        return None;
+    }
+    Modes::from_category(update.get("configOptions")?, "model").map(|m| m.current)
+}
+
 /// Everything the connection thread owns.
 pub(crate) struct Conn {
     pub transport: ByteStreams<
@@ -256,13 +286,21 @@ fn on_update(shared: &Shared, events: &mpsc::Sender<EngineEvent>, n: &s::Session
         .to_string();
     let update = v.get("update").cloned().unwrap_or(Value::Null);
     let left = reported_mode(&update).filter(|m| shared.reported(&session, m));
+    let off_route = reported_model(&update).filter(|m| shared.reported_model(&session, m));
     let _ = events.send(EngineEvent::Update {
         session: session.clone(),
         update,
     });
     if let Some(mode) = left {
         log::warn!("acp: the engine moved a session to mode {mode:?} by itself");
-        let _ = events.send(EngineEvent::ModeLeft { session, mode });
+        let _ = events.send(EngineEvent::ModeLeft {
+            session: session.clone(),
+            mode,
+        });
+    }
+    if let Some(model) = off_route {
+        log::warn!("acp: the engine moved a session to model {model:?} by itself");
+        let _ = events.send(EngineEvent::ModelLeft { session, model });
     }
 }
 
@@ -521,6 +559,26 @@ mod tests {
             "a switch's answer decides, not older reports"
         );
         assert_eq!(mode(&s), ModeState::Switching("plan".into()));
+    }
+
+    #[test]
+    fn a_model_off_the_route_holds_prompts_once() {
+        let mut s = shared_with(ModeState::Safe);
+        s.route = Some(crate::engine::RouteSpec {
+            models: vec!["default".into()],
+            pin: Some("default".into()),
+            ..Default::default()
+        });
+        assert!(!s.reported_model("s", "default"));
+        assert!(s.reported_model("s", "fable"), "left the route by itself");
+        assert!(!s.sessions()["s"].may_prompt());
+        assert!(!s.reported_model("s", "opus"), "already held: said once");
+        let cfg = json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "fable", "options": []}]});
+        assert_eq!(reported_model(&cfg), Some("fable".into()));
+        assert_eq!(reported_mode(&cfg), None);
+        let no_route = shared_with(ModeState::Safe);
+        assert!(!no_route.reported_model("s", "fable"));
     }
 
     #[test]

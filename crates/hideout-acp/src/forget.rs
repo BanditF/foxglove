@@ -125,7 +125,8 @@ pub enum Scope<'a> {
 /// Why nothing (more) was removed.
 #[derive(Debug)]
 pub enum ForgetError {
-    /// The config folder is relative or the user's own Claude folder.
+    /// The config folder is relative, not a plain drive path, or the user's own Claude folder
+    /// (as given or as it really is).
     NotEngineFolder,
     /// A path that would be removed is a link, or resolves outside `<config>\projects`.
     Outside(PathBuf),
@@ -179,33 +180,99 @@ fn remove_in(inside: &Path, target: &Path, removed: &mut Vec<PathBuf>) -> Result
     Ok(())
 }
 
+/// Whether folders `a` and `b` share one project folder in the engine's config folder: their
+/// keys are the same, ignoring case (`C:\dev\fox den` and `C:\dev\fox-den` do), or both are
+/// long and share the cut prefix. The Workbench asks this, not whether the paths are equal,
+/// to know whether another conversation still uses a project folder.
+pub fn same_project(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| sanitize(&real_path(p).to_string_lossy()).to_ascii_lowercase();
+    let (a, b) = (key(a), key(b));
+    if a.len() > MAX_KEY && b.len() > MAX_KEY {
+        return a[..MAX_KEY] == b[..MAX_KEY];
+    }
+    a == b
+}
+
+/// What was removed before a forget stopped, and why it stopped.
+#[derive(Debug)]
+pub struct Stopped {
+    /// Removed before the error: a delete that stopped half way says so.
+    pub removed: Vec<PathBuf>,
+    pub error: ForgetError,
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({} removed first)", self.error, self.removed.len())
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// Whether project folder `dir` holds the transcript of a session other than `session`.
+fn holds_others(dir: &Path, session: &str) -> Result<bool, ForgetError> {
+    let entries = std::fs::read_dir(dir).map_err(|e| ForgetError::Io(dir.to_path_buf(), e))?;
+    Ok(entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.strip_suffix(".jsonl")
+            .is_some_and(|id| is_session_id(id) && !id.eq_ignore_ascii_case(session))
+    }))
+}
+
 /// Forgets what the engine keeps of a conversation in folder `cwd`, in its config folder
 /// `config_dir` (the `CLAUDE_CONFIG_DIR` the engine ran with). `parent` reads this process's
 /// variables, to refuse the user's own Claude folders as `config_dir`.
 ///
-/// What must hold: nothing outside `config_dir\projects` is removed. The config folder must be
-/// absolute and not the user's own Claude folder; `projects` and every folder or file removed
-/// must be a plain entry (no link or junction) whose real parent is `projects`' real path.
-/// A long folder's key matched only by its prefix loses its session files, never the whole
-/// folder (another long folder may share it). Returns what was removed; nothing there is no
-/// error.
+/// What must hold: nothing outside `config_dir\projects` is removed, and nothing of another
+/// folder's conversations.
+/// - The config folder passes [`crate::env::check_config_dir`] (absolute, a plain drive path
+///   with no `.` or `..`, not the user's own Claude folder as given or as it really is).
+/// - `projects` is a plain folder whose real parent is the config folder's real path: no link
+///   or junction anywhere between them.
+/// - Every folder or file removed is a plain entry (no link or junction) whose real parent is
+///   `projects`' real path (or the project folder's).
+/// - The whole project folder goes only for [`Scope::Folder`] on an exact key match that holds
+///   no other session's transcript. Folders whose names share a key (`fox den`, `fox-den`)
+///   share the project folder; then, and for a long folder matched by its prefix, only the
+///   session's own files go.
+///
+/// Returns what was removed (nothing there is no error); when it stops, what it removed
+/// before ([`Stopped`]).
 pub fn forget(
     config_dir: &Path,
     cwd: &Path,
     scope: Scope<'_>,
     parent: impl Fn(&str) -> Option<OsString>,
-) -> Result<Vec<PathBuf>, ForgetError> {
+) -> Result<Vec<PathBuf>, Stopped> {
+    let mut removed = Vec::new();
+    match forget_into(config_dir, cwd, scope, parent, &mut removed) {
+        Ok(()) => Ok(removed),
+        Err(error) => Err(Stopped { removed, error }),
+    }
+}
+
+fn forget_into(
+    config_dir: &Path,
+    cwd: &Path,
+    scope: Scope<'_>,
+    parent: impl Fn(&str) -> Option<OsString>,
+    removed: &mut Vec<PathBuf>,
+) -> Result<(), ForgetError> {
     crate::env::check_config_dir(config_dir, &parent).map_err(|_| ForgetError::NotEngineFolder)?;
+    let real_cfg = real_path(config_dir);
     let projects = config_dir.join("projects");
     let meta = match std::fs::symlink_metadata(&projects) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(ForgetError::Io(projects, e)),
     };
     if is_link(&meta) || !meta.is_dir() {
         return Err(ForgetError::Outside(projects));
     }
     let root = real_path(&projects);
+    if root.parent() != Some(real_cfg.as_path()) {
+        return Err(ForgetError::Outside(projects));
+    }
     let given = cwd.to_string_lossy().into_owned();
     let real = real_path(cwd).to_string_lossy().into_owned();
     let mut found: Vec<(PathBuf, Match)> = Vec::new();
@@ -220,15 +287,17 @@ pub fn forget(
             found.push((root.join(&name), m));
         }
     }
-    let mut removed = Vec::new();
     for (dir, m) in found {
         let session = match scope {
-            Scope::Folder { .. } if m == Match::Exact => {
-                remove_in(&root, &dir, &mut removed)?;
-                continue;
-            }
             Scope::Folder { session } | Scope::Session(session) => session,
         };
+        let whole = matches!(scope, Scope::Folder { .. })
+            && m == Match::Exact
+            && !holds_others(&dir, session)?;
+        if whole {
+            remove_in(&root, &dir, removed)?;
+            continue;
+        }
         // Only a session id names files: anything else (a path, "..") removes nothing.
         if !is_session_id(session) {
             continue;
@@ -239,10 +308,10 @@ pub fn forget(
         {
             return Err(ForgetError::Outside(dir));
         }
-        remove_in(&inside, &dir.join(format!("{session}.jsonl")), &mut removed)?;
-        remove_in(&inside, &dir.join(session), &mut removed)?;
+        remove_in(&inside, &dir.join(format!("{session}.jsonl")), removed)?;
+        remove_in(&inside, &dir.join(session), removed)?;
     }
-    Ok(removed)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -251,13 +320,9 @@ mod tests {
 
     #[test]
     fn keys_match_what_the_engine_wrote_in_a0() {
-        // A0's own config folders (review\workbench\a0-run-20261207-1715\s1-config\projects).
-        assert_eq!(
-            project_key(
-                r"C:\Users\fuchs\splitkeeb\review\workbench\a0-run-20261207-1715\s1-work\proj"
-            ),
-            "C--Users-fuchs-splitkeeb-review-workbench-a0-run-20261207-1715-s1-work-proj"
-        );
+        // A0's own config folders (s1-config\projects), the run folder written as C:\a0 as in
+        // tests/a0: the engine named `<run>\s1-work\proj` `<run key>-s1-work-proj`.
+        assert_eq!(project_key(r"C:\a0\s1-work\proj"), "C--a0-s1-work-proj");
         assert_eq!(project_key(r"C:\dev\fox den"), "C--dev-fox-den");
         // UTF-16 code units: é is one dash, an emoji two.
         assert_eq!(project_key("C:\\caf\u{e9}"), "C--caf-");
@@ -342,7 +407,9 @@ mod tests {
         assert_eq!(gone.len(), 2, "{gone:?}");
         assert!(!mine.join(format!("{ID}.jsonl")).exists() && !mine.join(ID).exists());
         assert!(mine.join(format!("{OTHER}.jsonl")).exists() && mine.join("memory").exists());
-        let gone = forget(&config, &work, Scope::Folder { session: ID }, none).unwrap();
+        // The last conversation: the whole folder, once no other transcript is in it.
+        std::fs::remove_file(mine.join(format!("{OTHER}.jsonl"))).unwrap();
+        let gone = forget(&config, &work, Scope::Folder { session: OTHER }, none).unwrap();
         assert_eq!(gone, vec![mine.clone()]);
         assert!(!mine.exists());
         assert!(
@@ -368,31 +435,202 @@ mod tests {
     }
 
     #[test]
+    fn folders_sharing_a_key_keep_each_others_history() {
+        let d = scratch("collide");
+        let (config, den, dash) = (d.join("config"), d.join("fox den"), d.join("fox-den"));
+        let other = d.join("fox-cub");
+        for w in [&den, &dash, &other] {
+            std::fs::create_dir_all(w).unwrap();
+        }
+        assert!(same_project(&den, &dash), "one project folder for both");
+        assert!(!same_project(&den, &other));
+        let shared = config
+            .join("projects")
+            .join(project_key(&real_path(&den).to_string_lossy()));
+        std::fs::create_dir_all(shared.join("memory")).unwrap();
+        std::fs::write(shared.join(format!("{ID}.jsonl")), "{}").unwrap();
+        std::fs::write(shared.join(format!("{OTHER}.jsonl")), "{}").unwrap();
+        // The last conversation on `fox den` while `fox-den` still has one: only its own files.
+        let gone = forget(&config, &den, Scope::Folder { session: ID }, none).unwrap();
+        assert_eq!(gone, vec![shared.join(format!("{ID}.jsonl"))]);
+        assert!(shared.join(format!("{OTHER}.jsonl")).exists() && shared.join("memory").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn refused(r: Result<Vec<PathBuf>, Stopped>) -> bool {
+        matches!(
+            r,
+            Err(Stopped {
+                error: ForgetError::NotEngineFolder,
+                ..
+            })
+        )
+    }
+
+    #[test]
     fn the_users_own_claude_folder_and_relative_folders_are_refused() {
         let d = scratch("refuse");
         let home = d.join("home");
         let theirs = home.join(".claude");
         std::fs::create_dir_all(theirs.join("projects").join("C--w")).unwrap();
         let parent = |n: &str| (n == "USERPROFILE").then(|| home.clone().into_os_string());
-        assert!(matches!(
-            forget(
-                &theirs,
-                Path::new(r"C:\w"),
-                Scope::Folder { session: ID },
-                parent
-            ),
-            Err(ForgetError::NotEngineFolder)
-        ));
+        let w = Path::new(r"C:\w");
+        assert!(refused(forget(
+            &theirs,
+            w,
+            Scope::Folder { session: ID },
+            parent
+        )));
+        // `..` that lands in it (review 1758, M1).
+        let around = d.join("x").join("..").join("home").join(".claude");
+        std::fs::create_dir_all(d.join("x")).unwrap();
+        assert!(refused(forget(
+            &around,
+            w,
+            Scope::Folder { session: ID },
+            parent
+        )));
+        assert!(refused(forget(
+            &around,
+            w,
+            Scope::Folder { session: ID },
+            none
+        )));
         assert!(theirs.join("projects").join("C--w").exists());
-        assert!(matches!(
-            forget(
-                Path::new("config"),
-                Path::new(r"C:\w"),
-                Scope::Session(ID),
-                none
-            ),
-            Err(ForgetError::NotEngineFolder)
-        ));
+        assert!(refused(forget(
+            Path::new("config"),
+            w,
+            Scope::Session(ID),
+            none
+        )));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Makes `link` a junction to `target` (no admin right needed, unlike a symbolic link).
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+        const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+        std::fs::create_dir(link).unwrap();
+        let target = real_path(target);
+        let sub: Vec<u16> = format!(r"\??\{}", target.display())
+            .encode_utf16()
+            .collect();
+        let print: Vec<u16> = target.as_os_str().encode_wide().collect();
+        let mut names = sub.clone();
+        names.push(0);
+        names.extend(&print);
+        names.push(0);
+        let mut buf = Vec::new();
+        buf.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        buf.extend(((8 + names.len() * 2) as u16).to_le_bytes());
+        buf.extend(0u16.to_le_bytes());
+        buf.extend(0u16.to_le_bytes());
+        buf.extend(((sub.len() * 2) as u16).to_le_bytes());
+        buf.extend((((sub.len() + 1) * 2) as u16).to_le_bytes());
+        buf.extend(((print.len() * 2) as u16).to_le_bytes());
+        for u in names {
+            buf.extend(u.to_le_bytes());
+        }
+        let wide: Vec<u16> = link.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: a handle opened here and closed below; the buffers outlive the calls.
+        unsafe {
+            let h = CreateFileW(
+                wide.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            );
+            assert!(
+                h != INVALID_HANDLE_VALUE,
+                "{}",
+                std::io::Error::last_os_error()
+            );
+            let mut got = 0u32;
+            let ok = DeviceIoControl(
+                h,
+                FSCTL_SET_REPARSE_POINT,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut got,
+                std::ptr::null_mut(),
+            );
+            let err = std::io::Error::last_os_error();
+            CloseHandle(h);
+            assert!(ok != 0, "junction: {err}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_onto_the_users_claude_folder_is_refused() {
+        let d = scratch("junction");
+        let home = d.join("home");
+        let theirs = home.join(".claude");
+        let key = project_key(r"C:\w");
+        std::fs::create_dir_all(theirs.join("projects").join(&key)).unwrap();
+        let parent = |n: &str| (n == "USERPROFILE").then(|| home.clone().into_os_string());
+        let w = Path::new(r"C:\w");
+        // The config folder itself a junction to it.
+        let cfg = d.join("engine-claude");
+        junction(&cfg, &theirs);
+        assert!(
+            cfg.join("projects").join(&key).exists(),
+            "the junction works"
+        );
+        assert!(refused(forget(
+            &cfg,
+            w,
+            Scope::Folder { session: ID },
+            parent
+        )));
+        // A junction one level above the config folder.
+        let above = d.join("engine-home");
+        junction(&above, &home);
+        let cfg2 = above.join(".claude");
+        assert!(refused(forget(
+            &cfg2,
+            w,
+            Scope::Folder { session: ID },
+            parent
+        )));
+        assert!(
+            theirs.join("projects").join(&key).exists(),
+            "nothing of theirs removed"
+        );
+        // A junction to a folder that is the engine's own still works.
+        let own = d.join("own");
+        std::fs::create_dir_all(own.join("projects").join(&key)).unwrap();
+        let cfg3 = d.join("engine-own");
+        junction(&cfg3, &own);
+        let gone = forget(&cfg3, w, Scope::Folder { session: ID }, parent).unwrap();
+        assert_eq!(gone.len(), 1);
+        // A delete that stops half way says what it removed first.
+        let proj = own.join("projects").join(&key);
+        let elsewhere = d.join("elsewhere");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(proj.join(format!("{ID}.jsonl")), "{}").unwrap();
+        junction(&proj.join(ID), &elsewhere);
+        let stopped = forget(&cfg3, w, Scope::Session(ID), parent).unwrap_err();
+        assert_eq!(stopped.removed.len(), 1, "{stopped}");
+        assert!(matches!(stopped.error, ForgetError::Outside(_)));
+        assert!(elsewhere.exists());
+        std::fs::remove_dir(proj.join(ID)).unwrap();
+        for j in [&cfg, &above, &cfg3] {
+            std::fs::remove_dir(j).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -419,7 +657,10 @@ mod tests {
                 Scope::Folder { session: ID },
                 none
             ),
-            Err(ForgetError::Outside(_))
+            Err(Stopped {
+                error: ForgetError::Outside(_),
+                ..
+            })
         ));
         assert!(outside.join(&key).exists() && outside.join("keep.txt").exists());
         let _ = std::fs::remove_dir(config.join("projects"));

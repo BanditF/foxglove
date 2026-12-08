@@ -9,10 +9,12 @@
 //!   engine's state (Starting, working, Compacting…, Waiting for you), a quiet context meter,
 //!   the cost only where the route's figures are real, the transcript with its cards. Engine
 //!   text only through the client's `shown_*` accessors.
-//! - [`delete`]: a deleted conversation also leaves the engine's own config folder.
+//! - [`delete`]: a deleted conversation also leaves the engine's own config folder; what stays
+//!   ([`delete::Kept`]) says why, with Try again or Show folder.
 
 pub mod conversation;
 pub mod delete;
 pub mod page;
 
 pub use conversation::{Conversation, Notice, Ops, Phase};
+pub use delete::{Kept, KeptAction};

@@ -6,7 +6,10 @@
 //! - **Mode left** ([`EngineEvent::ModeLeft`]): the engine moved the session out of the mode it
 //!   was in (Manual, or the user's pick). The client already holds prompts; this sets the mode
 //!   back at once ([`Ops`]) and says so in one line. If the engine won't go back, the line says
-//!   messages are held and offers Retry.
+//!   Hideout won't send messages until it does and offers Retry; Send is paused till then.
+//! - **Model left** ([`EngineEvent::ModelLeft`]): the engine moved the session to a model its
+//!   route doesn't offer (a `/model` command, say). The same: set back, one line, or paused
+//!   with Retry.
 //! - **Card expired** ([`EngineEvent::PermissionExpired`]): the client answered a card nobody
 //!   answered in time `cancelled`; the card says so and what to do.
 
@@ -24,6 +27,8 @@ pub trait Ops {
     fn reapply_safe(&self, session: &str) -> Result<(), CallError>;
     /// Sets the mode the user picked again.
     fn set_mode(&self, session: &str, id: &str) -> Result<(), CallError>;
+    /// Sets the session's model (config option `config_id`) to `id` again.
+    fn set_model(&self, session: &str, config_id: &str, id: &str) -> Result<(), CallError>;
 }
 
 impl Ops for hideout_acp::Engine {
@@ -33,6 +38,10 @@ impl Ops for hideout_acp::Engine {
 
     fn set_mode(&self, session: &str, id: &str) -> Result<(), CallError> {
         hideout_acp::Engine::set_mode(self, session, id).map(|_| ())
+    }
+
+    fn set_model(&self, session: &str, config_id: &str, id: &str) -> Result<(), CallError> {
+        hideout_acp::Engine::set_model(self, session, config_id, id)
     }
 }
 
@@ -54,8 +63,19 @@ pub enum Phase {
 pub enum Notice {
     /// The engine left `left` by itself and is back in `back`.
     ModeRestored { left: String, back: String },
-    /// The engine left for `left` and refused to go back to `back`: messages are held.
+    /// The engine left for `left` and refused to go back to `back`: Send is paused.
     ModeStuck { left: String, back: String },
+    /// The engine moved to model `left`, which the route doesn't offer, and is back on `back`.
+    ModelRestored { left: String, back: String },
+    /// The engine moved to model `left` and refused to go back to `back`: Send is paused.
+    ModelStuck { left: String, back: String },
+}
+
+impl Notice {
+    /// Send is paused until Retry puts the engine back.
+    pub fn pauses(&self) -> bool {
+        matches!(self, Notice::ModeStuck { .. } | Notice::ModelStuck { .. })
+    }
 }
 
 /// One conversation.
@@ -63,7 +83,7 @@ pub enum Notice {
 pub struct Conversation {
     /// The conversation's folder.
     pub folder: PathBuf,
-    /// The engine's name ("Claude Agent").
+    /// The engine's name in sentences ([`hideout_acp::EngineSpec::short`]: "Claude").
     pub engine: String,
     pub session: Option<String>,
     pub thread: Thread,
@@ -115,18 +135,20 @@ impl Conversation {
         }
     }
 
-    /// The user pressed Send with `text`.
-    pub fn send(&mut self, text: &str) {
-        self.notice = self
-            .notice
-            .take()
-            .filter(|n| matches!(n, Notice::ModeStuck { .. }));
+    /// The user pressed Send with `text`. Refused (false, nothing added) while Send is paused
+    /// ([`Conversation::held`]): the page shows no Send then, and Retry is the next step.
+    pub fn send(&mut self, text: &str) -> bool {
+        if self.held() {
+            return false;
+        }
+        self.notice = None;
         self.thread.send(text);
         self.phase = if self.session.is_some() {
             Phase::Working
         } else {
             Phase::Starting
         };
+        true
     }
 
     /// The user's mode pick was accepted by the engine.
@@ -155,11 +177,34 @@ impl Conversation {
             .unwrap_or_else(|| hideout_acp::visible::one_line(id))
     }
 
-    /// Retry on a held conversation: sets the intended mode again.
-    pub fn retry_mode(&mut self, ops: &dyn Ops) {
-        if let Some(Notice::ModeStuck { left, .. }) = self.notice.clone() {
-            self.restore(ops, &left);
+    /// Retry on a paused conversation: sets the intended mode, or the route's model, again.
+    pub fn retry(&mut self, ops: &dyn Ops) {
+        match self.notice.clone() {
+            Some(Notice::ModeStuck { left, .. }) => self.restore(ops, &left),
+            Some(Notice::ModelStuck { left, .. }) => self.restore_model(ops, &left),
+            _ => {}
         }
+    }
+
+    /// Sets the model this conversation runs on (the route's, as opened) again after the
+    /// engine moved to `left`.
+    fn restore_model(&mut self, ops: &dyn Ops, left: &str) {
+        let (Some(session), Some(m)) = (self.session.clone(), self.models.clone()) else {
+            return;
+        };
+        let back = m.name_of(&m.current);
+        let left = hideout_acp::visible::cut(&hideout_acp::visible::one_line(left), 120);
+        let r = match m.config_id.as_deref() {
+            Some(cfg) => ops.set_model(&session, cfg, &m.current),
+            None => Err(CallError::ModelNotSet),
+        };
+        self.notice = Some(match r {
+            Ok(()) => Notice::ModelRestored { left, back },
+            Err(e) => {
+                log::warn!("workbench: the engine would not go back to its model: {e}");
+                Notice::ModelStuck { left, back }
+            }
+        });
     }
 
     fn restore(&mut self, ops: &dyn Ops, left: &str) {
@@ -229,6 +274,9 @@ impl Conversation {
                 self.set_current_mode(mode);
                 self.restore(ops, mode);
             }
+            EngineEvent::ModelLeft { session, model } if mine(session) => {
+                self.restore_model(ops, model);
+            }
             EngineEvent::TurnEnded { session, end } if mine(session) => {
                 self.thread.end(end.clone());
                 self.tickets.clear();
@@ -260,9 +308,10 @@ impl Conversation {
             .map(|(k, _)| *k)
     }
 
-    /// Prompts are held: the engine is out of the intended mode and won't go back.
+    /// Send is paused: the engine is out of the intended mode or the route's model and won't
+    /// go back.
     pub fn held(&self) -> bool {
-        matches!(self.notice, Some(Notice::ModeStuck { .. }))
+        self.notice.as_ref().is_some_and(Notice::pauses)
     }
 }
 
@@ -296,6 +345,17 @@ mod tests {
                 Ok(())
             }
         }
+
+        fn set_model(&self, s: &str, cfg: &str, id: &str) -> Result<(), CallError> {
+            self.calls
+                .borrow_mut()
+                .push(format!("model {s} {cfg} {id}"));
+            if self.refuse {
+                Err(CallError::ModelNotSet)
+            } else {
+                Ok(())
+            }
+        }
     }
 
     pub(crate) fn modes() -> Modes {
@@ -314,7 +374,7 @@ mod tests {
     }
 
     fn open() -> Conversation {
-        let mut c = Conversation::new(PathBuf::from("C:\\dev\\fox-den"), "Claude Agent", "default");
+        let mut c = Conversation::new(PathBuf::from("C:\\dev\\fox-den"), "Claude", "default");
         c.session = Some("s".into());
         c.modes = Some(modes());
         c
@@ -380,11 +440,44 @@ mod tests {
             &stuck,
         );
         assert!(c.held());
-        c.send("kept");
-        assert!(c.held(), "a send does not clear a held conversation");
-        c.retry_mode(&Rec::default());
+        assert!(!c.send("kept"), "Send is paused");
+        assert!(c.thread.turns.is_empty() && c.held());
+        c.retry(&Rec::default());
         assert!(!c.held());
         assert!(matches!(c.notice, Some(Notice::ModeRestored { .. })));
+        assert!(c.send("now"));
+    }
+
+    #[test]
+    fn a_model_off_the_route_is_set_back_or_pauses_send() {
+        let mut c = open();
+        c.models = Some(Modes {
+            current: "default".into(),
+            available: vec![("default".into(), "qwen/qwen4-35b-a3b[1m]".into())],
+            config_id: Some("model".into()),
+        });
+        let rec = Rec::default();
+        let left = EngineEvent::ModelLeft {
+            session: "s".into(),
+            model: "fable".into(),
+        };
+        c.on_event(&left, &rec);
+        assert_eq!(rec.calls.borrow().as_slice(), ["model s model default"]);
+        assert_eq!(
+            c.notice,
+            Some(Notice::ModelRestored {
+                left: "fable".into(),
+                back: "qwen/qwen4-35b-a3b[1m]".into()
+            })
+        );
+        let stuck = Rec {
+            refuse: true,
+            ..Rec::default()
+        };
+        c.on_event(&left, &stuck);
+        assert!(c.held() && !c.send("x"));
+        c.retry(&rec);
+        assert!(!c.held());
     }
 
     #[test]

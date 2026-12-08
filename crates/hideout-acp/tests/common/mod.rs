@@ -44,6 +44,7 @@ pub fn spec() -> EngineSpec {
         notes_files: hideout_acp::claude_agent().notes_files,
         // The committed engine's routes: a local start is pinned, a key start is not.
         routes: hideout_acp::claude_agent().routes,
+        short_name: None,
     }
 }
 

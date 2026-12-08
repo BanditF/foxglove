@@ -59,7 +59,7 @@ pub fn status(c: &Conversation) -> (String, &'static str) {
             "Closed to save memory. Send a message to pick it up again.".into(),
             "off",
         ),
-        _ if c.held() => ("Your messages are held".into(), "attention"),
+        _ if c.held() => ("Messages paused".into(), "attention"),
         Phase::Working if waiting > 0 => {
             let s = if waiting == 1 { "" } else { "s" };
             (format!("Waiting for you: {waiting} card{s}"), "attention")
@@ -67,7 +67,8 @@ pub fn status(c: &Conversation) -> (String, &'static str) {
         // A0: local compaction can take minutes; it shows as its own state.
         Phase::Working if c.thread.compacting() => ("Compacting…".into(), "active"),
         Phase::Working => (format!("{} is working", c.engine), "active"),
-        Phase::Ready => ("Ready".into(), "ok"),
+        // Muted: right under a failure, a green "Ready" would read as "all good".
+        Phase::Ready => ("Ready".into(), "off"),
     }
 }
 
@@ -111,36 +112,45 @@ pub fn cost_line(c: &Conversation) -> Option<Value> {
     Some(label("wb-cost", format!("Cost so far: {amount}")))
 }
 
-/// The one line about the engine moving by itself, with Retry when messages are held.
-fn notice(c: &Conversation) -> Vec<Value> {
-    match &c.notice {
-        None => vec![],
-        Some(Notice::ModeRestored { left, back }) => vec![label(
-            "wb-notice",
-            format!(
-                "{} switched itself to {left}. Hideout switched it back to {back}.",
-                c.engine
-            ),
-        )],
-        Some(Notice::ModeStuck { left, back }) => vec![with_children(
-            node("column", "wb-notice-card", json!({})),
-            vec![
-                toned(
-                    "wb-notice",
-                    format!(
-                        "{} switched itself to {left} and wouldn't switch back to {back}, so \
-                         your messages are held. Press Retry to switch back.",
-                        c.engine
-                    ),
-                    "attention",
-                ),
-                with_children(
-                    node("row", "wb-notice-buttons", json!({})),
-                    vec![button("wb-retry-mode", "Retry")],
-                ),
-            ],
-        )],
+/// The words of the one line about the engine moving by itself.
+pub fn notice_words(n: &Notice, engine: &str) -> String {
+    let stuck = |what: String, back: &str| {
+        format!(
+            "{engine} switched itself to {what} and wouldn't switch back to {back}, so Hideout \
+             won't send messages until it does. Press Retry to switch it back."
+        )
+    };
+    match n {
+        Notice::ModeRestored { left, back } => {
+            format!("{engine} switched itself to {left}. Hideout switched it back to {back}.")
+        }
+        Notice::ModeStuck { left, back } => stuck(left.clone(), back),
+        Notice::ModelRestored { left, back } => format!(
+            "{engine} switched itself to the model {left}. Hideout switched it back to {back}."
+        ),
+        Notice::ModelStuck { left, back } => stuck(format!("the model {left}"), back),
     }
+}
+
+/// The one line about the engine moving by itself, with Retry while Send is paused.
+fn notice(c: &Conversation) -> Vec<Value> {
+    let Some(n) = &c.notice else {
+        return vec![];
+    };
+    let words = notice_words(n, &c.engine);
+    if !n.pauses() {
+        return vec![label("wb-notice", words)];
+    }
+    vec![with_children(
+        node("column", "wb-notice-card", json!({})),
+        vec![
+            toned("wb-notice", words, "attention"),
+            with_children(
+                node("row", "wb-notice-buttons", json!({})),
+                vec![button("wb-retry", "Retry")],
+            ),
+        ],
+    )]
 }
 
 /// A turn's failure, in words that say what to do next (plan §5).
@@ -159,8 +169,8 @@ pub fn failure_words(f: &Failure, engine: &str) -> String {
             "Can't reach Anthropic. Check the internet connection, then press Retry.".into()
         }
         Failure::NotInstalled => format!(
-            "{engine} isn't installed on this PC. Ask On-call to install the pinned engine, then \
-             press Retry."
+            "{engine} isn't installed on this PC, so your message wasn't sent. Press Retry. If \
+             it fails again, open Engines and press Test."
         ),
         Failure::EngineStopped => format!(
             "{engine} stopped during this reply. Press Retry to pick up the conversation; \
@@ -172,11 +182,11 @@ pub fn failure_words(f: &Failure, engine: &str) -> String {
         ),
         Failure::ModeNotSet => format!(
             "{engine} couldn't switch this conversation to ask before it acts, so your message \
-             wasn't sent. Press Retry; if it keeps failing, ask On-call to check the engine."
+             wasn't sent. Press Retry. If it fails again, open Engines and press Test."
         ),
         Failure::ModelNotSet => format!(
-            "{engine} couldn't switch to a model that runs here, so your message wasn't sent. \
-             Press Retry; if it keeps failing, ask On-call to check the engine."
+            "{engine} wouldn't switch to the model this conversation runs on, so your message \
+             wasn't sent. Press Retry. If it fails again, open Engines and press Test."
         ),
         Failure::Other(why) => format!(
             "{engine} stopped with an error: {}. Press Retry.",
@@ -207,6 +217,14 @@ fn step_words(t: &ToolCall) -> String {
     }
 }
 
+/// A diff's words: its visible label and its accessible name are the same.
+/// The file's name is cut from the engine's path before its hidden characters are written
+/// out: the `\` of a written-out `\u{202E}` is not a folder.
+fn diff_words(d: &hideout_acp::model::Diff) -> String {
+    let name = visible::cut(&visible::one_line(&file_name(&d.path)), 120);
+    format!("Changes to {name}")
+}
+
 fn diff_node(id: String, d: &hideout_acp::model::Diff) -> Value {
     let lines: Vec<Value> = d
         .shown_lines()
@@ -221,11 +239,7 @@ fn diff_node(id: String, d: &hideout_acp::model::Diff) -> Value {
             json!([kind, text])
         })
         .collect();
-    node(
-        "diff",
-        id,
-        json!({"lines": lines, "name": format!("Changes to {}", file_name(&d.shown_path()))}),
-    )
+    node("diff", id, json!({"lines": lines, "name": diff_words(d)}))
 }
 
 fn file_name(shown: &str) -> String {
@@ -245,7 +259,7 @@ fn card(id: &str, a: &Approval, answer: Option<&Answer>, c: &Conversation) -> Va
     match a.card() {
         Card::File => {
             for (i, d) in t.shown_diffs().iter().enumerate() {
-                kids.push(label(format!("{id}-file-{i}"), "File"));
+                kids.push(label(format!("{id}-file-{i}"), diff_words(d)));
                 kids.push(node(
                     "text",
                     format!("{id}-path-{i}"),
@@ -275,7 +289,12 @@ fn card(id: &str, a: &Approval, answer: Option<&Answer>, c: &Conversation) -> Va
         }
         Card::Plain => {
             if let Some(plan) = t.shown_plan() {
-                kids.push(node("text", format!("{id}-plan"), json!({"text": plan})));
+                // Drawn as the replies are: the engine writes the plan in markdown.
+                kids.push(node(
+                    "markdown",
+                    format!("{id}-plan"),
+                    json!({"text": plan}),
+                ));
             } else {
                 for (i, p) in t.shown_paths().into_iter().enumerate() {
                     kids.push(node(
@@ -287,13 +306,23 @@ fn card(id: &str, a: &Approval, answer: Option<&Answer>, c: &Conversation) -> Va
             }
         }
     }
+    // A plan to approve keeps the engine's own words ("Yes, and manually approve edits", "No,
+    // keep planning"): "Allow" would drop what each choice does next.
+    let plan = t.shown_plan().is_some();
+    let words = |o: &hideout_acp::model::ApprovalOption| {
+        if plan {
+            o.engine_label()
+        } else {
+            o.label()
+        }
+    };
     match answer {
         None => {
             let buttons = a
                 .options
                 .iter()
                 .enumerate()
-                .map(|(i, o)| button(format!("{id}-o{i}"), o.label()))
+                .map(|(i, o)| button(format!("{id}-o{i}"), words(o)))
                 .collect();
             kids.push(with_children(
                 node("row", format!("{id}-buttons"), json!({})),
@@ -306,7 +335,7 @@ fn card(id: &str, a: &Approval, answer: Option<&Answer>, c: &Conversation) -> Va
                 .options
                 .iter()
                 .find(|o| &o.id == opt)
-                .map(|o| o.label())
+                .map(words)
                 .unwrap_or_else(|| "Deny".into());
             kids.push(label(
                 format!("{id}-answer"),
@@ -374,7 +403,8 @@ fn header(c: &Conversation) -> Vec<Value> {
     if let Some(m) = &c.models {
         let options: Vec<String> = m.available.iter().map(|(id, _)| m.name_of(id)).collect();
         let current = m.name_of(&m.current);
-        // One model on this route: its name, not a choice of one.
+        // One model on this route: its name in body text, not a choice of one (a `value`
+        // draws large, louder than the Mode chip beside it).
         out.push(if options.len() > 1 {
             node(
                 "choice",
@@ -382,11 +412,7 @@ fn header(c: &Conversation) -> Vec<Value> {
                 json!({"label": "Model", "options": options, "value": current}),
             )
         } else {
-            node(
-                "value",
-                "wb-model",
-                json!({"label": "Model", "value": current}),
-            )
+            label("wb-model", format!("Model: {current}"))
         });
     }
     out
@@ -446,12 +472,15 @@ pub fn page(c: &Conversation) -> Value {
     ));
     kids.push(context_meter(c));
     kids.extend(cost_line(c));
-    kids.push(node(
-        "text_input",
-        "wb-composer",
-        json!({"label": "Message", "hint": format!("Message {}. Ctrl+Enter sends.", c.engine),
-            "multiline": true, "send": "Send", "home": true}),
-    ));
+    // While Send is paused the composer has no Send: the notice's Retry is the next step.
+    let mut composer = json!({"label": "Message", "multiline": true, "home": true});
+    if c.held() {
+        composer["hint"] = json!("Sending is paused. Press Retry above first.");
+    } else {
+        composer["hint"] = json!(format!("Message {}. Ctrl+Enter sends.", c.engine));
+        composer["send"] = json!("Send");
+    }
+    kids.push(node("text_input", "wb-composer", composer));
     if c.phase == Phase::Working {
         kids.push(with_children(
             node("row", "wb-buttons", json!({})),

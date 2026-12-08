@@ -93,6 +93,12 @@ fn a0_transcripts_replay_as_recorded() {
             assert_eq!(models.current, "default", "{name}");
             let ids: Vec<&str> = models.available.iter().map(|(id, _)| id.as_str()).collect();
             assert_eq!(ids, ["default"], "{name}");
+            // Named by the server's model, as the route says (not "Default (recommended)").
+            assert_eq!(
+                models.name_of("default"),
+                "qwen/qwen4-35b-a3b[1m]",
+                "{name}"
+            );
         }
     }
 }
@@ -241,5 +247,27 @@ fn the_local_route_refuses_other_models_and_holds_prompts_when_it_cant_pin() {
         r.engine.new_session(&r.dir).unwrap_err(),
         CallError::ModelNotSet
     );
+    r.engine.shutdown();
+
+    // The engine lists no models at all: nothing to check, so the route holds (fails closed).
+    let mut sc = a0_session();
+    sc.session["configOptions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|o| o["category"] != "model");
+    let r = start_with("models-unlisted", &sc, local(), &[]);
+    assert_eq!(
+        r.engine.new_session(&r.dir).unwrap_err(),
+        CallError::ModelNotSet
+    );
+    r.engine.shutdown();
+    // The key route has no rule: no model list is fine there.
+    let r = start_with(
+        "models-unlisted-key",
+        &sc,
+        Auth::ApiKey(Secret::new("sk-test".into())),
+        &[],
+    );
+    assert!(r.engine.new_session(&r.dir).is_ok());
     r.engine.shutdown();
 }

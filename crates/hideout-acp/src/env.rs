@@ -262,33 +262,94 @@ impl ChildEnv {
     }
 }
 
-/// Refuses a config folder that is relative, or at or under the user's own Claude folders
-/// (`%USERPROFILE%\.claude`, `%APPDATA%\Claude`).
+/// Refuses a config folder that is relative, not a plain drive path, or at or under the user's
+/// own Claude folders (`%USERPROFILE%\.claude`, `%APPDATA%\Claude`), however it is spelled.
+///
+/// What must hold: the check is made on the folder as given and as it really is (links and
+/// junctions anywhere on the way resolved, 8.3 short names made long), against the user's
+/// folders as given and as they really are. `.` and `..`, `\?\`, `\.\` and network forms
+/// (`\localhost\C$\...`) are refused outright, and Windows' dropping of trailing dots and
+/// spaces (`.claude.`) is undone before comparing.
 pub(crate) fn check_config_dir(
     dir: &Path,
     parent: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<(), EngineProblem> {
+    use std::path::Component;
     if !dir.is_absolute() {
         return Err(EngineProblem::Spec(
             "the engine's config folder must be an absolute path".into(),
         ));
     }
-    let lower = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
-    let d = lower(dir);
+    // `components()` drops a `.` inside a path, so the names are read from the text too.
+    let dots = dir
+        .to_string_lossy()
+        .split(['\\', '/'])
+        .any(|n| n == "." || n == "..");
+    let plain = !dots
+        && dir.components().all(|c| match c {
+            #[cfg(windows)]
+            Component::Prefix(p) => matches!(p.kind(), std::path::Prefix::Disk(_)),
+            Component::RootDir | Component::Normal(_) => true,
+            _ => false,
+        });
+    if !plain {
+        return Err(EngineProblem::Spec(
+            "the engine's config folder must be a plain drive path, with no . or .. and no \
+             \\\\?\\ or network form"
+                .into(),
+        ));
+    }
     let theirs = [
         parent("USERPROFILE").map(|h| PathBuf::from(h).join(".claude")),
         parent("APPDATA").map(|a| PathBuf::from(a).join("Claude")),
     ];
+    let mine = [dir.to_path_buf(), resolved(dir)];
     for own in theirs.into_iter().flatten() {
-        let o = lower(&own);
-        let o = o.trim_end_matches('\\');
-        if d == o || d.starts_with(&format!("{o}\\")) {
-            return Err(EngineProblem::Spec(
-                "the engine's config folder may not be the user's own Claude folder".into(),
-            ));
+        for o in [resolved(&own), own] {
+            if mine.iter().any(|d| at_or_under(d, &o)) {
+                return Err(EngineProblem::Spec(
+                    "the engine's config folder may not be the user's own Claude folder".into(),
+                ));
+            }
         }
     }
     Ok(())
+}
+
+/// `path` with links, junctions and short names resolved as far as it exists: the deepest
+/// existing folder on it made real, the rest joined back on.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if std::fs::symlink_metadata(at).is_ok() {
+            let mut real = crate::forget::real_path(at);
+            real.extend(rest.iter().rev());
+            return real;
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(up), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = up;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Whether `d` is `o` or inside it: ignoring case, `/` as `\`, and the trailing dots and
+/// spaces Windows drops from each name.
+fn at_or_under(d: &Path, o: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .split('\\')
+            .map(|part| part.trim_end_matches(['.', ' ']).to_lowercase())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let (d, o) = (norm(d), norm(o));
+    !o.is_empty() && d.len() >= o.len() && d[..o.len()] == o[..]
 }
 
 /// Masks key-shaped text in a line the engine wrote to stderr before it is logged: anything
@@ -345,6 +406,7 @@ mod tests {
             session_meta: serde_json::Map::new(),
             notes_files: vec![],
             routes: BTreeMap::new(),
+            short_name: None,
         }
     }
 
@@ -407,6 +469,13 @@ mod tests {
         assert!(refused(Some(r"C:\Users\me\AppData\Roaming\Claude")));
         assert!(!refused(Some(r"C:\Users\me\.claude-hideout")));
         assert!(!refused(Some(CFG)));
+        // Other spellings of the same folder (review 1758, M1).
+        assert!(refused(Some(r"C:\x\..\Users\me\.claude")));
+        assert!(refused(Some(r"C:\hideout\.\engine")), "no . either");
+        assert!(refused(Some(r"\\?\C:\Users\me\.claude")));
+        assert!(refused(Some(r"\\localhost\C$\Users\me\.claude")));
+        assert!(refused(Some(r"C:\Users\me\.claude.\projects")));
+        assert!(refused(Some(r"C:\Users\me\.claude \projects")));
     }
 
     #[test]

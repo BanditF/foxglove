@@ -32,6 +32,10 @@ impl Ops for Fine {
     fn set_mode(&self, _: &str, _: &str) -> Result<(), CallError> {
         Ok(())
     }
+
+    fn set_model(&self, _: &str, _: &str, _: &str) -> Result<(), CallError> {
+        Ok(())
+    }
 }
 
 struct Stuck;
@@ -44,6 +48,10 @@ impl Ops for Stuck {
     fn set_mode(&self, _: &str, _: &str) -> Result<(), CallError> {
         Err(CallError::ModeNotSet)
     }
+
+    fn set_model(&self, _: &str, _: &str, _: &str) -> Result<(), CallError> {
+        Err(CallError::ModelNotSet)
+    }
 }
 
 fn ev(update: &Value) -> EngineEvent {
@@ -54,7 +62,7 @@ fn ev(update: &Value) -> EngineEvent {
 }
 
 /// A conversation on A0's S1 session, opened on `route` ("local" or "key"): modes and models
-/// as the engine listed them, filtered and pinned as the client does.
+/// as the engine listed them, filtered, pinned and named as the client does.
 fn opened(route: &str) -> Conversation {
     let sc = &from_transcript(S1)[0];
     let spec = hideout_acp::claude_agent();
@@ -70,10 +78,16 @@ fn opened(route: &str) -> Conversation {
             m.current = "default".into();
             m
         }),
-        models: Some(models.only(rule)),
+        models: Some({
+            let mut m = models.only(rule);
+            if let Some(field) = &rule.model_name {
+                m.named_by(&sc.session["configOptions"], "model", field);
+            }
+            m
+        }),
         replayed: false,
     };
-    let mut c = Conversation::new(PathBuf::from(r"C:\dev\fox-den"), "Claude Agent", "default");
+    let mut c = Conversation::new(PathBuf::from(r"C:\dev\fox-den"), spec.short(), "default");
     c.opened(&o, rule.cost);
     c
 }
@@ -126,9 +140,10 @@ fn permission(c: &mut Conversation, ticket: u64, params: Value) {
     );
 }
 
-fn options() -> Value {
+/// A card's options, the always one with the engine's words for what it allows.
+fn options(always: &str) -> Value {
     json!([{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
-        {"optionId": "a2", "name": "Always allow edits in fox-den", "kind": "allow_always"},
+        {"optionId": "a2", "name": always, "kind": "allow_always"},
         {"optionId": "r1", "name": "Reject", "kind": "reject_once"}])
 }
 
@@ -150,14 +165,14 @@ fn cards() -> Conversation {
         1,
         json!({"toolCall": {"toolCallId": "e1", "title": "Edit src\\gre\u{202E}et.rs", "kind": "edit",
             "status": "pending", "content": [{"type": "diff", "path": "C:\\dev\\fox-den\\src\\gre\u{202E}et.rs",
-            "oldText": old, "newText": new}]}, "options": options()}),
+            "oldText": old, "newText": new}]}, "options": options("Always allow edits in fox-den")}),
     );
     permission(
         &mut c,
         2,
         json!({"toolCall": {"toolCallId": "x1", "title": "dir /s", "kind": "execute",
             "status": "pending", "rawInput": {"command": format!("dir /s\nREM {}", "x".repeat(400))}},
-            "options": options()}),
+            "options": options("Always allow dir commands in fox-den")}),
     );
     c
 }
@@ -186,6 +201,16 @@ fn states() -> Vec<(&'static str, Conversation)> {
     let mut c = s1("local", 1, None);
     c.on_event(&left, &Stuck);
     out.push(("mode_held", c));
+    // The engine moved to a model the local route doesn't serve and won't go back.
+    let mut c = s1("local", 1, None);
+    c.on_event(
+        &EngineEvent::ModelLeft {
+            session: "s".into(),
+            model: "fable".into(),
+        },
+        &Stuck,
+    );
+    out.push(("model_paused", c));
 
     out.push(("cards_waiting", cards()));
 
@@ -346,10 +371,16 @@ fn engine_state_meter_and_cost_follow_the_route() {
     assert_eq!(meter["text"], "Context: 42,286 of 262,144 tokens");
     assert_eq!(meter["tone"], "off", "quiet");
     assert!(find(&t, "wb-cost").is_none(), "a local route shows no cost");
+    let model = find(&t, "wb-model").unwrap();
+    assert_eq!(model["type"], "label", "one model: no choice, body text");
     assert_eq!(
-        find(&t, "wb-model").unwrap()["type"],
-        "value",
-        "one model: no choice"
+        model["props"]["text"], "Model: qwen/qwen4-35b-a3b[1m]",
+        "the server's model, not \"Default (recommended)\""
+    );
+    assert_eq!(
+        find(&t, "wb-state").unwrap()["props"]["tone"],
+        "off",
+        "Ready is muted"
     );
     let t = state("key_done");
     assert_eq!(
@@ -370,7 +401,7 @@ fn engine_state_meter_and_cost_follow_the_route() {
     );
     assert_eq!(
         find(&t, "wb-state").unwrap()["props"]["value"],
-        "Starting Claude Agent…"
+        "Starting Claude…"
     );
 }
 
@@ -379,18 +410,35 @@ fn mode_left_and_expired_cards_say_what_happened_and_what_to_do() {
     let t = state("mode_restored");
     assert_eq!(
         find(&t, "wb-notice").unwrap()["props"]["text"],
-        "Claude Agent switched itself to Auto. Hideout switched it back to Manual."
+        "Claude switched itself to Auto. Hideout switched it back to Manual."
     );
     assert_eq!(find(&t, "wb-mode").unwrap()["props"]["value"], "Manual");
     let t = state("mode_held");
     let words = find(&t, "wb-notice").unwrap()["props"]["text"]
         .as_str()
         .unwrap();
-    assert!(words.ends_with("Press Retry to switch back."), "{words}");
     assert_eq!(
-        find(&t, "wb-retry-mode").unwrap()["props"]["label"],
-        "Retry"
+        words,
+        "Claude switched itself to Auto and wouldn't switch back to Manual, so Hideout won't \
+         send messages until it does. Press Retry to switch it back."
     );
+    assert_eq!(find(&t, "wb-retry").unwrap()["props"]["label"], "Retry");
+    assert_eq!(
+        find(&t, "wb-state").unwrap()["props"]["value"],
+        "Messages paused"
+    );
+    let composer = &find(&t, "wb-composer").unwrap()["props"];
+    assert!(composer.get("send").is_none(), "no Send while paused");
+    let t = state("model_paused");
+    assert_eq!(
+        find(&t, "wb-notice").unwrap()["props"]["text"],
+        "Claude switched itself to the model fable and wouldn't switch back to \
+         qwen/qwen4-35b-a3b[1m], so Hideout won't send messages until it does. Press Retry to \
+         switch it back."
+    );
+    assert!(find(&t, "wb-composer").unwrap()["props"]
+        .get("send")
+        .is_none());
     let t = state("cards_expired");
     let mut w = Vec::new();
     words_of(&t, &mut w);
@@ -422,6 +470,10 @@ fn cards_draw_cleaned_diff_and_plan_text() {
         .as_str()
         .unwrap();
     assert_eq!(path, "C:\\dev\\fox-den\\src\\gre\\u{202E}et.rs");
+    // The diff's visible label is its accessible name.
+    let label = &find(&t, "t0-1-file-0").unwrap()["props"]["text"];
+    assert_eq!(label, &find(&t, "t0-1-d0").unwrap()["props"]["name"]);
+    assert_eq!(label, "Changes to gre\\u{202E}et.rs");
     let lines = find(&t, "t0-1-d0").unwrap()["props"]["lines"].clone();
     assert!(lines.as_array().unwrap().contains(&json!([
         "add",
@@ -445,8 +497,10 @@ fn cards_draw_cleaned_diff_and_plan_text() {
         ]
     );
     let t = state("plan_approval");
+    let plan = find(&t, "t0-0-plan").unwrap();
+    assert_eq!(plan["type"], "markdown", "drawn, not \"## Plan\" as text");
     assert_eq!(
-        find(&t, "t0-0-plan").unwrap()["props"]["text"],
+        plan["props"]["text"],
         "## Plan\n1. Read greet.rs\n2. Fix the greeting\n3. List the files"
     );
     let buttons: Vec<Value> = find(&t, "t0-0-buttons").unwrap()["children"]
@@ -459,8 +513,8 @@ fn cards_draw_cleaned_diff_and_plan_text() {
         buttons,
         [
             json!("Yes, and auto-accept edits"),
-            json!("Allow"),
-            json!("Deny")
+            json!("Yes, and manually approve edits"),
+            json!("No, keep planning")
         ]
     );
 }
