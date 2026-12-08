@@ -1311,6 +1311,11 @@ impl Supervisor {
             // An app about to start beside its own standalone copy is held instead. Safe mode
             // starts nothing, so it holds nothing either.
             let held = !taken && !safe && copy_open.is_some_and(|open| sup.hold_if_open(&ev, open));
+            if taken {
+                // Known starts no second instance of it; it keeps its own start rule, so an
+                // exit of the taken-back instance is restarted as one this hub started (#1748).
+                sup.feed(Ev::Taking { id: id.clone() });
+            }
             if let Ev::Known {
                 id,
                 name,
@@ -1324,8 +1329,7 @@ impl Supervisor {
                     name,
                     // Held: learnt as off, so nothing starts it before the hand-over ends.
                     enabled: enabled && !held,
-                    // Known without a start: the adopted instance is it.
-                    at_enable: at_enable && !taken,
+                    at_enable,
                     previous,
                 });
             }
@@ -1743,6 +1747,12 @@ impl Supervisor {
     /// Whether the policy knows `id` (an installed module it could start).
     pub fn knows(&self, id: &str) -> bool {
         self.0.policy.lock().unwrap().state(id).is_some()
+    }
+
+    /// The module's history lines, oldest first (what Copy diagnostics carries).
+    pub fn history(&self, id: &str) -> Vec<String> {
+        let p = self.0.policy.lock().unwrap();
+        p.history(id).into_iter().map(|(_, line)| line).collect()
     }
 
     /// The pid of the module's live instance (started or taken back), if any.

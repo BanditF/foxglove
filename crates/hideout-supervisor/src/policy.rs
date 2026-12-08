@@ -187,6 +187,13 @@ pub enum Ev {
     Relaunched {
         id: String,
     },
+    /// After a hub restart: an app the driver is taking back (#1748). Comes before
+    /// [`Ev::Known`], which then starts no second instance and says nothing of the row; the
+    /// [`Ev::Adopted`] that follows gives it its state. The app keeps its own start rule, so an
+    /// exit later is restarted as one this hub started.
+    Taking {
+        id: String,
+    },
     /// A turn-off whose save failed (#1553): stopped as by [`Ev::Disable`], and
     /// `module.<id>.off` says why before the state reads off.
     DisableUnsaved {
@@ -629,6 +636,8 @@ pub struct Policy {
     earlier: BTreeMap<String, Left>,
     /// Apps ended because they couldn't be taken back, until their [`Ev::Known`].
     relaunched: BTreeSet<String>,
+    /// Apps being taken back after a hub restart, until their [`Ev::Adopted`] (#1748).
+    taking: BTreeSet<String>,
     /// Apps whose `module.<id>.off` is set (#1553): held off whatever a list read says. Apart
     /// from the slots, as an app may have none.
     off_unsaved: BTreeMap<String, words::OffUnsaved>,
@@ -719,6 +728,7 @@ impl Policy {
     pub fn forget(&mut self, id: &str) -> bool {
         self.notified.remove(id);
         self.relaunched.remove(id);
+        self.taking.remove(id);
         self.off_unsaved.remove(id);
         self.history.remove(id);
         if let Some(r) = self.round.as_mut() {
@@ -1333,6 +1343,9 @@ impl Policy {
                 // saved Off or a removal settles it (#1553).
                 let enabled = enabled && !self.off_is_unsaved(&id);
                 let relaunched = self.relaunched.remove(&id);
+                // Being taken back: its instance runs already, and the Adopted that follows
+                // gives the row its state (#1748).
+                let taking = self.taking.contains(&id);
                 let earlier = self.earlier.get(&id).copied();
                 let s = self.slots.entry(id.clone()).or_insert_with(|| Slot {
                     name: name.clone(),
@@ -1391,7 +1404,10 @@ impl Policy {
                 if let Some(why) = earlier {
                     publish(&mut out, format!("module.{id}.earlier"), json!(why.id()));
                 }
-                if !enabled && idle {
+                if taking && enabled {
+                    // Neither a second instance nor a passing idle that a waiter on this row
+                    // (the sign-in copy) would read as "not started".
+                } else if !enabled && idle {
                     self.set_state(&id, State::Off, None, &mut out);
                 } else if let Some(why) = earlier.filter(|_| enabled && idle) {
                     // The hub has just looked: the row says why, and Try again looks again.
@@ -1494,6 +1510,7 @@ impl Policy {
                 }
             }
             Ev::Adopted { id, instance } => {
+                self.taking.remove(&id);
                 // Taken back only while it may run (#1450): on, not withdrawn, quarantined or
                 // waiting for a newer hub, and not held back by safe mode.
                 if !self.may_run(&id) || self.held(&id) {
@@ -1509,6 +1526,9 @@ impl Policy {
             Ev::Earlier { id, why } => self.earlier_found(&id, why, &mut out),
             Ev::Relaunched { id } => {
                 self.relaunched.insert(id);
+            }
+            Ev::Taking { id } => {
+                self.taking.insert(id);
             }
             Ev::Ready { id } => {
                 if let Some(s) = self.slots.get_mut(&id) {
@@ -1556,9 +1576,16 @@ impl Policy {
                     // Its end was already counted (a fault, a ready timeout, a pipe close).
                 } else if code == 0 {
                     // A stop, not a crash (§7.7). A module taken back that gave up waiting for
-                    // the hub starts fresh (§7.9).
+                    // the hub starts fresh (§7.9), by the same start rule as one this hub
+                    // started (#1748): the hub expected it to run on.
                     let s = &self.slots[&id];
                     if adopting && s.enabled && s.at_enable && !self.held(&id) {
+                        self.note(
+                            &id,
+                            now,
+                            "taken back, exited with code 0 before it was back; started again"
+                                .into(),
+                        );
                         self.launch(&id, &mut out);
                     } else if s.state != State::Off {
                         self.set_state(&id, State::Idle, None, &mut out);
@@ -2757,6 +2784,7 @@ fn history_line(ev: &Ev, p: &Policy) -> Option<(String, String)> {
         | Ev::StartNormally
         | Ev::Round { .. }
         | Ev::Relaunched { .. }
+        | Ev::Taking { .. }
         | Ev::Depends { .. } => return None,
     })
 }
@@ -5650,3 +5678,7 @@ mod stop_tests {
         assert_eq!(p.next_deadline(), None);
     }
 }
+
+#[cfg(test)]
+#[path = "policy_taken_back_tests.rs"]
+mod taken_back_tests;

@@ -140,6 +140,56 @@ fn a_restarted_hub_takes_the_module_back_and_starts_no_second_one() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
 
+/// What must hold (#1748): an app taken back after a hub restart gets the restart rules of one
+/// the hub started. Taken back, then exiting 0 before it is back (as Foxglove does when its
+/// 30 s wait for the hub runs out), it is started again within the normal backoff, and its
+/// history says so. The fake app is `ping.exe`; its exit 0 is its own handle's.
+#[test]
+fn a_taken_back_app_that_exits_0_is_started_again() {
+    let id = format!("example.lab.exit0-{}", std::process::id());
+    let id = id.as_str();
+    let (home, _) = home_with(id);
+    let mut reaper = Reaper::default();
+
+    let sup = Supervisor::start(&home, hub());
+    let pid = sup.pid(id).expect("the module was not started");
+    reaper.hold(pid);
+    hub_dies(sup);
+
+    let hub2 = hub();
+    let sup2 = Supervisor::start(&home, hub2.clone());
+    assert_eq!(sup2.pid(id), Some(pid), "not taken back");
+    assert_eq!(state(&hub2, id).as_deref(), Some("starting"));
+    reaper.0[0].kill(0);
+    assert_eq!(reaper.0[0].wait().unwrap(), 0);
+
+    // The exit is seen on the supervisor's own thread; the restart is due at once, well inside
+    // the first backoff step.
+    let limit = std::time::Duration::from_secs(hideout_supervisor::policy::BACKOFF[0] + 4);
+    let since = std::time::Instant::now();
+    let fresh = loop {
+        match sup2.pid(id) {
+            Some(p) if p != pid => break p,
+            _ if since.elapsed() > limit => panic!(
+                "not started again within {limit:?}; history {:?}",
+                sup2.history(id)
+            ),
+            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    reaper.hold(fresh);
+    assert_eq!(state(&hub2, id).as_deref(), Some("starting"));
+    let h = sup2.history(id);
+    assert!(
+        h.iter()
+            .any(|l| l == "taken back, exited with code 0 before it was back; started again"),
+        "{h:?}"
+    );
+    drop(sup2);
+    drop(reaper);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
 #[test]
 fn our_process_with_a_changed_exe_is_ended_and_started_fresh() {
     let id = format!("example.lab.orphan-{}", std::process::id());
