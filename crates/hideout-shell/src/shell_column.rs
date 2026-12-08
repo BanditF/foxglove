@@ -765,10 +765,14 @@ impl Hub {
         let list = list?;
         // Greyed while there is no app to make it.
         let refusal = self.panels.new_refusal(&entry.module);
+        // Where the focus goes when a group's last row is deleted, after the group's own New
+        // and the next group's first row.
+        let mut list_new = None;
         if let Some(words) = &list.new {
             let button = egui::Button::new(format!("+ {words}"))
                 .min_size(egui::vec2(ui.available_width(), crate::kit::CONTROL));
             let r = ui.add_enabled(refusal.is_none(), button);
+            list_new = Some(r.id);
             if say_refusal(ui, r, refusal.as_deref()).clicked() {
                 pick = Some(Pick::New(None));
             }
@@ -796,8 +800,19 @@ impl Hub {
                         n.set_role(egui::accesskit::Role::List);
                         n.set_label(name);
                     });
-                    for group in &list.groups {
-                        if let Some(p) = self.group_ui(ui, t, entry, group) {
+                    for (i, group) in list.groups.iter().enumerate() {
+                        let next = list.groups.get(i + 1).and_then(|g| {
+                            let open = !self.column.prefs.folded.contains(&format!(
+                                "{}/{}",
+                                entry_id(entry),
+                                g.id
+                            ));
+                            let first = g.rows.first().filter(|_| open)?;
+                            let salt = ("hideout.row", entry_id(entry), &g.id, &first.id);
+                            Some(ui.make_persistent_id(salt))
+                        });
+                        let fallback = next.or(list_new);
+                        if let Some(p) = self.group_ui(ui, t, entry, group, fallback) {
                             pick = Some(p);
                         }
                     }
@@ -812,13 +827,15 @@ impl Hub {
         t: &Tokens,
         entry: &PanelKey,
         group: &ChildGroup,
+        fallback: Option<egui::Id>,
     ) -> Option<Pick> {
         let mut pick = None;
         let key = format!("{}/{}", entry_id(entry), group.id);
         let folded = self.column.prefs.folded.contains(&key);
         ui.add_space(crate::kit::GAP);
         let refusal = self.panels.new_refusal(&entry.module);
-        if let Some(p) = group_header(ui, t, group, folded, refusal.as_deref()) {
+        let (head, group_new) = group_header(ui, t, group, folded, refusal.as_deref());
+        if let Some(p) = head {
             pick = Some(p);
         }
         if folded {
@@ -843,12 +860,14 @@ impl Hub {
             if press.close {
                 pick = Some(Pick::Close(row.id.clone()));
             } else if press.act {
+                // The row after, else before; a row alone in its group: the group's New, the
+                // next group's first row, the list's New.
                 let after = ids.get(i + 1).or(i.checked_sub(1).map(|j| &ids[j]));
                 pick = Some(Pick::Ask {
                     group: group.id.clone(),
                     row: row.id.clone(),
                     back: ids[i],
-                    after: after.copied(),
+                    after: after.copied().or(group_new).or(fallback),
                 });
             } else if press.open {
                 pick = Some(Pick::Row(row.id.clone(), row.title.clone()));
@@ -921,8 +940,9 @@ fn group_header(
     group: &ChildGroup,
     folded: bool,
     refusal: Option<&str>,
-) -> Option<Pick> {
+) -> (Option<Pick>, Option<egui::Id>) {
     let mut pick = None;
+    let mut new_id = None;
     let glyph = if folded { FOLDED_GLYPH } else { OPEN_GLYPH };
     let line = format!("{glyph} {}", group.title);
     let new = group.new.as_ref().map(|words| format!("+ {words}"));
@@ -959,6 +979,7 @@ fn group_header(
         // Lower than the list's own New.
         ui.spacing_mut().interact_size.y = GROUP_NEW_H;
         let r = ui.add_enabled(refusal.is_none(), egui::Button::new(words).truncate());
+        new_id = Some(r.id);
         pressed = say_refusal(ui, r, refusal).clicked();
     };
     match &new {
@@ -981,7 +1002,7 @@ fn group_header(
     if pressed {
         pick = Some(Pick::New(Some(group.id.clone())));
     }
-    pick
+    (pick, new_id)
 }
 
 /// `text` on one line of at most `width`, cut with "…". Returns whether it was cut.
@@ -1211,6 +1232,9 @@ fn ask_ui(
             let cancel = ui.add(egui::Button::new(ASK_CANCEL).truncate());
             if fresh {
                 cancel.request_focus();
+                // On the last row of a long list the confirm would open below the fold. At
+                // once: the focus is already there.
+                cancel.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
             }
             let words = egui::RichText::new(&action.confirm).color(c(t.on_accent));
             let go = ui.add(egui::Button::new(words).fill(c(t.danger)).truncate());

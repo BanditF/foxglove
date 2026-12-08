@@ -1048,3 +1048,90 @@ fn a_dropped_tab_is_gone_from_the_file_before_anything_else_runs() {
     assert!(!w.hub.tabs.is_open(&child("c2")));
     let _ = std::fs::remove_dir_all(&w.dir);
 }
+
+// ---- UX review of #1749: F1 and F2 ----
+
+impl Win {
+    /// The bounds of the node `label` of `role`, top and bottom.
+    fn span(&self, role: Role, label: &str) -> (f64, f64) {
+        let id = self.id(role, label);
+        let update = self.out.platform_output.accesskit_update.as_ref().unwrap();
+        let b = update
+            .nodes
+            .iter()
+            .find(|(n, _)| *n == id)
+            .and_then(|(_, n)| n.bounds())
+            .expect("bounds");
+        (b.y0, b.y1)
+    }
+
+    /// Hovers the row `title`, presses its Delete, confirms, and the app says it is gone.
+    fn delete_row(&mut self, title: &str) {
+        self.hover(Role::ListItem, title);
+        self.press(Role::Button, &format!("Delete {title}"));
+        self.press(Role::Button, FOREVER);
+        let sent = self.actions();
+        assert_eq!(sent.len(), 1, "sent");
+        self.router.push(Inbound::ChildActed {
+            module: M.into(),
+            seq: sent[0].seq,
+            result: Ok(()),
+        });
+        self.frames(vec![]);
+    }
+}
+
+/// F1: a confirm opened on the last row of a long list is scrolled into view.
+#[test]
+fn a_confirm_on_the_last_row_of_a_long_list_is_brought_into_view() {
+    let mut w = Win::bare("column-act-scroll");
+    let delete = json!({"label": "Delete", "ask": ASK, "confirm": FOREVER});
+    let rows: Vec<Value> = (0..40)
+        .map(|i| json!({"id": format!("r{i}"), "title": format!("Talk {i}"), "action": delete}))
+        .collect();
+    w.router.push(list(
+        json!({"panel": "chat", "groups": [{"id": "all", "title": "All", "rows": rows}]}),
+    ));
+    w.hub.open(TabId::panel(M, "chat"));
+    w.frames(vec![]);
+    w.focus_on(Role::ListItem, "Talk 39");
+    w.press(Role::Button, "Delete Talk 39");
+    assert!(w.has(Role::AlertDialog, "Delete Talk 39"));
+    let (top, bottom) = w.span(Role::Button, column::ASK_CANCEL);
+    assert!(top >= 0.0 && bottom <= 640.0, "Cancel at {top}..{bottom}");
+    assert_eq!(w.focused().as_deref(), Some(column::ASK_CANCEL));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+/// F2: deleting a group's only row keeps the keyboard focus in the list: the group's New, else
+/// the next group's first row, else the list's New.
+#[test]
+fn deleting_a_groups_only_row_keeps_the_focus_in_the_list() {
+    let delete = json!({"label": "Delete", "ask": ASK, "confirm": FOREVER});
+    let lone = |new: Option<&str>| {
+        let mut solo = json!({"id": "solo", "title": "Pinned",
+                              "rows": [{"id": "c1", "title": "Lone talk", "action": delete}]});
+        if let Some(new) = new {
+            solo["new"] = json!(new);
+        }
+        json!({"panel": "chat", "new": "New conversation", "groups": [solo,
+            {"id": "rest", "title": "Rest", "rows": [
+                {"id": "c2", "title": "Tax notes", "action": delete}]}]})
+    };
+    let mut w = Win::bare("column-act-lone");
+    w.hub.open(TabId::panel(M, "chat"));
+    // The group's own New.
+    w.router.push(list(lone(Some("New here"))));
+    w.frames(vec![]);
+    w.delete_row("Lone talk");
+    assert_eq!(w.focused().as_deref(), Some("+ New here"));
+    // No New on the group: the next group's first row.
+    w.router.push(list(lone(None)));
+    w.frames(vec![]);
+    w.delete_row("Lone talk");
+    assert_eq!(w.focused().as_deref(), Some("Tax notes"));
+    // The last group, alone and with no New of its own: the list's New.
+    w.delete_row("Tax notes");
+    assert_eq!(w.focused().as_deref(), Some("+ New conversation"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
