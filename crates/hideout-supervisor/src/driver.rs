@@ -30,7 +30,7 @@ use crate::instances::{
 };
 use crate::policy::{Applied, Cmd, Ev, Policy, Staged, State};
 use crate::sha256_file;
-use crate::win::{self, Caps, Job, Process, Watch};
+use crate::win::{self, Caps, Job, MemoryAsk, Process, Watch};
 use crate::words;
 
 /// A notification for the shell (§7.7): title, body, buttons, the module it is about.
@@ -4110,24 +4110,39 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Module `id`'s Job Object caps (§7.7, v1.10): its manifest's `[limits]`, clamped to the
-    /// hub's maximum. A value over the maximum is logged once per launch, not refused.
+    /// Module `id`'s Job Object caps (§7.7): its manifest's `[limits]` against the hub's
+    /// default. A memory ask up to [`Caps::MEMORY_ASK_MAX`] is honoured; a larger or malformed
+    /// one is refused and the default kept; CPU over the default is clamped. Each is logged once
+    /// per launch.
     fn caps_of(&self, reg: Option<&Registry>, id: &str) -> Caps {
         let limits = reg.and_then(|r| r.manifest(id)).and_then(|m| m.limits);
-        let max = self.0.caps;
-        let caps = Caps::for_module(limits.as_ref(), max);
+        let default = self.0.caps;
+        let caps = Caps::for_module(limits.as_ref(), default);
         if let Some(l) = limits {
-            let asked = Caps::for_module(
-                Some(&l),
-                Caps {
-                    memory: usize::MAX,
-                    cpu_rate: u32::MAX,
-                },
-            );
-            if asked.memory > caps.memory || asked.cpu_rate > caps.cpu_rate {
+            match MemoryAsk::of(l.memory_mb, default.memory) {
+                MemoryAsk::TooLarge(mb) => log::warn!(
+                    "supervisor: {id}: [limits] memory_mb = {mb} is over the most an app may ask \
+                     ({} MiB); refused, the default {} MiB holds",
+                    Caps::MEMORY_ASK_MAX >> 20,
+                    default.memory >> 20
+                ),
+                MemoryAsk::Malformed(mb) => log::warn!(
+                    "supervisor: {id}: [limits] memory_mb = {mb} is not a size an app can run \
+                     in; refused, the default {} MiB holds",
+                    default.memory >> 20
+                ),
+                MemoryAsk::Honoured(b) if b > default.memory => log::info!(
+                    "supervisor: {id}: [limits] asks {} MiB, over the default {} MiB; honoured",
+                    b >> 20,
+                    default.memory >> 20
+                ),
+                _ => {}
+            }
+            if l.cpu_percent
+                .is_some_and(|c| c.saturating_mul(100) > default.cpu_rate)
+            {
                 log::info!(
-                    "supervisor: {id}: [limits] over the hub's maximum; clamped to {} MiB, {} %",
-                    caps.memory >> 20,
+                    "supervisor: {id}: [limits] cpu_percent over the hub's maximum; clamped to {} %",
                     caps.cpu_rate / 100
                 );
             }

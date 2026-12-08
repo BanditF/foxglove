@@ -173,7 +173,7 @@ fn caps_are_the_manifest_limits_clamped_to_the_hub_maximum() {
     assert_eq!(
         Caps::for_module(Some(&l(Some(1 << 20), Some(100))), max),
         max,
-        "over the maximum is clamped"
+        "memory over the most an app may ask is refused, CPU over the default clamped"
     );
     assert_eq!(
         Caps::for_module(Some(&l(None, Some(25))), max),

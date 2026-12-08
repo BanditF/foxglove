@@ -1956,7 +1956,7 @@
     },
     "module.ResourceLimits": {
       "additionalProperties": false,
-      "description": "`[limits]` (§4.2, §7.7, spec v1.10, `hub = \"1.2\"`): what the module's Job Object may use.\nEach value is clamped to the hub's maximum; an absent one is the hub's maximum.",
+      "description": "`[limits]` (§4.2, §7.7, spec v1.10, `hub = \"1.2\"`): what the module's Job Object may use.\nAn absent value is the hub's default; memory may ask up to the hub's most, CPU is clamped.",
       "properties": {
         "cpu_percent": {
           "description": "A hard CPU cap in percent of the whole machine (1 to 100).",

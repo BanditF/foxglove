@@ -49,6 +49,13 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   saved with the hub's tabs at all, and a restored child tab is dropped unseen when a whole list
   (no `more`) arrives without it. Additive for apps: an older hub ignores `action` and
   `ui.child.gone` and never sends the call. No manifest key, no permission and no new error id.
+- **1.38, clarification** (A3 S0, job memory for big apps), hub-side only: `[limits]
+  memory_mb` may now ask for **more** than the hub's default of 4,096 MiB, up to the hub's most
+  an app may ask, **8,192 MiB**; the supervisor honours it. A larger ask is refused with a log
+  line and the default holds (it is no longer clamped); so is one under 16 MiB that reached the
+  hub. `cpu_percent` is unchanged: clamped to the default 50 %. The ask is the manifest's data
+  only: it is not a permission and the user is not asked. No message, no manifest key, no new
+  version.
 - **1.37** (#1700, a program Hideout keeps for an app), hub 1.14: `hosted` and `address` on a
   `[[launch]]` entry (§4.11); a `service` app file added by the user may declare `[[launch]]` (§3);
   `[ribbon] added` and `[modules.<id>] start_with_hideout` in `hideout.toml`, written only for the
@@ -969,7 +976,7 @@ plug-ins** (no dylibs, no scripts in the hub).
 | `provides` | array of strings | no | What it offers (§4.5). |
 | `permissions` | array of strings | no | What it may touch (§6). |
 | `[activation]` | table | no | When it starts (§4.6). |
-| `[limits]` | table | no | (v1.10, hub 1.2) Its Job Object caps (§7.7): `memory_mb` (integer, 16 to 1,048,576: all its processes together, in MiB) and `cpu_percent` (integer, 1 to 100: a hard cap, in percent of the whole machine). Each absent value is the hub's maximum. |
+| `[limits]` | table | no | (v1.10, hub 1.2) Its Job Object caps (§7.7): `memory_mb` (integer, 16 to 1,048,576: all its processes together, in MiB) and `cpu_percent` (integer, 1 to 100: a hard cap, in percent of the whole machine). Each absent value is the hub's default. (v1.38 clarification) `memory_mb` may ask above the default, up to the hub's most (8,192 MiB). |
 | `[lifecycle]` | table | no | `data = keep | remove | ask` (default `ask`): what remove does with `data\`. |
 | `[identity]` | table | no | Package identity (§4.8). |
 | `[[ui.panels]]`, `[[ui.windows]]` | arrays of tables | no | UI contributions (§4.7). |
@@ -996,7 +1003,8 @@ Checks every reader MUST make (error ids in §15):
 - Every `when` and `activation.on` entry parses (§4.6): `manifest.activation`.
 - (v1.10) `[limits]` has only `memory_mb` and `cpu_percent` (`manifest.unknown-key`), each an
   integer in its range (`manifest.limits`), and needs `hub = "1.2"` or later (`manifest.hub`). A
-  value over the hub's maximum is valid: the supervisor clamps it (§7.7).
+  value over the hub's maximum is valid: the supervisor clamps `cpu_percent`, and (v1.38
+  clarification) refuses a `memory_mb` over its most and keeps the default (§7.7).
 - (v1.4) A `kind = "file"` setting needs `hub = "1.1"` or later (`manifest.hub`); `filter` is for
   `file` settings only and follows §4.7 (`manifest.settings`).
 - (v1.29) `[[launch]]` needs `hub = "1.6"` or later (`manifest.hub`) and follows §4.11
@@ -2790,9 +2798,12 @@ Design §3.1.
 
 - **Contains** each instance in its own Job Object: memory and CPU caps, no breakaway, and an
   AppContainer when the permissions allow it.
-- **Caps (v1.10)** come from the manifest's `[limits]`, each clamped to the hub's maximum
-  (4,096 MiB for all the module's processes, a hard 50 % of the machine's CPU); an absent value
-  is the maximum. A clamp is logged, not refused. A module taken back after a hub restart gets
+- **Caps (v1.10)** come from the manifest's `[limits]` against the hub's default (4,096 MiB
+  for all the module's processes, a hard 50 % of the machine's CPU); an absent value is the
+  default. `cpu_percent` is clamped to the default; a clamp is logged, not refused. (v1.38
+  clarification) `memory_mb` is honoured up to the hub's most an app may ask, 8,192 MiB, so a
+  big app (the Workbench and its engines) can ask above the default; a larger ask, or one under
+  16 MiB, is refused with a log line and the default holds. The ask is data, not a permission. A module taken back after a hub restart gets
   them again on the job it is taken back with (§7.9).
 - **AppContainer (v1.10, #983)** is opt-in for now: the hub setting `[supervisor] appcontainer =
   true` in `hideout.toml` (off when absent), until the first-party modules have run in one.

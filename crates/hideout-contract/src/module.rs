@@ -33,12 +33,12 @@ pub const LAUNCH_ADDRESS_MAX_BYTES: usize = 200;
 /// The smallest `limits.memory_mb` a manifest may ask for (§4.2 v1.10): below it no module
 /// process starts.
 pub const LIMITS_MEMORY_MB_MIN: u32 = 16;
-/// The largest `limits.memory_mb` a manifest may write (1 TiB); the hub clamps to its own
-/// maximum anyway (§7.7 v1.10).
+/// The largest `limits.memory_mb` a manifest may write (1 TiB); the hub refuses an ask over
+/// its own most and keeps its default (§7.7, v1.38 clarification).
 pub const LIMITS_MEMORY_MB_MAX: u32 = 1 << 20;
 
 /// `[limits]` (§4.2, §7.7, spec v1.10, `hub = "1.2"`): what the module's Job Object may use.
-/// Each value is clamped to the hub's maximum; an absent one is the hub's maximum.
+/// An absent value is the hub's default; memory may ask up to the hub's most, CPU is clamped.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]

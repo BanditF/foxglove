@@ -1082,7 +1082,7 @@ class Pin(Model):
 @dataclass(kw_only=True)
 class ResourceLimits(Model):
     """`[limits]` (§4.2, §7.7, spec v1.10, `hub = "1.2"`): what the module's Job Object may use.
-Each value is clamped to the hub's maximum; an absent one is the hub's maximum."""
+An absent value is the hub's default; memory may ask up to the hub's most, CPU is clamped."""
 
     cpu_percent: Optional[int] = None
     memory_mb: Optional[int] = None
