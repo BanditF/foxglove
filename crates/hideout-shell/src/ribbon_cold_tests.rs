@@ -82,6 +82,7 @@ fn hub(dir: &std::path::Path, state: &str) -> Hub {
         start_normally: None,
         run_on_its_own: None,
         quit: QuitAsk::default(),
+        tabs_unsaved: Default::default(),
     });
     let mut hub = Hub::new(shared, Vec::new(), None, None);
     let manifest = hideout_contract::module::Module::parse(

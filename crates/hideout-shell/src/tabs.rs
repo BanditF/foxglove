@@ -433,17 +433,22 @@ impl Tabs {
     /// rename over it. A process killed right after still leaves the new file, or the old one
     /// whole (v1.38: a deleted thing's tab must not come back).
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        use std::io::Write;
-        if let Some(dir) = path.parent() {
-            hideout_acl::create_private_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("toml.tmp");
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(self.to_toml().as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
+        save_text(path, &self.to_toml())
     }
+}
+
+/// Writes `tabs.toml` text as [`Tabs::save`] does: a temp file, flushed, then a rename.
+pub fn save_text(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        hideout_acl::create_private_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
 }
 
 /// A tab's state as the strip shows it, from the module's state (§7.8).

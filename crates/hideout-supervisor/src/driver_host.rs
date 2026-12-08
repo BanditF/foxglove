@@ -97,6 +97,8 @@ pub(super) struct Hosting {
     /// Entries stopped for a rebuild restart of their app, started again once it runs.
     pending: Mutex<BTreeMap<String, Vec<String>>>,
     threads: Arc<AtomicUsize>,
+    /// Windows is ending the session (#1746): nothing starts from here or from the policy.
+    pub(super) ending: std::sync::atomic::AtomicBool,
 }
 
 impl Drop for Hosting {
@@ -218,6 +220,9 @@ impl Supervisor {
     /// says more ([`Supervisor::host_view`]).
     pub fn host_start(&self, id: &str, entry: &str, by: LaunchBy) -> Result<(), String> {
         let h = &self.0.host;
+        if h.ending.load(Ordering::SeqCst) {
+            return Err(launch_button::FAILED.into());
+        }
         let _one = h.starting.lock().unwrap_or_else(|e| e.into_inner());
         let k = key(id, entry);
         // One that runs, or one just started, is this press's.
@@ -746,6 +751,34 @@ impl Supervisor {
             .filter(|((a, _), s)| a == id && !matches!(s.phase, Phase::Idle))
             .map(|((_, e), _)| e.clone())
             .collect()
+    }
+
+    /// Windows is ending the session (#1746): nothing starts any more, every hosted program is
+    /// ended with what it started, and this waits at most `within` for all of them together.
+    /// It never waits on an app's reply: a job ends its processes without asking. Whether all
+    /// ended in time. The apps the hub talks to get Windows' own end, and the hub doesn't wait
+    /// on them.
+    pub fn session_end(&self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        self.0.host.ending.store(true, Ordering::SeqCst);
+        let running: Vec<Key> = self
+            .slots()
+            .iter()
+            .filter(|(_, s)| !matches!(s.phase, Phase::Idle))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &running {
+            self.host_stop_with(k, Why::Quiet);
+        }
+        let mut all = true;
+        for (id, entry) in &running {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !self.host_wait_stopped(id, entry, left) {
+                log::warn!("session end: {id}: {entry} still runs; left to Windows");
+                all = false;
+            }
+        }
+        all
     }
 
     /// Ends every entry of `id` and waits at most `within` for each.

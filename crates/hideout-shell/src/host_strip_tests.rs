@@ -134,6 +134,7 @@ fn hub(dir: &std::path::Path, fake: &FakeHost, fact: Option<serde_json::Value>) 
         start_normally: None,
         run_on_its_own: None,
         quit: QuitAsk::default(),
+        tabs_unsaved: Default::default(),
     });
     let mut hub = Hub::new(shared, Vec::new(), None, None);
     for (id, name, panel) in [(APP, "hello", "main"), (OTHER, "Other", "other")] {

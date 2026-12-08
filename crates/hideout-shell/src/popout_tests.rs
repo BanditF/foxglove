@@ -789,6 +789,7 @@ fn form_hub(dir: &std::path::Path) -> Hub {
         start_normally: None,
         run_on_its_own: None,
         quit: QuitAsk::default(),
+        tabs_unsaved: Default::default(),
     });
     let pages: Vec<Box<dyn Page>> = vec![
         Box::new(FormPage),
