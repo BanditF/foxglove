@@ -2,8 +2,8 @@
 # of kind `service` (hideout-workbench.exe, built from this crate), started when its page opens;
 # nothing runs before that. It provides no method yet, so it isn't started by a call.
 #
-# [limits] waits for S0, which adds the Workbench's measured cap (memory_mb = 6144); the hub's
-# default caps apply meanwhile.
+# [limits]: the Workbench's measured cap (A3 S0 sizing, review/workbench/a3-engine-footprint.md):
+# three engines plus the service fit in 6 GiB; the CPU keeps the hub's default.
 id = "hideout.workbench"
 name = "Workbench"
 version = "0.1.0"
@@ -22,3 +22,6 @@ id = "workbench"
 slot = "page"
 title = "Workbench"
 icon = "chat"
+
+[limits]
+memory_mb = 6144
