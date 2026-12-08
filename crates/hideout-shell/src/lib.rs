@@ -34,6 +34,7 @@ pub mod placement;
 pub mod popout;
 pub mod prefs;
 pub mod quick_actions;
+pub mod session_end;
 pub mod startup_switch;
 pub mod status;
 pub mod tabs;

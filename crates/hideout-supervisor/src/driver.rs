@@ -3452,6 +3452,11 @@ impl Supervisor {
         for c in cmds {
             match c {
                 Cmd::Launch { id } => {
+                    if self.0.host.ending.load(Ordering::SeqCst) {
+                        // Windows is ending the session (#1746): nothing starts again.
+                        log::info!("supervisor: {id}: not started: the session is ending");
+                        continue;
+                    }
                     let _launching = Launching::new(self, &id);
                     // The pin taken before the stop is out of the map before anything can refuse
                     // this launch, and it is dropped (the file unlocked) on every path out.

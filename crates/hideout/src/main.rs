@@ -350,6 +350,12 @@ fn start(
     let start_normally: hideout_shell::StartNormally = std::sync::Arc::new(move || {
         sup.start_normally();
     });
+    // Windows ending the session (#1746): after the shell's saves, the hosted programs end,
+    // all of them within the session end's short wait; no app's reply is waited on.
+    let sup = supervisor.clone();
+    hideout_shell::session_end::on_stop(std::sync::Arc::new(move |within| {
+        sup.session_end(within);
+    }));
     Started {
         _lock: lock,
         facts: Some(facts),

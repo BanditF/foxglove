@@ -85,6 +85,7 @@ fn hub_raw(
         start_normally: None,
         run_on_its_own: None,
         quit: QuitAsk::default(),
+        tabs_unsaved: Default::default(),
     });
     Hub::new(shared, pages, feed, None)
 }
@@ -1330,6 +1331,7 @@ fn the_tile_layout_is_saved_in_hideout_toml() {
         start_normally: None,
         run_on_its_own: None,
         quit: QuitAsk::default(),
+        tabs_unsaved: Default::default(),
     });
     let again = Hub::new(shared, Vec::new(), None, None);
     assert_eq!(again.tray_layout, hub.tray_layout);
@@ -2860,6 +2862,7 @@ fn renders_the_modules_page_for_review() {
         start_normally: None,
         run_on_its_own: None,
         quit: QuitAsk::default(),
+        tabs_unsaved: Default::default(),
     });
     let pages: Vec<Box<dyn Page>> = vec![Box::new(ModulesPage(rows, false))];
     let mut hub = Hub::new(shared.clone(), pages, None, None);

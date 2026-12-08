@@ -4,8 +4,10 @@
 //!
 //! - **Quit Hideout** in the tray: the shell calls [`clean_exit`] before it exits.
 //! - Windows ending the session: a hidden top-level window on its own thread gets
-//!   `WM_ENDSESSION` (message-only windows don't get the broadcast); the hook runs before the
-//!   answer, as Windows may end the process any time after it. A cancelled end runs nothing.
+//!   `WM_QUERYENDSESSION` and `WM_ENDSESSION` (message-only windows don't get the broadcast).
+//!   The question starts the saves; the end runs [`crate::session_end`] (saves, then hosted
+//!   programs stopped, each bounded), the hook, and ends the process itself, on this thread,
+//!   whatever the window's thread is doing (#1746). A cancelled end runs nothing more.
 //! - Ctrl+C, Ctrl+Break, a console close, log-off and shut-down of a console run: a console
 //!   control handler runs the hook, then lets Windows' default handler end the process.
 //!
@@ -79,15 +81,64 @@ unsafe extern "system" fn on_ctrl(kind: u32) -> windows::core::BOOL {
 unsafe extern "system" fn session_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use windows::Win32::UI::WindowsAndMessaging::DefWindowProcW;
     if msg == WM_QUERYENDSESSION {
+        log::info!("Windows asks to end the session: saving");
+        crate::session_end::asked(main_window_hung, end_now);
         return LRESULT(1);
     }
     if ends_session(msg, wp.0) {
         log::info!("Windows is ending the session: clean exit");
-        clean_exit();
-        log::logger().flush();
+        end_now(crate::session_end::ends_now());
+    }
+    if msg == WM_ENDSESSION {
+        log::info!("Windows cancelled the session's end");
+        crate::session_end::cancelled();
         return LRESULT(0);
     }
     DefWindowProcW(h, msg, wp, lp)
+}
+
+/// The session's end is done (or out of time): the clean mark, the log, and the process ends at
+/// once. `TerminateProcess` on itself, not `exit`: nothing in a library's exit handlers can hold
+/// it past Windows' limit, and every save is already on the disk.
+fn end_now(e: crate::session_end::Ended) -> ! {
+    log::info!(
+        "session end: saved {}, hosted programs stopped {}, in {} ms",
+        if e.saved { "yes" } else { "no (out of time)" },
+        if e.stopped {
+            "yes"
+        } else {
+            "no (left to Windows)"
+        },
+        e.took.as_millis()
+    );
+    clean_exit();
+    log::logger().flush();
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
+}
+
+/// Whether the main window doesn't answer a message within a second (its thread is stuck).
+fn main_window_hung() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL};
+    let h = crate::platform::main_hwnd();
+    if h == 0 {
+        return false;
+    }
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            HWND(h as *mut _),
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            1000,
+            None,
+        )
+    };
+    answered.0 == 0
 }
 
 /// A hidden top-level window (never shown, no taskbar entry) and its message loop.

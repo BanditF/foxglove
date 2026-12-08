@@ -297,6 +297,9 @@ struct Shared {
     run_on_its_own: Option<RunOnItsOwn>,
     /// Quit Hideout's one ask across windows (#1012.5).
     quit: QuitAsk,
+    /// `tabs.toml` text whose save failed, for the session's end to write (#1746); `None`
+    /// while the file holds the strip as shown.
+    tabs_unsaved: Mutex<Option<String>>,
 }
 
 /// What Quit Hideout needs from the frame: the pages with unsaved work as the last frame saw
@@ -347,6 +350,21 @@ impl Shared {
         if let Err(e) = self.writer.save_now(&p, &file) {
             log::warn!("saving {}: {e}", file.display());
         }
+    }
+
+    /// The session's end (#1746), on the session-end thread: the strip whose save failed, then
+    /// the preferences as quit saves them. The caller bounds how long this may take.
+    fn save_at_session_end(&self) {
+        let text = self.tabs_unsaved.lock().ok().and_then(|mut t| t.take());
+        if let Some(text) = text {
+            let f = self.paths.tabs_file();
+            match crate::tabs::save_text(&f, &text) {
+                Ok(()) => log::info!("session end: tabs saved"),
+                Err(e) => log::warn!("session end: saving {}: {e}", f.display()),
+            }
+        }
+        self.save_before_quit();
+        log::info!("session end: preferences saved");
     }
 
     /// Quit Hideout from the tray: at once when no page has unsaved work (they close quietly),
@@ -461,7 +479,12 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
         start_normally: opts.start_normally.clone(),
         run_on_its_own: opts.run_on_its_own.clone(),
         quit: QuitAsk::default(),
+        tabs_unsaved: Mutex::new(None),
     });
+    // Windows ending the session (#1746): the strip a failed save left behind and the window's
+    // place are saved off the window's thread, before anything is stopped.
+    let on_end = shared.clone();
+    crate::session_end::on_save(Arc::new(move || on_end.save_at_session_end()));
     let pages = opts.pages;
     let feed = opts.panels;
     let finder = opts.finder;
@@ -3870,8 +3893,15 @@ impl Hub {
         self.keep_column();
         if self.tabs.take_changed() {
             let f = self.shared.paths.tabs_file();
-            if let Err(e) = self.tabs.save(&f) {
-                log::warn!("saving {}: {e}", f.display());
+            let failed = match self.tabs.save(&f) {
+                Ok(()) => None,
+                Err(e) => {
+                    log::warn!("saving {}: {e}", f.display());
+                    Some(self.tabs.to_toml())
+                }
+            };
+            if let Ok(mut t) = self.shared.tabs_unsaved.lock() {
+                *t = failed;
             }
         }
         let title = window_title(
