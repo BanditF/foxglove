@@ -80,30 +80,9 @@ struct RailEntry {
     title: String,
     icon: &'static str,
     look: Option<Look>,
-    /// Under the In progress divider (slice 8 F15): a corner mark, and its name says so.
-    in_progress: bool,
-}
-
-/// The thin line above the In progress group (slice 8 F15), named "In progress" for a screen
-/// reader.
-fn in_progress_divider(ui: &mut egui::Ui, t: &Tokens) {
-    ui.add_space(2.0);
-    let (r, resp) =
-        ui.allocate_exact_size(egui::vec2(crate::kit::RAIL_ITEM, 9.0), egui::Sense::hover());
-    let y = r.center().y;
-    ui.painter().line_segment(
-        [
-            egui::pos2(r.left() + 6.0, y),
-            egui::pos2(r.right() - 6.0, y),
-        ],
-        egui::Stroke::new(1.0_f32, c(t.border)),
-    );
-    let resp = resp.on_hover_text(crate::host_strip::IN_PROGRESS);
-    ui.ctx().accesskit_node_builder(resp.id, |n| {
-        n.set_role(egui::accesskit::Role::Splitter);
-        n.set_label(crate::host_strip::IN_PROGRESS);
-    });
-    ui.add_space(2.0);
+    /// The app runs from a dev folder (slice 8b): a small pencil mark on the icon, and its name
+    /// says so. Information only: the item is on the ribbon like every other app's.
+    from_dev: bool,
 }
 
 /// The state mark on a rail icon's top right corner, as on its tab: the red warning mark when
@@ -153,8 +132,8 @@ pub struct ShellOptions {
     /// Finding the module that breaks Hideout (§7.10, #1033): the bar at the top of the pages
     /// and the tray's items. `None` on a hub without a supervisor.
     pub finder: Option<FinderHost>,
-    /// The strip on an app's page and the ribbon's In progress group (slice 8 F15): what its
-    /// presses do. `None`: no strip and one flat ribbon.
+    /// The strip on an app's page and the pencil mark of a dev-folder app's ribbon item (slice 8
+    /// F15, 8b): what its presses do. `None`: no strip and no mark.
     pub host: Option<Box<dyn crate::host_strip::HostControl>>,
 }
 
@@ -2836,15 +2815,15 @@ impl Hub {
         !matches!(self.panels.module_state(module), Some("off" | "stopped"))
     }
 
-    /// The launcher's entries, top to bottom: the hub's pages and the apps' pages on the ribbon;
-    /// the apps' pages under In progress; then the pages kept at the bottom (Settings).
-    fn rail_entries(&self) -> (Vec<RailEntry>, Vec<RailEntry>, Vec<RailEntry>) {
+    /// The launcher's entries, top to bottom: the hub's pages and every app's pages, one ribbon
+    /// (slice 8b); then the pages kept at the bottom (Settings).
+    fn rail_entries(&self) -> (Vec<RailEntry>, Vec<RailEntry>) {
         let page = |p: &dyn Page| RailEntry {
             target: TabId::page(p.id()),
             title: p.title().to_string(),
             icon: hideout_panels::tray::icon_glyph(p.icon()),
             look: None,
-            in_progress: false,
+            from_dev: false,
         };
         let home = self.home_look(false);
         let mut top = vec![RailEntry {
@@ -2852,7 +2831,7 @@ impl Hub {
             title: home.title.clone(),
             icon: home.icon,
             look: Some(home),
-            in_progress: false,
+            from_dev: false,
         }];
         top.extend(
             self.pages
@@ -2860,10 +2839,9 @@ impl Hub {
                 .filter(|p| !p.at_bottom())
                 .map(|p| page(p.as_ref())),
         );
-        // The apps' pages, all pages of one app together: those on the ribbon, then those under
-        // In progress (slice 8 F15).
-        let (above, under) = self.ribbon_modules();
-        let app = |module: &String, in_progress: bool| {
+        // The apps' pages, all pages of one app together, in the shell's order (slice 8b).
+        let app = |module: &String| {
+            let from_dev = self.host_view.apps.from_dev(module);
             self.panels
                 .in_slot(Slot::Page)
                 .filter(|p| &p.key.module == module)
@@ -2877,22 +2855,21 @@ impl Hub {
                         title: p.title.clone(),
                         icon: look.icon,
                         look: Some(look),
-                        in_progress,
+                        from_dev,
                     }
                 })
                 .collect::<Vec<_>>()
         };
-        top.extend(above.iter().flat_map(|m| app(m, false)));
-        let progress = under.iter().flat_map(|m| app(m, true)).collect();
+        top.extend(self.page_modules().iter().flat_map(app));
         let bottom = self.pages.iter().filter(|p| p.at_bottom());
         let bottom = bottom.map(|p| page(p.as_ref()));
-        (top, progress, bottom.collect())
+        (top, bottom.collect())
     }
 
     /// The launcher: a thin rail of icons on the left, one per page. An entry's name and its
     /// state are its tooltip and its accessible name, as on its tab.
     fn rail(&mut self, ctx: &egui::Context, t: &Tokens) {
-        let (top, progress, bottom) = self.rail_entries();
+        let (top, bottom) = self.rail_entries();
         egui::SidePanel::left("hideout.sidebar")
             .resizable(false)
             .exact_width(crate::kit::RAIL)
@@ -2908,17 +2885,20 @@ impl Hub {
                 v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 v.widgets.inactive.bg_stroke = egui::Stroke::NONE;
                 v.selection.bg_fill = c(crate::kit::raised(t));
-                for e in top {
-                    self.rail_item(ui, t, e);
-                }
-                if !progress.is_empty() {
-                    in_progress_divider(ui, t);
-                    for e in progress {
-                        self.rail_item(ui, t, e);
-                    }
-                }
                 // The bottom pages keep their place at the foot of the rail, in reading order.
                 let foot = (bottom.len() + 1) as f32 * (crate::kit::RAIL_ITEM + 4.0);
+                // Every app's pages: they scroll when there are more than fit, so Search and
+                // the foot stay on screen (slice 8b, one ribbon for everything).
+                egui::ScrollArea::vertical()
+                    .id_salt("hideout.sidebar.pages")
+                    .max_height((ui.available_height() - foot).max(0.0))
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for e in top {
+                            self.rail_item(ui, t, e);
+                        }
+                    });
                 ui.add_space((ui.available_height() - foot).max(0.0));
                 // Search: the command palette (Ctrl+K), by pointer.
                 let size = [crate::kit::RAIL_ITEM, crate::kit::RAIL_ITEM];
@@ -2961,7 +2941,14 @@ impl Hub {
         };
         let glyph = egui::RichText::new(e.icon).size(18.0).color(c(col));
         let size = [crate::kit::RAIL_ITEM, crate::kit::RAIL_ITEM];
-        let resp = ui.add_sized(size, egui::Button::selectable(selected, glyph));
+        // Its id is its page's, not its place in the list: when an earlier item leaves (a page
+        // the app no longer lists), the keyboard focus stays on it.
+        let resp = ui
+            .scope_builder(
+                egui::UiBuilder::new().id(("hideout.rail", &e.target)),
+                |ui| ui.add_sized(size, egui::Button::selectable(selected, glyph)),
+            )
+            .inner;
         let (said, tip) = match (&off, &e.look) {
             (Some(name), _) => {
                 let said = hideout_supervisor::bisect::words::off_for_round(name);
@@ -2969,10 +2956,10 @@ impl Hub {
             }
             (None, Some(look)) => {
                 let words = summary.words();
-                // "hello, in progress, running".
+                // "hello, from a dev folder, running".
                 let mut look = look.clone();
-                if e.in_progress {
-                    look.title = crate::host_strip::in_progress_name(&look.title);
+                if e.from_dev {
+                    look.title = crate::host_strip::dev_name(&look.title);
                 }
                 (look.accessible_name() + &words, look.tooltip() + &words)
             }
@@ -2991,20 +2978,27 @@ impl Hub {
                 egui::pos2(r.left() - 8.0, r.top() + 8.0),
                 egui::pos2(r.left() - 5.0, r.bottom() - 8.0),
             );
-            ui.painter().rect_filled(bar, 1.5, c(t.accent));
+            // Drawn past a scrolling list's clip, which ends at the items' own edge.
+            let clip = ui.clip_rect().expand2(egui::vec2(8.0, 0.0));
+            ui.painter()
+                .with_clip_rect(clip)
+                .rect_filled(bar, 1.5, c(t.accent));
         }
         if off.is_none() {
             if let Some(look) = &e.look {
                 rail_mark(ui, t, r, &summary.mark(look.clone()));
             }
         }
-        if e.in_progress {
-            // Under In progress: a small muted mark on the icon's bottom left corner.
+        if e.from_dev {
+            // From a dev folder: a muted pencil on a small disc in the item's bottom left
+            // corner, inside the item.
+            let at = egui::pos2(r.left() + 9.0, r.bottom() - 9.0);
+            ui.painter().circle_filled(at, 8.0, c(t.chrome));
             ui.painter().text(
-                egui::pos2(r.left() + 7.0, r.bottom() - 7.0),
+                at,
                 egui::Align2::CENTER_CENTER,
                 "\u{270E}",
-                egui::FontId::proportional(10.0),
+                egui::FontId::proportional(12.5),
                 c(t.text_muted),
             );
         }
@@ -4837,7 +4831,7 @@ mod column;
 #[path = "shell_states.rs"]
 mod states;
 
-// The host strip on an app's page and the ribbon's In progress group (slice 8 F15).
+// The host strip on an app's page and the dev-folder pencil mark (slice 8 F15, 8b).
 #[path = "shell_host.rs"]
 mod host_ui;
 

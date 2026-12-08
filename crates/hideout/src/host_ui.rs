@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
-//! Hideout's side of the host strip and the ribbon's In progress group (slice 8 F15,
-//! [`hideout_shell::host_strip`]): it implements the shell's [`HostControl`] over the hub's
-//! folder.
+//! Hideout's side of the host strip and the dev-folder pencil mark on the ribbon (slice 8 F15
+//! and 8b, [`hideout_shell::host_strip`]): it implements the shell's [`HostControl`] over the
+//! hub's folder.
 //!
-//! **Add to ribbon** and **Start with Hideout** are saved here, and only here, for the user's
-//! click on the strip or an Apps row: [`Save::run`] is the one place either choice is written,
-//! through the registry's own setters (`crates/hideout-registry/tests/app_switches.rs` lists the
-//! lines). The choices are never kept in the shell's preferences: after every save the next read
-//! takes them from disk again.
+//! **Start with Hideout** is saved here, and only here, for the user's click on the strip:
+//! [`Save::run`] is the one place the choice is written, through the registry's own setter
+//! (`crates/hideout-registry/tests/app_switches.rs` lists the lines). It is never kept in the
+//! shell's preferences: after every save the next read takes it from disk again. Every app is on
+//! the one ribbon (slice 8b): the old `[ribbon] added` lines are not read.
 //!
 //! Starting and stopping is the [`HostEngine`]'s (the supervisor's hosting): without one the
-//! strip shows its stage line only. Nothing here polls: the registry is read again when an app
+//! strip has no rows. Nothing here polls: the registry is read again when an app
 //! is asked for that the last read didn't know, after a save, or on a frame that comes anyway
 //! once the last read is a few seconds old. The engine's rows and logs are asked again only after
 //! its waker told of a change.
@@ -140,8 +140,7 @@ pub struct RegistryHost {
     read: Option<(BTreeSet<String>, HostApps, Instant)>,
     /// Registry reads made, for tests.
     reads: usize,
-    /// Lines per app: the stage line's, and each row's.
-    stage: BTreeMap<String, (Note, Instant)>,
+    /// Each row's line.
     rows: BTreeMap<(String, String), (Note, Instant)>,
     /// Saves and starts on their way, each with where its answer comes.
     waiting: Vec<Waiting>,
@@ -157,7 +156,6 @@ pub struct RegistryHost {
 /// A save the strip asked for: the user's click.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Save {
-    Ribbon { id: String, on: bool },
     StartWith { id: String, entry: String, on: bool },
 }
 
@@ -174,8 +172,8 @@ struct Waiting {
     answered: Receiver<Answer>,
 }
 
-/// How a save or a start ended: the line to say (none: nothing), and whether it belongs to the
-/// stage line (else the row of the job's entry).
+/// How a save or a start ended: the line to say under the row of the job's entry (none:
+/// nothing).
 struct Answer {
     note: Option<Note>,
 }
@@ -210,7 +208,6 @@ impl RegistryHost {
             opener,
             read: None,
             reads: 0,
-            stage: BTreeMap::new(),
             rows: BTreeMap::new(),
             waiting: Vec::new(),
             wake: Arc::new(|| {}),
@@ -248,10 +245,7 @@ impl RegistryHost {
         let Some(reg) = Self::open(&self.home, self.mode) else {
             return (HostApps::default(), BTreeSet::new());
         };
-        let mut apps = HostApps {
-            added: reg.ribbon_added(),
-            ..HostApps::default()
-        };
+        let mut apps = HostApps::default();
         for id in reg.inventory.modules.keys() {
             let start = reg.starts_with_hideout(id);
             if !start.is_empty() {
@@ -366,14 +360,6 @@ impl RegistryHost {
     fn say(&mut self, job: &Job, n: Option<Note>) {
         let now = Instant::now();
         match job {
-            Job::Save(Save::Ribbon { id, .. }) => match n {
-                Some(n) => {
-                    self.stage.insert(id.clone(), (n, now));
-                }
-                None => {
-                    self.stage.remove(id);
-                }
-            },
             Job::Save(Save::StartWith { id, entry, .. })
             | Job::Start(id, entry)
             | Job::Restart(id, entry) => {
@@ -458,57 +444,32 @@ fn started(
 
 impl Save {
     fn same_choice(&self, other: &Save) -> bool {
-        match (self, other) {
-            (Save::Ribbon { id: a, .. }, Save::Ribbon { id: b, .. }) => a == b,
-            (
-                Save::StartWith {
-                    id: a, entry: x, ..
-                },
-                Save::StartWith {
-                    id: b, entry: y, ..
-                },
-            ) => a == b && x == y,
-            _ => false,
-        }
+        let (
+            Save::StartWith {
+                id: a, entry: x, ..
+            },
+            Save::StartWith {
+                id: b, entry: y, ..
+            },
+        ) = (self, other);
+        a == b && x == y
     }
 
     /// Makes the save, waiting at most `wait` for a held settings file: (the line to say,
-    /// whether a held file stopped it before anything was written). The two calls below are
-    /// the only ones in Hideout that write either choice.
+    /// whether a held file stopped it before anything was written). The call below is the only
+    /// one in Hideout that writes the choice.
     fn run(&self, home: &Path, mode: Option<DevFlags>, wait: Duration) -> (Option<Note>, bool) {
         let Some(reg) = RegistryHost::open(home, mode) else {
             return (note(words::FAILED, true), false);
         };
         let mut reg = reg.with_hub_wait(wait);
-        let (saved, busy_line, done) = match self {
-            Save::Ribbon { id, on } => {
-                let name = reg
-                    .manifest(id)
-                    .map(|m| m.name)
-                    .unwrap_or_else(|| id.clone());
-                let done = if *on {
-                    words::on_ribbon(&name)
-                } else {
-                    words::in_progress_again(&name)
-                };
-                (
-                    reg.set_ribbon_added(id, *on),
-                    words::ribbon_busy(&name),
-                    note(done, false),
-                )
-            }
-            Save::StartWith { id, entry, on } => (
-                reg.set_start_with_hideout(id, entry, *on),
-                words::START_WITH_BUSY.to_string(),
-                None,
-            ),
-        };
-        match saved {
+        let Save::StartWith { id, entry, on } = self;
+        match reg.set_start_with_hideout(id, entry, *on) {
             Ok(()) => {
                 log::info!("host strip: {self:?} saved for the user's click");
-                (done, false)
+                (None, false)
             }
-            Err(e) if busy(&e) => (note(busy_line, true), wait.is_zero()),
+            Err(e) if busy(&e) => (note(words::START_WITH_BUSY, true), wait.is_zero()),
             Err(e) => {
                 log::warn!("host strip: {self:?} not saved: {e:?}");
                 let line = match e {
@@ -522,7 +483,7 @@ impl Save {
     }
 }
 
-/// The folder an app runs from, for its stage line: the nearest folder above its program,
+/// The folder an app runs from, for its pencil mark: the nearest folder above its program,
 /// inside the dev folder `dev`, that holds an app file, else the program's own folder.
 fn app_folder(exe: &Path, dev: &str) -> Option<String> {
     let mut at = exe.parent()?;
@@ -566,24 +527,18 @@ impl HostControl for RegistryHost {
     fn notes(&mut self, id: &str) -> HostNotes {
         self.take_answers();
         let keep = |(n, at): &(Note, Instant)| n.error || at.elapsed() < NOTE_LIFE;
-        self.stage.retain(|_, v| keep(v));
         self.rows.retain(|_, v| keep(v));
-        let mut n = HostNotes {
-            stage: self.stage.get(id).map(|(n, _)| n.clone()),
-            ..HostNotes::default()
-        };
+        let mut n = HostNotes::default();
         for ((app, entry), (note, _)) in &self.rows {
             if app == id {
                 n.rows.insert(entry.clone(), note.clone());
             }
         }
         for w in &self.waiting {
-            match &w.job {
-                Job::Save(Save::Ribbon { id: a, .. }) if a == id => n.stage_saving = true,
-                Job::Save(Save::StartWith { id: a, entry, .. }) if a == id => {
+            if let Job::Save(Save::StartWith { id: a, entry, .. }) = &w.job {
+                if a == id {
                     n.saving.insert(entry.clone());
                 }
-                _ => {}
             }
         }
         n
@@ -651,8 +606,6 @@ impl HostControl for RegistryHost {
             }
         }
         match c {
-            HostClick::AddToRibbon(id) => self.save(Save::Ribbon { id, on: true }),
-            HostClick::MoveToInProgress(id) => self.save(Save::Ribbon { id, on: false }),
             HostClick::StartWith { id, entry, on } => self.save(Save::StartWith { id, entry, on }),
             HostClick::Start { id, entry } => {
                 let job = Job::Start(id, entry);
@@ -711,7 +664,8 @@ impl HostControl for RegistryHost {
     }
 }
 
-/// One [`RegistryHost`] for the strip and the Apps page's row menus, on the window's thread.
+/// One [`RegistryHost`] for the strip, the ribbon and the Apps page's rows, on the window's
+/// thread.
 #[derive(Clone)]
 pub struct SharedHost(std::rc::Rc<std::cell::RefCell<RegistryHost>>);
 

@@ -14,6 +14,17 @@ use scratch::Scratch;
 const NOW: &str = "2026-11-19T12:00:00Z";
 const ID: &str = "foxglove";
 
+/// A shipped build's registry with dev folders off. They are on by default (slice 8b), so
+/// `[dev] on = false` is written first, by a registry that keeps them on itself (it ends
+/// nothing).
+fn shipped_off(home: &std::path::Path) -> Registry {
+    Registry::open(home, true)
+        .unwrap()
+        .set_dev_on(false)
+        .unwrap();
+    Registry::open(home, false).unwrap()
+}
+
 fn temp(name: &str) -> Scratch {
     Scratch::new("hideout-rebuild-gate", name)
 }
@@ -88,7 +99,7 @@ fn the_build_already_running_is_not_restarted() {
 fn developer_mode_off_refuses_even_for_a_listed_enrolled_app() {
     let f = fx("devoff", "dialog");
     rebuild(&f, b"build 2");
-    let shipped = Registry::open(&f.home, false).unwrap();
+    let shipped = shipped_off(&f.home);
     assert_eq!(
         rebuild_gate(&shipped, ID, None, "new"),
         Err("developer mode is off")
@@ -219,7 +230,7 @@ fn the_build_already_running_and_developer_mode_off_refuse_before_any_file_is_re
     rebuild(&f, b"build 2");
     let want = sha(&f);
     assert!(rebuild_preflight(&f.reg, ID, Some(&want), &want).is_err());
-    let shipped = Registry::open(&f.home, false).unwrap();
+    let shipped = shipped_off(&f.home);
     assert!(rebuild_preflight(&shipped, ID, None, &want).is_err());
 }
 

@@ -100,7 +100,7 @@ fn the_switch_stays_off_while_an_old_enrolment_cannot_be_ended() {
     assert!(again.set_dev_on(true).is_err());
     assert!(!again.dev_folders_on());
     let text = std::fs::read_to_string(home.join("hideout.toml")).unwrap();
-    assert!(!text.contains("on = "), "{text}");
+    assert!(text.contains("on = false"), "{text}");
     let second = rebuild(&exe, b"build 2");
     assert!(rebuild_preflight(&open(&home), ID, Some("old"), &second).is_err());
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! R5 of the 0-click rebuild plan: the words and the shapes of **Settings > Developer** (the
-//! **Use dev folders** switch, the dev folders list, **Add a folder...**, **Remove**, the restart
-//! switch and the dev-off line). The
+//! dev folders list, **Add a folder...**, **Remove**, the restart switch, and, only while dev
+//! folders are off, the **Use dev folders** switch and the dev-off line; they are on by default
+//! since slice 8b). The
 //! drawing is `settings_view`'s; the hub binary owns the [`DevControl`] that reads and writes the
 //! registry. This crate holds no registry code: the control hands over plain [`DevView`]s.
 //!
@@ -17,7 +18,12 @@ pub const USE_SWITCH: &str = "Use dev folders";
 pub const USE_SUB: &str = "Apps you allow from your dev folders keep what you allowed when you \
 rebuild them, and Hideout restarts them with the new build. Use it for folders of your own \
 projects.";
+/// The section's line while dev folders are on (the default, slice 8b): there is no switch then.
+pub const INTRO: &str = "Apps you allow from your dev folders keep what you allowed when you \
+rebuild them, and Hideout restarts them with the new build. Add folders of your own projects.";
 pub const TURNED_ON: &str = "Dev folders are on. Add the folder your projects are in.";
+/// Since slice 8b the switch only turns dev folders on, so the page never says this; the save
+/// path keeps it for a turn off that may come back.
 pub const TURNED_OFF: &str =
     "Dev folders are off. Apps from them ask for your OK at their next build.";
 /// What a screen reader hears once when the switch's saved state changes.
@@ -34,8 +40,6 @@ pub const ADD: &str = "Add a folder\u{2026}";
 pub const NO_APPS: &str = "No apps from here yet";
 pub const RESTART_SWITCH: &str = "Restart apps after a rebuild";
 pub const RESTART_SUB: &str = "When off, the new build starts the next time you start the app.";
-pub const FOOTNOTE: &str =
-    "Turn off Use dev folders and their apps ask for your OK at their next build.";
 /// Above the listed paths while the switch is off.
 pub const MODE_OFF: &str =
     "Dev folders are off, so they do nothing. Apps from them ask for your OK at their next build.";
@@ -418,8 +422,9 @@ pub enum Saving {
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct DevView {
-    /// Use dev folders is on. Off with no folders listed: the switch and its line only. Off
-    /// with folders listed: also [`MODE_OFF`] and the paths, with nothing to act on.
+    /// Dev folders are on (the default, slice 8b): the section's line and the list, no switch.
+    /// Off (`[dev] on = false`) with no folders listed: the Use dev folders switch and its line
+    /// only. Off with folders listed: also [`MODE_OFF`] and the paths, with nothing to act on.
     pub on: bool,
     /// On because this Hideout was started that way (a build with lab switches): the switch
     /// shows on and can't be changed.
@@ -483,8 +488,8 @@ mod tests {
             "Dev folders are off, so they do nothing. Apps from them ask for your OK at their next build."
         );
         assert_eq!(
-            FOOTNOTE,
-            "Turn off Use dev folders and their apps ask for your OK at their next build."
+            INTRO,
+            "Apps you allow from your dev folders keep what you allowed when you rebuild them, and Hideout restarts them with the new build. Add folders of your own projects."
         );
         assert_eq!(
             FROM_ENV,
@@ -639,7 +644,7 @@ mod tests {
             ADD,
             RESTART_SWITCH,
             RESTART_SUB,
-            FOOTNOTE,
+            INTRO,
         ];
         all.extend(switch.map(str::to_string));
         for n in 0..4 {

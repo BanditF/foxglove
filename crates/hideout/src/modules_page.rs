@@ -410,8 +410,8 @@ pub struct ModulesPage {
     /// Hand-overs that end without a Done card: held by the startup pass, or a plain Turn on
     /// beside an open copy.
     no_card: std::collections::HashSet<String>,
-    /// The host strip's control (slice 8 F15): a dev-folder app's ribbon menu and the line of
-    /// entries Hideout keeps running. `None` on a second hub.
+    /// The host strip's control (slice 8 F15): the line of entries Hideout keeps running.
+    /// `None` on a second hub.
     host: Option<crate::host_ui::SharedHost>,
 }
 
@@ -448,6 +448,9 @@ struct FreshInner {
     turned: Vec<Answer>,
     /// Apps whose own file is to be read again: a rebuild settled, or its page came on screen.
     looks: Vec<String>,
+    /// Of those, the apps whose rebuild settled: a changed file that asks for nothing new is
+    /// used at once (slice 8b).
+    settled: Vec<String>,
     /// Asks for a frame after an answer arrived from another thread.
     waker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
@@ -539,6 +542,17 @@ impl Fresh {
 
     fn take_looks(&self) -> Vec<String> {
         std::mem::take(&mut self.0.lock().unwrap().looks)
+    }
+
+    /// A rebuild of the app `id` settled: its own file is read again, and a change that asks for
+    /// nothing new is used without a press (slice 8b). Wakes the page.
+    pub(crate) fn put_settled(&self, id: &str) {
+        self.0.lock().unwrap().settled.push(id.into());
+        self.put_look(id);
+    }
+
+    fn take_settled(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap().settled)
     }
 
     /// Whether a secret is saved for `id`, as far as that could be told; wakes the page.
@@ -636,8 +650,7 @@ impl ModulesPage {
             | Click::CancelRemove
             | Click::DismissRemove(_)
             | Click::FinishRemove(_)
-            | Click::DismissLeftover(_)
-            | Click::Ribbon(..) => None,
+            | Click::DismissLeftover(_) => None,
         };
         let a = self.actions.as_deref();
         let open = match click {
@@ -675,18 +688,6 @@ impl ModulesPage {
             }
             Click::DismissLeftover(id) => {
                 self.ask.close_leftover(&id);
-                false
-            }
-            // The user's click on a dev-folder app's menu: saved by the strip's control.
-            Click::Ribbon(id, on) => {
-                use hideout_shell::host_strip::{HostClick, HostControl};
-                if let Some(h) = self.host.as_mut() {
-                    h.click(if on {
-                        HostClick::AddToRibbon(id)
-                    } else {
-                        HostClick::MoveToInProgress(id)
-                    });
-                }
                 false
             }
             Click::CancelRemove => {
@@ -1398,16 +1399,107 @@ impl ModulesPage {
         }
     }
 
-    /// The reads asked for from outside the page: a settled rebuild, an app's page shown.
+    /// The reads asked for from outside the page: a settled rebuild, an app's page shown. After
+    /// a settled rebuild, the update is made at once when the new file asks for nothing new.
     fn look_asked(&mut self) {
         let asked = self
             .fresh
             .as_ref()
             .map(Fresh::take_looks)
             .unwrap_or_default();
+        let settled = self
+            .fresh
+            .as_ref()
+            .map(Fresh::take_settled)
+            .unwrap_or_default();
         if !asked.is_empty() {
             self.take_news();
             self.look(&asked);
+        }
+        for id in settled {
+            self.queue_after_rebuild(&id);
+        }
+    }
+
+    /// Slice 8b: a settled rebuild of a dev-folder app is queued with the app file text it read,
+    /// a newer settle of the same app replacing it. Nothing is done in this frame: the
+    /// supervisor's own restart after the rebuild is likely under way ([`auto_update_queued`]).
+    ///
+    /// [`auto_update_queued`]: ModulesPage::auto_update_queued
+    fn queue_after_rebuild(&mut self, id: &str) {
+        let Some(d) = self.discover.as_mut() else {
+            return;
+        };
+        d.state.auto.retain(|(i, _)| i != id);
+        if let Some(crate::discover::DevFile::Changed(c)) = d.state.dev.get(id) {
+            if let Some(text) = c.text.clone() {
+                d.state.auto.push((id.to_string(), text));
+            }
+        }
+    }
+
+    /// The queued rebuilds whose app file asks for nothing new
+    /// ([`auto_update::asks_nothing_new`]) are updated as **Update in Hideout** would be, with
+    /// no press, once the gate is not busy (a restart, a stop, an update under way). One whose
+    /// file was read again since, or that needs the user, leaves the queue: its row keeps the
+    /// button, and Allow stays the user's. This path never writes a note. Runs on a frame,
+    /// which a fact's change asks for: nothing polls.
+    fn auto_update_queued(&mut self) {
+        use crate::discover::{DevFile, Gate};
+        let queued = match self.discover.as_ref() {
+            // One update of this flow, or the user's, at a time.
+            Some(d) if d.state.update_after_off.is_none() => d.state.auto.clone(),
+            _ => return,
+        };
+        for (id, text) in queued {
+            let gate = self.gate(&id);
+            if matches!(gate, Gate::Busy(..)) {
+                continue;
+            }
+            let Some(d) = self.discover.as_mut() else {
+                return;
+            };
+            d.state.auto.retain(|(i, _)| *i != id);
+            let ready = !matches!(gate, Gate::Blocked(_))
+                && match d.state.dev.get(&id) {
+                    Some(DevFile::Changed(c)) if c.text.as_deref() == Some(text.as_str()) => {
+                        hideout_registry::Registry::open_from_env(&d.home)
+                            .is_ok_and(|reg| auto_update::asks_nothing_new(&reg, c))
+                    }
+                    _ => false,
+                };
+            if !ready {
+                continue;
+            }
+            log::info!("apps: {id}: rebuilt, its app file asks for nothing new: updating");
+            d.state.auto_flow = Some(id.clone());
+            self.quietly(|p| p.update_in_hideout(&id));
+            self.end_auto_flow();
+            if self
+                .discover
+                .as_ref()
+                .is_some_and(|d| d.state.update_after_off.is_some())
+            {
+                return;
+            }
+        }
+    }
+
+    /// Runs `f` and puts back the note it found: the update with no press says nothing.
+    fn quietly(&mut self, f: impl FnOnce(&mut Self)) {
+        let note = self.discover.as_ref().and_then(|d| d.state.note.clone());
+        f(self);
+        if let Some(d) = self.discover.as_mut() {
+            d.state.note = note;
+        }
+    }
+
+    /// The update with no press ends with its wait for the app to be off.
+    fn end_auto_flow(&mut self) {
+        if let Some(d) = self.discover.as_mut() {
+            if d.state.update_after_off != d.state.auto_flow {
+                d.state.auto_flow = None;
+            }
         }
     }
 
@@ -1447,11 +1539,18 @@ impl ModulesPage {
         if let Some(d) = self.discover.as_mut() {
             d.state.update_after_off = None;
         }
+        let auto = self
+            .discover
+            .as_ref()
+            .is_some_and(|d| d.state.auto_flow.as_deref() == Some(id.as_str()));
         if gate == Gate::Running {
             self.off_for_update.remove(&id);
+        } else if auto {
+            self.quietly(|p| p.update_in_hideout(&id));
         } else {
             self.update_in_hideout(&id);
         }
+        self.end_auto_flow();
     }
 
     /// Whether an app may be updated now, from the facts alone (#1439): `module.<id>.state`,
@@ -2023,21 +2122,14 @@ impl ModulesPage {
                     .take_if(|p| p.does == hideout_shell::modules_list::Does::TurnOn);
             }
         }
-        // Slice 8 F15: a dev-folder app's ribbon menu, and the entries Hideout keeps running.
+        // Slice 8 F15: the entries Hideout keeps running.
         if let Some(h) = self.host.as_mut() {
             use hideout_shell::host_strip::HostControl;
             let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
             let apps = h.apps(&ids);
             for r in &mut rows {
-                if apps.dev.contains_key(&r.id) {
-                    r.ribbon = Some(apps.added.contains(&r.id));
-                }
                 let running = apps.running(&r.id, facts);
                 hideout_shell::modules_list::host_words(r, &running);
-                // A ribbon choice that couldn't be saved says so under the row.
-                if let Some(n) = h.notes(&r.id).stage.filter(|n| n.error) {
-                    r.check_note = Some(n.text);
-                }
             }
         }
         hideout_shell::modules_list::order(&mut rows);
@@ -2129,6 +2221,8 @@ impl hideout_shell::Page for ModulesPage {
         if let Some(d) = self.discover.as_mut() {
             d.state.on_screen = std::mem::take(&mut d.state.drawn);
         }
+        // Before the new reads: a rebuild settled in this frame waits for the next one.
+        self.auto_update_queued();
         self.look_asked();
         self.update_when_off();
         self.hand_over_held_at_start();
@@ -2407,6 +2501,9 @@ pub fn pages(
 
 #[cfg(all(test, windows))]
 mod first_run;
+
+#[cfg(windows)]
+mod auto_update;
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -4069,6 +4166,102 @@ mod tests {
         assert_eq!(calls[1], "turn-on foxglove");
         drop(calls);
         assert_eq!(line_of(&mut page), None);
+    }
+
+    /// Slice 8b: a settled rebuild whose app file asks for nothing new is used with no press:
+    /// the running app is turned off, updated and started again, and no dialog opens.
+    #[test]
+    fn a_settled_rebuild_that_asks_for_nothing_new_updates_by_itself() {
+        use crate::discover::tests::{dev_app, DEV_APP};
+        use hideout_shell::Page;
+        let d = dev_app("settled", true);
+        let (mut page, fresh, log) = dev_update_page(&d);
+        d.write("Foxglove Two", "\"hub.notify\"");
+        fresh.put_settled(DEV_APP);
+        // The settle's own frame only queues it.
+        page.background();
+        assert_eq!(d.registry().module_name(DEV_APP), "Foxglove");
+        page.background();
+        let reg = d.registry();
+        assert_eq!(reg.module_name(DEV_APP), "Foxglove Two");
+        assert_eq!(reg.inventory.modules[DEV_APP].granted, ["hub.notify"]);
+        assert!(page.perm.as_ref().unwrap().dialog.is_none());
+        assert_eq!(note_of(&page), None, "nothing pressed, nothing said");
+        let calls = log.borrow();
+        assert!(calls[0].starts_with("turn-off foxglove"), "{calls:?}");
+        assert_eq!(calls.last().map(String::as_str), Some("turn-on foxglove"));
+        drop(calls);
+        assert_eq!(line_of(&mut page), None);
+    }
+
+    /// Slice 8b, review M1: a settle while the supervisor restarts the app waits, with no note,
+    /// and the update is made once, when the restart is over.
+    #[test]
+    fn a_settled_rebuild_waits_out_the_restart_and_updates_once_without_a_note() {
+        use crate::discover::tests::{dev_app, DEV_APP};
+        use hideout_shell::Page;
+        use std::sync::{Arc, Mutex};
+        let d = dev_app("settled-restart", true);
+        let (mut page, fresh, log) = dev_update_page(&d);
+        let state = Arc::new(Mutex::new(json!("restarting")));
+        let s = state.clone();
+        let key = format!("module.{DEV_APP}.state");
+        page.facts = Some(Box::new(move |k: &str| {
+            (k == key).then(|| s.lock().unwrap().clone())
+        }));
+        d.write("Foxglove Two", "\"hub.notify\"");
+        fresh.put_settled(DEV_APP);
+        for _ in 0..3 {
+            page.background();
+        }
+        assert_eq!(d.registry().module_name(DEV_APP), "Foxglove");
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        assert_eq!(note_of(&page), None);
+        // Running again: turned off for the update, which waits for the stop to land.
+        *state.lock().unwrap() = json!("running");
+        page.background();
+        assert_eq!(note_of(&page), None);
+        *state.lock().unwrap() = json!("off");
+        for _ in 0..3 {
+            page.background();
+        }
+        assert_eq!(d.registry().module_name(DEV_APP), "Foxglove Two");
+        assert_eq!(note_of(&page), None);
+        let calls = log.borrow();
+        let offs = calls.iter().filter(|c| c.starts_with("turn-off")).count();
+        let ons = calls.iter().filter(|c| c.starts_with("turn-on")).count();
+        assert_eq!((offs, ons), (1, 1), "{calls:?}");
+        assert!(page.perm.as_ref().unwrap().dialog.is_none());
+    }
+
+    /// Slice 8b: a settled rebuild whose app file asks for a new permission is not used by
+    /// itself: the row keeps Update in Hideout, nothing is registered and no dialog opens. The
+    /// app's page shown (a look, not a rebuild) never updates by itself either.
+    #[test]
+    fn a_settled_rebuild_that_asks_for_more_keeps_the_button() {
+        use crate::discover::tests::{dev_app, DEV_APP};
+        use hideout_shell::modules_list::Does;
+        use hideout_shell::Page;
+        let d = dev_app("settled-more", true);
+        let (mut page, fresh, log) = dev_update_page(&d);
+        d.write("Foxglove", "\"hub.notify\", \"ui.window\"");
+        fresh.put_settled(DEV_APP);
+        page.background();
+        let row = page.rows().0.remove(0);
+        assert_eq!(row.primary.unwrap().does, Does::UpdateInHideout);
+        assert!(page.perm.as_ref().unwrap().dialog.is_none());
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        let reg = d.registry();
+        assert!(!reg.inventory.modules[DEV_APP]
+            .granted
+            .iter()
+            .any(|g| g == "ui.window"));
+        // A look alone (the app's page shown) leaves a file that asks nothing new to the press.
+        d.write("Foxglove Two", "\"hub.notify\"");
+        fresh.put_look(DEV_APP);
+        page.background();
+        assert_eq!(d.registry().module_name(DEV_APP), "Foxglove");
+        assert_eq!(line_of(&mut page).as_deref(), Some(FILE_CHANGED));
     }
 
     /// A new permission in the file opens the Allow dialog; until the user allows it, it is

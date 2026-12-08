@@ -18,6 +18,17 @@ const NOW: &str = "2026-11-19T12:00:00Z";
 const LATER: &str = "2026-11-19T20:40:00Z";
 const ID: &str = "foxglove";
 
+/// A shipped build's registry with dev folders off. They are on by default (slice 8b), so
+/// `[dev] on = false` is written first, by a registry that keeps them on itself (it ends
+/// nothing).
+fn shipped_off(home: &std::path::Path) -> Registry {
+    Registry::open(home, true)
+        .unwrap()
+        .set_dev_on(false)
+        .unwrap();
+    Registry::open(home, false).unwrap()
+}
+
 fn temp(name: &str) -> Scratch {
     Scratch::new("hideout-devfolder-tests", name)
 }
@@ -135,7 +146,7 @@ fn with_dev_mode_off_a_rebuild_voids_as_ever() {
     let mut f = fx("off");
     allow(&mut f, "dialog", &["hub.notify", "ui.window"]);
     // The same home read by a shipped build: the list is there, and counts for nothing.
-    let mut shipped = Registry::open(&f.home, false).unwrap();
+    let mut shipped = shipped_off(&f.home);
     assert!(!shipped.dev_folders().is_empty());
     assert!(shipped.dev_folder_of(ID).is_none());
     rebuild(&f, b"build 2");
@@ -459,7 +470,7 @@ fn the_chain_ends_when_the_folder_is_removed() {
 #[test]
 fn the_chain_is_nothing_with_dev_mode_off() {
     let f = with_keyboard("kb-off", 3);
-    let shipped = Registry::open(&f.home, false).unwrap();
+    let shipped = shipped_off(&f.home);
     assert!(shipped.attested_keyboard_moves().is_empty());
 }
 
@@ -650,7 +661,7 @@ fn a_refused_dev_move_voids_the_record_on_disk_and_stays_void_after_a_reload() {
     assert!(again.attested_keyboard_moves().is_empty());
 
     let g = with_keyboard("m1-off", 2);
-    let mut shipped = Registry::open(&g.home, false).unwrap();
+    let mut shipped = shipped_off(&g.home);
     assert_eq!(shipped.void_unchained_dev_keyboards(LATER), [ID]);
     assert!(!granted_for(&Registry::open(&g.home, true).unwrap()));
 
@@ -744,7 +755,7 @@ fn turning_dev_mode_off_and_on_needs_an_allow_again() {
     allow(&mut f, "dialog", &["hub.notify", "ui.window"]);
     assert!(f.reg.inventory.modules[ID].identity.is_some());
     // A launch with dev mode off ends the enrolment, on disk.
-    let shipped = Registry::open(&f.home, false).unwrap();
+    let shipped = shipped_off(&f.home);
     assert!(shipped.inventory.modules[ID].identity.is_none());
     // Dev mode on again: the folder is still listed, but nothing is enrolled.
     let back = Registry::open(&f.home, true).unwrap();
@@ -948,7 +959,7 @@ mod settings {
         assert_eq!(reg.dev_folders(), vec![a.path]);
         // Mode off: refused before anything else, nothing written.
         let off_home = temp("try-off");
-        let mut off = Registry::open(&off_home, false).unwrap();
+        let mut off = shipped_off(&off_home);
         assert!(matches!(
             off.try_add_dev_folder(&ok.display().to_string()),
             Err(DevFolderRefusal::ModeOff)

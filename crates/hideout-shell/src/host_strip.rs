@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! What you see of a program Hideout keeps running for an app (§4.11 `hosted`, spec v1.37;
-//! issue #1700, slice 8 F15): the strip Hideout draws at the top of the app's page, and the
-//! ribbon's **In progress** group.
+//! issue #1700, slice 8 F15 and 8b): the strip Hideout draws at the top of the app's page, and
+//! the small pencil mark on the ribbon item of an app that runs from a dev folder.
 //!
-//! - **Stage line** (an app that runs from a dev folder and is not on the ribbon): "In progress,
-//!   from <folder>" with **Add to ribbon**.
+//! Every app's pages are on the one ribbon (slice 8b): there is no second group and no step to
+//! put an app there. The pencil mark only says where the app runs from.
+//!
 //! - **One row per entry Hideout keeps running**: its state in words (never colour alone), the
-//!   address with **Copy** and **Open in browser** while it runs, **Start / Stop / Restart**,
-//!   **Show log** (the last lines, live, in the page) and **Start with Hideout**.
+//!   address with **Copy** and **Open in browser** while it runs (only for an entry that has a
+//!   web page), **Start / Stop / Restart**, **Show log** (the last lines, live, in the page) and
+//!   **Start with Hideout**.
 //!
 //! Every row is drawn from the hub's fact `module.<id>.launch.<entry>` (§7.8) as it is now: a
 //! missing or unreadable fact reads "Stopped", never a made-up time or exit code. What a press
@@ -28,10 +30,6 @@ pub use crate::dev_settings::Note;
 /// Asks for a frame (any thread).
 pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
-/// The ribbon's group of apps that run from a dev folder and were not added to it.
-pub const IN_PROGRESS: &str = "In progress";
-pub const ADD_TO_RIBBON: &str = "Add to ribbon";
-pub const MOVE_TO_IN_PROGRESS: &str = "Move to In progress";
 pub const START: &str = "Start";
 pub const STOP: &str = "Stop";
 pub const RESTART: &str = "Restart";
@@ -54,7 +52,7 @@ pub const STARTING: &str = "Starting\u{2026}";
 pub const COPIED: &str = "Copied.";
 /// The log box before the program has written anything.
 pub const LOG_EMPTY: &str = "Nothing in the log yet.";
-/// A switch or ribbon save waiting for a held settings file (#1553).
+/// A Start with Hideout save waiting for a held settings file (#1553).
 pub const SAVING: &str = crate::dev_settings::SAVING;
 /// A save that failed: nothing changed (#1553).
 pub const FAILED: &str = crate::dev_settings::FAILED;
@@ -80,36 +78,15 @@ pub const LOG_LINE_CHARS: usize = 2000;
 const TEXT_CHARS: usize = 260;
 const CUT: char = '\u{2026}';
 
-/// "In progress, from C:\dev\hello".
-pub fn stage_line(folder: &str) -> String {
-    format!("In progress, from {}", plain(folder, TEXT_CHARS))
-}
-
-/// Said once, politely, after **Add to ribbon**.
-pub fn on_ribbon(app: &str) -> String {
-    format!("{} is on the ribbon.", plain(app, TEXT_CHARS))
-}
-
-/// Said once, politely, after **Move to In progress**.
-pub fn in_progress_again(app: &str) -> String {
-    format!("{} is under In progress.", plain(app, TEXT_CHARS))
-}
-
-pub fn ribbon_busy(app: &str) -> String {
-    format!(
-        "Hideout was busy, so {} stayed where it was on the ribbon. Try again in a moment.",
-        plain(app, TEXT_CHARS)
-    )
-}
-
 /// The strip's region name: "hello in Hideout".
 pub fn region_name(app: &str) -> String {
     format!("{} in Hideout", plain(app, TEXT_CHARS))
 }
 
-/// An In progress icon's name: "hello, in progress".
-pub fn in_progress_name(app: &str) -> String {
-    format!("{app}, in progress")
+/// The name of the ribbon item of an app that runs from a dev folder, the one with the pencil
+/// mark: "hello, from a dev folder". Its tooltip and its accessible name both say it.
+pub fn dev_name(app: &str) -> String {
+    format!("{app}, from a dev folder")
 }
 
 /// **Copy**'s accessible name: which address it copies.
@@ -377,29 +354,19 @@ pub fn row_view(
 pub struct StripView {
     /// The app's name (plain).
     pub app: String,
-    /// The folder it runs from, while it is under In progress: the stage line.
-    pub stage: Option<String>,
-    /// The stage line's save waits for a held settings file.
-    pub stage_saving: bool,
-    /// The line after **Add to ribbon**.
-    pub stage_note: Option<Note>,
     pub rows: Vec<RowView>,
 }
 
 impl StripView {
     /// Whether there is anything to draw.
     pub fn shown(&self) -> bool {
-        self.stage.is_some() || self.stage_note.is_some() || !self.rows.is_empty()
+        !self.rows.is_empty()
     }
 }
 
-/// What the user pressed on a strip or an Apps row that the [`HostControl`] carries out.
+/// What the user pressed on a strip that the [`HostControl`] carries out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostClick {
-    /// **Add to ribbon** (the strip's stage line, an Apps row's menu).
-    AddToRibbon(String),
-    /// **Move to In progress** (an Apps row's menu).
-    MoveToInProgress(String),
     /// **Start with Hideout**, to this state.
     StartWith {
         id: String,
@@ -441,12 +408,11 @@ pub enum StripAct {
     CopyLog(String),
 }
 
-/// The ribbon and page choices of every app, as saved.
+/// What the strips and the ribbon need of every app, as saved.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostApps {
-    /// `[ribbon] added`, in the order the user added them.
-    pub added: Vec<String>,
-    /// The apps that run from a dev folder now, each with the folder it runs from.
+    /// The apps that run from a dev folder now, each with the folder it runs from: the pencil
+    /// mark on their ribbon item.
     pub dev: BTreeMap<String, String>,
     /// `start_with_hideout`, per app.
     pub start_with: BTreeMap<String, Vec<String>>,
@@ -469,18 +435,15 @@ impl HostApps {
             .collect()
     }
 
-    /// Under In progress: from a dev folder and not added to the ribbon.
-    pub fn in_progress(&self, id: &str) -> bool {
-        self.dev.contains_key(id) && !self.added.iter().any(|a| a == id)
+    /// It runs from a dev folder: its ribbon item has the pencil mark.
+    pub fn from_dev(&self, id: &str) -> bool {
+        self.dev.contains_key(id)
     }
 }
 
 /// The lines a control has for one app after the user's clicks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostNotes {
-    pub stage: Option<Note>,
-    /// The ribbon choice is being saved.
-    pub stage_saving: bool,
     pub rows: BTreeMap<String, Note>,
     /// Entries whose Start with Hideout is being saved.
     pub saving: BTreeSet<String>,
@@ -490,13 +453,13 @@ pub struct HostNotes {
 /// on each frame it draws a strip or the ribbon; an implementation reads its saved settings
 /// again only when something changed, never on a timer.
 pub trait HostControl {
-    /// The saved ribbon and page choices. `ids` are the apps the shell shows now: when they
-    /// change (an app added or removed), the choices are read again.
+    /// The saved page choices and where each app runs from. `ids` are the apps the shell shows
+    /// now: when they change (an app added or removed), the choices are read again.
     fn apps(&mut self, ids: &[String]) -> HostApps;
     /// What the last clicks on `id`'s strip left to say.
     fn notes(&mut self, id: &str) -> HostNotes;
     /// Whether this Hideout can start an app's entries at all: without it the strip has no
-    /// rows, only its stage line.
+    /// rows.
     fn can_start(&self) -> bool;
     /// Whether the entry has a log to show.
     fn has_log(&mut self, id: &str, entry: &str) -> bool;
@@ -517,25 +480,6 @@ pub trait HostControl {
     /// How to ask for a frame once a save or the program's output changes off the window's
     /// thread.
     fn on_answer(&mut self, _wake: Waker) {}
-}
-
-/// The ribbon's app pages in order: (above the divider, under In progress). Above: the apps
-/// as today (`shown`, in the shell's order) that are not from a dev folder and not added, then
-/// the added apps in the order the user added them. Under: the dev-folder apps not added, in
-/// the shell's order.
-pub fn ribbon_order(shown: &[String], apps: &HostApps) -> (Vec<String>, Vec<String>) {
-    let mut above: Vec<String> = shown
-        .iter()
-        .filter(|id| !apps.dev.contains_key(*id) && !apps.added.contains(id))
-        .cloned()
-        .collect();
-    above.extend(apps.added.iter().filter(|a| shown.contains(a)).cloned());
-    let under = shown
-        .iter()
-        .filter(|id| apps.in_progress(id))
-        .cloned()
-        .collect();
-    (above, under)
 }
 
 #[cfg(windows)]
@@ -602,14 +546,8 @@ mod draw {
                 .inner_margin(egui::Margin::symmetric(14, 10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    if let Some(folder) = &v.stage {
-                        stage_ui(ui, t, id, folder, v.stage_saving, &mut acts);
-                    }
-                    if let Some(n) = &v.stage_note {
-                        note_ui(ui, t, n);
-                    }
                     for (i, r) in v.rows.iter().enumerate() {
-                        if i > 0 || v.stage.is_some() || v.stage_note.is_some() {
+                        if i > 0 {
                             ui.separator();
                         }
                         ui.push_id(("row", &r.entry), |ui| row_ui(ui, t, id, r, &mut acts));
@@ -618,23 +556,6 @@ mod draw {
         });
         ui.add_space(12.0);
         acts
-    }
-
-    fn stage_ui(
-        ui: &mut egui::Ui,
-        t: &Tokens,
-        id: &str,
-        folder: &str,
-        saving: bool,
-        acts: &mut Vec<StripAct>,
-    ) {
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Label::new(RichText::new(stage_line(folder)).color(c(t.text))).wrap());
-            let words = if saving { SAVING } else { ADD_TO_RIBBON };
-            if button(ui, words, !saving).clicked() {
-                acts.push(StripAct::Click(HostClick::AddToRibbon(id.into())));
-            }
-        });
     }
 
     fn row_ui(ui: &mut egui::Ui, t: &Tokens, id: &str, r: &RowView, acts: &mut Vec<StripAct>) {
@@ -684,6 +605,7 @@ mod draw {
                 acts.push(StripAct::Click(HostClick::OpenApps));
             }
         });
+        // Only an entry with a web page has an address line and Open in browser.
         if let Some(a) = &r.address {
             ui.horizontal_wrapped(|ui| {
                 // The rebuilt address only: plain mono text that wraps, never the file's text.

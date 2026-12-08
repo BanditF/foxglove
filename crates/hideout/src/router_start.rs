@@ -629,7 +629,8 @@ fn watch_inventory(
     let mut rebuilds = <crate::rebuild_start::Watches>::default();
     let settled: crate::rebuild_start::Settled = {
         let fresh = fresh.clone();
-        std::sync::Arc::new(move |id: &str| fresh.put_look(id))
+        // A changed app file that asks for nothing new is used at once (slice 8b).
+        std::sync::Arc::new(move |id: &str| fresh.put_settled(id))
     };
     // Which addition of each app the last read held (`Installed::addition`).
     let mut additions = BTreeMap::new();

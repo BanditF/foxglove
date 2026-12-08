@@ -717,8 +717,13 @@ mod tests {
         Box::new(move || p.borrow().clone())
     }
 
+    /// A control over a fresh hub folder. `mode` off: dev folders also off in its hideout.toml
+    /// (`[dev] on = false`), as they are on by default (slice 8b).
     fn ctl(name: &str, mode: bool) -> (RegistryDev, Rc<RefCell<Option<PathBuf>>>, PathBuf) {
         let home = temp(&format!("{name}-home"));
+        if !mode {
+            std::fs::write(home.join("hideout.toml"), "[dev]\non = false\n").unwrap();
+        }
         let next = Rc::new(RefCell::new(None));
         let c = RegistryDev::new(home.clone(), picking(next.clone())).with_mode(mode);
         (c, next, home)
@@ -817,7 +822,8 @@ mod tests {
             let v = c.view();
             assert!(v.on && v.from_env && v.switch_note.is_none());
         }
-        assert!(!saved_on(&home));
+        let text = std::fs::read_to_string(home.join("hideout.toml")).unwrap_or_default();
+        assert!(!text.contains("on ="), "{text}");
     }
 
     /// A save that fails says so at the switch, which stays as saved.
@@ -1335,6 +1341,9 @@ mod tests {
         *next.borrow_mut() = Some(dir);
         c.click(DevClick::Add);
         assert_eq!(listed(&home).len(), 1);
+        // Off in the file too: on is the default (slice 8b).
+        let mut reg = Registry::open(&home, true).unwrap();
+        reg.set_dev_on(false).unwrap();
         c.lists.mode = Some(DevFlags {
             unsigned: true,
             folders: false,
@@ -1345,7 +1354,7 @@ mod tests {
         assert_eq!(v.folders.len(), 1);
         assert!(v.folders[0].apps.is_empty() && v.folders[0].problem.is_none());
         // With nothing listed it is the empty default: the switch, off.
-        let (mut c2, _n, _h) = ctl("unsigned-only-empty", true);
+        let (mut c2, _n, _h) = ctl("unsigned-only-empty", false);
         c2.lists.mode = Some(DevFlags {
             unsigned: true,
             folders: false,
@@ -1497,6 +1506,8 @@ mod tests {
         let dir = temp("offlisted-dir");
         let mut reg = Registry::open(&home, true).unwrap();
         reg.add_dev_folder(&dir.display().to_string()).unwrap();
+        // Off in the file too: on is the default (slice 8b).
+        reg.set_dev_on(false).unwrap();
         c.lists.mode = Some(DevFlags::both(false));
         let v = c.view();
         assert!(!v.on);

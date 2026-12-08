@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The two developer switches stay apart: `HIDEOUT_DEV_UNSIGNED` turns on unsigned sideload and
 //! nothing about dev folders; `HIDEOUT_DEV_MODE` turns on the dev-folder path and nothing about
-//! sideload. Anything unclear is off. Window-free.
+//! sideload. Anything unclear is off. Dev folders are on by default in hideout.toml (slice 8b), so
+//! a test of the switches alone first turns that off (`[dev] on = false`). Window-free.
 
 use std::path::{Path, PathBuf};
 
@@ -33,6 +34,14 @@ fn temp(name: &str) -> Scratch {
 fn sideload_folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/hideout-vectors/trust/folders/example.private.notes-0.1.0")
+}
+
+/// Turns dev folders off in `home`'s hideout.toml (`[dev] on = false`; on is the default).
+fn dev_off(home: &Path) {
+    Registry::open_with(home, DevFlags::OFF)
+        .unwrap()
+        .set_dev_on(false)
+        .unwrap();
 }
 
 fn id_of(f: &Failure) -> String {
@@ -75,6 +84,7 @@ fn enrolled(name: &str) -> ([Scratch; 3], PathBuf, PathBuf) {
 #[test]
 fn unsigned_alone_allows_sideload_and_no_dev_folder() {
     let home = temp("unsigned-home");
+    dev_off(&home);
     let mut reg = Registry::open_with(&home, UNSIGNED_ONLY).unwrap();
     assert!(!reg.dev_folders_on());
     // Sideload works.
@@ -123,6 +133,7 @@ fn dev_folders_alone_allow_dev_folders_and_no_sideload() {
 #[test]
 fn neither_switch_allows_either_path() {
     let home = temp("neither-home");
+    dev_off(&home);
     let mut reg = Registry::open_with(&home, DevFlags::OFF).unwrap();
     assert!(!reg.dev_folders_on());
     assert_eq!(
@@ -139,7 +150,9 @@ fn neither_switch_allows_either_path() {
 #[test]
 fn unsigned_alone_does_not_carry_an_enrolled_dev_folder_app() {
     let (_folders, home, exe) = enrolled("carry-unsigned");
-    // The same home read with only the sideload switch: the enrolment ends, on disk.
+    // The same home read with only the sideload switch, dev folders off: the enrolment ends, on
+    // disk.
+    dev_off(&home);
     let mut reg = Registry::open_with(&home, UNSIGNED_ONLY).unwrap();
     assert!(reg.inventory.modules[ID].identity.is_none());
     assert!(reg.dev_folder_of(ID).is_none());
@@ -201,6 +214,7 @@ fn the_environment_flags_are_independent_and_exact() {
     }
     // A registry opened from the environment follows the same split.
     let home = temp("env-home");
+    dev_off(&home);
     set(&[("HIDEOUT_DEV_UNSIGNED", "1")]);
     let reg = Registry::open_from_env(&home).unwrap();
     assert!((reg.dev_unsigned, reg.dev_folders) == (true, false));

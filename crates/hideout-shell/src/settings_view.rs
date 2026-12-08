@@ -365,10 +365,21 @@ fn boxed(ui: &mut egui::Ui, t: &Tokens) {
     ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.5_f32, c(t.text_muted));
 }
 
-/// The **Use dev folders** switch, its line, and what was last said about it.
+/// Dev folders are on by default (slice 8b): while on, the section's line only; the **Use dev
+/// folders** switch shows only while they are off (`[dev] on = false`), to turn them back on.
+/// And what was last said about it.
 fn use_switch(ui: &mut egui::Ui, t: &Tokens, v: &DevView, st: &mut DevUi) -> Option<DevClick> {
     let saving = v.saving.as_ref();
     let mut on = v.on;
+    if v.on && saving != Some(&Saving::Folders) {
+        ui.add(egui::Label::new(RichText::new(dev_settings::INTRO).color(c(t.text_muted))).wrap());
+        // "Dev folders are on..." after turning them back on: said once, by SAID_ON below.
+        if let Some(n) = &v.switch_note {
+            note_label(ui, t, n, n.text != dev_settings::TURNED_ON);
+        }
+        said_on(ui, v, st);
+        return None;
+    }
     let changed = ui
         .horizontal_wrapped(|ui| {
             boxed(ui, t);
@@ -399,6 +410,12 @@ fn use_switch(ui: &mut egui::Ui, t: &Tokens, v: &DevView, st: &mut DevUi) -> Opt
         let state_news = n.text == dev_settings::TURNED_ON || n.text == dev_settings::TURNED_OFF;
         note_label(ui, t, n, !state_news);
     }
+    said_on(ui, v, st);
+    changed.then_some(DevClick::Folders(on))
+}
+
+/// "Dev folders on" or "off", said once when the saved state changes.
+fn said_on(ui: &mut egui::Ui, v: &DevView, st: &mut DevUi) {
     let now = ui.input(|i| i.time);
     if st.seen_on.replace(v.on).is_some_and(|was| was != v.on) {
         st.said = Some((st.said.map_or(0, |(n, _)| n.wrapping_add(1)), now));
@@ -416,7 +433,6 @@ fn use_switch(ui: &mut egui::Ui, t: &Tokens, v: &DevView, st: &mut DevUi) -> Opt
                 x.set_label(words);
             });
     }
-    changed.then_some(DevClick::Folders(on))
 }
 
 /// Gives the focus back to the control that was off while its save was on its way, unless the
@@ -608,13 +624,6 @@ fn folder_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView, st: &mut DevUi) -> Op
         click = Some(DevClick::Restart(restart));
     }
     ui.label(RichText::new(dev_settings::RESTART_SUB).color(c(t.text_muted)));
-    // Where the switch can't be changed, no line tells the user to turn it off.
-    if !v.from_env {
-        ui.add_space(8.0);
-        ui.add(
-            egui::Label::new(RichText::new(dev_settings::FOOTNOTE).color(c(t.text_muted))).wrap(),
-        );
-    }
     if let Some(path) = st.ask.clone() {
         let apps = v
             .folders

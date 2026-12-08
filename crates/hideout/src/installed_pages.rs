@@ -10,8 +10,11 @@
 //! So at Hideout start, and when an app joins, the panel host is handed Hideout's copy plus the
 //! `page` panels (id, slot, title, icon; never one with a `when` clause) that the installed file
 //! declares and the copy does not, when that file names the same app, version and program.
-//! Nothing else is taken from it: the record, the grants and how the app starts are the copy's,
-//! and every start of it still runs the Allow and program checks. Nothing is written.
+//! And the other way round (#1700): a `page` panel of the copy that the installed file no longer
+//! declares is left out, when that file names the same app and program, whatever its version
+//! (Thicket's old "AI" page, gone in a rebuild of the same version). Nothing else is taken from
+//! it: the record, the grants and how the app starts are the copy's, and every start of it still
+//! runs the Allow and program checks. Nothing is written.
 
 use std::path::Path;
 
@@ -64,9 +67,12 @@ fn norm(p: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// `held` (Hideout's copy) with the page panels the installed file `text` adds, when that file
-/// names the same id and version and its program is the copy's (`program`: where the finder
-/// found it, if known). Otherwise `held` unchanged. Pages the copy has are never changed.
+/// `held` (Hideout's copy) with its pages as the installed file `text` declares them, when that
+/// file names the same id and its program is the copy's (`program`: where the finder found it,
+/// if known): a page of the copy the file no longer declares is left out (unless the file names
+/// another version and none of the copy's pages would stay: they wait for the update), and, when the file
+/// also names the same version, a page the file adds is taken. Otherwise `held` unchanged.
+/// Pages both have are never changed.
 pub fn add_pages(mut held: Module, text: &str, program: Option<&Path>) -> Module {
     let parsed = Module::parse(text, &Context::default())
         .or_else(|_| Module::parse(text, &Context::app_file()));
@@ -82,7 +88,33 @@ pub fn add_pages(mut held: Module, text: &str, program: Option<&Path>) -> Module
         .and_then(|r| r.first())
         .is_some_and(|r| norm(r) == run0)
         || program.is_some_and(|p| norm(&p.to_string_lossy()) == run0);
-    if file.id != held.id || file.version.trim() != held.version.trim() || !same_program {
+    if file.id != held.id || !same_program {
+        return held;
+    }
+    let declared = |id: &str| {
+        file.panels
+            .iter()
+            .any(|p| p.slot == Slot::Page && p.id == id)
+    };
+    let before = held.panels.len();
+    let newer = file.version.trim() != held.version.trim();
+    let keeps_a_page = held
+        .panels
+        .iter()
+        .any(|p| p.slot == Slot::Page && declared(&p.id));
+    // An update that would leave the app with no page until it is made keeps the old ones.
+    if keeps_a_page || !newer {
+        held.panels
+            .retain(|p| p.slot != Slot::Page || declared(&p.id));
+    }
+    if held.panels.len() < before {
+        log::info!(
+            "pages: {}: {} page(s) its installed file no longer lists left out",
+            held.id,
+            before - held.panels.len()
+        );
+    }
+    if newer {
         return held;
     }
     let new: Vec<_> = file
@@ -109,7 +141,7 @@ pub fn add_pages(mut held: Module, text: &str, program: Option<&Path>) -> Module
     held
 }
 
-/// `held` with the pages its installed file adds (see [`add_pages`]), from `found`.
+/// `held` with its pages as its installed file declares them (see [`add_pages`]), from `found`.
 pub fn with_installed(m: &dyn Machine, held: Module, found: &[Candidate]) -> Module {
     let Some(c) = found.iter().find(|c| c.id == held.id) else {
         return held;
@@ -186,6 +218,37 @@ mod tests {
         ] {
             assert_eq!(add_pages(held(), &text, None), held(), "{text}");
         }
+    }
+
+    /// Thicket's old "AI" page: the installed file of the same app and program lists only the
+    /// Workbench now, so the copy's page goes, at the same version or another one (#1700).
+    #[test]
+    fn a_page_the_installed_file_no_longer_lists_is_left_out() {
+        const OLD_PAGE: &str =
+            "[[ui.panels]]\nid = \"page\"\nslot = \"page\"\ntitle = \"AI\"\nicon = \"sparkle\"\n\n";
+        let only_workbench = |version: &str| file(version, EXE, true, "").replace(OLD_PAGE, "");
+        let same = add_pages(held(), &only_workbench("0.1.0"), None);
+        assert_eq!(pages(&same), ["workbench"]);
+        // Another version that would leave no page: the held pages stay until the update.
+        let newer = add_pages(held(), &only_workbench("0.2.0"), None);
+        assert_eq!(pages(&newer), ["page"]);
+        // Another version that keeps one: only the page it no longer lists goes.
+        let two = Module::parse(&file("0.1.0", EXE, true, ""), &Context::default()).unwrap();
+        assert_eq!(
+            pages(&add_pages(two, &only_workbench("0.2.0"), None)),
+            ["workbench"]
+        );
+        // Another program or another app: nothing changes.
+        let elsewhere = only_workbench("0.1.0").replace(EXE, "C:/Elsewhere/thicket.exe");
+        assert_eq!(add_pages(held(), &elsewhere, None), held());
+        let other = only_workbench("0.1.0").replace("id = \"thicket\"", "id = \"other\"");
+        assert_eq!(add_pages(held(), &other, None), held());
+        // A page with a `when` clause is still listed.
+        let later = file("0.1.0", EXE, false, "").replace(
+            "icon = \"sparkle\"\n",
+            "icon = \"sparkle\"\nwhen = \"gpu.reserved\"\n",
+        );
+        assert_eq!(add_pages(held(), &later, None), held());
     }
 
     #[test]

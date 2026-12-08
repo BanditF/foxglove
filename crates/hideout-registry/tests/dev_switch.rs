@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! The **Use dev folders** switch saved in hideout.toml (`[dev] on`): it turns on the dev-folder
-//! path and nothing else, anything unclear is off, and only the hub's Settings > Developer click
-//! writes it. Window-free.
+//! Dev folders in hideout.toml (`[dev] on`): on by default (slice 8b, #1700), off only for an
+//! exact `false`, anything else unclear is off; it turns on the dev-folder path and nothing else,
+//! and only the hub's Settings > Developer click writes it. Window-free.
 
 use std::path::{Path, PathBuf};
 
@@ -32,20 +32,31 @@ fn opened(name: &str, text: Option<&str>) -> (Scratch, Option<Registry>) {
 }
 
 #[test]
-fn only_a_true_in_the_file_turns_dev_folders_on() {
-    let (_home, reg) = opened("true", Some("[dev]\non = true\n"));
-    let reg = reg.unwrap();
-    assert!(reg.dev_folders_on() && !reg.dev_folders_forced());
+fn dev_folders_are_on_unless_the_file_says_otherwise() {
     for (i, text) in [
         None,
         Some(""),
         Some("[dev]\nfolders = []\n"),
+        Some("[dev]\non = true\n"),
+        // A top-level `on` is not the dev key: the default holds.
+        Some("on = true\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_home, reg) = opened(&format!("on-{i}"), text);
+        let reg = reg.unwrap();
+        assert!(
+            reg.dev_folders_on() && !reg.dev_folders_forced(),
+            "{text:?}"
+        );
+    }
+    for (i, text) in [
         Some("[dev]\non = false\n"),
         Some("[dev]\non = \"yes\"\n"),
         Some("[dev]\non = \"true\"\n"),
         Some("[dev]\non = 1\n"),
         Some("dev = true\n"),
-        Some("on = true\n"),
         Some("[dev]\non = true\nthis is not toml"),
     ]
     .into_iter()
@@ -69,20 +80,24 @@ fn the_switch_never_turns_on_unsigned_sideload() {
     assert_eq!(e.id(), Some("install.dev-mode-required"), "{e}");
 }
 
-/// Saved for the next open, removed when turned off, and a registry opened while it was on sees
-/// it off at once.
+/// Off is saved as `on = false` for the next open, a registry opened while it was on sees it off
+/// at once, and on again removes the line.
 #[test]
 fn the_switch_is_saved_and_turning_it_off_counts_at_once() {
     let (home, reg) = opened("saved", None);
     let mut reg = reg.unwrap();
-    assert!(reg.add_dev_folder(&home.display().to_string()).is_err());
-    reg.set_dev_on(true).unwrap();
     assert!(reg.dev_folders_on());
     let stale = Registry::open_with(&home, DevFlags::OFF).unwrap();
     assert!(stale.dev_folders_on());
     reg.set_dev_on(false).unwrap();
     assert!(!reg.dev_folders_on());
     assert!(!stale.dev_folders_on(), "off narrows at once");
+    let text = std::fs::read_to_string(home.join("hideout.toml")).unwrap();
+    assert!(text.contains("on = false"), "{text}");
+    let mut off = Registry::open_with(&home, DevFlags::OFF).unwrap();
+    assert!(off.add_dev_folder(&home.display().to_string()).is_err());
+    off.set_dev_on(true).unwrap();
+    assert!(off.dev_folders_on());
     let text = std::fs::read_to_string(home.join("hideout.toml")).unwrap();
     assert!(!text.contains("on = "), "{text}");
 }
@@ -102,6 +117,7 @@ fn a_process_that_has_the_path_on_keeps_it_when_the_switch_goes_off() {
 fn a_dev_entry_that_is_not_a_table_is_left_alone() {
     let (home, reg) = opened("odd", Some("dev = 5\n"));
     let mut reg = reg.unwrap();
+    assert!(reg.set_dev_on(false).is_err());
     assert!(reg.set_dev_on(true).is_err());
     assert!(!reg.dev_folders_on());
     assert_eq!(
@@ -118,9 +134,10 @@ fn a_build_without_lab_switches_takes_the_file_and_no_variable() {
     std::env::set_var("HIDEOUT_DEV_MODE", "1");
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
     let home = temp("installed-env");
+    std::fs::write(home.join("hideout.toml"), "[dev]\non = false\n").unwrap();
     let reg = Registry::open_from_env(&home).unwrap();
     assert!(!reg.dev_folders_on() && !reg.dev_unsigned);
-    std::fs::write(home.join("hideout.toml"), "[dev]\non = true\n").unwrap();
+    std::fs::write(home.join("hideout.toml"), "").unwrap();
     let reg = Registry::open_from_env(&home).unwrap();
     assert!(reg.dev_folders_on() && !reg.dev_unsigned && !reg.dev_folders_forced());
 }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! The host strip and the ribbon's In progress group (slice 8 F15, plan §3.1, §3.2), through
-//! the real frame code with a fake control: each state's words and buttons from the facts,
-//! the address only rebuilt and only while running, the switch's saves, the log box, the
-//! ribbon's order and names, and what a screen reader hears. Window-free.
+//! The host strip and the ribbon's dev-folder mark (slice 8 F15 and 8b, plan §3.1, §3.2),
+//! through the real frame code with a fake control: each state's words and buttons from the
+//! facts, the address only rebuilt, only while running and only for an entry with a web page,
+//! the switch's saves, the log box, the one ribbon's order and names, and what a screen reader
+//! hears. Window-free.
 
 use super::*;
 use crate::host_strip::{
@@ -21,13 +22,19 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     d
 }
 
-/// hello's app file: `web` (kept running, with an address) and `window` (only started).
+/// hello's app file: `web` (kept running, with an address unless `address` is empty, then
+/// labelled "Program") and `window` (only started).
 fn manifest(id: &str, name: &str, address: &str) -> Module {
+    let (address, label) = if address.is_empty() {
+        (String::new(), "Program")
+    } else {
+        (format!("address = \"{address}\"\n"), "Web page")
+    };
     let toml = format!(
         "id = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\nkind = \"adopted\"\n\
          family = \"vulpes\"\nhub = \"1.14\"\nrun = ['C:/dev/hello/bin/hello.exe']\n\
-         permissions = []\n\n[[launch]]\nid = \"web\"\nlabel = \"Web page\"\n\
-         run = ['C:/dev/hello/bin/hello.exe', 'serve']\nhosted = true\naddress = \"{address}\"\n\n\
+         permissions = []\n\n[[launch]]\nid = \"web\"\nlabel = \"{label}\"\n\
+         run = ['C:/dev/hello/bin/hello.exe', 'serve']\nhosted = true\n{address}\n\
          [[launch]]\nid = \"window\"\nrun = ['C:/dev/hello/bin/hello.exe']\n"
     );
     Module::parse(&toml, &Default::default()).expect("manifest parses")
@@ -395,20 +402,13 @@ fn untrusted_text_is_plain_and_capped() {
         host::row_view(&l, "x", None, false, false, false).label,
         "Webegap"
     );
-    assert_eq!(
-        host::stage_line("C:\\dev\\he\u{202E}llo"),
-        "In progress, from C:\\dev\\hello"
-    );
 }
 
 /// No word the product rule bans, in any line the strip or ribbon shows.
 #[test]
 fn no_banned_word_on_screen() {
     let lines = [
-        host::IN_PROGRESS.to_string(),
-        host::ADD_TO_RIBBON.into(),
-        host::MOVE_TO_IN_PROGRESS.into(),
-        host::START.into(),
+        host::START.to_string(),
         host::STOP.into(),
         host::RESTART.into(),
         host::SHOW_LOG.into(),
@@ -426,12 +426,8 @@ fn no_banned_word_on_screen() {
         host::LOG_EMPTY.into(),
         host::START_WITH_BUSY.into(),
         host::START_LATER.into(),
-        host::stage_line("C:\\dev\\hello"),
-        host::on_ribbon("hello"),
-        host::in_progress_again("hello"),
-        host::ribbon_busy("hello"),
         host::region_name("hello"),
-        host::in_progress_name("hello"),
+        host::dev_name("hello"),
         host::copy_name("Web page"),
         host::open_name("Web page"),
         host::running("09:12", true),
@@ -454,39 +450,14 @@ fn no_banned_word_on_screen() {
     for l in [host::START_WITH_BUSY, host::START_LATER, host::FAILED] {
         assert!(l.contains("Try again") || l.contains("try again"), "{l}");
     }
-    assert!(host::ribbon_busy("hello").ends_with("Try again in a moment."));
-}
-
-/// The ribbon's order: the apps as today, then those added in the order they were added; the
-/// dev-folder apps not added under In progress.
-#[test]
-fn the_ribbon_keeps_added_apps_above_and_in_progress_below() {
-    let shown: Vec<String> = ["a", "d1", "b", "d2", "d3", "c"].map(String::from).to_vec();
-    let mut apps = HostApps::default();
-    assert_eq!(host::ribbon_order(&shown, &apps), (shown.clone(), vec![]));
-    for d in ["d1", "d2", "d3"] {
-        apps.dev.insert(d.into(), format!("C:\\dev\\{d}"));
-    }
-    let (above, under) = host::ribbon_order(&shown, &apps);
-    assert_eq!(
-        (above, under),
-        (
-            vec!["a".into(), "b".into(), "c".into()],
-            vec!["d1".into(), "d2".into(), "d3".into()]
-        )
-    );
-    apps.added = vec!["d3".into(), "d1".into(), "gone".into()];
-    let (above, under) = host::ribbon_order(&shown, &apps);
-    assert_eq!(above, ["a", "b", "c", "d3", "d1"]);
-    assert_eq!(under, ["d2"]);
 }
 
 // ---- In the hub window. ----
 
-/// A dev-folder app not on the ribbon: the stage line with Add to ribbon, its press reported as
-/// the user's click; the strip is a region named for the app.
+/// No promotion step (slice 8b): a dev-folder app's page has no stage line and no Add to
+/// ribbon, and an app that keeps nothing running has no strip at all.
 #[test]
-fn the_stage_line_offers_add_to_ribbon() {
+fn a_dev_folder_app_has_no_stage_line() {
     let ctx = ctx();
     let dir = temp_dir("stage");
     let mut fake = FakeHost::new();
@@ -495,27 +466,13 @@ fn the_stage_line_offers_add_to_ribbon() {
     let mut hub = hub(&dir, &fake, None);
     let out = frames(&ctx, &mut hub, 1100.0, vec![]);
     let t = drawn(&out);
-    assert!(
-        t.contains(&"In progress, from C:\\dev\\hello".to_string()),
-        "{t:?}"
-    );
-    assert!(t.contains(&"hello's own page.".to_string()));
-    // No engine: no rows.
-    assert!(!t.contains(&"Web page".to_string()));
-    assert!(nodes(&out).contains(&(egui::accesskit::Role::Region, "hello in Hideout".into())));
-    let _ = click(&ctx, &mut hub, "Add to ribbon");
-    assert_eq!(
-        fake.seen.lock().unwrap().clicks,
-        [HostClick::AddToRibbon(APP.into())]
-    );
-    // An app that isn't from a dev folder and keeps nothing running has no strip.
-    hub.open(TabId::panel(OTHER, "other"));
-    hub.host = Some(Box::new(FakeHost {
-        can: false,
-        ..FakeHost::new()
-    }));
-    let out = frames(&ctx, &mut hub, 1100.0, vec![]);
+    assert!(t.contains(&"hello's own page.".to_string()), "{t:?}");
+    for gone in ["In progress", "Add to ribbon", "Move to In progress"] {
+        assert!(!t.iter().any(|s| s.contains(gone)), "{gone}: {t:?}");
+    }
+    // No engine: no rows, so no strip.
     assert!(!labels(&out).iter().any(|l| l.ends_with(" in Hideout")));
+    assert!(fake.seen.lock().unwrap().clicks.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -760,55 +717,67 @@ fn an_app_turned_off_offers_open_apps() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The ribbon: an In progress app after a divider named "In progress", its icon named
-/// "hello, in progress"; once added, above the divider with its plain name.
+/// One ribbon (slice 8b): a dev-folder app keeps its place among the others, with no divider
+/// and no second group; its item's name says where it runs from, as its tooltip does.
 #[test]
-fn the_ribbon_has_an_in_progress_group() {
+fn a_dev_folder_app_is_on_the_one_ribbon_with_a_pencil_mark() {
     let ctx = ctx();
     let dir = temp_dir("ribbon");
     let mut fake = FakeHost::new();
     let mut hub = hub(&dir, &fake, None);
-    let out = frames(&ctx, &mut hub, 1100.0, vec![]);
-    assert!(!nodes(&out)
-        .iter()
-        .any(|(r, _)| *r == egui::accesskit::Role::Splitter));
+    let _ = frames(&ctx, &mut hub, 1100.0, vec![]);
+    let targets = |hub: &Hub| {
+        let (top, _) = hub.rail_entries();
+        top.iter().map(|e| e.target.clone()).collect::<Vec<_>>()
+    };
+    let before = targets(&hub);
     dev(&mut fake);
     hub.host = Some(Box::new(fake.clone()));
     let out = frames(&ctx, &mut hub, 1100.0, vec![]);
     let n = nodes(&out);
-    assert!(
-        n.contains(&(egui::accesskit::Role::Splitter, "In progress".into())),
-        "{n:?}"
-    );
+    assert!(!n.iter().any(|(r, _)| *r == egui::accesskit::Role::Splitter));
+    assert!(!n.iter().any(|(_, l)| l.contains("In progress")), "{n:?}");
     assert!(
         n.iter()
-            .any(|(r, l)| *r == egui::accesskit::Role::Tab && l.starts_with("hello, in progress")),
+            .any(|(r, l)| *r == egui::accesskit::Role::Tab
+                && l.starts_with("hello, from a dev folder")),
         "{n:?}"
     );
-    let (top, progress, _) = hub.rail_entries();
-    let targets = |v: &[RailEntry]| v.iter().map(|e| e.target.clone()).collect::<Vec<_>>();
-    assert!(targets(&top).contains(&TabId::panel(OTHER, "other")));
-    assert!(!targets(&top).contains(&TabId::panel(APP, "main")));
-    assert_eq!(targets(&progress), [TabId::panel(APP, "main")]);
-    assert!(progress.iter().all(|e| e.in_progress));
-    fake.apps.added = vec![APP.into()];
-    hub.host = Some(Box::new(fake.clone()));
-    let out = frames(&ctx, &mut hub, 1100.0, vec![]);
-    let n = nodes(&out);
-    assert!(!n.iter().any(|(r, _)| *r == egui::accesskit::Role::Splitter));
-    assert!(!n.iter().any(|(_, l)| l.contains("in progress")), "{n:?}");
-    let (top, progress, _) = hub.rail_entries();
-    assert!(progress.is_empty());
-    let last = top.last().map(|e| e.target.clone());
-    assert_eq!(
-        last,
-        Some(TabId::panel(APP, "main")),
-        "added apps come last"
+    assert!(
+        !n.iter()
+            .any(|(_, l)| l.starts_with("Other, from a dev folder")),
+        "{n:?}"
     );
-    // On the ribbon: no stage line.
-    assert!(!drawn(&out)
+    // The same items in the same order as before it was known to run from a dev folder.
+    assert_eq!(targets(&hub), before);
+    let (top, _) = hub.rail_entries();
+    let marked: Vec<_> = top
         .iter()
-        .any(|s| s.starts_with("In progress, from")));
+        .filter(|e| e.from_dev)
+        .map(|e| &e.target)
+        .collect();
+    assert_eq!(marked, [&TabId::panel(APP, "main")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An entry with no web page: no address line and no Open in browser, even while it runs.
+#[test]
+fn an_entry_without_a_web_page_has_no_address_line() {
+    let ctx = ctx();
+    let dir = temp_dir("no-address");
+    let fake = FakeHost::new();
+    let mut hub = hub(&dir, &fake, Some(fact("running", "14:02", None, "you")));
+    hub.panels.set_manifest(manifest(APP, "hello", ""));
+    let out = frames(&ctx, &mut hub, 1100.0, vec![]);
+    let t = drawn(&out);
+    assert!(t.contains(&"Running since 14:02".to_string()), "{t:?}");
+    assert!(t.contains(&"Stop".to_string()), "{t:?}");
+    assert!(!t
+        .iter()
+        .any(|s| s.contains("43001") || s == "Open in browser" || s == "Copy"));
+    assert!(!labels(&out)
+        .iter()
+        .any(|l| l.starts_with("Copy the address")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -850,4 +819,82 @@ fn the_apps_row_names_what_runs() {
         "On \u{b7} Web page running"
     );
     assert!(apps.running(OTHER, facts).is_empty());
+}
+
+/// The one ribbon with a dev-folder app's pencil mark and its strip while it runs, with and
+/// without a web page, in both themes, for the UX review (`HIDEOUT_REVIEW_DIR`, files
+/// `wb8b-*.png`).
+#[test]
+fn renders_the_ribbon_and_strip_for_review() {
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (address, what) in [("http://127.0.0.1:43001/", "web"), ("", "no-web")] {
+            let dir = temp_dir(&format!("review-{tag}-{what}"));
+            let mut fake = FakeHost::new();
+            dev(&mut fake);
+            let mut hub = hub(&dir, &fake, Some(fact("running", "14:02", None, "you")));
+            hub.panels.set_manifest(manifest(APP, "hello", address));
+            let Some(rgba) =
+                super::tests::rasterise_in(theme, 1100, 560, Vec::new(), |c| hub.frame(c))
+            else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            super::tests::save_png(
+                &format!("wb8b-ribbon-strip-{what}-{tag}.png"),
+                1100,
+                560,
+                rgba,
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // Twelve apps on a short window: the pages scroll, Search and Settings stay.
+        let dir = temp_dir(&format!("review-{tag}-twelve"));
+        let mut fake = FakeHost::new();
+        dev(&mut fake);
+        let mut hub = hub(&dir, &fake, Some(fact("running", "14:02", None, "you")));
+        add_apps(&mut hub, 12);
+        let Some(rgba) = super::tests::rasterise_in(theme, 900, 480, Vec::new(), |c| hub.frame(c))
+        else {
+            return;
+        };
+        super::tests::save_png(&format!("wb8b-ribbon-twelve-{tag}.png"), 900, 480, rgba);
+        // The pencil at 150%.
+        let Some(rgba) =
+            super::tests::rasterise_scaled(theme, 1.5, (600, 360), Vec::new(), |c| hub.frame(c))
+        else {
+            return;
+        };
+        super::tests::save_png(&format!("wb8b-pencil-150-{tag}.png"), 600, 360, rgba);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `n` more apps with one page each, running.
+fn add_apps(hub: &mut Hub, n: usize) {
+    for i in 0..n {
+        let id = format!("vulpes.app{i}");
+        let name = format!("App {i}");
+        let params = serde_json::from_value(json!({"instance": "i1", "panels": [
+            {"id": "main", "slot": "page", "title": name, "icon": "x",
+             "tree": {"type": "column", "id": "root", "children": []}}]}))
+        .unwrap();
+        hub.panels.register(&id, &id, None, &params);
+        hub.panels.set_manifest(manifest(&id, &name, ""));
+        hub.panels
+            .set_fact(&format!("module.{id}.state"), json!("running"));
+    }
+}
+
+/// With more apps than fit, the rail's pages scroll and Search stays on the rail.
+#[test]
+fn many_apps_keep_search_on_the_rail() {
+    let ctx = ctx();
+    let dir = temp_dir("many");
+    let fake = FakeHost::new();
+    let mut hub = hub(&dir, &fake, None);
+    add_apps(&mut hub, 30);
+    let out = frames(&ctx, &mut hub, 1100.0, vec![]);
+    let r = text_rect(&out, super::SEARCH_GLYPH).expect("Search is drawn");
+    assert!(r.bottom() <= 800.0, "Search at {r:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1305,6 +1305,11 @@ pub struct AddApp {
     pub update_after_off: Option<String>,
     /// That app's id and the app file text Update in Hideout was pressed for.
     pub pressed: Option<(String, String)>,
+    /// Settled rebuilds to be used with no press once their app is not busy (slice 8b): the id
+    /// and the app file text each was for.
+    pub auto: Vec<(String, String)>,
+    /// The app whose update, started with no press, waits for it to be off: it says nothing.
+    pub auto_flow: Option<String>,
     /// The Apps page was drawn in the frame before this one, and in this one.
     pub on_screen: bool,
     pub drawn: bool,
