@@ -1,9 +1,9 @@
 # The Workbench (A3 plan, S1): conversations with Claude about folders on this PC. A Hideout app
-# of kind `service` (hideout-workbench.exe, built from this crate), started when its page opens
-# or a method of it is called; nothing runs before that.
+# of kind `service` (hideout-workbench.exe, built from this crate), started when its page opens;
+# nothing runs before that. It provides no method yet, so it isn't started by a call.
 #
-# [limits] is left out until S0 sizes the caps from measurements (Hub, 12/08): the hub's default
-# caps apply meanwhile.
+# [limits] waits for S0, which adds the Workbench's measured cap (memory_mb = 6144); the hub's
+# default caps apply meanwhile.
 id = "hideout.workbench"
 name = "Workbench"
 version = "0.1.0"
@@ -15,7 +15,7 @@ run = ["hideout-workbench.exe"]
 permissions = ["files", "facts.read:gpu.reserved"]
 
 [activation]
-on = ["open", "call"]
+on = ["open"]
 
 [[ui.panels]]
 id = "workbench"

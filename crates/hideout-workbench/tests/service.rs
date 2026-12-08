@@ -166,6 +166,14 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
         find(&page["tree"], "wb-lead").unwrap()["props"]["text"],
         words::EMPTY
     );
+    assert_eq!(
+        find(&page["tree"], "wb-next").unwrap()["props"]["text"],
+        "Press New conversation above the list to start one."
+    );
+    assert!(
+        find(&page["tree"], "wb-heading").is_none(),
+        "the tab says Workbench"
+    );
     let list = &out[4]["params"];
     check_list(list);
     assert_eq!(list["new"], words::NEW);
@@ -274,6 +282,11 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
         find(&set["tree"], "wb-state").unwrap()["props"]["tone"],
         "active"
     );
+    assert_eq!(
+        find(&set["tree"], "wb-composer").unwrap()["props"]["hint"],
+        "Message Claude",
+        "the same hint as the draft's"
+    );
     let list = &of(&out, "ui.children")[0]["params"];
     assert_eq!(
         list["groups"][0]["rows"][0]["title"],
@@ -367,6 +380,80 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     assert_eq!(
         find(&page["tree"], "wb-state").unwrap()["props"]["value"],
         "Closed to save memory. Send a message to pick it up again."
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_store_from_a_newer_hideout_says_so_and_refuses_send() {
+    let root = scratch("newer");
+    let data = root.join("data");
+    let den = root.join("den");
+    std::fs::create_dir_all(&den).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("conversations.json"), b"{\"version\":9}").unwrap();
+    let mut a = app(&data);
+    let out = handshake(&mut a);
+    let tree = &of(&out, "ui.register")[0]["params"]["panels"][0]["tree"];
+    let line = find(tree, "wb-store").unwrap();
+    assert_eq!(line["props"]["text"], words::NEWER);
+    assert_eq!(line["props"]["tone"], "attention");
+    let out = hub(
+        &mut a,
+        call(1, "ui.child.open", json!({"panel": PANEL, "new": true})),
+    );
+    let child = out[0]["result"]["child"].as_str().unwrap().to_string();
+    let panel = format!("{PANEL}.{child}");
+    hub(
+        &mut a,
+        call(
+            2,
+            "ui.event",
+            json!({"panel": panel, "node": "wb-pick", "kind": "picked",
+            "value": den.display().to_string()}),
+        ),
+    );
+    let out = hub(
+        &mut a,
+        call(
+            3,
+            "ui.event",
+            json!({"panel": panel, "node": "wb-composer", "kind": "submit", "value": "Hi"}),
+        ),
+    );
+    assert_eq!(out[0]["error"]["data"]["reason"], words::NEWER);
+    assert!(!data.join("transcripts").exists(), "nothing written");
+    assert_eq!(
+        std::fs::read(data.join("conversations.json")).unwrap(),
+        b"{\"version\":9}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_list_read_from_its_copy_says_where_the_unread_one_is() {
+    let root = scratch("recovered");
+    let data = root.join("data");
+    let mut store = Store::open(&data).0;
+    store.put(entry(1, "C:\\a", "One", 1)).unwrap();
+    store.put(entry(2, "C:\\b", "Two", 2)).unwrap();
+    drop(store);
+    std::fs::write(data.join("conversations.json"), b"{").unwrap();
+    let mut a = app(&data);
+    let out = handshake(&mut a);
+    let tree = &of(&out, "ui.register")[0]["params"]["panels"][0]["tree"];
+    let text = find(tree, "wb-store").unwrap()["props"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        text.starts_with("Hideout couldn't read the newest list of conversations"),
+        "{text}"
+    );
+    assert!(text.contains(&data.display().to_string()), "{text}");
+    assert_eq!(
+        find(tree, "wb-count").unwrap()["props"]["text"],
+        "1 conversation."
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -528,8 +615,12 @@ fn the_manifest_is_a_valid_hideout_app() {
         m.run.as_deref(),
         Some(&["hideout-workbench.exe".to_string()][..])
     );
-    assert_eq!(m.activation_on, ["open", "call"]);
-    assert!(m.limits.is_none(), "S0 sizes the caps from measurements");
+    assert_eq!(
+        m.activation_on,
+        ["open"],
+        "it provides no method to be called"
+    );
+    assert!(m.limits.is_none(), "S0 adds the measured cap");
     assert_eq!(m.panels.len(), 1);
     assert_eq!(m.panels[0].id, PANEL);
     assert_eq!(m.panels[0].title, "Workbench");

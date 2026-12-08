@@ -17,14 +17,12 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = store::data_dir().ok_or("neither FOXGLOVE_CONFIG_DIR nor LOCALAPPDATA is set")?;
+    let dir = store::data_dir()
+        .ok_or("none of FOXGLOVE_CONFIG_DIR, HIDEOUT_HOME and LOCALAPPDATA is set")?;
     let (store, opened) = Store::open(&dir);
-    match opened {
-        Opened::FromBackup => eprintln!("{ID}: the conversation list was read from its backup"),
-        Opened::SetAside(_) => eprintln!("{ID}: a broken conversation list was moved aside"),
-        Opened::Newer(v) => eprintln!("{ID}: the conversation list is version {v}; not written"),
-        Opened::Stuck => eprintln!("{ID}: a broken conversation list can't be moved aside"),
-        Opened::Fresh | Opened::Read => {}
+    // What the user must know is said on the Workbench page; the log names the case.
+    if !matches!(opened, Opened::Fresh | Opened::Read) {
+        eprintln!("{ID}: the conversation list opened as {opened:?}");
     }
     let (mut session, launch) = connect_env()?;
     let mut app = Service::new(store, Engine::claude_local(LOCAL_MODEL), &launch.instance);

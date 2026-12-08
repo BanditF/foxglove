@@ -114,6 +114,7 @@ fn the_app_page_and_its_list_are_taken() {
     for (own, list) in [
         ("page_empty", "list_empty"),
         ("page_with", "list_groups_marks"),
+        ("page_newer", "list_empty"),
     ] {
         let b = shown(&format!("own-{own}"), own, list, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{own}: {:?}", b.said());
@@ -160,6 +161,10 @@ fn renders_the_app_for_review() {
         (
             "page-empty",
             shown("png-page-empty", "page_empty", "list_empty", REVIEW),
+        ),
+        (
+            "page-newer",
+            shown("png-page-newer", "page_newer", "list_empty", REVIEW),
         ),
         (
             "list-groups-marks",

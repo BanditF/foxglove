@@ -57,6 +57,16 @@ fn empty() -> Service {
     s
 }
 
+/// A store from a newer Hideout: read, never written.
+fn newer() -> Service {
+    let dir = scratch("newer");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("conversations.json"), b"{\"version\":9}").unwrap();
+    let s = Service::new(Store::open(&dir).0, Engine::claude_local(MODEL), "i1");
+    let _ = std::fs::remove_dir_all(&dir);
+    s
+}
+
 /// Three folders, six conversations, one working and one waiting.
 fn some() -> Service {
     let dir = scratch("some");
@@ -87,7 +97,8 @@ fn panel(tree: &Value) -> hideout_contract::panel::Panel {
 #[test]
 fn the_s1_states_pass_the_contract_and_are_kept() {
     let (none, some) = (empty(), some());
-    let own = json!({"page_empty": none.page_tree(), "page_with": some.page_tree()});
+    let own = json!({"page_empty": none.page_tree(), "page_with": some.page_tree(),
+        "page_newer": newer().page_tree()});
     let lists = json!({
         "list_empty": serde_json::to_value(none.children()).unwrap(),
         "list_groups_marks": serde_json::to_value(some.children()).unwrap(),

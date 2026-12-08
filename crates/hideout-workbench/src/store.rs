@@ -72,13 +72,11 @@ pub struct Entry {
     pub last_active: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 struct Index {
     version: u32,
-    #[serde(default)]
     conversations: Vec<Entry>,
     /// Engine copies whose delete must be tried again (S5). Kept as read.
-    #[serde(default)]
     pending_forget: Vec<Value>,
 }
 
@@ -99,16 +97,29 @@ pub enum Opened {
     Fresh,
     /// The index, read.
     Read,
-    /// The index was missing or broken; the `.bak` was read instead.
-    FromBackup,
-    /// The index and the `.bak` were both broken: the index was moved aside to this file (never
-    /// deleted) and the store starts empty.
+    /// The index couldn't be read and the `.bak` (one write behind) was: the unread index was
+    /// moved aside to this file, never deleted.
+    FromBackup(PathBuf),
+    /// Some entries couldn't be read and were left out; the index as it was is kept in this
+    /// file, never deleted.
+    Repaired { aside: PathBuf, dropped: usize },
+    /// The index and the `.bak` were both unreadable: the index was moved aside to this file
+    /// (never deleted) and the store starts empty.
     SetAside(PathBuf),
     /// The index is from a newer Workbench: it is never written over.
     Newer(u32),
-    /// The index and the `.bak` were both broken and the index couldn't be moved aside: the
-    /// store starts empty and is never written.
+    /// An index that couldn't be read couldn't be moved aside either: what could be read is
+    /// shown, and nothing is written.
     Stuck,
+    /// Another Workbench holds the store: it is read, never written.
+    InUse,
+}
+
+impl Opened {
+    /// Whether the store may be written after opening like this.
+    pub fn writable(&self) -> bool {
+        !matches!(self, Opened::Newer(_) | Opened::Stuck | Opened::InUse)
+    }
 }
 
 /// The function that moves the written `.tmp` over the index; a test swaps it to tear a write.
@@ -120,8 +131,10 @@ pub struct Store {
     index: Index,
     /// The bytes of the last good index on disk, written to `.bak` before each replace.
     last_good: Option<Vec<u8>>,
-    writable: bool,
+    opened: Opened,
     replace: Replace,
+    /// `conversations.lock`, held with no sharing while the store is open: one writer.
+    _lock: Option<File>,
 }
 
 /// Milliseconds since 1970, UTC.
@@ -132,18 +145,23 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// The Workbench's data folder: `<FOXGLOVE_CONFIG_DIR>\workbench` when that is set, else
-/// `%LOCALAPPDATA%\Hideout\workbench`. `None` when neither is set.
+/// The Workbench's data folder: `<FOXGLOVE_CONFIG_DIR>\workbench` (tests and the lab), else
+/// `<HIDEOUT_HOME>\workbench` (a lab or test hub's own folder, contract §2.3), else
+/// `%LOCALAPPDATA%\Hideout\workbench`. `None` when none is set.
 pub fn data_dir() -> Option<PathBuf> {
-    let var = |k: &str| {
-        std::env::var_os(k)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    if let Some(dir) = var("FOXGLOVE_CONFIG_DIR") {
+    data_dir_from(|k| std::env::var_os(k))
+}
+
+/// [`data_dir`] with the variables from `var`.
+pub fn data_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let get = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = get("FOXGLOVE_CONFIG_DIR") {
         return Some(dir.join("workbench"));
     }
-    var("LOCALAPPDATA").map(|d| d.join("Hideout").join("workbench"))
+    if let Some(dir) = get("HIDEOUT_HOME") {
+        return Some(dir.join("workbench"));
+    }
+    get("LOCALAPPDATA").map(|d| d.join("Hideout").join("workbench"))
 }
 
 /// Whether `id` names a conversation: 32 lowercase hex digits (also a valid child row id).
@@ -206,86 +224,163 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn parse(bytes: &[u8]) -> Option<Index> {
-    let v: Value = serde_json::from_slice(bytes).ok()?;
-    let version = v.get("version")?.as_u64()? as u32;
-    if version > VERSION {
-        // Only the version is known; the caller keeps it read-only.
-        return Some(Index {
-            version,
-            ..Index::default()
-        });
-    }
-    serde_json::from_value(v).ok()
+/// What reading one index file found.
+enum Parsed {
+    /// Every entry read.
+    Good(Index),
+    /// Some entries couldn't be used and were left out: one that doesn't read, or a bad or
+    /// repeated id (an id names files).
+    Partial(Index, usize),
+    Newer(u32),
+    /// Not an index at all.
+    Broken,
 }
 
-/// Entries that can't be used are dropped when read: a bad or repeated id (it names files).
-fn sane(mut index: Index) -> Index {
+fn parse(bytes: &[u8]) -> Parsed {
+    let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
+        return Parsed::Broken;
+    };
+    let Some(version) = v.get("version").and_then(Value::as_u64) else {
+        return Parsed::Broken;
+    };
+    if version > u64::from(VERSION) {
+        return Parsed::Newer(u32::try_from(version).unwrap_or(u32::MAX));
+    }
+    let list = |k: &str| match v.get(k) {
+        None => Some(Vec::new()),
+        Some(Value::Array(a)) => Some(a.clone()),
+        Some(_) => None,
+    };
+    let (Some(list), Some(pending_forget)) = (list("conversations"), list("pending_forget")) else {
+        return Parsed::Broken;
+    };
     let mut seen = std::collections::HashSet::new();
-    index
-        .conversations
-        .retain(|e| id_ok(&e.id) && !e.folder.is_empty() && seen.insert(e.id.clone()));
-    index
+    let mut dropped = 0;
+    let mut conversations = Vec::new();
+    for raw in list {
+        match serde_json::from_value::<Entry>(raw) {
+            Ok(e) if id_ok(&e.id) && !e.folder.is_empty() && seen.insert(e.id.clone()) => {
+                conversations.push(e)
+            }
+            _ => dropped += 1,
+        }
+    }
+    let index = Index {
+        version: VERSION,
+        conversations,
+        pending_forget,
+    };
+    if dropped == 0 {
+        Parsed::Good(index)
+    } else {
+        Parsed::Partial(index, dropped)
+    }
+}
+
+/// `conversations.lock` in `dir`, opened with no sharing: `None` while another holds it.
+fn lock(dir: &Path) -> Option<File> {
+    let mut o = OpenOptions::new();
+    o.create(true).truncate(false).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0);
+    }
+    o.open(dir.join("conversations.lock")).ok()
 }
 
 impl Store {
-    /// Opens the store in `dir` (made when first written). See [`Opened`].
+    /// Opens the store in `dir` (made if missing). See [`Opened`].
     pub fn open(dir: &Path) -> (Store, Opened) {
         Store::open_with(dir, replace_file)
     }
 
     /// [`Store::open`] with another replace step (tests tear writes with it).
     pub fn open_with(dir: &Path, replace: Replace) -> (Store, Opened) {
+        let _ = std::fs::create_dir_all(dir);
         let main = dir.join(INDEX);
         let bak = dir.join(format!("{INDEX}.bak"));
         let read = |p: &Path| std::fs::read(p).ok();
+        let held = lock(dir);
         let mut store = Store {
             dir: dir.to_path_buf(),
             index: Index::default(),
             last_good: None,
-            writable: true,
+            opened: Opened::Fresh,
             replace,
+            _lock: None,
         };
         let main_bytes = read(&main);
-        let opened = match main_bytes.as_deref().map(|b| (b, parse(b))) {
-            Some((b, Some(index))) => {
-                store.last_good = Some(b.to_vec());
-                store.take(index)
-            }
-            found => match read(&bak).and_then(|b| parse(&b).map(|i| (b, i))) {
-                Some((b, index)) => {
-                    store.last_good = Some(b);
-                    match store.take(index) {
-                        Opened::Read => Opened::FromBackup,
-                        other => other,
-                    }
+        let main_parsed = main_bytes.as_deref().map(parse);
+        // Another Workbench writes here: read what reads, move nothing, write nothing.
+        if held.is_none() {
+            let source = match main_parsed {
+                Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
+                _ => match read(&bak).map(|b| parse(&b)) {
+                    Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
+                    _ => None,
+                },
+            };
+            store.index = source.unwrap_or_default();
+            store.opened = Opened::InUse;
+            return (store, Opened::InUse);
+        }
+        store._lock = held;
+        // Moves the unreadable index aside (never deleted), or says why not.
+        let aside = |store: &mut Store| -> Option<PathBuf> {
+            let to = dir.join(format!("{INDEX}.broken-{}", now_ms()));
+            match std::fs::rename(&main, &to) {
+                Ok(()) => Some(to),
+                Err(e) => {
+                    log::warn!("workbench: an unreadable index can't be moved aside: {e}");
+                    store.opened = Opened::Stuck;
+                    None
                 }
-                None if found.is_none() => Opened::Fresh,
-                None => {
-                    let aside = dir.join(format!("{INDEX}.broken-{}", now_ms()));
-                    match std::fs::rename(&main, &aside) {
-                        Ok(()) => Opened::SetAside(aside),
-                        Err(e) => {
-                            log::warn!("workbench: the broken index can't be moved aside: {e}");
-                            store.writable = false;
-                            Opened::Stuck
+            }
+        };
+        let opened = match main_parsed {
+            Some(Parsed::Good(i)) => {
+                store.last_good = main_bytes;
+                store.index = i;
+                Opened::Read
+            }
+            Some(Parsed::Newer(v)) => Opened::Newer(v),
+            Some(Parsed::Partial(i, dropped)) => {
+                store.index = i;
+                match aside(&mut store) {
+                    Some(aside) => Opened::Repaired { aside, dropped },
+                    None => Opened::Stuck,
+                }
+            }
+            found => {
+                let backup = read(&bak).map(|b| (parse(&b), b));
+                match (found.is_some(), backup) {
+                    (_, Some((Parsed::Newer(v), _))) => Opened::Newer(v),
+                    (_, Some((Parsed::Good(i) | Parsed::Partial(i, _), b))) => {
+                        store.index = i;
+                        if found.is_none() {
+                            store.last_good = Some(b);
+                            Opened::Read
+                        } else {
+                            match aside(&mut store) {
+                                Some(to) => {
+                                    store.last_good = Some(b);
+                                    Opened::FromBackup(to)
+                                }
+                                None => Opened::Stuck,
+                            }
                         }
                     }
+                    (false, _) => Opened::Fresh,
+                    (true, _) => match aside(&mut store) {
+                        Some(to) => Opened::SetAside(to),
+                        None => Opened::Stuck,
+                    },
                 }
-            },
+            }
         };
+        store.opened = opened.clone();
         (store, opened)
-    }
-
-    fn take(&mut self, index: Index) -> Opened {
-        if index.version > VERSION {
-            self.writable = false;
-            let v = index.version;
-            self.index = index;
-            return Opened::Newer(v);
-        }
-        self.index = sane(index);
-        Opened::Read
     }
 
     /// The store's folder.
@@ -293,9 +388,14 @@ impl Store {
         &self.dir
     }
 
-    /// Whether writes are allowed (not a newer Workbench's index).
+    /// Whether writes are allowed ([`Opened::writable`]).
     pub fn writable(&self) -> bool {
-        self.writable
+        self.opened.writable()
+    }
+
+    /// How the store was found when it opened.
+    pub fn opened(&self) -> &Opened {
+        &self.opened
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -334,10 +434,10 @@ impl Store {
 
     /// Writes the index: `.bak` from the last good index, then `.tmp`, flushed, moved over it.
     pub fn save(&mut self) -> io::Result<()> {
-        if !self.writable {
+        if !self.writable() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "the index is from a newer Workbench",
+                "this store is read only",
             ));
         }
         std::fs::create_dir_all(&self.dir)?;
@@ -381,7 +481,13 @@ impl Store {
         bytes.push(b'\n');
         let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
         f.write_all(&bytes)?;
-        f.flush()
+        // What the user sent is on the disk before an index entry can point at it; the engine's
+        // many lines are only flushed.
+        if event["dir"] == "out" {
+            f.sync_data()
+        } else {
+            f.flush()
+        }
     }
 
     /// The events of `id`'s transcript, oldest first; a line that doesn't read (a torn last
@@ -468,6 +574,7 @@ pub(crate) mod tests {
         a.session = Some("0b0e1c4e-1111-4222-8333-944455556666".into());
         s.put(a.clone()).unwrap();
         s.put(entry(&id(2), "C:\\dev\\x", "Second", 20)).unwrap();
+        drop(s);
         let (s2, opened) = Store::open(&dir);
         assert_eq!(opened, Opened::Read);
         assert_eq!(s2.entries().len(), 2);
@@ -495,32 +602,56 @@ pub(crate) mod tests {
         let (mut s, _) = Store::open(&dir);
         s.put(entry(&id(1), "C:\\a", "One", 1)).unwrap();
         let before = std::fs::read(dir.join(INDEX)).unwrap();
-        let (mut s, _) = Store::open_with(&dir, torn);
+        drop(s);
+        let (mut s, opened) = Store::open_with(&dir, torn);
+        assert_eq!(opened, Opened::Read);
         assert!(s.put(entry(&id(2), "C:\\b", "Two", 2)).is_err());
         assert_eq!(s.entries().len(), 1, "nothing changes in memory either");
         assert_eq!(std::fs::read(dir.join(INDEX)).unwrap(), before);
+        drop(s);
         let (s, opened) = Store::open(&dir);
         assert_eq!(opened, Opened::Read);
         assert_eq!(s.entries().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The files named `conversations.json.broken-*` in `dir`, read.
+    fn set_aside(dir: &Path) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{INDEX}.broken-"))
+            {
+                out.push(std::fs::read(e.path()).unwrap());
+            }
+        }
+        out
+    }
+
     #[test]
-    fn a_broken_index_is_read_back_from_the_bak() {
+    fn a_broken_index_is_read_back_from_the_bak_and_kept() {
         let dir = scratch("bak");
         let (mut s, _) = Store::open(&dir);
         s.put(entry(&id(1), "C:\\a", "One", 1)).unwrap();
         s.put(entry(&id(2), "C:\\b", "Two", 2)).unwrap();
-        std::fs::write(dir.join(INDEX), b"{\"version\":1,\"conv").unwrap();
+        drop(s);
+        let broken = b"{\"version\":1,\"conv".to_vec();
+        std::fs::write(dir.join(INDEX), &broken).unwrap();
         let (mut s, opened) = Store::open(&dir);
-        assert_eq!(opened, Opened::FromBackup);
+        let Opened::FromBackup(aside) = opened else {
+            panic!("{opened:?}")
+        };
         assert_eq!(s.entries().len(), 1, "the .bak is one write behind");
-        // The next write keeps the good .bak, not the broken index.
+        // The next write keeps the good .bak, and the broken bytes stay where they were moved.
         s.put(entry(&id(3), "C:\\c", "Three", 3)).unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), broken);
+        assert_eq!(set_aside(&dir), vec![broken.clone()]);
         let bak: Value =
             serde_json::from_slice(&std::fs::read(dir.join(format!("{INDEX}.bak"))).unwrap())
                 .unwrap();
         assert_eq!(bak["conversations"].as_array().unwrap().len(), 1);
+        drop(s);
         // Both broken: the index is moved aside, never deleted, and the store starts empty.
         std::fs::write(dir.join(INDEX), b"nope").unwrap();
         std::fs::write(dir.join(format!("{INDEX}.bak")), b"nope").unwrap();
@@ -531,6 +662,81 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(aside).unwrap(), b"nope");
         assert!(s.entries().is_empty() && s.writable());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_bad_entry_drops_only_itself_and_its_text_is_kept() {
+        let dir = scratch("partial");
+        let good = entry(&id(1), "C:\\a", "One", 1);
+        let index = json!({"version": 1, "conversations": [
+            good, {"id": id(2), "title": "hand edited", "title_from": "someone"}],
+            "pending_forget": [{"session": "x"}]});
+        let raw = serde_json::to_vec(&index).unwrap();
+        std::fs::write(dir.join(INDEX), &raw).unwrap();
+        let (mut s, opened) = Store::open(&dir);
+        let Opened::Repaired { aside, dropped } = opened else {
+            panic!("{opened:?}")
+        };
+        assert_eq!(dropped, 1);
+        assert_eq!(s.entries(), [good]);
+        s.put(entry(&id(3), "C:\\c", "Three", 3)).unwrap();
+        assert_eq!(
+            std::fs::read(aside).unwrap(),
+            raw,
+            "the hand-edited entry's text is kept"
+        );
+        let now: Value = serde_json::from_slice(&std::fs::read(dir.join(INDEX)).unwrap()).unwrap();
+        assert_eq!(now["pending_forget"], json!([{"session": "x"}]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_workbench_reads_and_never_writes() {
+        let dir = scratch("lock");
+        let (mut first, _) = Store::open(&dir);
+        first.put(entry(&id(1), "C:\\a", "One", 1)).unwrap();
+        let (mut second, opened) = Store::open(&dir);
+        assert_eq!(opened, Opened::InUse);
+        assert_eq!(second.entries().len(), 1);
+        assert!(second.put(entry(&id(2), "C:\\b", "Two", 2)).is_err());
+        drop(second);
+        first.put(entry(&id(3), "C:\\c", "Three", 3)).unwrap();
+        drop(first);
+        assert_eq!(Store::open(&dir).0.entries().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_data_folder_follows_the_lab_and_the_hub_home() {
+        let with = |pairs: &'static [(&'static str, &'static str)]| {
+            data_dir_from(move |k| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            })
+        };
+        let all: &[(&str, &str)] = &[
+            ("FOXGLOVE_CONFIG_DIR", "C:\\lab\\fox"),
+            ("HIDEOUT_HOME", "C:\\lab\\hub"),
+            ("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local"),
+        ];
+        assert_eq!(with(all), Some(PathBuf::from("C:\\lab\\fox\\workbench")));
+        assert_eq!(
+            with(&all[1..]),
+            Some(PathBuf::from("C:\\lab\\hub\\workbench"))
+        );
+        assert_eq!(
+            with(&all[2..]),
+            Some(PathBuf::from(
+                "C:\\Users\\u\\AppData\\Local\\Hideout\\workbench"
+            ))
+        );
+        assert_eq!(
+            with(&[("HIDEOUT_HOME", ""), ("LOCALAPPDATA", "C:\\L")]),
+            Some(PathBuf::from("C:\\L\\Hideout\\workbench"))
+        );
+        assert_eq!(with(&[]), None);
     }
 
     #[test]

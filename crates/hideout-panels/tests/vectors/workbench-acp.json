@@ -149,7 +149,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         },
@@ -364,7 +364,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         }
@@ -579,7 +579,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         }
@@ -638,7 +638,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         }
@@ -775,7 +775,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         }
@@ -1387,7 +1387,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         },
@@ -1636,7 +1636,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         }
@@ -1776,7 +1776,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         },
@@ -1902,7 +1902,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
-            "hint": "Message Claude. Ctrl+Enter sends.",
+            "hint": "Message Claude",
             "send": "Send"
           }
         }

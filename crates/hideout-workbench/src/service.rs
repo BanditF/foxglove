@@ -55,6 +55,11 @@ pub mod words {
     pub const HEADING: &str = "Workbench";
     pub const EMPTY: &str = "Start a conversation with Claude about a folder on this PC.";
     pub const OPEN_ONE: &str = "Open one from the list, or press New conversation.";
+    pub const NEXT: &str = "Press New conversation above the list to start one.";
+    pub const NEWER: &str =
+        "Your conversations were saved by a newer Hideout. Update Hideout, then press Send again.";
+    pub const IN_USE: &str =
+        "Another Workbench is saving your conversations. Restart Hideout, then press Send again.";
     pub const FOLDER: &str = "Folder";
     pub const NONE_CHOSEN: &str = "None chosen";
     pub const CHOOSE: &str = "Choose folder…";
@@ -82,6 +87,37 @@ pub mod words {
     /// "Runs on this PC with {model}."
     pub fn runs_on(model: &str) -> String {
         format!("Runs on this PC with {model}.")
+    }
+
+    /// The index and its copy couldn't be read, and the index couldn't be moved aside.
+    pub fn stuck(folder: &str) -> String {
+        format!(
+            "Hideout can't read the list of conversations in {folder} or set it aside. Close what              has it open, then restart Hideout."
+        )
+    }
+
+    /// Both copies of the list were unreadable; a new list was started.
+    pub fn set_aside(folder: &str) -> String {
+        format!(
+            "Hideout couldn't read the list of conversations and started a new one. The old list              is kept in {folder}."
+        )
+    }
+
+    /// The newest list was unreadable; the copy one save older was read.
+    pub fn from_backup(folder: &str) -> String {
+        format!(
+            "Hideout couldn't read the newest list of conversations and used the copy before it.              The unread list is kept in {folder}."
+        )
+    }
+
+    /// Some entries of the list were unreadable.
+    pub fn repaired(n: usize, folder: &str) -> String {
+        let them = if n == 1 {
+            "1 of your conversations, so it isn't listed. Its entry is".to_string()
+        } else {
+            format!("{n} of your conversations, so they aren't listed. Their entries are")
+        };
+        format!("Hideout couldn't read {them} kept in {folder}.")
     }
 
     /// "This folder is gone: {path}. Choose another folder."
@@ -268,12 +304,37 @@ impl Service {
         .expect("a valid ui.register")
     }
 
+    /// The one line about how the store was found, when it says something the user must know.
+    pub fn store_words(&self) -> Option<String> {
+        use crate::store::Opened;
+        let folder = |p: &Path| shown(&p.display().to_string(), 200);
+        Some(match self.store.opened() {
+            Opened::Fresh | Opened::Read => return None,
+            Opened::Newer(_) => words::NEWER.into(),
+            Opened::InUse => words::IN_USE.into(),
+            Opened::Stuck => words::stuck(&folder(self.store.dir())),
+            Opened::SetAside(a) => words::set_aside(&folder(a.parent().unwrap_or(a))),
+            Opened::FromBackup(a) => words::from_backup(&folder(a.parent().unwrap_or(a))),
+            Opened::Repaired { aside, dropped } => {
+                words::repaired(*dropped, &folder(aside.parent().unwrap_or(aside)))
+            }
+        })
+    }
+
     /// The Workbench page: states B (no conversations) and C (some).
     pub fn page_tree(&self) -> Value {
         let n = self.store.entries().len();
-        let mut kids = vec![node("label", "wb-heading", json!({"text": words::HEADING}))];
+        let mut kids = Vec::new();
+        if let Some(line) = self.store_words() {
+            kids.push(node(
+                "label",
+                "wb-store",
+                json!({"text": line, "tone": "attention"}),
+            ));
+        }
         if n == 0 {
             kids.push(node("label", "wb-lead", json!({"text": words::EMPTY})));
+            kids.push(node("label", "wb-next", json!({"text": words::NEXT})));
         } else {
             kids.push(node("label", "wb-count", json!({"text": words::count(n)})));
             kids.push(node("label", "wb-lead", json!({"text": words::OPEN_ONE})));
@@ -399,7 +460,6 @@ impl Service {
             ],
         );
         let kids = vec![
-            node("label", "wb-title", json!({"text": words::NEW})),
             pick,
             node(
                 "label",
@@ -513,6 +573,14 @@ impl Service {
     fn submit(&mut self, id: &str, text: &str) -> Result<Value, RpcError> {
         if text.trim().is_empty() {
             return Ok(json!({}));
+        }
+        // A store that can't be written refuses before anything is written, transcripts too.
+        if !self.store.writable() {
+            return Err(refused(
+                &self
+                    .store_words()
+                    .unwrap_or_else(|| words::NOT_SAVED.into()),
+            ));
         }
         let prompt = json!({"dir": "out", "kind": "prompt", "text": text});
         if let Some(draft) = self.drafts.get(id).cloned() {

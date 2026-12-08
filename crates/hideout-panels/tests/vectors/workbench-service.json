@@ -11,16 +11,16 @@
       "children": [
         {
           "type": "label",
-          "id": "wb-heading",
+          "id": "wb-lead",
           "props": {
-            "text": "Workbench"
+            "text": "Start a conversation with Claude about a folder on this PC."
           }
         },
         {
           "type": "label",
-          "id": "wb-lead",
+          "id": "wb-next",
           "props": {
-            "text": "Start a conversation with Claude about a folder on this PC."
+            "text": "Press New conversation above the list to start one."
           }
         }
       ]
@@ -30,13 +30,6 @@
       "id": "workbench",
       "props": {},
       "children": [
-        {
-          "type": "label",
-          "id": "wb-heading",
-          "props": {
-            "text": "Workbench"
-          }
-        },
         {
           "type": "label",
           "id": "wb-count",
@@ -49,6 +42,35 @@
           "id": "wb-lead",
           "props": {
             "text": "Open one from the list, or press New conversation."
+          }
+        }
+      ]
+    },
+    "page_newer": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-store",
+          "props": {
+            "text": "Your conversations were saved by a newer Hideout. Update Hideout, then press Send again.",
+            "tone": "attention"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-next",
+          "props": {
+            "text": "Press New conversation above the list to start one."
           }
         }
       ]
@@ -133,13 +155,6 @@
         "props": {},
         "children": [
           {
-            "type": "label",
-            "id": "wb-title",
-            "props": {
-              "text": "New conversation"
-            }
-          },
-          {
             "type": "row",
             "id": "wb-folder-row",
             "props": {},
@@ -198,13 +213,6 @@
         "id": "wb-new",
         "props": {},
         "children": [
-          {
-            "type": "label",
-            "id": "wb-title",
-            "props": {
-              "text": "New conversation"
-            }
-          },
           {
             "type": "row",
             "id": "wb-folder-row",
@@ -312,7 +320,7 @@
               "label": "Message",
               "multiline": true,
               "home": true,
-              "hint": "Message Claude. Ctrl+Enter sends.",
+              "hint": "Message Claude",
               "send": "Send"
             }
           }
