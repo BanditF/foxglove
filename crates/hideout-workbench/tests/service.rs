@@ -620,7 +620,11 @@ fn the_manifest_is_a_valid_hideout_app() {
         ["open"],
         "it provides no method to be called"
     );
-    assert!(m.limits.is_none(), "S0 adds the measured cap");
+    assert_eq!(
+        m.limits.as_ref().and_then(|l| l.memory_mb),
+        Some(hideout_workbench::JOB_MEMORY_MB),
+        "the measured cap (A3 S0)"
+    );
     assert_eq!(m.panels.len(), 1);
     assert_eq!(m.panels[0].id, PANEL);
     assert_eq!(m.panels[0].title, "Workbench");
