@@ -107,6 +107,14 @@ pub struct Conversation {
     /// A quiet line about how the route served this conversation (the local route's fallback
     /// model: "{fallback} is loaded instead of {model}: {reason}.").
     pub route_note: Option<String>,
+    /// An engine runs for this conversation now (the Workbench service sets it). With none, a
+    /// turn that failed leaves the status at "Not running" rather than "Ready".
+    pub engine_live: bool,
+    /// The message waits for room: as many engines as may live are working (plan A3 §4.2 M).
+    pub waiting_room: bool,
+    /// The model's name as the index keeps it (the route's shown name): the header says it when
+    /// the engine lists no models of its own (plan A3 §4.2 G).
+    pub model_name: Option<String>,
     /// Held card ticket -> its tool call id.
     tickets: HashMap<u64, String>,
 }
@@ -128,6 +136,9 @@ impl Conversation {
             card_limit: hideout_acp::Limits::default().permission,
             preparing: None,
             route_note: None,
+            engine_live: false,
+            waiting_room: false,
+            model_name: None,
             tickets: HashMap::new(),
         }
     }
@@ -315,6 +326,13 @@ impl Conversation {
         if let Some(tool) = self.tickets.remove(&ticket) {
             self.thread.answered(&tool, answer);
         }
+    }
+
+    /// Every waiting card as (ticket, tool call id), oldest ticket first: Stop answers each no.
+    pub fn waiting_tickets(&self) -> Vec<(u64, String)> {
+        let mut v: Vec<(u64, String)> = self.tickets.iter().map(|(k, t)| (*k, t.clone())).collect();
+        v.sort();
+        v
     }
 
     /// The ticket of the waiting card for tool call `tool`, to answer it.

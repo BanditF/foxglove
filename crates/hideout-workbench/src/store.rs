@@ -479,7 +479,23 @@ impl Store {
         }
         let mut bytes = serde_json::to_vec(&line).map_err(io::Error::other)?;
         bytes.push(b'\n');
-        let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
+        // A crash can leave a torn last line with no newline: the new line starts on a line of
+        // its own, or it would fuse with the fragment and be lost with it (review 1764 S3).
+        let len = f.metadata()?.len();
+        if len > 0 {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut last = [0u8; 1];
+            f.seek(SeekFrom::Start(len - 1))?;
+            f.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                bytes.insert(0, b'\n');
+            }
+        }
         f.write_all(&bytes)?;
         // What the user sent is on the disk before an index entry can point at it; the engine's
         // many lines are only flushed.
@@ -687,6 +703,33 @@ pub(crate) mod tests {
         );
         let now: Value = serde_json::from_slice(&std::fs::read(dir.join(INDEX)).unwrap()).unwrap();
         assert_eq!(now["pending_forget"], json!([{"session": "x"}]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_after_a_torn_one_starts_on_its_own() {
+        let dir = scratch("torn-line");
+        let (store, _) = Store::open(&dir);
+        let c = id(7);
+        store
+            .append(&c, &json!({"dir": "out", "kind": "prompt", "text": "One"}))
+            .unwrap();
+        store
+            .append(&c, &json!({"dir": "in", "kind": "update", "update": {}}))
+            .unwrap();
+        // A crash tore the last line.
+        let path = store.transcript(&c);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.truncate(text.len() - 9);
+        std::fs::write(&path, &text).unwrap();
+        store
+            .append(&c, &json!({"dir": "out", "kind": "prompt", "text": "Two"}))
+            .unwrap();
+        let lines = store.read_transcript(&c).unwrap();
+        let texts: Vec<&str> = lines.iter().filter_map(|l| l["text"].as_str()).collect();
+        assert_eq!(texts, ["One", "Two"]);
+        assert_eq!(lines.len(), 2, "the torn line alone is lost");
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

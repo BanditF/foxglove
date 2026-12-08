@@ -219,6 +219,10 @@ pub struct StartSpec<'a> {
 }
 
 /// One running engine. Dropping it ends the engine and everything it started.
+/// A card taken for the user's answer ([`Engine::take`]): no deadline or cancel can answer it
+/// any more.
+pub struct TakenCard(Box<crate::conn::HeldCard>);
+
 pub struct Engine {
     cmd: fmpsc::UnboundedSender<Cmd>,
     info: EngineInfo,
@@ -691,21 +695,36 @@ impl Engine {
             .is_some_and(|s| s.mode.may_prompt())
     }
 
-    /// Picks an existing session up: `session/resume` when offered (no replay), else
-    /// `session/load` (replays as events first), else [`Failure::ResumeRefused`]. Both carry
-    /// the spec's `_meta` and the project notes, as `session/new` does.
+    /// Picks an existing session up: `session/resume` when offered (no replay); when it isn't
+    /// offered or the engine refuses it, `session/load` (replays as events first, before its
+    /// answer); else [`Failure::ResumeRefused`]. Both carry the spec's `_meta` and the project
+    /// notes, as `session/new` does.
     pub fn resume(&self, session: &str, cwd: &Path) -> Result<Opened, Failure> {
+        if self.info.resume {
+            match self.open_existing(Method::ResumeSession, false, session, cwd) {
+                Err(Failure::ResumeRefused) if self.info.load => {
+                    log::info!("acp: the engine refused to resume; loading the session instead");
+                }
+                r => return r,
+            }
+        }
+        if self.info.load {
+            return self.open_existing(Method::LoadSession, true, session, cwd);
+        }
+        Err(Failure::ResumeRefused)
+    }
+
+    fn open_existing(
+        &self,
+        method: Method,
+        replayed: bool,
+        session: &str,
+        cwd: &Path,
+    ) -> Result<Opened, Failure> {
         let params = self.session_params(
             json!({"sessionId": session, "cwd": cwd, "mcpServers": []}),
             cwd,
         );
-        let (method, replayed) = if self.info.resume {
-            (Method::ResumeSession, false)
-        } else if self.info.load {
-            (Method::LoadSession, true)
-        } else {
-            return Err(Failure::ResumeRefused);
-        };
         // Marked unsafe and the resume queued under one lock: a prompt checked before this
         // is on the wire before the resume, one checked after is refused.
         let answer = {
@@ -758,10 +777,31 @@ impl Engine {
     }
 
     /// Answers a held permission request. An option id the request did not offer counts as
-    /// `cancelled`.
-    pub fn answer(&self, ticket: u64, answer: Answer) -> Result<(), CallError> {
+    /// `cancelled`. `Ok(false)`: the card was no longer held (its deadline passed, Stop or the
+    /// engine's end answered it no), so this answer goes nowhere and nothing should record it.
+    pub fn answer(&self, ticket: u64, answer: Answer) -> Result<bool, CallError> {
+        match self.take(ticket) {
+            Some(card) => self.answer_taken(card, answer).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Takes card `ticket` for the user's answer, so no deadline or cancel answers it first;
+    /// None when it is no longer held. The app records the answer, then sends it with
+    /// [`Engine::answer_taken`]; a taken card must always be answered (`cancelled` at least).
+    pub fn take(&self, ticket: u64) -> Option<TakenCard> {
+        self.shared
+            .take_held(ticket)
+            .map(|c| TakenCard(Box::new(c)))
+    }
+
+    /// Sends a taken card its answer.
+    pub fn answer_taken(&self, card: TakenCard, answer: Answer) -> Result<(), CallError> {
         self.cmd
-            .unbounded_send(Cmd::Answer { ticket, answer })
+            .unbounded_send(Cmd::Answer {
+                card: card.0,
+                answer,
+            })
             .map_err(|_| CallError::Closed)
     }
 

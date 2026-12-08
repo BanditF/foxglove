@@ -1,0 +1,306 @@
+//! The Workbench's live engines (A3 S3): what starts one for a conversation, off the page's
+//! thread, and how everything that happens comes back to the app's one loop as an [`Input`].
+//!
+//! A start ([`start`]) runs on a thread of its own, in order:
+//! 1. the route's preparation ([`LocalRoute::prepare`], behind its Mutex: the GPU lock, a
+//!    load), each step said as it comes and Stop looked at between them;
+//! 2. the engine's environment: [`ChildEnv::build`] (or `from_process`) with the route's
+//!    address, then the route's own variables ([`Prepared::apply`]);
+//! 3. [`Engine::start`] (the install checked against its pins, a Job Object of its own);
+//! 4. `session/new`, or for a conversation that had one `session/resume`, else `session/load`
+//!    (the client falls back by itself), the safe mode and the route's model before any prompt;
+//! 5. what the engine sent while opening is handed on, except the updates a load replayed:
+//!    those go with [`Started::replayed`], and the app keeps only the ones its transcript lacks;
+//!    then a thread forwards the rest as it comes.
+//!
+//! The app's loop gets [`Input::Started`] and only then sends the message, after it wrote the
+//! session to the index. Nothing here polls: every wait is a blocking receive or a call with a
+//! limit.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+
+use hideout_acp::model::Failure;
+use hideout_acp::{ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, StartSpec};
+
+use crate::route_local::{step_words, LocalRoute, Machine, NotPrepared, Prepared, Readiness};
+
+/// Everything the app's loop hears, in one channel.
+pub enum Input {
+    /// A line from the hub; None when its pipe closed.
+    Hub(Option<String>),
+    /// A start's step, for the status line (plan A3 §4.2 E).
+    Step { id: String, gen: u64, words: String },
+    /// The route is ready: the quiet fallback line, if any. "Starting Claude…" follows.
+    Prepared {
+        id: String,
+        gen: u64,
+        note: Option<String>,
+        model: String,
+    },
+    /// A start ended: the engine with its session open, or why not.
+    Started {
+        id: String,
+        gen: u64,
+        result: Result<Box<Started>, NotStarted>,
+    },
+    /// Something the engine of conversation `id` (start `gen`) sent.
+    Engine {
+        id: String,
+        gen: u64,
+        ev: EngineEvent,
+    },
+    /// The Engines section's Test answered.
+    Tested(Readiness),
+}
+
+/// A started engine, its session open and safe.
+pub struct Started {
+    pub engine: Arc<Engine>,
+    pub opened: Opened,
+    /// The updates a load replayed (the session's history as the engine keeps it), in order.
+    pub replayed: Vec<serde_json::Value>,
+    /// How it was opened: `new`, `resume` or `load`.
+    pub how: &'static str,
+    /// The route's cost figures are real ones.
+    pub show_cost: bool,
+}
+
+/// Why a start ended without an engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotStarted {
+    /// A refusal, for the turn's failure line.
+    Refused(Failure),
+    /// The user pressed Stop.
+    Stopped,
+}
+
+/// The variables of this process, as the engine's block may copy them (the fixed Windows list
+/// only, [`ChildEnv::build`]); tests pass a map.
+pub type ParentEnv = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
+
+/// How the app starts engines: the engine, where it is installed, its own config folder, and
+/// the local route with the machine it acts on.
+pub struct Setup {
+    pub spec: EngineSpec,
+    /// The install folder; None when none is known yet ("Claude isn't installed").
+    pub install: Option<PathBuf>,
+    /// The engine's own config folder (`<data>\engine\<id>`), never the user's.
+    pub config_dir: PathBuf,
+    /// Arguments after the spec's (the fake agent's scenario in tests).
+    pub extra_args: Vec<String>,
+    /// None: this process's variables ([`ChildEnv::from_process`]).
+    pub parent: Option<ParentEnv>,
+    pub limits: Limits,
+    pub route: Arc<Mutex<LocalRoute>>,
+    pub machine: Arc<dyn Machine + Send + Sync>,
+}
+
+impl Setup {
+    fn env(
+        &self,
+        p: &Prepared,
+        route: &crate::route_local::LocalSpec,
+    ) -> Result<ChildEnv, Failure> {
+        let config = Some(self.config_dir.clone());
+        let built = match &self.parent {
+            Some(parent) => {
+                let parent = parent.clone();
+                ChildEnv::build(&self.spec, config, p.auth(), move |n| parent(n))
+            }
+            None => ChildEnv::from_process(&self.spec, config, p.auth()),
+        };
+        let mut env = built.map_err(|e| {
+            log::warn!("workbench: the engine's variables: {e}");
+            Failure::NotInstalled
+        })?;
+        p.apply(route, &mut env).map_err(|e| {
+            log::warn!("workbench: the route's variables: {e}");
+            Failure::NotInstalled
+        })?;
+        Ok(env)
+    }
+
+    /// The route's lock, whoever panicked while holding it.
+    pub fn route(&self) -> std::sync::MutexGuard<'_, LocalRoute> {
+        self.route.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// What one start needs.
+pub struct StartJob {
+    pub id: String,
+    pub gen: u64,
+    pub folder: PathBuf,
+    /// The conversation's session from before: resumed (or loaded) instead of a new one.
+    pub session: Option<String>,
+    /// The `gpu.reserved` fact as last told.
+    pub reserved: bool,
+    pub stop: Arc<AtomicBool>,
+}
+
+/// Starts conversation `job.id`'s engine on a thread of its own; everything comes back on `tx`.
+pub fn start(setup: Arc<Setup>, job: StartJob, tx: Sender<Input>) {
+    let (id, gen) = (job.id.clone(), job.gen);
+    let spawned = std::thread::Builder::new()
+        .name("workbench-start".into())
+        .spawn({
+            let tx = tx.clone();
+            let id = id.clone();
+            move || {
+                let result = run(&setup, &job, &tx).map(Box::new);
+                let _ = tx.send(Input::Started { id, gen, result });
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("workbench: couldn't start a thread: {e}");
+        let _ = tx.send(Input::Started {
+            id,
+            gen,
+            result: Err(NotStarted::Refused(Failure::Other(
+                "Hideout couldn't start a thread".into(),
+            ))),
+        });
+    }
+}
+
+fn stopped(stop: &AtomicBool) -> Result<(), NotStarted> {
+    if stop.load(Ordering::SeqCst) {
+        Err(NotStarted::Stopped)
+    } else {
+        Ok(())
+    }
+}
+
+fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, NotStarted> {
+    let refused = NotStarted::Refused;
+    // An engine that isn't there loads no model for nothing.
+    let install = setup
+        .install
+        .clone()
+        .ok_or(refused(Failure::NotInstalled))?;
+    // A quick look before the route loads a model for minutes: an engine with no pins, or no
+    // program where the setting points, can't start (review 1764 S2). The full check of every
+    // pinned file still runs in `Engine::start`.
+    if setup.spec.files.is_empty() || !install.join(&setup.spec.program).is_file() {
+        return Err(refused(Failure::NotInstalled));
+    }
+    stopped(&job.stop)?;
+    let (prepared, route_spec) = {
+        let mut route = setup.route();
+        let p = route.prepare(&*setup.machine, job.reserved, &job.stop, &mut |step| {
+            let _ = tx.send(Input::Step {
+                id: job.id.clone(),
+                gen: job.gen,
+                words: step_words(&step),
+            });
+        });
+        (p, route.spec.clone())
+    };
+    let prepared = prepared.map_err(|e| match e {
+        NotPrepared::Refused(f) => refused(f),
+        NotPrepared::Stopped => NotStarted::Stopped,
+    })?;
+    let _ = tx.send(Input::Prepared {
+        id: job.id.clone(),
+        gen: job.gen,
+        note: prepared.note.clone(),
+        model: prepared.model.clone(),
+    });
+    stopped(&job.stop)?;
+    let env = setup.env(&prepared, &route_spec).map_err(refused)?;
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let engine = Engine::start(
+        StartSpec {
+            spec: &setup.spec,
+            install,
+            extra_args: setup.extra_args.clone(),
+            env,
+            cwd: job.folder.clone(),
+            limits: setup.limits,
+            client_name: "Hideout Workbench".into(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
+        },
+        ev_tx,
+    )
+    .map_err(|e| {
+        log::warn!("workbench: the engine didn't start: {e}");
+        refused(e.failure())
+    })?;
+    let engine = Arc::new(engine);
+    // Stop pressed while the engine started: it goes (dropped here, off the page's thread).
+    stopped(&job.stop)?;
+    let (opened, how) = match &job.session {
+        Some(s) => {
+            let o = engine.resume(s, &job.folder).map_err(refused)?;
+            let how = if o.replayed { "load" } else { "resume" };
+            (o, how)
+        }
+        None => (
+            engine
+                .new_session(&job.folder)
+                .map_err(|e| refused(e.failure()))?,
+            "new",
+        ),
+    };
+    // What came while opening: a load's replay came before its answer, so it is all here
+    // now. Those updates are in the transcript already; the rest goes on, in order.
+    let mut replayed = Vec::new();
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let (true, EngineEvent::Update { update, .. }) = (opened.replayed, &ev) {
+            replayed.push(update.clone());
+            continue;
+        }
+        let _ = tx.send(Input::Engine {
+            id: job.id.clone(),
+            gen: job.gen,
+            ev,
+        });
+    }
+    forward(job.id.clone(), job.gen, ev_rx, tx.clone());
+    let show_cost = engine.route().is_some_and(|r| r.cost);
+    Ok(Started {
+        engine,
+        opened,
+        replayed,
+        how,
+        show_cost,
+    })
+}
+
+/// Hands the engine's events on as they come, until its connection ends (`Ended` is the
+/// last). One blocking receive per event.
+fn forward(id: String, gen: u64, rx: mpsc::Receiver<EngineEvent>, tx: Sender<Input>) {
+    let spawned = std::thread::Builder::new()
+        .name("workbench-events".into())
+        .spawn(move || {
+            for ev in rx {
+                let last = matches!(ev, EngineEvent::Ended);
+                if tx
+                    .send(Input::Engine {
+                        id: id.clone(),
+                        gen,
+                        ev,
+                    })
+                    .is_err()
+                    || last
+                {
+                    break;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("workbench: couldn't start the events thread: {e}");
+    }
+}
+
+/// Runs `work` on a thread of its own (closing an engine, unloading, Test): the page's thread
+/// never waits on an engine or the model server.
+pub fn background(name: &str, work: impl FnOnce() + Send + 'static) {
+    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(work) {
+        log::warn!("workbench: couldn't start {name}: {e}");
+    }
+}

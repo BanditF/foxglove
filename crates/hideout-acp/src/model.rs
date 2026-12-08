@@ -780,6 +780,10 @@ impl Modes {
     }
 }
 
+/// The stop reason the Workbench records for a turn that was still running when Hideout (or
+/// the PC) stopped: no engine said how it ended.
+pub const INTERRUPTED: &str = "interrupted";
+
 /// How a turn ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnEnd {
@@ -1060,9 +1064,10 @@ impl Thread {
             .count()
     }
 
-    /// The running turn ended.
+    /// The running turn ended. A cancelled, failed or interrupted turn ([`INTERRUPTED`]: Hideout
+    /// closed during it) leaves no card waiting: each is answered `cancelled`.
     pub fn end(&mut self, end: TurnEnd) {
-        let cancelled = matches!(&end, TurnEnd::Stopped(r) if r == "cancelled")
+        let cancelled = matches!(&end, TurnEnd::Stopped(r) if r == "cancelled" || r == INTERRUPTED)
             || matches!(end, TurnEnd::Failed(_));
         let turn = self.turn();
         if cancelled {

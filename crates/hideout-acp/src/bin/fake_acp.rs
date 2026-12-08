@@ -358,6 +358,9 @@ async fn serve(
         .on_receive_request(
             async move |r: s::ResumeSessionRequest, responder, _cx| {
                 let req = wire(&r);
+                if let Some(e) = &sc3.resume_only_error {
+                    return responder.respond_with_error(rpc(e));
+                }
                 let opened = open_existing(&sc3, &st3, &req);
                 respond(responder, opened.map(|_| session_result(&sc3, None, &req)))
             },

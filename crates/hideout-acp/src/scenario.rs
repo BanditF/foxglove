@@ -37,6 +37,9 @@ pub struct Scenario {
     pub new_error: Option<RpcError>,
     /// `session/resume` / `session/load` fail with this error.
     pub resume_error: Option<RpcError>,
+    /// `session/resume` alone fails with this error; `session/load` still answers (the
+    /// resume-then-load fallback).
+    pub resume_only_error: Option<RpcError>,
     /// `session/set_mode` (and the mode config option) fail with this error (the client must
     /// then refuse to prompt).
     pub set_mode_error: Option<RpcError>,

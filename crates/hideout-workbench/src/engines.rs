@@ -10,7 +10,7 @@ use std::path::Path;
 use hideout_acp::EngineSpec;
 use serde_json::{json, Value};
 
-use crate::page::{label, node, shown_name, toned, with_children};
+use crate::page::{heading, node, shown_name, toned, with_children};
 use crate::route_local::Readiness;
 
 /// The section's id.
@@ -86,7 +86,7 @@ pub fn section(r: &Readiness, reserved: bool, engine: &str) -> Value {
         r => readiness_words(r, engine),
     };
     let mut kids = vec![
-        label(format!("{SECTION}-title"), "Engines"),
+        heading(format!("{SECTION}-title"), 2, "Engines"),
         node(
             "value",
             LOCAL,

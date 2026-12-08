@@ -1,36 +1,55 @@
-//! The Workbench app the hub hosts (A3 plan, slice S1): its page, the list of conversations by
-//! folder under it, a new conversation's page with its folder, and the store.
+//! The Workbench app the hub hosts (A3 plan, slices S1 and S3): its page, the list of
+//! conversations by folder under it, a new conversation's page with its folder, the store, and
+//! the live conversations.
 //!
-//! - **The Workbench page** (panel `workbench`): how many conversations there are and the next
-//!   step. (S2 adds the Engines section, S5 the lines about copies a delete kept.)
+//! - **The Workbench page** (panel `workbench`): its heading, how many conversations there are
+//!   and the next step, and the Engines section with Test (S2's [`crate::engines`]). (S5 adds
+//!   the lines about copies a delete kept.)
 //! - **The list** (`ui.children`): one group per folder, newest first, with the hub's New button
 //!   on top and a New button per folder. A row's title is the engine's title, else the first
 //!   line of the first message, else "New conversation"; its mark says Working or Waits for you.
 //! - **A new conversation** (a draft, in memory only): the folder (the last one used, or none)
-//!   with Choose folder…, the route it runs on, what Claude asks before, and the composer. Send
-//!   records it as a conversation (index entry and transcript) and shows "Starting Claude…";
-//!   the engine itself arrives in S3.
+//!   with Choose folder…, the route it runs on, what Claude asks before, and the composer.
+//! - **Send** (S3): the message is written to the transcript first (on the disk before anything
+//!   points at it), then the live limit is asked ([`Lifecycle::admit`]), then the engine starts
+//!   off the page's thread ([`crate::live`]): the local route's preparation, the engine, its
+//!   session (new, or resumed, else loaded), the safe mode and the route's model, and only then
+//!   the message, after the session is in the index.
+//! - **Every event** the engine sends is written to the transcript (append-only), folded into
+//!   the conversation, drawn on its page if the page is open (at most one `ui.child.set` a page
+//!   per 100 ms, with no timer when nothing changed) and shown as the row's mark.
+//! - **Cards**: an answer is written to the transcript before it goes to the engine.
 //! - **After a restart** the list is read from the store; a draft is gone, and the hub is told
-//!   so (`ui.child.gone`) when it asks for one.
+//!   so (`ui.child.gone`) when it asks for one. A conversation is folded from its transcript; a
+//!   reply that was running ends as "Hideout closed during this reply", once.
 //!
 //! Every name (titles, folders) is untrusted plain text: written out with
 //! [`hideout_acp::visible::one_line`] and cut before it reaches a tree or the list.
 
-use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, Write};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use foxglove_plugin::hideout::{
-    code, ChildGroup, ChildOpened, ChildRow, Handler, InitializeModule, Mark, ModuleRegister,
-    Register, RpcError, Session, SessionError, UiChildGone, UiChildOpen, UiChildSet, UiChildren,
-    UiEvent,
+    code, ChildGroup, ChildOpened, ChildRow, Handler, Incoming, InitializeModule, Mark,
+    ModuleRegister, Register, RpcError, Session, SessionError, UiChildGone, UiChildOpen,
+    UiChildSet, UiChildren, UiEvent, MAX_MESSAGE,
 };
-use hideout_acp::visible;
+use hideout_acp::lifecycle::Activity;
+use hideout_acp::model::{Answer, Failure, Item, TurnEnd, INTERRUPTED};
+use hideout_acp::{visible, EngineEvent, Lifecycle};
 use serde_json::{json, Value};
 
 use crate::conversation::{Conversation, Phase};
-use crate::page::{folder_name, page};
+use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
+use crate::page::{folder_name, heading, page_from};
+use crate::route_local::{during_reservation, Readiness};
 use crate::store::{self, Entry, ModelPin, Store, TitleFrom};
+use crate::transcript;
 
 /// The app's id (module.toml).
 pub const ID: &str = "hideout.workbench";
@@ -45,8 +64,16 @@ pub const TITLE_CHARS: usize = 60;
 pub const NOTE_CHARS: usize = 120;
 /// The most drafts held at once: past it, New is refused (the hub opens 32 pages at most).
 pub const DRAFTS: usize = 64;
+/// The least time between two trees of one page (the hub's patch rate, plan A3 S3).
+pub const PAGE_EVERY: Duration = Duration::from_millis(100);
+/// The fact the gaming reservation is (Thicket's, contract §8.9).
+pub const RESERVED_FACT: &str = "gpu.reserved";
+/// A conversation's tree stays under these, well inside the hub's caps (2,000 nodes, a 256 KiB
+/// message): older turns are left out past them.
+const TREE_NODES: usize = 1_600;
+const TREE_BYTES: usize = 200 * 1024;
 
-/// The words of S1 (A3 plan §4.2). One place, so the tests and renders read the same.
+/// The words of S1 and S3 (A3 plan §4.2). One place, so the tests and renders read the same.
 pub mod words {
     pub const NEW: &str = "New conversation";
     pub const NEW_HERE: &str = "New conversation here";
@@ -74,6 +101,19 @@ pub mod words {
     pub const NEW_FAILED: &str = "Couldn't start a conversation. Press New again.";
     pub const CANT_READ: &str = "This conversation can't be read. Press Try again.";
     pub const GONE: &str = "It's gone. Press New conversation to start one.";
+    // S3: the hub shows these on the page's refusal line, with the typed text kept.
+    pub const BUSY: &str =
+        "Claude is still working. Press Stop or wait for the reply to end, then press Send again.";
+    pub const PAUSED: &str = "Sending is paused. Press Retry above first.";
+    pub const NOT_RUNNING: &str =
+        "Claude isn't running now. Send your message again to have Claude ask again.";
+    pub const ANSWERED: &str = "This card was already answered. Send a message to go on.";
+    pub const MODE_LATER: &str =
+        "Mode changes once Claude is running. Send a message, then change Mode.";
+    pub const STOPPED_CARD: &str =
+        "You pressed Stop, so Claude was told no. Send your message again to have Claude ask again.";
+    pub const MODE_REFUSED: &str =
+        "Claude didn't switch Mode. Pick it again; if it still doesn't switch, press Stop first.";
 
     /// "{n} conversations." or "1 conversation."
     pub fn count(n: usize) -> String {
@@ -84,6 +124,14 @@ pub mod words {
         }
     }
 
+    /// A card whose time ran out as it was pressed.
+    pub fn card_expired(minutes: u64, engine: &str) -> String {
+        format!(
+            "No answer in {minutes} minutes, so Hideout said no for you. Send your message again \
+             to have {engine} ask again."
+        )
+    }
+
     /// "Runs on this PC with {model}."
     pub fn runs_on(model: &str) -> String {
         format!("Runs on this PC with {model}.")
@@ -92,21 +140,24 @@ pub mod words {
     /// The index and its copy couldn't be read, and the index couldn't be moved aside.
     pub fn stuck(folder: &str) -> String {
         format!(
-            "Hideout can't read the list of conversations in {folder} or set it aside. Close what              has it open, then restart Hideout."
+            "Hideout can't read the list of conversations in {folder} or set it aside. Close what \
+             has it open, then restart Hideout."
         )
     }
 
     /// Both copies of the list were unreadable; a new list was started.
     pub fn set_aside(folder: &str) -> String {
         format!(
-            "Hideout couldn't read the list of conversations and started a new one. The old list              is kept in {folder}."
+            "Hideout couldn't read the list of conversations and started a new one. The old list \
+             is kept in {folder}."
         )
     }
 
     /// The newest list was unreadable; the copy one save older was read.
     pub fn from_backup(folder: &str) -> String {
         format!(
-            "Hideout couldn't read the newest list of conversations and used the copy before it.              The unread list is kept in {folder}."
+            "Hideout couldn't read the newest list of conversations and used the copy before it. \
+             The unread list is kept in {folder}."
         )
     }
 
@@ -126,15 +177,31 @@ pub mod words {
     }
 }
 
-/// A row's mark (S3 sets it from the engine's state).
+/// A row's mark, from the conversation's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowMark {
     #[default]
     None,
-    /// A turn runs: "Working".
+    /// A turn runs (or its engine starts): "Working".
     Working,
     /// A card waits for the user: "Waits for you".
     Waits,
+}
+
+impl RowMark {
+    /// The mark conversation `c` should show.
+    pub fn of(c: &Conversation) -> RowMark {
+        if c.thread.waiting() > 0 {
+            RowMark::Waits
+        } else if c.waiting_room {
+            // Waiting for room isn't working: no mark until it starts (review 1764 S1).
+            RowMark::None
+        } else if matches!(c.phase, Phase::Starting | Phase::Working) {
+            RowMark::Working
+        } else {
+            RowMark::None
+        }
+    }
 }
 
 /// What the app sends the hub next.
@@ -193,19 +260,48 @@ impl Engine {
     }
 }
 
+/// One conversation's engine, starting or running.
+struct Runner {
+    /// Which start this is: events of an earlier one are let go.
+    gen: u64,
+    /// Stop, for a start still preparing.
+    stop: Arc<AtomicBool>,
+    /// Once started.
+    engine: Option<Arc<hideout_acp::Engine>>,
+    /// The message the start is for, sent once the session is open.
+    text: String,
+}
+
 /// The Workbench app.
 pub struct Service {
     store: Store,
     engine: Engine,
     instance: String,
     drafts: BTreeMap<String, Draft>,
-    /// Conversation pages the hub has open, folded.
-    open: HashMap<String, Conversation>,
+    /// Conversations folded: those whose page the hub has open, and those with an engine.
+    convs: HashMap<String, Conversation>,
+    /// Child pages the hub has open (answered and not closed): only these get trees.
+    visible: HashSet<String>,
     marks: HashMap<String, RowMark>,
     /// The folder last picked this run; else the newest conversation's.
     last_folder: Option<String>,
     out: Vec<Out>,
     pub exit: bool,
+    // S3: the live side. None: nothing starts (S1's tests and renders).
+    setup: Option<Arc<Setup>>,
+    tx: Sender<Input>,
+    rx: Receiver<Input>,
+    runners: HashMap<String, Runner>,
+    lifecycle: Lifecycle,
+    gen: u64,
+    /// The `gpu.reserved` fact as last told.
+    reserved: bool,
+    readiness: Readiness,
+    /// Conversations whose message waits for room (the live limit), oldest first.
+    room: VecDeque<String>,
+    /// Page trees held back by the patch rate: when each may go.
+    held: HashMap<String, Instant>,
+    sent_at: HashMap<String, Instant>,
 }
 
 /// `s` as one line of plain text, at most `max` characters, ending in "…" when cut.
@@ -255,28 +351,95 @@ fn gone() -> RpcError {
     }
 }
 
+fn count_nodes(v: &Value) -> usize {
+    1 + v["children"]
+        .as_array()
+        .map(|c| c.iter().map(count_nodes).sum())
+        .unwrap_or(0)
+}
+
+/// A conversation's tree, under the hub's caps: the newest turns that fit.
+pub fn conversation_tree(c: &Conversation) -> Value {
+    let turns = c.thread.turns.len();
+    let mut first = 0;
+    loop {
+        let tree = page_from(c, first);
+        let fits = count_nodes(&tree) <= TREE_NODES
+            && serde_json::to_vec(&tree).map_or(0, |b| b.len()) <= TREE_BYTES;
+        if fits || first + 1 >= turns {
+            return tree;
+        }
+        first += (turns - first).div_ceil(2).max(1);
+        first = first.min(turns.saturating_sub(1));
+    }
+}
+
+/// A card button's node id, `t{turn}-{item}-o{option}`, read.
+fn card_button(node: &str) -> Option<(usize, usize, usize)> {
+    let rest = node.strip_prefix('t')?;
+    let (turn, rest) = rest.split_once('-')?;
+    let (item, option) = rest.split_once("-o")?;
+    Some((turn.parse().ok()?, item.parse().ok()?, option.parse().ok()?))
+}
+
 impl Service {
+    /// The app with no live side: Send records the conversation and starts nothing.
     pub fn new(store: Store, engine: Engine, instance: &str) -> Service {
         let last_folder = store
             .entries()
             .iter()
             .max_by_key(|e| e.last_active)
             .map(|e| e.folder.clone());
+        let (tx, rx) = mpsc::channel();
         Service {
             store,
             engine,
             instance: instance.into(),
             drafts: BTreeMap::new(),
-            open: HashMap::new(),
+            convs: HashMap::new(),
+            visible: HashSet::new(),
             marks: HashMap::new(),
             last_folder,
             out: Vec::new(),
             exit: false,
+            setup: None,
+            tx,
+            rx,
+            runners: HashMap::new(),
+            lifecycle: Lifecycle::default(),
+            gen: 0,
+            reserved: false,
+            readiness: Readiness::NotChecked,
+            room: VecDeque::new(),
+            held: HashMap::new(),
+            sent_at: HashMap::new(),
         }
+    }
+
+    /// The app with its engines: Send starts one through `setup`.
+    pub fn live(store: Store, engine: Engine, instance: &str, setup: Setup) -> Service {
+        let mut s = Service::new(store, engine, instance);
+        s.setup = Some(Arc::new(setup));
+        s
+    }
+
+    /// Sets the live limit and idle time (tests).
+    pub fn set_lifecycle(&mut self, lifecycle: Lifecycle) {
+        self.lifecycle = lifecycle;
     }
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Conversation `id` as folded now, if it is.
+    pub fn conversation(&self, id: &str) -> Option<&Conversation> {
+        self.convs.get(id)
+    }
+
+    /// Whether conversation `id` has an engine (starting or running).
+    pub fn is_live(&self, id: &str) -> bool {
+        self.runners.contains_key(id)
     }
 
     /// What waits to be sent, oldest first.
@@ -284,7 +447,7 @@ impl Service {
         std::mem::take(&mut self.out)
     }
 
-    /// Sets a row's mark (S3 drives it from the engine) and lists again.
+    /// Sets a row's mark and lists again.
     pub fn mark(&mut self, id: &str, mark: RowMark) {
         if mark == RowMark::None {
             self.marks.remove(id);
@@ -321,10 +484,11 @@ impl Service {
         })
     }
 
-    /// The Workbench page: states B (no conversations) and C (some).
+    /// The Workbench page: its heading, states B (no conversations) and C (some), and the
+    /// Engines section.
     pub fn page_tree(&self) -> Value {
         let n = self.store.entries().len();
-        let mut kids = Vec::new();
+        let mut kids = vec![heading("wb-heading", 1, words::HEADING)];
         if let Some(line) = self.store_words() {
             kids.push(node(
                 "label",
@@ -339,6 +503,11 @@ impl Service {
             kids.push(node("label", "wb-count", json!({"text": words::count(n)})));
             kids.push(node("label", "wb-lead", json!({"text": words::OPEN_ONE})));
         }
+        kids.push(crate::engines::section(
+            &self.readiness,
+            self.reserved,
+            &self.engine.short,
+        ));
         with_children(node("column", "workbench", json!({})), kids)
     }
 
@@ -477,28 +646,33 @@ impl Service {
         with_children(node("column", "wb-new", json!({})), kids)
     }
 
-    /// Conversation `id` folded from its transcript: what was sent, phase Closed (no engine
-    /// runs after a restart; S3 folds the engine's events too).
+    /// Conversation `e` folded from its transcript (no engine runs for it). A reply that was
+    /// running when the app stopped ends as interrupted, and that end is written once.
     fn fold(&self, e: &Entry) -> Result<Conversation, std::io::Error> {
         let mut c = Conversation::new(
             PathBuf::from(&e.folder),
             &self.engine.short,
             &self.engine.safe_mode,
         );
+        c.model_name = Some(e.model.name.clone());
         c.session = e.session.clone();
         let lines = match self.store.read_transcript(&e.id) {
             Ok(l) => l,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(err) => return Err(err),
         };
-        for l in lines {
-            if l["dir"] == "out" && l["kind"] == "prompt" {
-                if let Some(t) = l["text"].as_str() {
-                    c.thread.send(t);
-                }
+        transcript::fold(&mut c, &lines);
+        if transcript::open_turn(&c) {
+            let end = TurnEnd::Stopped(INTERRUPTED.into());
+            if let Err(err) = self.store.append(&e.id, &transcript::end_line(&end)) {
+                log::warn!("workbench: couldn't write the interrupted turn's end: {err}");
             }
+            c.thread.end(end);
         }
-        c.phase = Phase::Closed;
+        // An engine had this conversation once: it was closed (to save memory, or with the app).
+        if c.session.is_some() {
+            c.phase = Phase::Closed;
+        }
         Ok(c)
     }
 
@@ -532,6 +706,7 @@ impl Service {
                 created: store::now_ms(),
             },
         );
+        self.visible.insert(id.clone());
         self.list();
         Ok(ChildOpened {
             child: Some(id),
@@ -541,11 +716,96 @@ impl Service {
     }
 
     fn set_page(&mut self, id: &str, title: String, tree: Value) {
+        let panel = format!("{PANEL}.{id}");
+        // A newer tree of the same page replaces one not sent yet.
+        self.out
+            .retain(|o| !matches!(o, Out::Set(s) if s.panel == panel));
         self.out.push(Out::Set(UiChildSet {
-            panel: format!("{PANEL}.{id}"),
+            panel,
             title: Some(title),
             tree,
         }));
+        self.sent_at.insert(id.to_string(), Instant::now());
+        self.held.remove(id);
+    }
+
+    /// Conversation `id`'s page changed: its tree goes now, or when the patch rate allows (at
+    /// most one a page per [`PAGE_EVERY`]). Only open pages get trees.
+    fn touch_page(&mut self, id: &str) {
+        if !self.visible.contains(id) || !self.convs.contains_key(id) {
+            return;
+        }
+        let now = Instant::now();
+        match self.sent_at.get(id) {
+            Some(at) if now.duration_since(*at) < PAGE_EVERY => {
+                self.held.entry(id.to_string()).or_insert(*at + PAGE_EVERY);
+            }
+            _ => self.send_page(id),
+        }
+    }
+
+    fn send_page(&mut self, id: &str) {
+        let (Some(c), Some(e)) = (self.convs.get(id), self.store.get(id)) else {
+            return;
+        };
+        let (title, tree) = (Self::row_title(e), conversation_tree(c));
+        self.set_page(id, title, tree);
+    }
+
+    /// The row's mark follows the conversation, and its page is drawn again.
+    fn changed(&mut self, id: &str) {
+        if let Some(c) = self.convs.get(id) {
+            let m = RowMark::of(c);
+            if self.marks.get(id).copied().unwrap_or_default() != m {
+                self.mark(id, m);
+            }
+        }
+        self.touch_page(id);
+    }
+
+    /// When the app's loop must wake next with nothing to read: a held page tree, an idle
+    /// engine's close. None: wait for input only.
+    pub fn next_wake(&self) -> Option<Instant> {
+        let page = self.held.values().min().copied();
+        let idle = self
+            .setup
+            .as_ref()
+            .and_then(|_| self.lifecycle.next_deadline());
+        [page, idle].into_iter().flatten().min()
+    }
+
+    /// The time came: held trees go, idle engines close.
+    pub fn wake(&mut self, now: Instant) {
+        let due: Vec<String> = self
+            .held
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            self.send_page(&id);
+        }
+        if self.setup.is_some() {
+            for id in self.lifecycle.due(now) {
+                self.close_engine(&id);
+            }
+        }
+    }
+
+    /// Every held tree goes now (tests and renders).
+    pub fn flush_pages(&mut self) {
+        let ids: Vec<String> = self.held.keys().cloned().collect();
+        for id in ids {
+            self.send_page(&id);
+        }
+    }
+
+    /// Writes one line to `id`'s transcript. A line that can't be written is logged: the
+    /// conversation goes on, and the page shows what happened.
+    fn record(&self, id: &str, line: &Value) {
+        if let Err(e) = self.store.append(id, line) {
+            log::warn!("workbench: couldn't write to the transcript of {id}: {e}");
+        }
     }
 
     /// A folder was picked on draft `id`.
@@ -582,7 +842,7 @@ impl Service {
                     .unwrap_or_else(|| words::NOT_SAVED.into()),
             ));
         }
-        let prompt = json!({"dir": "out", "kind": "prompt", "text": text});
+        let prompt = transcript::prompt_line(text);
         if let Some(draft) = self.drafts.get(id).cloned() {
             let Some(folder) = draft.folder else {
                 return Err(refused(words::NO_FOLDER));
@@ -621,7 +881,7 @@ impl Service {
                 let _ = self.store.drop_transcript(id);
                 return Err(refused(words::NOT_SAVED));
             }
-            if self.store.put(entry.clone()).is_err() {
+            if self.store.put(entry).is_err() {
                 let _ = self.store.drop_transcript(id);
                 return Err(refused(words::NOT_SAVED));
             }
@@ -632,10 +892,11 @@ impl Service {
                 &self.engine.short,
                 &self.engine.safe_mode,
             );
+            c.model_name = Some(self.engine.model_name.clone());
             c.send(text);
-            let tree = page(&c);
-            self.open.insert(id.into(), c);
-            self.set_page(id, Self::row_title(&entry), tree);
+            self.convs.insert(id.into(), c);
+            self.visible.insert(id.into());
+            self.go(id, text);
             self.list();
             self.page_changed();
             return Ok(json!({}));
@@ -643,39 +904,750 @@ impl Service {
         let Some(mut entry) = self.store.get(id).cloned() else {
             return Err(gone());
         };
+        if !self.convs.contains_key(id) {
+            let c = self.fold(&entry).map_err(|_| refused(words::CANT_READ))?;
+            self.convs.insert(id.into(), c);
+        }
+        let c = self.convs.get(id).expect("folded above");
+        if c.held() {
+            return Err(refused(words::PAUSED));
+        }
+        if matches!(c.phase, Phase::Starting | Phase::Working) {
+            return Err(refused(words::BUSY));
+        }
         if self.store.append(id, &prompt).is_err() {
             return Err(refused(words::NOT_SAVED));
         }
         entry.last_active = store::now_ms();
         // The message is in the transcript; a failed index write only leaves the order stale.
-        let _ = self.store.put(entry.clone());
-        let mut c = match self.open.remove(id) {
-            Some(c) => c,
-            None => self.fold(&entry).map_err(|_| refused(words::CANT_READ))?,
-        };
-        if c.phase == Phase::Closed {
-            c.phase = Phase::Ready;
+        let _ = self.store.put(entry);
+        if let Some(c) = self.convs.get_mut(id) {
+            if c.phase == Phase::Closed {
+                c.phase = Phase::Ready;
+            }
+            c.send(text);
         }
-        c.send(text);
-        let tree = page(&c);
-        self.open.insert(id.into(), c);
-        self.set_page(id, Self::row_title(&entry), tree);
+        self.go(id, text);
         self.list();
         Ok(json!({}))
     }
 
-    /// Sends what waits: lists, page trees, gone children, a new registration.
+    /// Message `text` (on the page and in the transcript already) goes to `id`'s engine: at
+    /// once to a running one, else a start, or it waits for room (the live limit).
+    fn go(&mut self, id: &str, text: &str) {
+        let Some(setup) = self.setup.clone() else {
+            // No live side: recorded only (S1).
+            self.changed(id);
+            return;
+        };
+        let _ = setup;
+        let now = Instant::now();
+        self.lifecycle.touch(id, now);
+        let running = self
+            .runners
+            .get(id)
+            .and_then(|r| r.engine.clone())
+            .zip(self.convs.get(id).and_then(|c| c.session.clone()));
+        if let Some((engine, session)) = running {
+            // A Stop of an earlier reply holds no card of this one.
+            if let Some(r) = self.runners.get(id) {
+                r.stop.store(false, Ordering::SeqCst);
+            }
+            match engine.prompt(&session, text) {
+                Ok(()) => {
+                    if let Some(c) = self.convs.get_mut(id) {
+                        c.phase = Phase::Working;
+                    }
+                    self.lifecycle.set(id, Activity::Working, now);
+                }
+                Err(e) => self.end_turn(id, TurnEnd::Failed(e.failure())),
+            }
+            self.changed(id);
+            return;
+        }
+        match self.lifecycle.admit(id) {
+            hideout_acp::Admit::Wait => {
+                if let Some(c) = self.convs.get_mut(id) {
+                    c.phase = Phase::Starting;
+                    c.waiting_room = true;
+                }
+                if !self.room.iter().any(|r| r == id) {
+                    self.room.push_back(id.to_string());
+                }
+            }
+            hideout_acp::Admit::CloseFirst(other) => {
+                self.close_engine(&other);
+                self.start_engine(id, text);
+            }
+            hideout_acp::Admit::Start | hideout_acp::Admit::Live => self.start_engine(id, text),
+        }
+        self.changed(id);
+    }
+
+    /// Starts `id`'s engine for message `text` (off this thread).
+    fn start_engine(&mut self, id: &str, text: &str) {
+        let (Some(setup), Some(entry)) = (self.setup.clone(), self.store.get(id).cloned()) else {
+            return;
+        };
+        self.gen += 1;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.runners.insert(
+            id.to_string(),
+            Runner {
+                gen: self.gen,
+                stop: stop.clone(),
+                engine: None,
+                text: text.to_string(),
+            },
+        );
+        // A start counts against the live limit from now.
+        self.lifecycle.started(id, Instant::now());
+        if let Some(c) = self.convs.get_mut(id) {
+            c.phase = Phase::Starting;
+            c.preparing = None;
+            c.waiting_room = false;
+            c.route_note = None;
+        }
+        live::start(
+            setup,
+            StartJob {
+                id: id.to_string(),
+                gen: self.gen,
+                folder: PathBuf::from(&entry.folder),
+                session: entry.session.clone(),
+                reserved: self.reserved,
+                stop,
+            },
+            self.tx.clone(),
+        );
+    }
+
+    /// Ends `id`'s running turn with `end`, written first.
+    fn end_turn(&mut self, id: &str, end: TurnEnd) {
+        let Some(c) = self.convs.get_mut(id) else {
+            return;
+        };
+        if !transcript::open_turn(c) {
+            c.phase = Phase::Ready;
+            return;
+        }
+        let line = transcript::end_line(&end);
+        c.thread.end(end);
+        c.phase = Phase::Ready;
+        c.preparing = None;
+        c.waiting_room = false;
+        self.record(id, &line);
+    }
+
+    /// Closes `id`'s engine (idle, the live limit, gaming): off this thread, the session closed
+    /// first. With the last local engine gone, the route unloads what it loaded.
+    fn close_engine(&mut self, id: &str) {
+        let Some(r) = self.runners.remove(id) else {
+            return;
+        };
+        r.stop.store(true, Ordering::SeqCst);
+        self.lifecycle.closed(id);
+        let session = self.convs.get(id).and_then(|c| c.session.clone());
+        if let Some(c) = self.convs.get_mut(id) {
+            c.engine_live = false;
+            if matches!(c.phase, Phase::Ready) && c.session.is_some() {
+                c.phase = Phase::Closed;
+            }
+        }
+        if !self.visible.contains(id) {
+            self.convs.remove(id);
+        }
+        self.after_close(r.engine, session);
+        self.changed(id);
+    }
+
+    /// An engine is let go: its session closed, then dropped (its job ends), then, when no
+    /// engine is left, the route's own loads unloaded. Off this thread.
+    fn after_close(&self, engine: Option<Arc<hideout_acp::Engine>>, session: Option<String>) {
+        let release = self.runners.is_empty();
+        let setup = self.setup.clone();
+        live::background("workbench-close", move || {
+            if let Some(e) = engine {
+                if let Some(s) = session {
+                    if let Err(err) = e.close_session(&s) {
+                        log::info!("workbench: closing a session: {err}");
+                    }
+                }
+                drop(e);
+            }
+            if let (true, Some(setup)) = (release, setup) {
+                setup.route().release(&*setup.machine);
+            }
+        });
+    }
+
+    /// One message waiting for room may start now.
+    fn next_in_room(&mut self) {
+        while let Some(id) = self.room.front().cloned() {
+            match self.lifecycle.admit(&id) {
+                hideout_acp::Admit::Wait => return,
+                hideout_acp::Admit::CloseFirst(other) => self.close_engine(&other),
+                _ => {}
+            }
+            self.room.pop_front();
+            let text = self
+                .convs
+                .get(&id)
+                .and_then(|c| c.thread.turns.last().map(|t| t.user.clone()))
+                .unwrap_or_default();
+            self.start_engine(&id, &text);
+            self.changed(&id);
+        }
+    }
+
+    /// Something from a start, an engine or a Test.
+    pub fn on_input(&mut self, input: Input) {
+        match input {
+            Input::Hub(_) => {}
+            Input::Step { id, gen, words } => {
+                if self.current(&id, gen) {
+                    if let Some(c) = self.convs.get_mut(&id) {
+                        c.preparing = Some(words);
+                    }
+                    self.changed(&id);
+                }
+            }
+            Input::Prepared {
+                id,
+                gen,
+                note,
+                model,
+            } => {
+                if self.current(&id, gen) {
+                    if let Some(c) = self.convs.get_mut(&id) {
+                        c.preparing = None;
+                        c.route_note = note;
+                        c.model_name = Some(model.clone());
+                    }
+                    if let Some(mut e) = self.store.get(&id).cloned() {
+                        if e.model.name != model {
+                            e.model.name = model;
+                            let _ = self.store.put(e);
+                        }
+                    }
+                    self.changed(&id);
+                }
+            }
+            Input::Started { id, gen, result } => self.started(&id, gen, result),
+            Input::Engine { id, gen, ev } => self.engine_event(&id, gen, ev),
+            Input::Tested(r) => {
+                self.readiness = r;
+                self.page_changed();
+            }
+        }
+    }
+
+    fn current(&self, id: &str, gen: u64) -> bool {
+        self.runners.get(id).is_some_and(|r| r.gen == gen)
+    }
+
+    fn started(&mut self, id: &str, gen: u64, result: Result<Box<Started>, NotStarted>) {
+        if !self.current(id, gen) {
+            // Stopped or closed meanwhile: an engine that started anyway goes.
+            if let Ok(s) = result {
+                let session = Some(s.opened.session.clone());
+                self.after_close(Some(s.engine), session);
+            }
+            return;
+        }
+        let s = match result {
+            Ok(s) => s,
+            Err(why) => {
+                self.runners.remove(id);
+                self.lifecycle.closed(id);
+                match why {
+                    NotStarted::Refused(f) => {
+                        let f = during_reservation(f, false);
+                        if let Some(c) = self.convs.get_mut(id) {
+                            c.engine_live = false;
+                        }
+                        self.end_turn(id, TurnEnd::Failed(f));
+                    }
+                    NotStarted::Stopped => {
+                        self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+                    }
+                }
+                if self.runners.is_empty() {
+                    // A start that loaded and then failed leaves nothing loaded behind.
+                    self.after_close(None, None);
+                }
+                self.changed(id);
+                self.next_in_room();
+                return;
+            }
+        };
+        let session = s.opened.session.clone();
+        // The session is in the index before any prompt: a crash still leaves delete something
+        // to find (plan A3 §2.1).
+        if let Some(mut e) = self.store.get(id).cloned() {
+            if e.session.as_deref() != Some(session.as_str()) || e.user_mode.is_some() {
+                e.session = Some(session.clone());
+                // Resume and load set the safe mode again.
+                e.user_mode = None;
+                if let Err(err) = self.store.put(e) {
+                    log::warn!("workbench: couldn't write the session to the index: {err}");
+                }
+            }
+        }
+        let mode = s.opened.modes.as_ref().map(|m| m.current.as_str());
+        self.record(id, &transcript::opened_line(&session, s.how, mode));
+        // A load replays the whole history: only what the transcript lacks is kept and drawn,
+        // in the turn it belongs to (plan A3 §2.2.5; review 1764 S5).
+        if !s.replayed.is_empty() {
+            let lines = self.store.read_transcript(id).unwrap_or_default();
+            let missing = transcript::missing(&lines, &s.replayed);
+            for u in &missing {
+                self.record(id, &transcript::recovered_line(u));
+            }
+            if let Some(c) = self.convs.get_mut(id) {
+                transcript::recover(c, &missing);
+            }
+        }
+        let text = self
+            .runners
+            .get(id)
+            .map(|r| r.text.clone())
+            .unwrap_or_default();
+        let stop = self
+            .runners
+            .get(id)
+            .is_some_and(|r| r.stop.load(Ordering::SeqCst));
+        if let Some(r) = self.runners.get_mut(id) {
+            r.engine = Some(s.engine.clone());
+        }
+        if let Some(c) = self.convs.get_mut(id) {
+            c.opened(&s.opened, s.show_cost);
+            c.user_mode = None;
+            c.engine_live = true;
+            c.preparing = None;
+        }
+        let now = Instant::now();
+        if stop {
+            self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+            self.lifecycle.set(id, Activity::Idle, now);
+        } else {
+            match s.engine.prompt(&session, &text) {
+                Ok(()) => {
+                    if let Some(c) = self.convs.get_mut(id) {
+                        c.phase = Phase::Working;
+                    }
+                    self.lifecycle.set(id, Activity::Working, now);
+                }
+                Err(e) => {
+                    self.end_turn(id, TurnEnd::Failed(e.failure()));
+                    self.lifecycle.set(id, Activity::Idle, now);
+                }
+            }
+        }
+        self.changed(id);
+    }
+
+    fn engine_event(&mut self, id: &str, gen: u64, ev: EngineEvent) {
+        if !self.current(id, gen) {
+            return;
+        }
+        let Some(engine) = self.runners.get(id).and_then(|r| r.engine.clone()) else {
+            return;
+        };
+        if !self.convs.contains_key(id) {
+            // A live conversation is always folded; one dropped meanwhile is folded again.
+            let Some(e) = self.store.get(id).cloned() else {
+                return;
+            };
+            match self.fold(&e) {
+                Ok(mut c) => {
+                    c.phase = Phase::Working;
+                    c.engine_live = true;
+                    self.convs.insert(id.to_string(), c);
+                }
+                Err(_) => return,
+            }
+        }
+        let now = Instant::now();
+        // A reply's failure while the GPU is set aside is the reservation's (Thicket's Free GPU
+        // unloaded the model under it).
+        let ev = match ev {
+            EngineEvent::TurnEnded {
+                session,
+                end: TurnEnd::Failed(f),
+            } => EngineEvent::TurnEnded {
+                session,
+                end: TurnEnd::Failed(during_reservation(f, self.reserved)),
+            },
+            ev => ev,
+        };
+        match &ev {
+            EngineEvent::Stderr(line) => {
+                log::debug!("workbench: engine of {id}: {line}");
+                return;
+            }
+            EngineEvent::Ended => {
+                self.record(id, &transcript::event_line(&ev).expect("kept"));
+                let failure = during_reservation(Failure::EngineStopped, self.reserved);
+                if self.convs.get(id).is_some_and(transcript::open_turn) {
+                    self.end_turn(id, TurnEnd::Failed(failure));
+                }
+                if let Some(c) = self.convs.get_mut(id) {
+                    c.on_event(&ev, &*engine);
+                    c.engine_live = false;
+                    if c.session.is_some()
+                        && c.thread
+                            .turns
+                            .last()
+                            .is_some_and(|t| !matches!(t.end, Some(TurnEnd::Failed(_))))
+                    {
+                        c.phase = Phase::Closed;
+                    }
+                }
+                self.runners.remove(id);
+                self.lifecycle.closed(id);
+                self.after_close(Some(engine), None);
+                self.changed(id);
+                self.next_in_room();
+                return;
+            }
+            _ => {}
+        }
+        if let Some(line) = transcript::event_line(&ev) {
+            self.record(id, &line);
+        }
+        if let Some(c) = self.convs.get_mut(id) {
+            c.on_event(&ev, &*engine);
+        }
+        match &ev {
+            EngineEvent::Permission { .. } => self.lifecycle.set(id, Activity::Waiting, now),
+            EngineEvent::PermissionExpired { .. } => {
+                let waiting = self.convs.get(id).is_some_and(|c| c.thread.waiting() > 0);
+                if !waiting {
+                    self.lifecycle.set(id, Activity::Working, now);
+                }
+            }
+            EngineEvent::TurnEnded { .. } => {
+                if let Some(r) = self.runners.get_mut(id) {
+                    r.text.clear();
+                }
+                self.lifecycle.set(id, Activity::Idle, now);
+                self.next_in_room();
+            }
+            EngineEvent::Update { update, .. }
+                if update["sessionUpdate"] == "session_info_update" =>
+            {
+                if let Some(t) = update["title"].as_str() {
+                    self.engine_title(id, t);
+                }
+            }
+            _ => {}
+        }
+        self.changed(id);
+    }
+
+    /// The engine titled the conversation (`session_info_update`).
+    fn engine_title(&mut self, id: &str, title: &str) {
+        let title: String = title.trim().chars().take(store::TITLE_KEPT).collect();
+        let Some(mut e) = self.store.get(id).cloned() else {
+            return;
+        };
+        if title.is_empty() || (e.title == title && e.title_from == TitleFrom::Engine) {
+            return;
+        }
+        e.title = title;
+        e.title_from = TitleFrom::Engine;
+        if self.store.put(e).is_ok() {
+            self.list();
+        }
+    }
+
+    /// A card's option was pressed: the answer is written, then sent.
+    fn answer(
+        &mut self,
+        id: &str,
+        turn: usize,
+        item: usize,
+        option: usize,
+    ) -> Result<Value, RpcError> {
+        // After Stop every card was answered no: a press in the moment before the page lost
+        // its buttons records nothing (review 1764 M1).
+        if self
+            .runners
+            .get(id)
+            .is_some_and(|r| r.stop.load(Ordering::SeqCst))
+        {
+            return Err(refused(words::STOPPED_CARD));
+        }
+        let Some(c) = self.convs.get(id) else {
+            return Err(refused(words::NOT_RUNNING));
+        };
+        let Some(Item::Approval {
+            approval,
+            answer: None,
+        }) = c.thread.turns.get(turn).and_then(|t| t.items.get(item))
+        else {
+            return Err(refused(words::ANSWERED));
+        };
+        let Some(opt) = approval.options.get(option) else {
+            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+        };
+        let tool = approval.tool.id.clone();
+        let (Some(ticket), Some(engine)) = (
+            c.ticket_of(&tool),
+            self.runners.get(id).and_then(|r| r.engine.clone()),
+        ) else {
+            return Err(refused(words::NOT_RUNNING));
+        };
+        let answer = Answer::Selected(opt.id.clone());
+        let minutes = (c.card_limit.as_secs() / 60).max(1);
+        // The card is taken first, so no deadline or cancel answers it meanwhile; one no
+        // longer held (its time ran out a moment ago) records nothing (review 1764 S4).
+        let Some(card) = engine.take(ticket) else {
+            return Err(refused(&words::card_expired(minutes, &self.engine.short)));
+        };
+        // Written (and on the disk) before the engine hears it.
+        if self
+            .store
+            .append(id, &transcript::answer_line(ticket, &tool, &answer))
+            .is_err()
+        {
+            // A taken card is always answered: no, as nothing could be kept.
+            let _ = engine.answer_taken(card, Answer::Cancelled);
+            if let Some(c) = self.convs.get_mut(id) {
+                c.answered(ticket, Answer::Cancelled);
+            }
+            self.changed(id);
+            return Err(refused(words::NOT_SAVED));
+        }
+        if engine.answer_taken(card, answer.clone()).is_err() {
+            return Err(refused(words::NOT_RUNNING));
+        }
+        if let Some(c) = self.convs.get_mut(id) {
+            c.answered(ticket, answer);
+            if c.thread.waiting() == 0 {
+                self.lifecycle.set(id, Activity::Working, Instant::now());
+            }
+        }
+        self.changed(id);
+        Ok(json!({}))
+    }
+
+    /// Stop: a message waiting for room is let go, a start is stopped (nothing more loads),
+    /// a running reply is cancelled (its cards answered no).
+    fn stop(&mut self, id: &str) -> Result<Value, RpcError> {
+        if let Some(at) = self.room.iter().position(|r| r == id) {
+            self.room.remove(at);
+            self.record(id, &transcript::stop_line());
+            self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+            self.changed(id);
+            return Ok(json!({}));
+        }
+        let Some(r) = self.runners.get(id) else {
+            return Ok(json!({}));
+        };
+        r.stop.store(true, Ordering::SeqCst);
+        self.record(id, &transcript::stop_line());
+        // Every waiting card is answered no on the page and in the file now, before the cancel
+        // answers it in the engine: its buttons go at once (review 1764 M1).
+        let waiting = self
+            .convs
+            .get(id)
+            .map(Conversation::waiting_tickets)
+            .unwrap_or_default();
+        for (ticket, tool) in waiting {
+            self.record(
+                id,
+                &transcript::answer_line(ticket, &tool, &Answer::Cancelled),
+            );
+            if let Some(c) = self.convs.get_mut(id) {
+                c.answered(ticket, Answer::Cancelled);
+            }
+        }
+        let Some(r) = self.runners.get(id) else {
+            return Ok(json!({}));
+        };
+        match (
+            r.engine.clone(),
+            self.convs.get(id).and_then(|c| c.session.clone()),
+        ) {
+            (Some(engine), Some(session)) => {
+                if engine.cancel(&session).is_err() {
+                    self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+                }
+            }
+            _ => {
+                // Still starting: the page is free at once; what the start still does is let go
+                // when it ends.
+                self.runners.remove(id);
+                self.lifecycle.closed(id);
+                if let Some(c) = self.convs.get_mut(id) {
+                    c.engine_live = false;
+                }
+                self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+                self.next_in_room();
+            }
+        }
+        self.changed(id);
+        Ok(json!({}))
+    }
+
+    /// The user picked a mode on the chip.
+    fn pick_mode(&mut self, id: &str, value: &Value) -> Result<Value, RpcError> {
+        let Some(c) = self.convs.get(id) else {
+            return Err(refused(words::MODE_LATER));
+        };
+        let Some(modes) = &c.modes else {
+            return Err(refused(words::MODE_LATER));
+        };
+        let name = value.as_str().unwrap_or_default();
+        let Some(mode) = modes
+            .available
+            .iter()
+            .map(|(m, _)| m)
+            .find(|m| modes.name_of(m) == name || *m == name)
+            .cloned()
+        else {
+            return Err(RpcError::new(code::INVALID_PARAMS, "no such mode"));
+        };
+        let (Some(engine), Some(session)) = (
+            self.runners.get(id).and_then(|r| r.engine.clone()),
+            c.session.clone(),
+        ) else {
+            return Err(refused(words::MODE_LATER));
+        };
+        if let Err(e) = engine.set_mode(&session, &mode) {
+            log::warn!("workbench: the engine refused mode {mode:?}: {e}");
+            return Err(refused(words::MODE_REFUSED));
+        }
+        self.record(id, &transcript::mode_line(&mode));
+        if let Some(c) = self.convs.get_mut(id) {
+            c.picked_mode(&mode);
+        }
+        if let Some(mut e) = self.store.get(id).cloned() {
+            e.user_mode = (mode != self.engine.safe_mode).then_some(mode);
+            let _ = self.store.put(e);
+        }
+        self.changed(id);
+        Ok(json!({}))
+    }
+
+    /// Retry on a failed turn: its message is sent again.
+    fn retry_turn(&mut self, id: &str, turn: usize) -> Result<Value, RpcError> {
+        let text = self
+            .convs
+            .get(id)
+            .and_then(|c| c.thread.turns.get(turn))
+            .map(|t| t.user.clone())
+            .ok_or_else(|| RpcError::new(code::UNSUPPORTED, "no such control"))?;
+        self.submit(id, &text)
+    }
+
+    /// Retry on the paused line: the mode or the model is set back.
+    fn retry_notice(&mut self, id: &str) -> Result<Value, RpcError> {
+        let Some(engine) = self.runners.get(id).and_then(|r| r.engine.clone()) else {
+            return Err(refused(words::NOT_RUNNING));
+        };
+        if let Some(c) = self.convs.get_mut(id) {
+            c.retry(&*engine);
+        }
+        self.changed(id);
+        Ok(json!({}))
+    }
+
+    /// The Engines section's Test: off this thread; it never loads a model.
+    fn test(&mut self) -> Result<Value, RpcError> {
+        let Some(setup) = self.setup.clone() else {
+            return Ok(json!({}));
+        };
+        self.readiness = Readiness::Checking;
+        self.page_changed();
+        let tx = self.tx.clone();
+        live::background("workbench-test", move || {
+            let installed = crate::engines::engine_installed(&setup.spec, setup.install.as_deref());
+            let r = setup.route().test(&*setup.machine, installed);
+            let _ = tx.send(Input::Tested(r));
+        });
+        Ok(json!({}))
+    }
+
+    /// The `gpu.reserved` fact changed. On: idle engines close now, and with no local reply
+    /// running the route unloads what it loaded. A running reply isn't cut from here.
+    pub fn set_reserved(&mut self, on: bool) {
+        if on == self.reserved {
+            return;
+        }
+        self.reserved = on;
+        if self.setup.is_some() {
+            let now = Instant::now();
+            for id in self.lifecycle.set_gaming(on, now) {
+                self.close_engine(&id);
+            }
+            if on {
+                let working = self.runners.keys().any(|id| {
+                    matches!(
+                        self.lifecycle.activity(id),
+                        Some(Activity::Working | Activity::Waiting)
+                    )
+                });
+                if let Some(setup) = self.setup.clone() {
+                    live::background("workbench-reserved", move || {
+                        setup.route().on_reserved(&*setup.machine, working);
+                    });
+                }
+            }
+        }
+        self.page_changed();
+    }
+
+    /// The app quits: every engine ends (held cards answered no), then the route unloads what
+    /// it loaded. Bounded by the engines' own stop and the route's unload limits.
+    pub fn shutdown(&mut self) {
+        let engines: Vec<_> = self
+            .runners
+            .drain()
+            .filter_map(|(_, r)| {
+                r.stop.store(true, Ordering::SeqCst);
+                r.engine
+            })
+            .collect();
+        drop(engines);
+        if let Some(setup) = &self.setup {
+            setup.route().release(&*setup.machine);
+        }
+    }
+
+    /// One thing from the app's channel, waiting at most `limit` (tests: the hub's calls go
+    /// through [`Handler`], everything else through here). False when nothing came.
+    pub fn pump(&mut self, limit: Duration) -> bool {
+        match self.rx.recv_timeout(limit) {
+            Ok(i) => {
+                self.on_input(i);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Sends what waits: lists, page trees due, gone children, a new registration.
     pub fn flush<R: BufRead, W: Write>(
         &mut self,
         session: &mut Session<R, W>,
     ) -> Result<(), SessionError> {
+        self.wake(Instant::now());
         for o in self.take_out() {
             match o {
                 Out::Register(r) => {
                     session.ui_register(&r)?;
                 }
                 Out::Children(c) => session.ui_children(&c)?,
-                Out::Set(s) => session.ui_child_set(&s)?,
+                Out::Set(s) => match session.ui_child_set(&s) {
+                    // A tree too big for one message is let go, never the connection.
+                    Err(SessionError::Protocol(e)) => {
+                        log::warn!("workbench: a page's tree wasn't sent: {e}")
+                    }
+                    r => r?,
+                },
                 Out::Gone(g) => session.ui_child_gone(&g)?,
             }
         }
@@ -695,10 +1667,12 @@ impl Handler for Service {
             return Err(gone());
         };
         if let Some(d) = self.drafts.get(&id) {
+            let tree = self.draft_tree(d.folder.as_deref());
+            self.visible.insert(id);
             return Ok(ChildOpened {
                 child: None,
                 title: words::NEW.into(),
-                tree: self.draft_tree(d.folder.as_deref()),
+                tree,
             });
         }
         let Some(entry) = self.store.get(&id).cloned() else {
@@ -708,12 +1682,14 @@ impl Handler for Service {
             }));
             return Err(gone());
         };
-        let c = match self.open.remove(&id) {
-            Some(c) => c,
-            None => self.fold(&entry).map_err(|_| refused(words::CANT_READ))?,
-        };
-        let tree = page(&c);
-        self.open.insert(id, c);
+        if !self.convs.contains_key(&id) {
+            let c = self.fold(&entry).map_err(|_| refused(words::CANT_READ))?;
+            self.convs.insert(id.clone(), c);
+        }
+        let tree = conversation_tree(&self.convs[&id]);
+        self.visible.insert(id.clone());
+        self.sent_at.insert(id.clone(), Instant::now());
+        self.held.remove(&id);
         Ok(ChildOpened {
             child: None,
             title: Self::row_title(&entry),
@@ -722,29 +1698,42 @@ impl Handler for Service {
     }
 
     fn ui_event(&mut self, event: UiEvent) -> Result<Value, RpcError> {
+        if event.panel == PANEL {
+            return match (event.node.as_str(), event.kind.as_str()) {
+                (crate::engines::TEST, "click") => self.test(),
+                _ => Err(RpcError::new(code::UNSUPPORTED, "no such control")),
+            };
+        }
         let Some(id) = Self::child_of(&event.panel).map(str::to_string) else {
             return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
         };
-        match (event.node.as_str(), event.kind.as_str()) {
-            ("wb-pick", "picked") => self.picked(&id, &event.value),
-            ("wb-composer", "submit") => {
-                let text = event.value.as_str().unwrap_or_default().to_string();
-                self.submit(&id, &text)
-            }
-            _ => Err(RpcError::new(code::UNSUPPORTED, "no such control")),
+        let answered = self.child_event(&id, &event);
+        // What the user just did shows at once: the patch rate holds back the engine's
+        // stream, never the answer to a press.
+        if self.held.contains_key(&id) {
+            self.send_page(&id);
         }
+        answered
     }
 
     fn notification(&mut self, method: &str, params: Value) {
-        // A closed page: a draft goes (it was never sent), a conversation's fold is let go.
+        // A closed page: a draft goes (it was never sent), a conversation's fold is let go
+        // unless its engine runs.
         if method == "ui.visibility" && params["state"] == "closed" {
             if let Some(id) = params["panel"].as_str().and_then(Self::child_of) {
                 let id = id.to_string();
-                self.open.remove(&id);
+                self.visible.remove(&id);
+                self.held.remove(&id);
+                if !self.runners.contains_key(&id) && !self.room.contains(&id) {
+                    self.convs.remove(&id);
+                }
                 if self.drafts.remove(&id).is_some() {
                     self.list();
                 }
             }
+        }
+        if method == "facts.changed" && params["key"] == RESERVED_FACT {
+            self.set_reserved(params["value"] == true);
         }
     }
 
@@ -753,22 +1742,57 @@ impl Handler for Service {
     }
 }
 
-/// The app's whole life on one connection: `initialize`, `module.register`, the Workbench
-/// page, `module.ready`, the list, then the hub's calls until the pipe closes or
-/// `module.exit`. Nothing runs between messages: no timer, no poll.
-pub fn serve<R: BufRead, W: Write>(
-    session: &mut Session<R, W>,
-    service: &mut Service,
-    token: &str,
-) -> Result<(), SessionError> {
-    let init = InitializeModule {
+impl Service {
+    /// A control of child page `id` was used.
+    fn child_event(&mut self, id: &str, event: &UiEvent) -> Result<Value, RpcError> {
+        let id = id.to_string();
+        match (event.node.as_str(), event.kind.as_str()) {
+            ("wb-pick", "picked") => self.picked(&id, &event.value),
+            ("wb-composer", "submit") => {
+                let text = event.value.as_str().unwrap_or_default().to_string();
+                self.submit(&id, &text)
+            }
+            ("wb-stop", "click") => self.stop(&id),
+            ("wb-retry", "click") => self.retry_notice(&id),
+            ("wb-mode", "change") => self.pick_mode(&id, &event.value),
+            (n, "click") => {
+                if let Some((turn, item, option)) = card_button(n) {
+                    return self.answer(&id, turn, item, option);
+                }
+                if let Some(turn) = n
+                    .strip_prefix('t')
+                    .and_then(|r| r.strip_suffix("-retry"))
+                    .and_then(|t| t.parse::<usize>().ok())
+                {
+                    return self.retry_turn(&id, turn);
+                }
+                Err(RpcError::new(code::UNSUPPORTED, "no such control"))
+            }
+            _ => Err(RpcError::new(code::UNSUPPORTED, "no such control")),
+        }
+    }
+}
+
+fn handshake_init(service: &Service, token: &str) -> InitializeModule {
+    InitializeModule {
         id: ID.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         instance: service.instance.clone(),
         token: token.into(),
         hub: HUB.into(),
         api: Default::default(),
-    };
+    }
+}
+
+/// The app's whole life on one connection, reading in this thread (tests): `initialize`,
+/// `module.register`, the Workbench page, `module.ready`, the list, the reservation fact, then
+/// the hub's calls until the pipe closes or `module.exit`.
+pub fn serve<R: BufRead, W: Write>(
+    session: &mut Session<R, W>,
+    service: &mut Service,
+    token: &str,
+) -> Result<(), SessionError> {
+    let init = handshake_init(service, token);
     session.call_initialize(&init, service)?;
     session.call_register(&ModuleRegister::default(), service)?;
     let reg = service.registration();
@@ -776,6 +1800,7 @@ pub fn serve<R: BufRead, W: Write>(
     session.ready(&service.instance.clone())?;
     service.list();
     service.flush(session)?;
+    session.subscribe(RESERVED_FACT)?;
     while let Some(line) = session.read_line()? {
         if !line.trim().is_empty() {
             session.handle_line(&line, service)?;
@@ -786,4 +1811,118 @@ pub fn serve<R: BufRead, W: Write>(
         }
     }
     Ok(())
+}
+
+/// A call of the app's during the handshake, its answer read from the app's channel.
+fn call_via<W: Write>(
+    session: &mut Session<std::io::Empty, W>,
+    service: &mut Service,
+    method: &str,
+    params: impl serde::Serialize,
+) -> Result<Value, SessionError> {
+    let id = session.request(method, params)?;
+    loop {
+        let input = service.rx.recv().map_err(|_| SessionError::Closed)?;
+        match input {
+            Input::Hub(Some(line)) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Incoming::Response {
+                    id: got, outcome, ..
+                } = session.handle_line(&line, service)?
+                {
+                    if got == id {
+                        return outcome.map_err(SessionError::Rpc);
+                    }
+                }
+            }
+            Input::Hub(None) => return Err(SessionError::Closed),
+            other => service.on_input(other),
+        }
+    }
+}
+
+/// The hub's lines, read on a thread of their own into the app's channel (one blocking read
+/// each); None when the pipe closes.
+fn read_hub<R: BufRead + Send + 'static>(mut reader: R, tx: Sender<Input>) {
+    live::background("workbench-hub", move || loop {
+        let mut line = String::new();
+        let n = (&mut reader)
+            .take(MAX_MESSAGE as u64 + 2)
+            .read_line(&mut line);
+        match n {
+            Ok(0) | Err(_) => {
+                let _ = tx.send(Input::Hub(None));
+                return;
+            }
+            Ok(_) => {
+                if tx.send(Input::Hub(Some(line))).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// The app's whole life on the hub's pipe, with its engines: the hub's lines and everything the
+/// engines and starts send come through one channel, and the loop waits on it, until a held
+/// page tree or an idle engine's close is due. No timer when nothing is pending, no poll.
+pub fn run<R: BufRead + Send + 'static, W: Write>(
+    reader: R,
+    writer: W,
+    service: &mut Service,
+    token: &str,
+) -> Result<(), SessionError> {
+    read_hub(reader, service.tx.clone());
+    let mut session = Session::new(std::io::empty(), writer);
+    let init = handshake_init(service, token);
+    call_via(&mut session, service, "initialize", &init)?;
+    call_via(
+        &mut session,
+        service,
+        "module.register",
+        ModuleRegister::default(),
+    )?;
+    let reg = service.registration();
+    call_via(&mut session, service, "ui.register", &reg)?;
+    session.ready(&service.instance.clone())?;
+    service.list();
+    session.subscribe(RESERVED_FACT)?;
+    let ended = loop {
+        if let Err(e) = service.flush(&mut session) {
+            break Err(e);
+        }
+        if service.exit {
+            break Ok(());
+        }
+        let input = match service.next_wake() {
+            Some(at) => {
+                let wait = at.saturating_duration_since(Instant::now());
+                match service.rx.recv_timeout(wait) {
+                    Ok(i) => Some(i),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break Ok(()),
+                }
+            }
+            None => match service.rx.recv() {
+                Ok(i) => Some(i),
+                Err(_) => break Ok(()),
+            },
+        };
+        match input {
+            None => service.wake(Instant::now()),
+            Some(Input::Hub(None)) => break Ok(()),
+            Some(Input::Hub(Some(line))) => {
+                if !line.trim().is_empty() {
+                    if let Err(e) = session.handle_line(&line, service) {
+                        break Err(e);
+                    }
+                }
+            }
+            Some(other) => service.on_input(other),
+        }
+    };
+    service.shutdown();
+    ended
 }

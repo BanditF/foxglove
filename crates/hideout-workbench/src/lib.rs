@@ -18,15 +18,19 @@
 //! - [`store`] (A3): the conversation index, written atomically with a `.bak`, and the
 //!   transcripts.
 //! - [`service`] (A3): the app the hub hosts (`hideout-workbench.exe`): the Workbench page, the
-//!   list by folder, a new conversation's page with its folder.
+//!   list by folder, a new conversation's page with its folder, and (S3) live conversations.
+//! - [`live`] (A3 S3): an engine's start off the page's thread, and the app's one channel.
+//! - [`transcript`] (A3 S3): every event as a transcript line, and a conversation read back.
 
 pub mod conversation;
 pub mod delete;
 pub mod engines;
+pub mod live;
 pub mod page;
 pub mod route_local;
 pub mod service;
 pub mod store;
+pub mod transcript;
 
 /// The Workbench app's job memory ask, in MiB: its manifest's `[limits] memory_mb` (contract
 /// §7.7, v1.38 clarification; A3 S0). 6 GiB covers the service (about 0.3 GiB) and three

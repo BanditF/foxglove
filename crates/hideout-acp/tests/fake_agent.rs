@@ -230,6 +230,32 @@ fn resume_when_offered_else_load_with_replay_else_refused() {
     let r = start("resume-refused", &refused);
     assert_eq!(r.engine.resume("gone", &r.dir), Err(Failure::ResumeRefused));
     r.engine.shutdown();
+
+    // Resume offered but refused, load offered: the session is loaded, with its replay, and
+    // set safe before any prompt.
+    let fallback = Scenario {
+        resume: true,
+        load: true,
+        resume_only_error: Some(RpcError {
+            code: -32603,
+            message: "Session can't be resumed".into(),
+        }),
+        replay: vec![
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "kept"}}),
+        ],
+        turns: vec![vec![Step::EchoMode]],
+        ..Scenario::default()
+    };
+    let r = start("resume-then-load", &fallback);
+    let o = r.engine.resume("old-4", &r.dir).unwrap();
+    assert!(o.replayed, "loaded after the refused resume");
+    assert_eq!(o.session, "old-4");
+    let first = r.events.recv_timeout(WAIT).unwrap();
+    assert_eq!(agent_text(&[first]), "kept");
+    r.engine.prompt("old-4", "go").unwrap();
+    let (ev, _) = r.until_turn_end();
+    assert_eq!(agent_text(&ev), "mode: default");
+    r.engine.shutdown();
 }
 
 #[test]
