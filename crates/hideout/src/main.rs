@@ -36,6 +36,8 @@ mod host_ui;
 #[cfg(windows)]
 mod https;
 #[cfg(windows)]
+mod installed_pages;
+#[cfg(windows)]
 mod inventory_watch;
 #[cfg(windows)]
 mod keyboard_actions;

@@ -2821,6 +2821,15 @@ impl Hub {
         }
     }
 
+    /// Whether the app's hub-made pages (the cold page, v1.30) are on the ribbon: not while the
+    /// user turned it off (#1743), as a disabled extension leaves the activity bar; its row in
+    /// Apps is the way back. Every other state keeps its greyed item with the line that says
+    /// what to do (waiting for the user's OK included). A press on one starts the app by its
+    /// `open` activation, through the usual checks.
+    fn cold_on_ribbon(&self, module: &str) -> bool {
+        !matches!(self.panels.module_state(module), Some("off" | "stopped"))
+    }
+
     /// The launcher's entries, top to bottom: the hub's pages and the apps' pages on the ribbon;
     /// the apps' pages under In progress; then the pages kept at the bottom (Settings).
     fn rail_entries(&self) -> (Vec<RailEntry>, Vec<RailEntry>, Vec<RailEntry>) {
@@ -2852,6 +2861,9 @@ impl Hub {
             self.panels
                 .in_slot(Slot::Page)
                 .filter(|p| &p.key.module == module)
+                // A page the hub made from the app's file is not on the ribbon while the app is
+                // off (#1743).
+                .filter(|p| !p.cold || self.cold_on_ribbon(module))
                 .map(|p| {
                     let look = self.panel_look(p, false);
                     RailEntry {
@@ -4826,6 +4838,10 @@ mod host_ui;
 #[cfg(test)]
 #[path = "host_strip_tests.rs"]
 mod host_tests;
+
+#[cfg(test)]
+#[path = "ribbon_cold_tests.rs"]
+mod ribbon_cold_tests;
 
 #[cfg(test)]
 #[path = "shell_tests.rs"]
