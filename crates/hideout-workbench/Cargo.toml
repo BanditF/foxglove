@@ -2,17 +2,30 @@
 name = "hideout-workbench"
 version = "0.1.0"
 edition = "2021"
-description = "The Workbench's use of the ACP client (step 3, wave 2): a conversation as the engine's events fold it (safe mode restored, expired cards, compacting, context use, a route's models and cost), its page as a Hideout panel tree, and delete with the engine's own copy. Clean-room MIT."
+description = "The Workbench app (step 3; A3): a conversation as the engine's events fold it (safe mode restored, expired cards, compacting, context use, a route's models and cost), its page as a Hideout panel tree, delete with the engine's own copy, and the hosted service (hideout-workbench.exe) with its conversation store and the list by folder. Clean-room MIT."
 license = "MIT"
 publish = false
 # In the ACP client's workspace (crates/hideout-acp), not the root one: the ACP crate turns on
 # serde_json's `preserve_order`, which must not reach the hub's and the plug-ins' builds.
 workspace = "../hideout-acp"
 
+[[bin]]
+# The Workbench app the hub hosts (kind `service`, module.toml beside this file).
+name = "hideout-workbench"
+path = "src/bin/hideout-workbench.rs"
+test = false
+
 [dependencies]
+# The module side of the router wire (contract §7.5, §8), with an in-process Session for tests.
+foxglove-plugin = { path = "../plugin-sdk" }
 hideout-acp = { path = "../hideout-acp" }
 log = "0.4"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The store's atomic replace (MoveFileExW with REPLACE_EXISTING and WRITE_THROUGH).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 hideout-contract = { path = "../hideout-contract" }

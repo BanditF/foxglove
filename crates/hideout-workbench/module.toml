@@ -1,0 +1,24 @@
+# The Workbench (A3 plan, S1): conversations with Claude about folders on this PC. A Hideout app
+# of kind `service` (hideout-workbench.exe, built from this crate), started when its page opens
+# or a method of it is called; nothing runs before that.
+#
+# [limits] is left out until S0 sizes the caps from measurements (Hub, 12/08): the hub's default
+# caps apply meanwhile.
+id = "hideout.workbench"
+name = "Workbench"
+version = "0.1.0"
+kind = "service"
+family = "hideout"
+hub = "1.14"
+description = "Conversations with Claude about folders on this PC."
+run = ["hideout-workbench.exe"]
+permissions = ["files", "facts.read:gpu.reserved"]
+
+[activation]
+on = ["open", "call"]
+
+[[ui.panels]]
+id = "workbench"
+slot = "page"
+title = "Workbench"
+icon = "chat"

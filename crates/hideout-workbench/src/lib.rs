@@ -11,10 +11,16 @@
 //!   text only through the client's `shown_*` accessors.
 //! - [`delete`]: a deleted conversation also leaves the engine's own config folder; what stays
 //!   ([`delete::Kept`]) says why, with Try again or Show folder.
+//! - [`store`] (A3): the conversation index, written atomically with a `.bak`, and the
+//!   transcripts.
+//! - [`service`] (A3): the app the hub hosts (`hideout-workbench.exe`): the Workbench page, the
+//!   list by folder, a new conversation's page with its folder.
 
 pub mod conversation;
 pub mod delete;
 pub mod page;
+pub mod service;
+pub mod store;
 
 /// The Workbench app's job memory ask, in MiB: its manifest's `[limits] memory_mb` (contract
 /// §7.7, v1.38 clarification; A3 S0). 6 GiB covers the service (about 0.3 GiB) and three
