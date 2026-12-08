@@ -47,6 +47,11 @@ pub struct Scenario {
     /// Write every variable name of the agent's environment, and the value of any variable
     /// whose name ends in `_KEY`, to stderr at start (the key canary test).
     pub echo_env: bool,
+    /// Advertise `sessionCapabilities.systemPrompt` (appended instructions).
+    pub system_prompt: bool,
+    /// Answer `session/new`, `session/load` and `session/resume` with the request as received
+    /// in `_meta.request` (the settings-sources and project-notes tests).
+    pub echo_request: bool,
 }
 
 /// A JSON-RPC error to answer with.

@@ -132,6 +132,9 @@ pub struct EngineInfo {
     pub load: bool,
     pub resume: bool,
     pub close: bool,
+    /// `sessionCapabilities.systemPrompt`: the engine takes appended instructions (the
+    /// project notes go there).
+    pub system_prompt: bool,
 }
 
 impl EngineInfo {
@@ -145,6 +148,7 @@ impl EngineInfo {
                 .unwrap_or(false),
             resume: has(caps.pointer("/sessionCapabilities/resume")),
             close: has(caps.pointer("/sessionCapabilities/close")),
+            system_prompt: has(caps.pointer("/sessionCapabilities/systemPrompt")),
             raw,
         }
     }
@@ -213,6 +217,56 @@ pub struct Engine {
     shared: Arc<Shared>,
     /// The checked install, held open against change while the engine runs.
     install: VerifiedInstall,
+    /// The spec's `[session_meta]` and `notes_files`, for every session the engine opens.
+    open: OpenSpec,
+}
+
+/// What every `session/new`, `session/load` and `session/resume` carries, from the spec.
+#[derive(Debug, Clone, Default)]
+struct OpenSpec {
+    meta: serde_json::Map<String, Value>,
+    notes_files: Vec<String>,
+}
+
+/// The params of a `session/new`, `session/load` or `session/resume`: `base` plus the spec's
+/// `_meta` and, if the engine takes appended instructions, the project notes.
+///
+/// What must hold (S5 probe, 2026-12-07): this is the one place session-opening params are
+/// made, so every open carries the spec's `_meta` (for Claude Agent the SDK option
+/// `settingSources = ["user"]` and `strictMcpConfig`: the engine's sessions load user settings
+/// only, never a project's or a local `.claude`). The adapter's own `claude auth status` check is
+/// not covered: it still runs in the project folder with every settings source loaded
+/// (`review\workbench\security-review-1752.md`, probe P2). The notes are plain text, appended,
+/// never a replacement prompt.
+pub fn open_params(
+    mut base: Value,
+    meta: &serde_json::Map<String, Value>,
+    notes: Option<&crate::notes::Notes>,
+    takes_system_prompt: bool,
+) -> Value {
+    if !meta.is_empty() {
+        base["_meta"] = Value::Object(meta.clone());
+    }
+    match notes {
+        Some(n) if takes_system_prompt => {
+            base["systemPrompt"] = json!({
+                "mode": "append",
+                "content": [{
+                    "type": "text",
+                    "text": format!(
+                        "Project notes ({}), as the project wrote them:\n\n{}",
+                        n.file, n.text
+                    )
+                }]
+            });
+        }
+        Some(n) => log::warn!(
+            "acp: the engine takes no system prompt; project notes {} are not sent",
+            n.file
+        ),
+        None => {}
+    }
+    base
 }
 
 fn stderr_lines(stderr: std::process::ChildStderr, ev: mpsc::Sender<EngineEvent>) {
@@ -309,6 +363,10 @@ impl Engine {
             threads,
             shared,
             install,
+            open: OpenSpec {
+                meta: start.spec.session_meta.clone(),
+                notes_files: start.spec.notes_files.clone(),
+            },
         };
         let init = json!({
             "protocolVersion": 1,
@@ -394,11 +452,24 @@ impl Engine {
         );
     }
 
-    /// `session/new` in `cwd`, with no MCP servers of ours.
+    /// [`open_params`] with this engine's spec and `cwd`'s project notes.
+    fn session_params(&self, base: Value, cwd: &Path) -> Value {
+        let notes = crate::notes::read(cwd, &self.open.notes_files);
+        open_params(
+            base,
+            &self.open.meta,
+            notes.as_ref(),
+            self.info.system_prompt,
+        )
+    }
+
+    /// `session/new` in `cwd`, with no MCP servers of ours, the spec's `_meta` and the project
+    /// notes (see [`open_params`]).
     /// Then the safe mode (see [`Engine::reapply_safe`]); a session the engine would not
     /// switch is [`CallError::ModeNotSet`] and never gets a prompt.
     pub fn new_session(&self, cwd: &Path) -> Result<Opened, CallError> {
-        let raw = self.call(Method::NewSession, json!({"cwd": cwd, "mcpServers": []}))?;
+        let params = self.session_params(json!({"cwd": cwd, "mcpServers": []}), cwd);
+        let raw = self.call(Method::NewSession, params)?;
         let mut opened = Engine::opened(raw, None, false);
         self.track(&opened);
         self.make_safe(&opened.session, opened.modes.as_mut())?;
@@ -510,9 +581,13 @@ impl Engine {
     }
 
     /// Picks an existing session up: `session/resume` when offered (no replay), else
-    /// `session/load` (replays as events first), else [`Failure::ResumeRefused`].
+    /// `session/load` (replays as events first), else [`Failure::ResumeRefused`]. Both carry
+    /// the spec's `_meta` and the project notes, as `session/new` does.
     pub fn resume(&self, session: &str, cwd: &Path) -> Result<Opened, Failure> {
-        let params = json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+        let params = self.session_params(
+            json!({"sessionId": session, "cwd": cwd, "mcpServers": []}),
+            cwd,
+        );
         let (method, replayed) = if self.info.resume {
             (Method::ResumeSession, false)
         } else if self.info.load {
@@ -650,5 +725,66 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notes::Notes;
+
+    #[test]
+    fn open_params_carry_the_specs_meta_and_appended_notes() {
+        let meta = crate::claude_agent().session_meta;
+        let notes = Notes {
+            file: "CLAUDE.md".into(),
+            text: "plain".into(),
+            cut: false,
+        };
+        let p = open_params(
+            json!({"cwd": "C:/p", "mcpServers": []}),
+            &meta,
+            Some(&notes),
+            true,
+        );
+        assert_eq!(
+            p["_meta"]["claudeCode"]["options"]["settingSources"],
+            json!(["user"])
+        );
+        assert_eq!(p["_meta"].as_object().unwrap().len(), 1);
+        assert_eq!(p["systemPrompt"]["mode"], "append");
+        assert_eq!(p["systemPrompt"]["content"][0]["type"], "text");
+        assert!(p["systemPrompt"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("plain"));
+        // Not advertised: no system prompt; the settings sources still go.
+        let p = open_params(json!({}), &meta, Some(&notes), false);
+        assert!(p.get("systemPrompt").is_none());
+        assert_eq!(
+            p["_meta"]["claudeCode"]["options"]["settingSources"],
+            json!(["user"])
+        );
+        // The typed ACP requests keep both fields.
+        for base in [
+            json!({"cwd": "C:/p", "mcpServers": []}),
+            json!({"sessionId": "s", "cwd": "C:/p", "mcpServers": []}),
+        ] {
+            let p = open_params(base, &meta, Some(&notes), true);
+            let back = if p.get("sessionId").is_some() {
+                let r: agent_client_protocol::v1::schema::ResumeSessionRequest =
+                    serde_json::from_value(p.clone()).unwrap();
+                let l: agent_client_protocol::v1::schema::LoadSessionRequest =
+                    serde_json::from_value(p.clone()).unwrap();
+                assert_eq!(serde_json::to_value(&l).unwrap()["_meta"], p["_meta"]);
+                serde_json::to_value(&r).unwrap()
+            } else {
+                let r: agent_client_protocol::v1::schema::NewSessionRequest =
+                    serde_json::from_value(p.clone()).unwrap();
+                serde_json::to_value(&r).unwrap()
+            };
+            assert_eq!(back["_meta"], p["_meta"]);
+            assert_eq!(back["systemPrompt"], p["systemPrompt"]);
+        }
     }
 }

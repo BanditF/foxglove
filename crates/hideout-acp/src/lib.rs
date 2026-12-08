@@ -15,6 +15,8 @@
 //!   requests held until answered, expired, or the engine stops (default deny).
 //! - [`lifecycle`]: start on send, event-reset idle close, live limit, gaming close.
 //! - [`model`]: the neutral thread / turn / item / approval model, read from wire JSON.
+//! - [`notes`]: the project's `CLAUDE.md` (else `AGENTS.md`), read by the client as plain
+//!   text; the engine loads user settings only, never a project's `.claude`.
 //! - [`visible`]: engine text shown as text, hidden characters written out.
 //! - [`scenario`]: the script of `hideout-fake-acp`, the fake agent for window-free tests.
 //!
@@ -29,6 +31,7 @@ pub mod install;
 pub mod job;
 pub mod lifecycle;
 pub mod model;
+pub mod notes;
 pub mod pipes;
 pub mod scenario;
 pub mod visible;
@@ -66,6 +69,19 @@ mod tests {
             Some("default"),
             "never left in auto"
         );
+        // S5: the engine's sessions load user settings only, and no project MCP servers.
+        assert_eq!(
+            s.session_meta,
+            serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(
+                serde_json::json!({"claudeCode": {"options": {
+                    "settingSources": ["user"],
+                    "strictMcpConfig": true
+                }}})
+            )
+            .unwrap(),
+            "exactly settingSources [\"user\"] and strictMcpConfig, nothing else"
+        );
+        assert_eq!(s.notes_files, ["CLAUDE.md", "AGENTS.md"]);
         let a = s.archive.clone().expect("archive recorded");
         assert_eq!(
             a.sha256,
