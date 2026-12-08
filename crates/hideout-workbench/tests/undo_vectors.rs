@@ -15,12 +15,14 @@ use hideout_acp::model::{Answer, Modes, TurnEnd};
 use hideout_workbench::conversation::{Conversation, Phase};
 use hideout_workbench::page::page;
 use hideout_workbench::transcript::{self, end_line, opened_line, prompt_line};
-use hideout_workbench::undo::{Refusal, StepState, StepView};
+use hideout_workbench::undo::{Reason, Refusal, StepState, StepView, Why};
 use serde_json::{json, Value};
 
 const VECTORS: &str = "../hideout-panels/tests/vectors/workbench-undo.json";
 const FOLDER: &str = r"C:\dev\fox-den";
 const FILE: &str = r"C:\dev\fox-den\hello.txt";
+/// The file Claude creates, in the "undone_new_file" page.
+const NEW_FILE: &str = r"C:\dev\fox-den\notes.txt";
 const MODEL: &str = "qwen/qwen4-35b-a3b";
 
 fn update(u: Value) -> Value {
@@ -31,25 +33,48 @@ fn text(t: &str) -> Value {
     update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}))
 }
 
-fn diff() -> Value {
-    json!([{"type": "diff", "path": FILE, "oldText": "hello\n",
-            "newText": "hello\nand a second line\n"}])
+/// The step: an edit of hello.txt, or (`created`) a new notes.txt.
+struct Step {
+    file: &'static str,
+    title: &'static str,
+    prompt: &'static str,
+    diff: Value,
 }
 
-fn lines() -> Vec<Value> {
+fn step(created: bool) -> Step {
+    if created {
+        Step {
+            file: NEW_FILE,
+            title: "Write notes.txt",
+            prompt: "Start a notes.txt with a first note.",
+            diff: json!([{"type": "diff", "path": NEW_FILE, "oldText": null,
+                          "newText": "First note.\n"}]),
+        }
+    } else {
+        Step {
+            file: FILE,
+            title: "Edit hello.txt",
+            prompt: "Add a second line to hello.txt.",
+            diff: json!([{"type": "diff", "path": FILE, "oldText": "hello\n",
+                          "newText": "hello\nand a second line\n"}]),
+        }
+    }
+}
+
+fn lines(s: &Step) -> Vec<Value> {
     vec![
-        prompt_line("Add a second line to hello.txt."),
+        prompt_line(s.prompt),
         opened_line("s1", "new", Some("default")),
-        text("I'll add the line."),
+        text("I'll do that."),
         update(
             json!({"sessionUpdate": "tool_call", "toolCallId": "t-write",
-                      "title": "Edit hello.txt", "kind": "edit", "status": "pending",
-                      "content": diff(), "locations": [{"path": FILE}]}),
+                      "title": s.title, "kind": "edit", "status": "pending",
+                      "content": s.diff, "locations": [{"path": s.file}]}),
         ),
         json!({"dir": "in", "kind": "permission", "session": "s1", "ticket": 1, "params": {
         "sessionId": "s1",
-        "toolCall": {"toolCallId": "t-write", "title": "Edit hello.txt", "kind": "edit",
-                     "content": diff()},
+        "toolCall": {"toolCallId": "t-write", "title": s.title, "kind": "edit",
+                     "content": s.diff},
         "options": [
             {"optionId": "a1", "name": "Allow", "kind": "allow_once"},
             {"optionId": "a2", "name": "Always allow edits in this folder",
@@ -61,7 +86,7 @@ fn lines() -> Vec<Value> {
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "t-write",
                       "status": "completed"}),
         ),
-        text("Done: hello.txt has a second line."),
+        text("Done."),
         end_line(&TurnEnd::Stopped("end_turn".into())),
     ]
 }
@@ -75,17 +100,25 @@ fn modes() -> Option<Modes> {
 
 /// The conversation with its step's row in `state`, refused with `refusal`.
 fn with(state: StepState, refusal: Option<Refusal>) -> Conversation {
+    of(false, state, refusal)
+}
+
+/// The same, for the edit (`created`: a new file) the row is about.
+fn of(created: bool, state: StepState, refusal: Option<Refusal>) -> Conversation {
+    let s = step(created);
     let mut c = Conversation::new(FOLDER.into(), "Claude", "default");
     c.model_name = Some(MODEL.into());
-    transcript::fold(&mut c, &lines());
+    transcript::fold(&mut c, &lines(&s));
     c.phase = Phase::Ready;
     c.engine_live = true;
     c.modes = modes();
+    let name = s.file.rsplit('\\').next().unwrap_or_default().to_string();
     c.undo.insert(
         "t-write".into(),
         StepView {
             state,
-            name: "hello.txt".into(),
+            name,
+            files: 1,
             refusal,
         },
     );
@@ -100,15 +133,27 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
     let mut running = with(StepState::Ready, Some(Refusal::Running { redo: false }));
     running.thread.send("Now add a third line.");
     running.phase = Phase::Working;
+    let file = || PathBuf::from(FILE);
     vec![
         ("undo_ready", with(StepState::Ready, None)),
         ("undone", with(undone.clone(), None)),
         (
             "undone_new_file",
-            with(
+            of(
+                true,
                 StepState::Undone {
                     created: true,
                     redo: true,
+                },
+                None,
+            ),
+        ),
+        (
+            "undone_no_redo",
+            with(
+                StepState::Undone {
+                    created: false,
+                    redo: false,
                 },
                 None,
             ),
@@ -120,13 +165,49 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
                 StepState::Ready,
                 Some(Refusal::Drift {
                     redo: false,
-                    path: PathBuf::from(FILE),
+                    path: file(),
+                }),
+            ),
+        ),
+        (
+            "undo_show_file_failed",
+            with(
+                StepState::Ready,
+                Some(Refusal::RevealFailed {
+                    redo: false,
+                    path: file(),
                 }),
             ),
         ),
         (
             "undo_refused_gone",
-            with(StepState::Ready, Some(Refusal::Gone { redo: false })),
+            with(
+                StepState::Ready,
+                Some(Refusal::Gone {
+                    redo: false,
+                    path: file(),
+                }),
+            ),
+        ),
+        (
+            "redo_refused_drift",
+            with(
+                undone.clone(),
+                Some(Refusal::Drift {
+                    redo: true,
+                    path: file(),
+                }),
+            ),
+        ),
+        (
+            "redo_refused_gone",
+            with(
+                undone.clone(),
+                Some(Refusal::Gone {
+                    redo: true,
+                    path: file(),
+                }),
+            ),
         ),
         ("undo_refused_running", running),
         (
@@ -135,11 +216,40 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
                 StepState::Ready,
                 Some(Refusal::WriteFailed {
                     redo: false,
-                    reason: "another app has it open".into(),
+                    path: file(),
+                    reason: Reason::Busy,
                 }),
             ),
         ),
-        ("undo_no_copy", with(StepState::NoCopy, None)),
+        (
+            "undo_write_failed_full",
+            with(
+                StepState::Ready,
+                Some(Refusal::WriteFailed {
+                    redo: false,
+                    path: file(),
+                    reason: Reason::Full,
+                }),
+            ),
+        ),
+        ("undo_no_copy", with(StepState::NoCopy(Why::Unknown), None)),
+        (
+            "undo_no_copy_outside",
+            with(
+                StepState::NoCopy(Why::Outside {
+                    folder: "fox-den".into(),
+                }),
+                None,
+            ),
+        ),
+        (
+            "undo_no_copy_too_big",
+            with(StepState::NoCopy(Why::TooBig), None),
+        ),
+        (
+            "undo_no_copy_dropped",
+            with(StepState::NoCopy(Why::Dropped), None),
+        ),
     ]
 }
 
@@ -270,8 +380,13 @@ fn each_state_shows_its_buttons_and_its_line() {
     );
     assert_eq!(
         line("undone_new_file"),
-        "Undone. hello.txt is removed; Claude had created it."
+        "Undone. notes.txt is removed; Claude had created it."
     );
+    assert_eq!(
+        line("undone_no_redo"),
+        "Undone. hello.txt is back to how it was before Claude's edit. Redo isn't available: there was no room to keep Claude's version."
+    );
+    assert!(find(&pages["undone_no_redo"], "t0-2-u-redo").is_none());
     assert_eq!(line("redone"), "Claude's edit to hello.txt is back.");
     assert_eq!(label("redone", "t0-2-u-undo").as_deref(), Some("Undo"));
     assert_eq!(
@@ -279,6 +394,21 @@ fn each_state_shows_its_buttons_and_its_line() {
         Some("Show file")
     );
     assert!(line("undo_refused_drift").contains("Press Show file"));
+    assert_eq!(
+        label("undo_refused_drift", "t0-2-u-undo").as_deref(),
+        Some("Undo"),
+        "the press checks again"
+    );
+    assert_eq!(
+        line("undo_show_file_failed"),
+        format!("Hideout couldn't open Explorer. The file is at {FILE}.")
+    );
+    assert!(line("redo_refused_drift").contains("so Redo can't bring Claude's edit back safely"));
+    assert!(line("redo_refused_gone").contains("Ask Claude to make the edit again"));
+    assert!(line("undo_write_failed_full").contains("Free some space on it"));
+    assert!(line("undo_no_copy_outside").contains("is outside fox-den"));
+    assert!(line("undo_no_copy_too_big").contains("too big"));
+    assert!(line("undo_no_copy_dropped").contains("newer edits needed the room"));
     assert!(line("undo_refused_gone").contains("Ask Claude to make it again"));
     assert!(line("undo_refused_running").contains("then press Undo"));
     assert!(line("undo_write_failed").contains("then press Undo again"));
@@ -286,8 +416,12 @@ fn each_state_shows_its_buttons_and_its_line() {
     assert!(find(&pages["undo_no_copy"], "t0-2-u-undo").is_none());
     for p in [
         "undo_refused_drift",
+        "undo_show_file_failed",
         "undo_refused_gone",
+        "redo_refused_drift",
+        "redo_refused_gone",
         "undo_write_failed",
+        "undo_write_failed_full",
     ] {
         assert_eq!(
             find(&pages[p], "t0-2-u-line").unwrap()["props"]["tone"],

@@ -1194,9 +1194,7 @@ impl Service {
             let (out, noted) = self.outgoing(id, text);
             match engine.prompt(&session, &out) {
                 Ok(()) => {
-                    if noted {
-                        self.noted(id);
-                    }
+                    self.noted(id, noted);
                     // (A3 S2b) A turn on a live engine: idle waits until it ends.
                     if self.warm().is_some() && self.warm_turns.insert(id.to_string()) {
                         if let Some(w) = self.warm() {
@@ -1284,6 +1282,10 @@ impl Service {
         let line = transcript::end_line(&end);
         c.thread.end(end);
         c.phase = Phase::Ready;
+        // "Still working" is no longer true.
+        if let Some(said) = self.undo_refused.get_mut(id) {
+            said.retain(|_, r| !matches!(r, Refusal::Running { .. }));
+        }
         c.preparing = None;
         c.waiting_room = false;
         self.record(id, &line);
@@ -1499,9 +1501,7 @@ impl Service {
             let (out, noted) = self.outgoing(id, &text);
             match s.engine.prompt(&session, &out) {
                 Ok(()) => {
-                    if noted {
-                        self.noted(id);
-                    }
+                    self.noted(id, noted);
                     if let Some(c) = self.convs.get_mut(id) {
                         c.phase = Phase::Working;
                     }
@@ -1641,6 +1641,7 @@ impl Service {
         if let Some(j) = self.undo.journal(id, &c.folder) {
             j.before(&a.tool, Source::Card);
         }
+        self.undo.trim();
     }
 
     /// (A3 S4) A tool call's update: an edit still running is copied if it isn't yet (Accept
@@ -1685,26 +1686,32 @@ impl Service {
         };
         match tool.status {
             ToolStatus::Pending | ToolStatus::InProgress => j.before(&tool, Source::Pending),
-            ToolStatus::Completed | ToolStatus::Failed => j.settled(&tool),
+            ToolStatus::Completed | ToolStatus::Failed => {
+                j.ended(&tool, update.get("content").is_some())
+            }
         }
+        self.undo.trim();
     }
 
     /// (A3 S4) The message as it goes to Claude: after an Undo or Redo not told yet, one plain
-    /// note first (Hub decision Q4), written to the transcript before it goes. True when a note
-    /// went with it.
-    fn outgoing(&mut self, id: &str, text: &str) -> (String, bool) {
+    /// note first (Hub decision Q4). The note, when one goes with it.
+    fn outgoing(&mut self, id: &str, text: &str) -> (String, Option<String>) {
         let Some(folder) = self.convs.get(id).map(|c| c.folder.clone()) else {
-            return (text.to_string(), false);
+            return (text.to_string(), None);
         };
         let Some(note) = self.undo.journal(id, &folder).and_then(|j| j.note()) else {
-            return (text.to_string(), false);
+            return (text.to_string(), None);
         };
-        self.record(id, &transcript::note_line(&note));
-        (format!("{note}\n\n{text}"), true)
+        (format!("{note}\n\n{text}"), Some(note))
     }
 
-    /// (A3 S4) The note went out: it isn't said again.
-    fn noted(&mut self, id: &str) {
+    /// (A3 S4) The note went out: written to the transcript (once, as it went), and it isn't
+    /// said again.
+    fn noted(&mut self, id: &str, note: Option<String>) {
+        let Some(note) = note else {
+            return;
+        };
+        self.record(id, &transcript::note_line(&note));
         let Some(folder) = self.convs.get(id).map(|c| c.folder.clone()) else {
             return;
         };
@@ -1748,12 +1755,17 @@ impl Service {
         let said = self.undo_refused.entry(id.to_string()).or_default();
         match what {
             UndoButton::Show => {
-                if let Some(Refusal::Drift { path, .. }) = said.get(&tool).cloned() {
+                if let Some(Refusal::Drift { path, redo } | Refusal::RevealFailed { path, redo }) =
+                    said.get(&tool).cloned()
+                {
                     let there = crate::undo::inside(&folder, &path).is_ok() && path.is_file();
                     if !there {
-                        said.insert(tool, Refusal::Gone { redo: false });
+                        said.insert(tool, Refusal::Gone { redo, path });
                     } else if let Err(e) = (self.reveal)(&path) {
                         log::warn!("workbench: Show file: {e}");
+                        said.insert(tool, Refusal::RevealFailed { redo, path });
+                    } else {
+                        said.insert(tool, Refusal::Drift { redo, path });
                     }
                 }
             }
@@ -1791,6 +1803,7 @@ impl Service {
         for l in &lines {
             self.record(id, l);
         }
+        self.undo.trim();
         self.changed(id);
         Ok(json!({}))
     }

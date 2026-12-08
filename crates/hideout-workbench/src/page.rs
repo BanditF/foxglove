@@ -16,7 +16,7 @@ use hideout_acp::visible;
 use serde_json::{json, Value};
 
 use crate::conversation::{Conversation, Notice, Phase};
-use crate::undo::{self, Refusal, StepState, StepView};
+use crate::undo::{self, Refusal, StepState, StepView, Why};
 
 /// The longest command a card shows; the rest is counted.
 pub const SHOWN_COMMAND: usize = 300;
@@ -576,39 +576,67 @@ pub fn undo_rows(id: &str, v: &StepView, engine: &str) -> Vec<Value> {
             button("undo", words::UNDO)
         }
     };
-    let name = &v.name;
+    let (name, files) = (&v.name, v.files);
+    let one = |p: &std::path::Path| undo::names(&[p.to_path_buf()]);
     let (buttons, line, tone) = match (&v.refusal, &v.state) {
-        (_, StepState::NoCopy) => {
-            return vec![toned(line_id, words::no_copy(name, engine), "off")];
+        (_, StepState::NoCopy(why)) => {
+            let words = match why {
+                Why::Unknown => words::no_copy(name, engine),
+                Why::Outside { folder } => words::outside(name, folder, engine),
+                Why::TooBig => words::too_big(name, engine),
+                Why::Dropped => words::dropped(name, engine),
+            };
+            return vec![toned(line_id, words, "off")];
         }
-        (Some(Refusal::Drift { redo, .. }), _) => (
-            vec![button("show", words::SHOW)],
-            Some(words::drift(name, engine, *redo)),
+        // The press checks again, so Undo (or Redo) stays beside Show file.
+        (Some(Refusal::Drift { redo, path }), _) => (
+            vec![button("show", words::SHOW), again(*redo)],
+            Some(words::drift(&one(path), engine, *redo)),
             Some("attention"),
         ),
-        (Some(Refusal::Gone { redo }), _) => (
-            vec![],
-            Some(words::gone(name, engine, *redo)),
+        (Some(Refusal::RevealFailed { redo, path }), _) => (
+            vec![button("show", words::SHOW), again(*redo)],
+            Some(words::reveal_failed(&visible::one_line(
+                &path.display().to_string(),
+            ))),
             Some("attention"),
         ),
+        (Some(Refusal::Gone { redo, path }), _) => {
+            let file = if files > 1 { one(path) } else { name.clone() };
+            (
+                vec![],
+                Some(words::gone(&file, engine, *redo, files)),
+                Some("attention"),
+            )
+        }
         (Some(Refusal::Running { redo }), _) => (
             vec![again(*redo)],
             Some(words::running(engine, *redo)),
             Some("attention"),
         ),
-        (Some(Refusal::WriteFailed { redo, reason }), _) => (
+        (Some(Refusal::WriteFailed { redo, path, reason }), _) => (
             vec![again(*redo)],
-            Some(words::write_failed(name, reason, *redo)),
+            Some(words::write_failed(&one(path), *reason, *redo)),
+            Some("attention"),
+        ),
+        (Some(Refusal::CopyLost { redo }), _) => (
+            vec![],
+            Some(words::copy_lost(name, engine, *redo)),
             Some("attention"),
         ),
         (None, StepState::Ready) => (vec![again(false)], None, None),
         (None, StepState::Undone { created, redo }) => {
-            let words = if *created {
-                words::undone_created(name, engine)
+            let mut words = if *created {
+                words::undone_created(name, engine, files)
             } else {
-                words::undone(name, engine)
+                words::undone(name, engine, files)
             };
-            let buttons = if *redo { vec![again(true)] } else { vec![] };
+            let buttons = if *redo {
+                vec![again(true)]
+            } else {
+                words.push_str(&words::no_redo(engine));
+                vec![]
+            };
             (buttons, Some(words), None)
         }
         (None, StepState::Redone) => (vec![again(false)], Some(words::redone(name, engine)), None),

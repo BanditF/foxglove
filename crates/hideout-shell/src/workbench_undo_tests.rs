@@ -2,10 +2,11 @@
 //! The Workbench's Undo rows (A3 S4) as `hideout-workbench` builds them
 //! (`hideout-panels/tests/vectors/workbench-undo.json`, written by that crate's
 //! `tests/undo_vectors.rs`): Undo ready under an allowed edit, undone (a changed file and a
-//! created one) with Redo, redone, refused because the file changed (with Show file), is gone,
-//! a reply runs or Windows wouldn't write it, and a step with no copy. Through the real frame
-//! code with a mock feed, window-free; the review pictures at 100% and 150% in both themes go
-//! to `HIDEOUT_REVIEW_DIR` (files `a3-s4-*.png`).
+//! created one) with Redo or without it, redone, Undo and Redo refused because the file changed
+//! (with Show file) or is gone, Show file failing, a reply running, Windows not writing it, and
+//! a step with no copy (and why: outside the folder, too big, dropped for room). Through the
+//! real frame code with a mock feed, window-free; the review pictures at 100% and 150% in both
+//! themes go to `HIDEOUT_REVIEW_DIR` (files `a3-s4-*.png`).
 //!
 //! What must hold: every page is taken and says what it carries; each button's accessible name
 //! is its visible words, exactly.
@@ -57,7 +58,7 @@ fn buttons(node: &Value, out: &mut Vec<String>) {
 #[test]
 fn the_undo_pages_are_taken_and_say_what_they_carry() {
     let pages = names();
-    assert_eq!(pages.len(), 9, "{pages:?}");
+    assert_eq!(pages.len(), 17, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());

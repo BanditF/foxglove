@@ -442,6 +442,18 @@ fn ask(id: &str, path: &Path, old: Option<&str>, new: &str) -> Step {
     ]}))
 }
 
+/// The step's end as the adapter sends it, with its final diff.
+fn ended(id: &str, path: &Path, old: Option<&str>, new: &str) -> Step {
+    Step::Update(edit_update(
+        "tool_call_update",
+        id,
+        path,
+        old,
+        new,
+        "completed",
+    ))
+}
+
 fn done(id: &str) -> Step {
     Step::Update(
         json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
@@ -598,7 +610,7 @@ fn a_created_file_is_removed_and_a_changed_or_gone_one_is_refused() {
     let sc = scenario(vec![vec![
         announce("t-new", &f, None, "fresh\n"),
         write("new.txt", "fresh\n"),
-        done("t-new"),
+        ended("t-new", &f, None, "fresh\n"),
     ]]);
     let mut a = app(&w, "sc", &sc, None);
     let shown = recorder(&mut a);
@@ -621,10 +633,24 @@ fn a_created_file_is_removed_and_a_changed_or_gone_one_is_refused() {
         "new.txt changed after Claude's edit, so Undo can't restore it safely. Press Show file \
          to check it, then change it by hand."
     );
-    assert_eq!(row_buttons(&a, &id), ["Show file"]);
+    assert_eq!(row_buttons(&a, &id), ["Show file", "Undo"]);
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "mine now\n");
     press(&mut a, &id, "-u-show");
     assert_eq!(*shown.lock().unwrap(), vec![f.clone()]);
+
+    // Explorer wouldn't open: the line says where the file is.
+    a.set_reveal(Arc::new(|_: &Path| {
+        Err(std::io::Error::other("no explorer"))
+    }));
+    press(&mut a, &id, "-u-show");
+    assert_eq!(
+        undo_line(&a, &id),
+        format!(
+            "Hideout couldn't open Explorer. The file is at {}.",
+            f.display()
+        )
+    );
+    assert_eq!(row_buttons(&a, &id), ["Show file", "Undo"]);
 
     // Gone: refused, and says what to do.
     std::fs::write(&f, "fresh\n").unwrap();
@@ -675,7 +701,7 @@ fn undo_waits_while_a_reply_runs() {
         vec![
             announce("t-new", &f, None, "fresh\n"),
             write("new.txt", "fresh\n"),
-            done("t-new"),
+            ended("t-new", &f, None, "fresh\n"),
         ],
         vec![chunk("Thinking…"), Step::Stall],
     ]);
@@ -775,8 +801,8 @@ fn an_edit_outside_the_folder_gets_no_copy_and_is_never_written() {
     assert!(row_buttons(&a, &id).is_empty());
     assert_eq!(
         undo_line(&a, &id),
-        "Hideout didn't keep a copy of x.txt before this edit, so it can't undo it. Ask Claude \
-         to change it back."
+        "x.txt is outside fox den, so Hideout didn't keep a copy and can't undo this edit. Ask \
+         Claude to change it back."
     );
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "changed\n");
     a.shutdown();

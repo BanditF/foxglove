@@ -12,8 +12,8 @@
 //! | When the copy is taken | Covers | Guaranteed? |
 //! |---|---|---|
 //! | The card arrives ([`Source::Card`]), Manual mode | Every edit Claude asks about | Yes: the engine waits for the answer, and the answer can only go out after the app handled the card, which takes the copy first. A copy already taken for the step stands if the file is still as copied; else it is taken again. |
-//! | The first `pending` or `in_progress` report of an edit ([`Source::Pending`]), Accept edits and Auto (and Manual's announcement before the card) | Edits that raise no card | No: it races the write. When the report carries a diff and the file already reads as written, the copy is made from the diff instead; at the step's end a copy that equals the file as written while the diff says it changed is dropped as too late. |
-//! | The step ends with no copy ([`Source::Diff`]) | A write with no `pending` report | From the diff only: a new file (`oldText` null) when the file is exactly `newText`; a whole-file `oldText`; a fragment when `newText` occurs exactly once. |
+//! | The first `pending` or `in_progress` report of an edit ([`Source::Pending`]), Accept edits and Auto (and Manual's announcement before the card) | Edits that raise no card | No: it races the write. When the file already reads as written, the copy is made from the report's diff instead, but never from an `oldText` null (the adapter sends that for an overwrite too) nor from a step with several diffs on the file: then no copy is taken and the step's end decides. At the end, a copy that equals the file as written is dropped: it was taken too late, or nothing changed. |
+//! | The step ends with no copy ([`Source::Diff`]) | A write with no `pending` report | From the final diff only, and only when exactly one diff names the file: a new file (`oldText` null; the final diff of an overwrite carries the old text) when the file is exactly `newText`; a whole-file `oldText`; a fragment when `newText` occurs exactly once. |
 //!
 //! Not covered: what commands change, edits that raise no card and send no diff, files past
 //! [`FILE_CAP`], and files outside the conversation's folder or behind a link (no copy is
@@ -23,15 +23,20 @@
 //! SHA-256 equals the mark); a file Claude created is removed under the same check. **Redo**
 //! writes the copy kept at Undo, under the mirror check. Both write by replacing the file in one
 //! move (a temporary file beside it, then `MoveFileExW` with write-through), so a hard link is
-//! never written through and a crash never leaves half a file. Both are refused while a reply
+//! never written through and a crash never leaves half a file. Every source is read and checked
+//! before the first write; when a later file can't be written, the files already written are
+//! put back as they were. The file's folder is held open while it is written (no delete share,
+//! so neither it nor a folder above it can be renamed or swapped for a link meanwhile), and its
+//! final path is checked to be inside the conversation's folder. Both are refused while a reply
 //! runs (the app checks that); each refusal says what to do next.
 //!
 //! **Telling Claude** (Hub decision Q4): the next message starts with one plain note, once
 //! ([`Journal::note`], [`Journal::noted`]); an Undo and its Redo before the next message cancel.
 //!
 //! **Size.** One file's copy is at most [`FILE_CAP`]; a conversation's copies at most
-//! [`CONVERSATION_CAP`], the oldest dropped first to make room. [`Undo::forget`] removes a
-//! conversation's copies (delete forever, S5).
+//! [`CONVERSATION_CAP`], and all conversations' at most [`STORE_CAP`] ([`Undo::trim`]); the
+//! oldest steps' copies are dropped first to make room, and such a step says so. [`Undo::forget`]
+//! removes a conversation's copies (delete forever, S5).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -48,6 +53,8 @@ use sha2::{Digest, Sha256};
 pub const FILE_CAP: u64 = 16 << 20;
 /// The most a conversation's copies take: 128 MiB. Past it the oldest go first.
 pub const CONVERSATION_CAP: u64 = 128 << 20;
+/// The most all conversations' copies take: 512 MiB. Past it the oldest go first.
+pub const STORE_CAP: u64 = 512 << 20;
 /// The journal's file name in a conversation's undo folder.
 pub const JOURNAL: &str = "journal.jsonl";
 /// The undo folder's name in the Workbench's data folder.
@@ -58,6 +65,7 @@ pub const FOLDER: &str = "undo";
 pub struct Caps {
     pub file: u64,
     pub conversation: u64,
+    pub store: u64,
 }
 
 impl Default for Caps {
@@ -65,6 +73,7 @@ impl Default for Caps {
         Caps {
             file: FILE_CAP,
             conversation: CONVERSATION_CAP,
+            store: STORE_CAP,
         }
     }
 }
@@ -128,6 +137,8 @@ struct Copy {
     /// `<seq>.after` is on disk (kept at Undo).
     after_kept: bool,
     dropped: bool,
+    /// Dropped to make room for newer copies.
+    evicted: bool,
 }
 
 impl Copy {
@@ -140,17 +151,53 @@ impl Copy {
     }
 }
 
+/// Why Windows wouldn't write a file, for the line's next step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// Another app has it open.
+    Busy,
+    /// Windows denied access.
+    Denied,
+    /// The drive is full.
+    Full,
+    /// The drive is read-only.
+    ReadOnly,
+    /// No reason Windows gave that fits words.
+    Other,
+}
+
 /// Why an Undo or Redo was refused, for the step's line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The file changed since (Claude's edit, or the Undo); Show file opens it.
     Drift { redo: bool, path: PathBuf },
     /// The file is gone.
-    Gone { redo: bool },
+    Gone { redo: bool, path: PathBuf },
     /// A reply runs in this conversation.
     Running { redo: bool },
-    /// Windows wouldn't write it, in plain words.
-    WriteFailed { redo: bool, reason: String },
+    /// Windows wouldn't write this file; the files written before it were put back.
+    WriteFailed {
+        redo: bool,
+        path: PathBuf,
+        reason: Reason,
+    },
+    /// Hideout's own copy is missing or isn't what was kept.
+    CopyLost { redo: bool },
+    /// Show file couldn't open Explorer (after a Drift of `path`).
+    RevealFailed { redo: bool, path: PathBuf },
+}
+
+/// Why a step has no Undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// No reason Hideout can name (a link, a file it couldn't read, a write before the copy).
+    Unknown,
+    /// The file is outside the conversation's folder, named here.
+    Outside { folder: String },
+    /// The file is past [`FILE_CAP`].
+    TooBig,
+    /// The copy was dropped to make room for newer ones.
+    Dropped,
 }
 
 /// What a step's line shows.
@@ -163,8 +210,8 @@ pub enum StepState {
     Undone { created: bool, redo: bool },
     /// Redone: the edit is back, Undo is there.
     Redone,
-    /// No copy was kept: no button, a quiet line.
-    NoCopy,
+    /// No copy: no button, a quiet line saying why.
+    NoCopy(Why),
 }
 
 /// A step's Undo row, as the page draws it.
@@ -173,28 +220,55 @@ pub struct StepView {
     pub state: StepState,
     /// The step's files, shown: "hello.txt", "a.txt and b.txt", "a.txt and 2 more files".
     pub name: String,
+    /// How many files the step has (the words' verbs follow it).
+    pub files: usize,
     /// The refusal of the last press, if it was refused.
     pub refusal: Option<Refusal>,
 }
 
-/// The step lines' words (plan A3 §4.2 J). `engine` is "Claude".
+/// The step lines' words (plan A3 §4.2 J, UX review of PR 1766). `engine` is "Claude".
 pub mod words {
+    use super::Reason;
+
     pub const UNDO: &str = "Undo";
     pub const REDO: &str = "Redo";
     pub const SHOW: &str = "Show file";
 
-    pub fn undone(name: &str, engine: &str) -> String {
-        format!("Undone. {name} is back to how it was before {engine}'s edit.")
+    fn press(redo: bool) -> &'static str {
+        if redo {
+            REDO
+        } else {
+            UNDO
+        }
     }
 
-    pub fn undone_created(name: &str, engine: &str) -> String {
-        format!("Undone. {name} is removed; {engine} had created it.")
+    /// `files`: how many files `name` names.
+    pub fn undone(name: &str, engine: &str, files: usize) -> String {
+        if files > 1 {
+            format!("Undone. {name} are back to how they were before {engine}'s edit.")
+        } else {
+            format!("Undone. {name} is back to how it was before {engine}'s edit.")
+        }
+    }
+
+    pub fn undone_created(name: &str, engine: &str, files: usize) -> String {
+        if files > 1 {
+            format!("Undone. {name} are removed; {engine} had created them.")
+        } else {
+            format!("Undone. {name} is removed; {engine} had created it.")
+        }
+    }
+
+    /// Added to the Undone line when Claude's version couldn't be kept.
+    pub fn no_redo(engine: &str) -> String {
+        format!(" Redo isn't available: there was no room to keep {engine}'s version.")
     }
 
     pub fn redone(name: &str, engine: &str) -> String {
         format!("{engine}'s edit to {name} is back.")
     }
 
+    /// `name`: the file that changed.
     pub fn drift(name: &str, engine: &str, redo: bool) -> String {
         if redo {
             format!(
@@ -209,25 +283,30 @@ pub mod words {
         }
     }
 
-    pub fn gone(name: &str, engine: &str, redo: bool) -> String {
+    /// `file`: the file that is gone; `files`: how many the step has.
+    pub fn gone(file: &str, engine: &str, redo: bool, files: usize) -> String {
         if redo {
             format!(
-                "{name} is gone, so Redo can't bring {engine}'s edit back. Ask {engine} to make \
+                "{file} is gone, so Redo can't bring {engine}'s edit back. Ask {engine} to make \
                  the edit again."
+            )
+        } else if files > 1 {
+            format!(
+                "{file} is gone, so Undo can't restore this edit. Ask {engine} to make {file} \
+                 again if you need it."
             )
         } else {
             format!(
-                "{name} is gone, so there's nothing to undo. Ask {engine} to make it again if you \
+                "{file} is gone, so there's nothing to undo. Ask {engine} to make it again if you \
                  need it."
             )
         }
     }
 
     pub fn running(engine: &str, redo: bool) -> String {
-        let press = if redo { "Redo" } else { "Undo" };
         format!(
-            "{engine} is still working. Press Stop or wait for the reply to end, then press \
-             {press}."
+            "{engine} is still working. Press Stop or wait for the reply to end, then press {}.",
+            press(redo)
         )
     }
 
@@ -238,25 +317,84 @@ pub mod words {
         )
     }
 
-    pub fn write_failed(name: &str, reason: &str, redo: bool) -> String {
-        let press = if redo { "Redo" } else { "Undo" };
+    pub fn outside(name: &str, folder: &str, engine: &str) -> String {
         format!(
-            "Couldn't write {name}: {reason}. Close it in other apps, then press {press} again."
+            "{name} is outside {folder}, so Hideout didn't keep a copy and can't undo this edit. \
+             Ask {engine} to change it back."
         )
+    }
+
+    pub fn too_big(name: &str, engine: &str) -> String {
+        format!(
+            "{name} is too big for Hideout to keep a copy, so it can't undo this edit. Ask \
+             {engine} to change it back."
+        )
+    }
+
+    pub fn dropped(name: &str, engine: &str) -> String {
+        format!(
+            "Hideout no longer has its copy of {name} from before this edit; newer edits needed \
+             the room. Ask {engine} to change it back."
+        )
+    }
+
+    /// Hideout's own copy is missing or damaged.
+    pub fn copy_lost(name: &str, engine: &str, redo: bool) -> String {
+        if redo {
+            format!(
+                "Hideout no longer has {engine}'s version of {name}, so Redo can't bring it \
+                 back. Ask {engine} to make the edit again."
+            )
+        } else {
+            format!(
+                "Hideout no longer has its copy of {name} from before this edit. Ask {engine} \
+                 to change it back."
+            )
+        }
+    }
+
+    /// `path`: where the file is, in full.
+    pub fn reveal_failed(path: &str) -> String {
+        format!("Hideout couldn't open Explorer. The file is at {path}.")
+    }
+
+    pub fn write_failed(name: &str, reason: Reason, redo: bool) -> String {
+        let p = press(redo);
+        match reason {
+            Reason::Busy => format!(
+                "Couldn't write {name}: another app has it open. Close it in other apps, then \
+                 press {p} again."
+            ),
+            Reason::Denied => format!(
+                "Couldn't write {name}: Windows denied access. Check that the file isn't \
+                 read-only, then press {p} again."
+            ),
+            Reason::Full => format!(
+                "Couldn't write {name}: the drive is full. Free some space on it, then press {p} \
+                 again."
+            ),
+            Reason::ReadOnly => format!(
+                "Couldn't write {name}: the drive is read-only. Make it writable, then press {p} \
+                 again."
+            ),
+            Reason::Other => {
+                format!("Couldn't write {name}. Close it in other apps, then press {p} again.")
+            }
+        }
     }
 }
 
-/// Why Windows wouldn't write or read a file, in plain words.
-pub fn plain_reason(e: &io::Error) -> String {
+/// Why Windows wouldn't write or read a file.
+pub fn plain_reason(e: &io::Error) -> Reason {
     use io::ErrorKind::*;
-    // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_ACCESS_DENIED, ERROR_DISK_FULL,
-    // ERROR_HANDLE_DISK_FULL
+    // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_ACCESS_DENIED, ERROR_HANDLE_DISK_FULL,
+    // ERROR_DISK_FULL, ERROR_WRITE_PROTECT
     match (e.raw_os_error(), e.kind()) {
-        (Some(32 | 33), _) | (_, ResourceBusy) => "another app has it open".into(),
-        (Some(5), _) | (_, PermissionDenied) => "Windows denied access".into(),
-        (Some(39 | 112), _) | (_, StorageFull) => "the drive is full".into(),
-        (_, ReadOnlyFilesystem) => "the drive is read-only".into(),
-        _ => "Windows couldn't write it".into(),
+        (Some(32 | 33), _) | (_, ResourceBusy) => Reason::Busy,
+        (Some(5), _) | (_, PermissionDenied) => Reason::Denied,
+        (Some(39 | 112), _) | (_, StorageFull) => Reason::Full,
+        (Some(19), _) | (_, ReadOnlyFilesystem) => Reason::ReadOnly,
+        _ => Reason::Other,
     }
 }
 
@@ -361,19 +499,76 @@ pub fn inside(folder: &Path, path: &Path) -> Result<(), Unsafe> {
     }
 }
 
-/// Writes `bytes` to `path` by replacing it in one move: a new file beside it, synced, then
-/// moved over it with write-through. A hard link is replaced, never written through.
-fn put_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// `path`'s folder, held open until the returned handle drops: without the delete share, so
+/// neither it nor a folder above it (Windows refuses to rename a folder with an open handle
+/// below it) can be renamed or swapped for a link meanwhile. Refused unless its final path is
+/// inside `root`, the conversation's folder, and it is a plain folder.
+#[cfg(windows)]
+fn pin(root: &Path, path: &Path) -> io::Result<File> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_NAME_NORMALIZED, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let outside = || io::Error::new(io::ErrorKind::PermissionDenied, "outside the folder");
+    let dir = path.parent().ok_or_else(outside)?;
+    let f = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)?;
+    let meta = f.metadata()?;
+    let mut buf = vec![0u16; 1024];
+    loop {
+        // SAFETY: the handle is open for the call; the buffer's length is passed with it.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                f.as_raw_handle(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                FILE_NAME_NORMALIZED,
+            )
+        } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            break;
+        }
+        buf = vec![0u16; n + 1];
+    }
+    let real = lower(&PathBuf::from(OsString::from_wide(&buf)));
+    let root = lower(&fs::canonicalize(root)?);
+    // Opened without following a link: a link below the folder is refused; the folder as
+    // picked may itself be one.
+    let plain = meta.is_dir() && !is_link(&meta);
+    if !real.starts_with(&root) || !(plain || is_link(&meta) && real == root) {
+        return Err(outside());
+    }
+    Ok(f)
+}
+
+#[cfg(not(windows))]
+fn pin(root: &Path, path: &Path) -> io::Result<()> {
+    inside(root, path)
+        .map_err(|u| io::Error::new(io::ErrorKind::PermissionDenied, format!("{u:?}")))
+}
+
+/// Writes `bytes` to `path` (inside `root`) by replacing it in one move: a new file beside it,
+/// synced, then moved over it with write-through, while its folder is pinned ([`pin`]). A hard
+/// link is replaced, never written through.
+fn put_file(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _pinned = pin(root, path)?;
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    let tmp = path.with_file_name(format!(
-        ".{}.{}.hideout-undo",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    // A leftover of a crash, if it is a plain file.
-    if fs::symlink_metadata(&tmp).is_ok_and(|m| m.is_file()) {
+    // One name per file, so a leftover of a crash is cleared by the next write.
+    let tmp = path.with_file_name(format!(".{}.hideout-undo", name.to_string_lossy()));
+    if fs::symlink_metadata(&tmp).is_ok_and(|m| m.is_file() || m.file_type().is_symlink()) {
         let _ = fs::remove_file(&tmp);
     }
     let written = (|| {
@@ -389,8 +584,38 @@ fn put_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
+/// Removes `path` (inside `root`) while its folder is pinned; gone already is fine.
+fn remove_pinned(root: &Path, path: &Path) -> io::Result<()> {
+    let _pinned = pin(root, path)?;
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+/// `path` as `bytes` (None: removed), inside `root`.
+fn put_or_remove(root: &Path, path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
+    match bytes {
+        Some(b) => put_file(root, path, b),
+        None => remove_pinned(root, path),
+    }
+}
+
+/// A copy file in the undo folder: whatever sits at the name (a planted link too) goes first,
+/// then a new file.
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = File::create(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "a folder has the copy's name",
+            ))
+        }
+        Ok(_) => fs::remove_file(path)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -444,10 +669,21 @@ fn same_path(a: &Path, b: &Path) -> bool {
     lower(a) == lower(b)
 }
 
-fn diff_for<'a>(tool: &'a ToolCall, path: &Path) -> Option<&'a Diff> {
+/// The diffs of `tool` that name `path`.
+fn diffs_for<'a>(tool: &'a ToolCall, path: &Path) -> Vec<&'a Diff> {
     tool.diffs
         .iter()
-        .find(|d| same_path(Path::new(&d.path), path))
+        .filter(|d| same_path(Path::new(&d.path), path))
+        .collect()
+}
+
+/// `tool`'s diff of `path`, only when exactly one names it: the final diff of an edit that
+/// changed several places is one diff per place, with context, and isn't reversed.
+fn diff_for<'a>(tool: &'a ToolCall, path: &Path) -> Option<&'a Diff> {
+    match diffs_for(tool, path)[..] {
+        [d] => Some(d),
+        _ => None,
+    }
 }
 
 /// The step's files as words: "hello.txt", "a.txt and b.txt", "a.txt and 2 more files".
@@ -486,6 +722,11 @@ pub struct Journal {
     redone: HashSet<String>,
     untold: BTreeMap<String, Untold>,
     next: u64,
+    /// Copy files were written since [`Undo::trim`] last looked.
+    grew: bool,
+    /// Files whose announcement came after the write with a diff that can't say what was
+    /// there (by step, path lowercased): the step's end doesn't trust `oldText` null either.
+    unsure: HashSet<(String, Vec<String>)>,
 }
 
 impl Journal {
@@ -501,10 +742,14 @@ impl Journal {
             redone: HashSet::new(),
             untold: BTreeMap::new(),
             next: 0,
+            grew: false,
+            unsure: HashSet::new(),
         };
-        if let Ok(text) = fs::read_to_string(dir.join(JOURNAL)) {
-            for l in text.lines() {
-                if let Ok(v) = serde_json::from_str::<Value>(l) {
+        // Line by line as bytes: a line a crash cut (even inside a character) is skipped, and
+        // only that line.
+        if let Ok(bytes) = fs::read(dir.join(JOURNAL)) {
+            for l in bytes.split(|b| *b == b'\n') {
+                if let Ok(v) = serde_json::from_slice::<Value>(l) {
                     j.apply(&v);
                 }
             }
@@ -538,6 +783,7 @@ impl Journal {
                     after: None,
                     after_kept: false,
                     dropped: false,
+                    evicted: false,
                 });
             }
             "after" => {
@@ -551,6 +797,7 @@ impl Journal {
             "dropped" => {
                 if let Some(i) = at(self) {
                     self.copies[i].dropped = true;
+                    self.copies[i].evicted = v["why"] == "room";
                 }
             }
             kind @ ("undo" | "redo") => {
@@ -649,14 +896,47 @@ impl Journal {
 
     /// Drops copy `i`: its files go, and the journal says so.
     fn drop_copy(&mut self, i: usize) {
+        self.drop_as(i, false);
+    }
+
+    /// Drops copy `i`; `room`: to make room for newer copies (the step then says so).
+    fn drop_as(&mut self, i: usize, room: bool) {
         let seq = self.copies[i].seq;
-        if let Err(e) = self.write(json!({"kind": "dropped", "seq": seq})) {
+        let mut line = json!({"kind": "dropped", "seq": seq});
+        if room {
+            line["why"] = json!("room");
+        }
+        if let Err(e) = self.write(line) {
             log::info!("workbench: undo journal: {e}");
         }
         self.copies[i].dropped = true;
+        self.copies[i].evicted = room;
         for what in ["before", "after"] {
             let _ = fs::remove_file(self.file(seq, what));
         }
+    }
+
+    /// Drops every copy of the step copy `seq` belongs to, to make room: a step is kept whole
+    /// or not at all. The seqs dropped.
+    pub fn evict(&mut self, seq: u64) -> Vec<u64> {
+        let Some(tool) = self
+            .copies
+            .iter()
+            .find(|c| c.seq == seq && !c.dropped)
+            .map(|c| c.tool.clone())
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        while let Some(i) = self
+            .copies
+            .iter()
+            .position(|c| c.tool == tool && !c.dropped)
+        {
+            out.push(self.copies[i].seq);
+            self.drop_as(i, true);
+        }
+        out
     }
 
     /// The bytes the copies take now.
@@ -677,14 +957,15 @@ impl Journal {
             ));
         }
         while self.stored() + more > self.caps.conversation {
-            let Some(i) = self
+            let Some(seq) = self
                 .copies
                 .iter()
-                .position(|c| !c.dropped && c.tool != keep && c.stored() > 0)
+                .find(|c| !c.dropped && c.tool != keep && c.stored() > 0)
+                .map(|c| c.seq)
             else {
                 return Err(io::Error::new(io::ErrorKind::FileTooLarge, "no room"));
             };
-            self.drop_copy(i);
+            self.evict(seq);
         }
         Ok(())
     }
@@ -704,6 +985,7 @@ impl Journal {
             self.room(b.len() as u64, tool)?;
             self.ensure_dir()?;
             write_synced(&self.file(seq, "before"), b)?;
+            self.grew = true;
         }
         let line = json!({"kind": "copy", "seq": seq, "tool": tool, "path": path,
                           "source": source, "before": state});
@@ -721,6 +1003,7 @@ impl Journal {
             after: None,
             after_kept: false,
             dropped: false,
+            evicted: false,
         });
         Ok(())
     }
@@ -776,13 +1059,24 @@ impl Journal {
             Fetched::Failed(e) => return Err(e),
         };
         // Announced after the write: the copy would be Claude's edit. The diff says what was
-        // there, when it can.
+        // there only when it is the one diff of the file and has the old text: the adapter
+        // sends `oldText` null for an overwrite too, and an edit of several places as several
+        // diffs. Otherwise no copy; the step's end decides.
         if source == Source::Pending {
-            if let (Some(d), Some(cur)) = (diff_for(tool, path), bytes.as_deref()) {
-                if written_already(d, cur) {
-                    let before = from_diff(d, cur).ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "written before the copy")
-                    })?;
+            if let Some(cur) = bytes.as_deref() {
+                let diffs = diffs_for(tool, path);
+                if diffs.iter().any(|d| written_already(d, cur)) {
+                    let before = match diffs[..] {
+                        [d] if d.old_text.is_some() => from_diff(d, cur),
+                        _ => None,
+                    };
+                    let Some(before) = before else {
+                        self.unsure.insert((tool.id.clone(), lower(path)));
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "written before the copy; the step's end decides",
+                        ));
+                    };
                     return self.keep(&tool.id, path, before, Source::Diff);
                 }
             }
@@ -791,8 +1085,16 @@ impl Journal {
     }
 
     /// The step ended: completed, each file's mark as Claude left it (a copy from the diff
-    /// first, where none was taken); failed, its copies go.
+    /// first, where none was taken); failed, its copies go. The ending update carried the
+    /// step's final diffs.
     pub fn settled(&mut self, tool: &ToolCall) {
+        self.ended(tool, true);
+    }
+
+    /// [`Journal::settled`], where `fresh` says whether the ending update carried the step's
+    /// diffs. The adapter's final diff of an overwrite has the old text, and only a real new
+    /// file keeps `oldText` null; a diff left from the announcement doesn't tell them apart.
+    pub fn ended(&mut self, tool: &ToolCall, fresh: bool) {
         let mut paths: Vec<PathBuf> = if tool.kind.changes_files() {
             tool.paths().into_iter().map(PathBuf::from).collect()
         } else {
@@ -815,7 +1117,7 @@ impl Journal {
             }
             ToolStatus::Completed => {
                 for p in paths {
-                    if let Err(e) = self.mark(tool, &p) {
+                    if let Err(e) = self.mark(tool, &p, fresh) {
                         log::info!("workbench: no undo for {}: {e}", p.display());
                     }
                 }
@@ -824,7 +1126,7 @@ impl Journal {
         }
     }
 
-    fn mark(&mut self, tool: &ToolCall, path: &Path) -> io::Result<()> {
+    fn mark(&mut self, tool: &ToolCall, path: &Path, fresh: bool) -> io::Result<()> {
         let i = self.live_at(&tool.id, path);
         if i.is_some_and(|i| self.copies[i].after.is_some()) {
             return Ok(());
@@ -850,14 +1152,10 @@ impl Journal {
             }
         };
         let after = State::of(current.as_deref());
-        let diff = diff_for(tool, path);
         let i = match i {
-            // A copy equal to the file as written, while the diff says it changed, was taken
-            // too late: the diff is the better source.
-            Some(i)
-                if self.copies[i].before == after
-                    && diff.is_some_and(|d| d.old_text.as_deref() != Some(&d.new_text)) =>
-            {
+            // A copy equal to the file as written was taken too late (it is Claude's edit), or
+            // nothing changed: either way, an Undo would say it undid what it didn't.
+            Some(i) if self.copies[i].before == after => {
                 self.drop_copy(i);
                 None
             }
@@ -866,10 +1164,19 @@ impl Journal {
         let i = match i {
             Some(i) => i,
             None => {
-                let (Some(d), Some(cur)) = (diff, current.as_deref()) else {
-                    return Err(refuse("no copy and no diff to make one"));
+                let (Some(d), Some(cur)) = (diff_for(tool, path), current.as_deref()) else {
+                    return Err(refuse("no copy, and no one diff to make one"));
                 };
+                // Written before the announcement, with `oldText` null then and no final diff
+                // since: an overwrite looks the same as a new file, so no copy.
+                let key = (tool.id.clone(), lower(path));
+                if d.old_text.is_none() && !fresh && self.unsure.contains(&key) {
+                    return Err(refuse("written before the copy, and the diff can't say"));
+                }
                 let before = from_diff(d, cur).ok_or_else(|| refuse("the diff can't say"))?;
+                if State::of(before.as_deref()) == after {
+                    return Err(refuse("nothing changed"));
+                }
                 self.keep(&tool.id, path, before, Source::Diff)?;
                 self.copies.len() - 1
             }
@@ -890,6 +1197,28 @@ impl Journal {
                     .paths()
                     .iter()
                     .all(|p| copies.iter().any(|c| same_path(&c.path, Path::new(p)))))
+    }
+
+    /// Why `tool`'s step (of `paths`) has no copy, as far as Hideout can tell.
+    fn why(&self, tool: &str, paths: &[PathBuf]) -> Why {
+        if self.copies.iter().any(|c| c.tool == tool && c.evicted) {
+            return Why::Dropped;
+        }
+        for p in paths {
+            match inside(&self.folder, p) {
+                Err(Unsafe::Outside) => {
+                    return Why::Outside {
+                        folder: names(std::slice::from_ref(&self.folder)),
+                    }
+                }
+                Err(_) => return Why::Unknown,
+                Ok(()) => {}
+            }
+            if fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() > self.caps.file) {
+                return Why::TooBig;
+            }
+        }
+        Why::Unknown
     }
 
     /// The Undo rows of `thread`'s completed steps that changed files (or that have copies),
@@ -919,14 +1248,18 @@ impl Journal {
             };
             let copies = self.live(&tool.id);
             let mut paths: Vec<PathBuf> = copies.iter().map(|c| c.path.clone()).collect();
-            if paths.is_empty() && tool.kind.changes_files() {
-                paths = tool.paths().into_iter().map(PathBuf::from).collect();
+            if tool.kind.changes_files() {
+                for p in tool.paths() {
+                    if !paths.iter().any(|q| same_path(q, Path::new(&p))) {
+                        paths.push(PathBuf::from(p));
+                    }
+                }
             }
             if paths.is_empty() {
                 continue;
             }
             let state = if !self.complete(tool) {
-                StepState::NoCopy
+                StepState::NoCopy(self.why(&tool.id, &paths))
             } else if self.undone.contains(&tool.id) {
                 StepState::Undone {
                     created: copies.iter().all(|c| c.before == State::Absent),
@@ -944,6 +1277,7 @@ impl Journal {
                 StepView {
                     state,
                     name: names(&paths),
+                    files: paths.len(),
                     refusal: None,
                 },
             );
@@ -975,6 +1309,7 @@ impl Journal {
                 Fetched::Failed(e) => {
                     return Err(Refusal::WriteFailed {
                         redo,
+                        path: c.path.clone(),
                         reason: plain_reason(&e),
                     })
                 }
@@ -984,7 +1319,10 @@ impl Journal {
             };
             if state != want {
                 return Err(if state == State::Absent {
-                    Refusal::Gone { redo }
+                    Refusal::Gone {
+                        redo,
+                        path: c.path.clone(),
+                    }
                 } else {
                     drift()
                 });
@@ -994,18 +1332,41 @@ impl Journal {
         Ok(now)
     }
 
+    /// The bytes each of `copies` is to be written as (None: removed), from the copy files,
+    /// each checked against what was kept; read before anything is written.
+    fn sources(&self, copies: &[Copy], redo: bool) -> Result<Vec<Option<Vec<u8>>>, Refusal> {
+        let mut out = Vec::new();
+        for c in copies {
+            let (want, what) = if redo {
+                (c.after.clone().unwrap_or(State::Absent), "after")
+            } else {
+                (c.before.clone(), "before")
+            };
+            if want == State::Absent {
+                out.push(None);
+                continue;
+            }
+            match fs::read(self.file(c.seq, what)) {
+                Ok(b) if State::of(Some(&b)) == want => out.push(Some(b)),
+                _ => return Err(Refusal::CopyLost { redo }),
+            }
+        }
+        Ok(out)
+    }
+
     /// Undo of `tool`'s step: each file back to its copy, only where it still reads as Claude
     /// left it. Claude's version is kept for Redo first. False: it was undone already (a press
     /// on a page drawn before), and nothing was done.
     pub fn undo(&mut self, tool: &str) -> Result<bool, Refusal> {
         let copies: Vec<Copy> = self.live(tool).into_iter().cloned().collect();
         if copies.is_empty() || copies.iter().any(|c| c.after.is_none()) {
-            return Err(Refusal::Gone { redo: false });
+            return Err(Refusal::CopyLost { redo: false });
         }
         if self.undone.contains(tool) {
             return Ok(false);
         }
         let now = self.check(&copies, false, |c| c.after.clone())?;
+        let sources = self.sources(&copies, false)?;
         // Claude's version, for Redo: kept when there's room; without it, Undo still works.
         let mut kept = Vec::new();
         for (c, bytes) in copies.iter().zip(&now) {
@@ -1015,13 +1376,10 @@ impl Journal {
                 && write_synced(&self.file(c.seq, "after"), b).is_ok();
             if ok {
                 kept.push(c.seq);
+                self.grew = true;
             }
         }
-        let written = self.restore(&copies, false, |j, c| match c.before {
-            State::Absent => Ok(None),
-            State::File { .. } => fs::read(j.file(c.seq, "before")).map(Some),
-        });
-        if let Err(r) = written {
+        if let Err(r) = self.restore(&copies, false, &sources, &now) {
             // Nothing is undone in the journal; the kept files of a failed Undo go.
             for seq in kept {
                 let _ = fs::remove_file(self.file(seq, "after"));
@@ -1051,13 +1409,11 @@ impl Journal {
                 .iter()
                 .any(|c| !c.after_kept && !matches!(c.after, Some(State::Absent)))
         {
-            return Err(Refusal::Gone { redo: true });
+            return Err(Refusal::CopyLost { redo: true });
         }
-        self.check(&copies, true, |c| Some(c.before.clone()))?;
-        self.restore(&copies, true, |j, c| match c.after {
-            Some(State::File { .. }) => fs::read(j.file(c.seq, "after")).map(Some),
-            _ => Ok(None),
-        })?;
+        let now = self.check(&copies, true, |c| Some(c.before.clone()))?;
+        let sources = self.sources(&copies, true)?;
+        self.restore(&copies, true, &sources, &now)?;
         if let Err(e) = self.write(json!({"kind": "redo", "tool": tool})) {
             log::warn!("workbench: undo journal: {e}");
         }
@@ -1065,45 +1421,39 @@ impl Journal {
         Ok(true)
     }
 
-    /// Writes each file of `copies` as `bytes_of` says (None: removed), checked again just
-    /// before each write.
+    /// Writes each file of `copies` as `sources` says (None: removed), checked again just
+    /// before each write. When one can't be written, those written before it go back to
+    /// `now` (as they were), so a step is never left half restored.
     fn restore(
         &self,
         copies: &[Copy],
         redo: bool,
-        bytes_of: impl Fn(&Journal, &Copy) -> io::Result<Option<Vec<u8>>>,
+        sources: &[Option<Vec<u8>>],
+        now: &[Option<Vec<u8>>],
     ) -> Result<(), Refusal> {
-        let failed = |e: &io::Error| Refusal::WriteFailed {
-            redo,
-            reason: plain_reason(e),
-        };
-        for c in copies {
-            if inside(&self.folder, &c.path).is_err() {
-                return Err(Refusal::Drift {
+        for (k, c) in copies.iter().enumerate() {
+            let r = if inside(&self.folder, &c.path).is_err() {
+                Err(Refusal::Drift {
                     redo,
                     path: c.path.clone(),
-                });
-            }
-            let bytes = bytes_of(self, c).map_err(|e| failed(&e))?;
-            let r = match bytes {
-                Some(b) => {
-                    let want = if redo {
-                        c.after.clone().unwrap_or(State::Absent)
-                    } else {
-                        c.before.clone()
-                    };
-                    if State::of(Some(&b)) != want {
-                        // The kept copy isn't what was kept: never written.
-                        return Err(Refusal::Gone { redo });
+                })
+            } else {
+                put_or_remove(&self.folder, &c.path, sources[k].as_deref()).map_err(|e| {
+                    Refusal::WriteFailed {
+                        redo,
+                        path: c.path.clone(),
+                        reason: plain_reason(&e),
                     }
-                    put_file(&c.path, &b)
-                }
-                None => match fs::remove_file(&c.path) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                    r => r,
-                },
+                })
             };
-            r.map_err(|e| failed(&e))?;
+            if let Err(refusal) = r {
+                for (j, c) in copies.iter().enumerate().take(k).rev() {
+                    if let Err(e) = put_or_remove(&self.folder, &c.path, now[j].as_deref()) {
+                        log::warn!("workbench: undo: {} not put back: {e}", c.path.display());
+                    }
+                }
+                return Err(refusal);
+            }
         }
         Ok(())
     }
@@ -1225,6 +1575,77 @@ impl Undo {
             Err(e) => Err(e),
             Ok(m) if is_link(&m) => fs::remove_dir(&dir),
             Ok(_) => fs::remove_dir_all(&dir),
+        }
+    }
+
+    /// Keeps all conversations' copies within [`Caps::store`]: after copies were written, the
+    /// copy files under the undo folder are counted, and past the cap the steps of the oldest
+    /// files are dropped whole, across conversations, until it fits. Their steps then say the
+    /// copy was dropped for room.
+    pub fn trim(&mut self) {
+        let grew = self
+            .open
+            .values_mut()
+            .fold(false, |g, j| std::mem::take(&mut j.grew) | g);
+        if !grew {
+            return;
+        }
+        // (modified, size, conversation, seq) of every copy file.
+        let mut files = Vec::new();
+        let Ok(dirs) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for d in dirs.flatten() {
+            let id = d.file_name().to_string_lossy().to_string();
+            if !crate::store::id_ok(&id) || !d.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Ok(inner) = fs::read_dir(d.path()) else {
+                continue;
+            };
+            for f in inner.flatten() {
+                let name = f.file_name().to_string_lossy().to_string();
+                let Some((seq, what)) = name.split_once('.') else {
+                    continue;
+                };
+                let (Ok(seq), true) = (seq.parse::<u64>(), matches!(what, "before" | "after"))
+                else {
+                    continue;
+                };
+                let Ok(m) = f.metadata() else { continue };
+                if !m.is_file() {
+                    continue;
+                }
+                let at = m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                files.push((at, m.len(), id.clone(), seq));
+            }
+        }
+        let mut total: u64 = files.iter().map(|f| f.1).sum();
+        if total <= self.caps.store {
+            return;
+        }
+        files.sort();
+        let mut gone: HashSet<(String, u64)> = HashSet::new();
+        for (_, _, id, seq) in &files {
+            if total <= self.caps.store {
+                break;
+            }
+            if gone.contains(&(id.clone(), *seq)) {
+                continue;
+            }
+            let dropped = match self.open.get_mut(id) {
+                Some(j) => j.evict(*seq),
+                // Not open: its folder doesn't matter for dropping copies.
+                None => Journal::open(&self.dir(id), Path::new(""), self.caps).evict(*seq),
+            };
+            for s in dropped {
+                gone.insert((id.clone(), s));
+            }
+            total = files
+                .iter()
+                .filter(|f| !gone.contains(&(f.2.clone(), f.3)))
+                .map(|f| f.1)
+                .sum();
         }
     }
 }
@@ -1379,7 +1800,7 @@ mod tests {
             j.settled(t);
         }
         assert_eq!(j.source("ta", &a), Some(Source::Diff));
-        assert_eq!(state(&j, &tc), StepState::NoCopy);
+        assert_eq!(state(&j, &tc), StepState::NoCopy(Why::Unknown));
         j.undo("ta").unwrap();
         j.undo("tb").unwrap();
         assert_eq!(fs::read_to_string(&a).unwrap(), "old whole\n");
@@ -1454,7 +1875,13 @@ mod tests {
             })
         );
         assert_eq!(fs::read_to_string(&a).unwrap(), "A, by hand\n", "untouched");
-        assert_eq!(j.undo("tb"), Err(Refusal::Gone { redo: false }));
+        assert_eq!(
+            j.undo("tb"),
+            Err(Refusal::Gone {
+                redo: false,
+                path: b.clone()
+            })
+        );
         assert_eq!(state(&j, &ta), StepState::Ready);
         assert!(j.note().is_none(), "nothing was undone");
     }
@@ -1526,7 +1953,7 @@ mod tests {
             let t = tool(&format!("t{n}"), p, None, "x", ToolStatus::Pending);
             j.before(&t, Source::Card);
             assert_eq!(j.source(&t.id, p), None, "{}", p.display());
-            assert_eq!(state(&j, &t), StepState::NoCopy);
+            assert!(matches!(state(&j, &t), StepState::NoCopy(_)));
         }
         #[cfg(windows)]
         {
@@ -1547,6 +1974,7 @@ mod tests {
         let caps = Caps {
             file: 10,
             conversation: 25,
+            store: STORE_CAP,
         };
         let mut j = Journal::open(&w.undo, &w.den, caps);
         let big = w.den.join("big.txt");
@@ -1568,6 +1996,219 @@ mod tests {
         );
         assert!(j.source("t2", &w.den.join("2.txt")).is_some());
         assert!(!w.undo.join("0.before").exists());
+        let mut t0 = tool(
+            "t0",
+            &w.den.join("0.txt"),
+            Some("0"),
+            "1",
+            ToolStatus::Completed,
+        );
+        t0.diffs.clear();
+        t0.locations = vec![w.den.join("0.txt").display().to_string()];
+        assert_eq!(
+            state(&j, &t0),
+            StepState::NoCopy(Why::Dropped),
+            "it says why"
+        );
+    }
+
+    /// Past the store's cap, the oldest steps' copies go, across conversations.
+    #[test]
+    fn all_conversations_keep_to_the_store_cap() {
+        let w = world("store-cap");
+        let root = w.undo.parent().unwrap().to_path_buf();
+        let caps = Caps {
+            file: 10,
+            conversation: 100,
+            store: 25,
+        };
+        let mut u = Undo::with_caps(root.clone(), caps);
+        let ids = ["1".repeat(32), "2".repeat(32), "3".repeat(32)];
+        for (n, id) in ids.iter().enumerate() {
+            let f = w.den.join(format!("{n}.txt"));
+            fs::write(&f, "0123456789").unwrap();
+            let t = tool(&format!("t{n}"), &f, Some("0"), "1", ToolStatus::Pending);
+            u.journal(id, &w.den).unwrap().before(&t, Source::Card);
+            u.trim();
+        }
+        assert!(
+            !root.join(&ids[0]).join("0.before").exists(),
+            "the oldest went"
+        );
+        assert!(root.join(&ids[2]).join("0.before").exists());
+        let f0 = w.den.join("0.txt");
+        assert_eq!(u.journal(&ids[0], &w.den).unwrap().source("t0", &f0), None);
+        // Read back after a restart, it still says why.
+        let j = Journal::open(&root.join(&ids[0]), &w.den, caps);
+        assert!(j.copies.iter().all(|c| c.evicted));
+    }
+
+    /// The adapter sends an overwrite's first diff with `oldText` null: announced after the
+    /// write, that is no copy (never "Claude had created it"), and the end decides.
+    #[test]
+    fn a_late_overwrite_with_no_old_text_is_never_taken_for_a_new_file() {
+        let w = world("overwrite");
+        let f = w.den.join("notes.txt");
+        fs::write(&f, "Claude's\n").unwrap();
+        let mut j = journal(&w);
+        let t = tool("t1", &f, None, "Claude's\n", ToolStatus::Pending);
+        j.before(&t, Source::Pending);
+        assert_eq!(j.source("t1", &f), None, "no copy from oldText null");
+        let mut end = t.clone();
+        end.status = ToolStatus::Completed;
+        j.ended(&end, false);
+        assert_eq!(state(&j, &end), StepState::NoCopy(Why::Unknown));
+        assert_eq!(j.undo("t1"), Err(Refusal::CopyLost { redo: false }));
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            "Claude's\n",
+            "the file stays"
+        );
+        // The end's diff with the old text decides.
+        let mut j = Journal::open(&w.undo.join("b"), &w.den, Caps::default());
+        let t = tool("t2", &f, None, "Claude's\n", ToolStatus::Pending);
+        j.before(&t, Source::Pending);
+        let end = tool(
+            "t2",
+            &f,
+            Some("the user's\n"),
+            "Claude's\n",
+            ToolStatus::Completed,
+        );
+        j.settled(&end);
+        j.undo("t2").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "the user's\n");
+    }
+
+    /// An edit of several places ends with one diff per place: none is reversed alone.
+    #[test]
+    fn a_diff_of_several_places_makes_no_copy() {
+        let w = world("hunks");
+        let f = w.den.join("a.txt");
+        fs::write(&f, "a\nNEW1\nb\nc\nNEW2\nd\n").unwrap();
+        let mut j = journal(&w);
+        let mut t = tool(
+            "t1",
+            &f,
+            Some("a\nOLD1\nb"),
+            "a\nNEW1\nb",
+            ToolStatus::Completed,
+        );
+        t.diffs.push(Diff {
+            path: f.display().to_string(),
+            old_text: Some("c\nOLD2\nd".into()),
+            new_text: "c\nNEW2\nd".into(),
+        });
+        j.settled(&t);
+        assert_eq!(j.source("t1", &f), None);
+        assert_eq!(state(&j, &t), StepState::NoCopy(Why::Unknown));
+        // Announced after the write, the same.
+        let mut p = t.clone();
+        p.id = "t2".into();
+        p.status = ToolStatus::Pending;
+        j.before(&p, Source::Pending);
+        assert_eq!(j.source("t2", &f), None);
+    }
+
+    /// A copy equal to the file as written (late, with no diff at the end) is no Undo.
+    #[test]
+    fn a_copy_equal_to_the_written_file_is_no_undo() {
+        let w = world("same");
+        let f = w.den.join("big.txt");
+        fs::write(&f, "Claude's\n").unwrap();
+        let mut j = journal(&w);
+        let mut t = tool("t1", &f, None, "x", ToolStatus::Pending);
+        t.diffs.clear();
+        t.locations = vec![f.display().to_string()];
+        j.before(&t, Source::Pending);
+        assert_eq!(j.source("t1", &f), Some(Source::Pending));
+        t.status = ToolStatus::Completed;
+        j.settled(&t);
+        assert_eq!(j.source("t1", &f), None);
+        assert_eq!(state(&j, &t), StepState::NoCopy(Why::Unknown));
+    }
+
+    /// A step of two files whose second can't be written: the first is put back as Claude
+    /// left it, and the refusal names the second.
+    #[cfg(windows)]
+    #[test]
+    fn a_step_of_two_files_is_never_left_half_undone() {
+        let w = world("half");
+        let (a, b) = (w.den.join("a.txt"), w.den.join("b.txt"));
+        fs::write(&a, "a1\n").unwrap();
+        fs::write(&b, "b1\n").unwrap();
+        let mut j = journal(&w);
+        let mut t = tool("t1", &a, Some("a1\n"), "a2\n", ToolStatus::Pending);
+        t.diffs.push(Diff {
+            path: b.display().to_string(),
+            old_text: Some("b1\n".into()),
+            new_text: "b2\n".into(),
+        });
+        j.before(&t, Source::Card);
+        fs::write(&a, "a2\n").unwrap();
+        fs::write(&b, "b2\n").unwrap();
+        t.status = ToolStatus::Completed;
+        j.settled(&t);
+        assert_eq!(state(&j, &t), StepState::Ready);
+        let ro = |on: bool| {
+            let mut perm = fs::metadata(&b).unwrap().permissions();
+            perm.set_readonly(on);
+            fs::set_permissions(&b, perm).unwrap();
+        };
+        ro(true);
+        let r = j.undo("t1");
+        ro(false);
+        assert_eq!(
+            r,
+            Err(Refusal::WriteFailed {
+                redo: false,
+                path: b.clone(),
+                reason: Reason::Denied
+            })
+        );
+        assert_eq!(fs::read_to_string(&a).unwrap(), "a2\n", "put back");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "b2\n");
+        j.undo("t1").unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "a1\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "b1\n");
+        assert_eq!(
+            j.view(&thread_of(&[t]))["t1"].files,
+            2,
+            "the words' verbs follow it"
+        );
+    }
+
+    /// A line a crash cut inside a character skips that line only.
+    #[test]
+    fn a_cut_line_in_the_journal_skips_only_that_line() {
+        let w = world("cut");
+        let f = w.den.join("Bücher.txt");
+        fs::write(&f, "one\n").unwrap();
+        let mut t = tool("t1", &f, Some("one\n"), "two\n", ToolStatus::Pending);
+        {
+            let mut j = journal(&w);
+            j.before(&t, Source::Card);
+        }
+        // A cut line: the copy line again, torn inside "ü".
+        let path = w.undo.join(JOURNAL);
+        let line = fs::read(&path).unwrap();
+        let at = line.windows(2).position(|x| x == "ü".as_bytes()).unwrap() + 1;
+        let mut bytes = line.clone();
+        bytes.extend_from_slice(&line[..at]);
+        fs::write(&path, bytes).unwrap();
+        let mut j = journal(&w);
+        assert_eq!(
+            j.source("t1", &f),
+            Some(Source::Card),
+            "the line before stays"
+        );
+        fs::write(&f, "two\n").unwrap();
+        t.status = ToolStatus::Completed;
+        j.settled(&t);
+        let mut j = journal(&w);
+        j.undo("t1").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "one\n");
+        assert_eq!(j.next, 1, "the next copy doesn't overwrite 0.before");
     }
 
     #[test]
