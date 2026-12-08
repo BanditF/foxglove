@@ -305,7 +305,11 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir()
+        // Next to the test binary, inside the target folder.
+        let exe = std::env::current_exe().unwrap();
+        let d = exe
+            .parent()
+            .unwrap()
             .join("hideout-acp-forget")
             .join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

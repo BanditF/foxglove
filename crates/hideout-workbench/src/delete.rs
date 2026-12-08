@@ -52,7 +52,11 @@ mod tests {
 
     #[test]
     fn the_last_conversation_on_a_folder_takes_its_project_folder() {
-        let d = std::env::temp_dir()
+        // Next to the test binary, inside the target folder.
+        let d = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
             .join("hideout-workbench-delete")
             .join(std::process::id().to_string());
         let _ = std::fs::remove_dir_all(&d);
