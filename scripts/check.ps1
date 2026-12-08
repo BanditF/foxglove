@@ -173,6 +173,16 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
                 cargo test --workspace
             }
         }
+        # The Workbench's ACP client (step 3) is its own workspace (its ACP crate turns on
+        # serde_json's preserve_order; see the root Cargo.toml): format, licences and advisories with
+        # the root deny.toml, clippy and its window-free tests (the fake ACP agent, hidden, in a job).
+        Step 'workbench: ACP client' {
+            $acp = '--manifest-path', 'crates/hideout-acp/Cargo.toml'
+            cargo fmt @acp --all --check
+            if (!$LASTEXITCODE) { cargo deny --log-level error @acp --config deny.toml check }
+            if (!$LASTEXITCODE) { cargo clippy @acp --all-targets -- -D warnings }
+            if (!$LASTEXITCODE) { cargo test @acp }
+        }
         # The catalog signer (#785) is behind a feature the app never turns on.
         Step 'plugin-trust signer' { cargo clippy -p foxglove-plugin-trust --features sign --all-targets -- -D warnings; if (!$LASTEXITCODE) { cargo test -p foxglove-plugin-trust --features sign } }
         Step 'foxglove-link without hidapi' { cargo build -p foxglove-link --no-default-features }

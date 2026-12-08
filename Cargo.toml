@@ -4,7 +4,10 @@ resolver = "2"
 members = ["crates/*", "examples/hideout-module-rust", "examples/hideout-room-map"]
 # The app keeps its own workspace and lockfile, as upstream KeyPeek has them, so pulling
 # from srwi/keypeek stays clean. Build it with --manifest-path app/Cargo.toml.
-exclude = ["app", "vendor"]
+# The Workbench's ACP client (crates/hideout-acp) is its own workspace too: the ACP crate turns on
+# serde_json's `preserve_order`, and in one workspace that would reorder every crate's JSON output
+# (schema and panel vectors). Build it with --manifest-path crates/hideout-acp/Cargo.toml.
+exclude = ["app", "vendor", "crates/hideout-acp"]
 
 # Hideout (#1381): two minimal vendored patches so AccessKit can be on in the hub without the
 # window-creation panic (Windows' atom table full) and for every window, not only the root.

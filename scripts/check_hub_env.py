@@ -52,6 +52,12 @@ OPEN = {
         'a test probe writing the names of its own variables to the file it was told; acts on none',
     ('crates/hideout-supervisor/src/bin/ac_probe.rs', 'report'):
         'a test probe writing the names of its own variables to the file it was told; acts on none',
+    ('crates/hideout-acp/src/env.rs', 'from_process'):
+        "copies only the fixed WINDOWS_VARS list into an ACP engine's block; reads no switch",
+    ('crates/hideout-acp/src/bin/fake_acp.rs', 'key_values'):
+        "the test-only fake ACP agent echoing its own *_KEY values for the key canary test; acts on none",
+    ('crates/hideout-acp/src/bin/fake_acp.rs', 'echo_env'):
+        "the test-only fake ACP agent writing its own variable names to stderr for the canary test",
     ('crates/hideout/src/find_installed.rs', 'env'):
         'system folder variables for finding installed programs; no switch',
 }
