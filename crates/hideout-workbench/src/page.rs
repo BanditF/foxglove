@@ -30,6 +30,18 @@ pub(crate) fn label(id: impl Into<String>, text: impl Into<String>) -> Value {
     node("label", id, json!({"text": text.into()}))
 }
 
+/// A heading: the hub has no heading prop on a label, so it is one line of the safe markdown
+/// subset (§5.2), `#` for a page's own title and `##` for a section; its words are said as
+/// written, without the marks.
+pub fn heading(id: impl Into<String>, level: usize, text: &str) -> Value {
+    let marks = "#".repeat(level.clamp(1, 3));
+    node(
+        "markdown",
+        id,
+        json!({"text": format!("{marks} {}", visible::one_line(text))}),
+    )
+}
+
 pub(crate) fn toned(id: impl Into<String>, text: impl Into<String>, tone: &str) -> Value {
     node("label", id, json!({"text": text.into(), "tone": tone}))
 }
@@ -54,10 +66,17 @@ pub const STATUS: &str = "wb-state";
 pub fn status(c: &Conversation) -> (String, &'static str) {
     let waiting = c.thread.waiting();
     match c.phase {
+        Phase::Starting if c.waiting_room => (live_limit_words(), "attention"),
         Phase::Starting => match &c.preparing {
             Some(step) => (step.clone(), "active"),
             None => (format!("Starting {}…", c.engine), "active"),
         },
+        // Under a refused start or a failure with no engine left, "Ready" (or "Closed to save
+        // memory") would contradict the line above it (review 1761 S8): nothing runs, and the
+        // line says what to do.
+        Phase::Ready | Phase::Closed if !c.engine_live && last_failed(c) => {
+            ("Not running".into(), "off")
+        }
         Phase::Closed => (
             "Closed to save memory. Send a message to pick it up again.".into(),
             "off",
@@ -73,6 +92,40 @@ pub fn status(c: &Conversation) -> (String, &'static str) {
         // Muted: right under a failure, a green "Ready" would read as "all good".
         Phase::Ready => ("Ready".into(), "off"),
     }
+}
+
+/// The live limit's words (plan A3 §4.2 M): the message is kept and waits for room.
+pub fn live_limit_words() -> String {
+    format!(
+        "{} conversations are working. Your message is kept; it sends when one finishes, or \
+         press Stop on one.",
+        hideout_acp::lifecycle::MAX_LIVE
+    )
+}
+
+/// The last turn ended with a failure (its line and Retry are on the page).
+fn last_failed(c: &Conversation) -> bool {
+    matches!(
+        c.thread.turns.last().and_then(|t| t.end.as_ref()),
+        Some(TurnEnd::Failed(_))
+    )
+}
+
+/// A turn Hideout closed during (the app or the PC stopped mid-reply, plan A3 §4.2 K).
+fn interrupted(end: Option<&TurnEnd>) -> bool {
+    matches!(end, Some(TurnEnd::Stopped(r)) if r == hideout_acp::model::INTERRUPTED)
+}
+
+/// The words under a turn Hideout closed during.
+pub const INTERRUPTED_WORDS: &str =
+    "Hideout closed during this reply. Send a message to continue. The conversation is kept.";
+
+/// A card's words when Hideout closed before the user answered it.
+pub fn closed_before_answer(engine: &str) -> String {
+    format!(
+        "Hideout closed before you answered, so {engine} was told no. Send your message again \
+         to have {engine} ask again."
+    )
 }
 
 /// Thousands with commas: 262144 -> "262,144".
@@ -179,9 +232,11 @@ pub fn failure_words(f: &Failure, engine: &str) -> String {
             "{engine} stopped during this reply. Press Retry to pick up the conversation; \
              nothing was lost."
         ),
+        // Plan A3 §4.2 K: resume and load both refused. "Continue with the transcript
+        // attached" waits for step 4; until then the words point at a new conversation.
         Failure::ResumeRefused => format!(
-            "{engine} couldn't pick this conversation up. Press New from here to continue with \
-             the transcript attached."
+            "{engine} couldn't pick this conversation up. Start a new conversation in this \
+             folder to go on; this one stays here to read."
         ),
         Failure::ModeNotSet => format!(
             "{engine} couldn't switch this conversation to ask before it acts, so your message \
@@ -353,7 +408,7 @@ fn file_name(shown: &str) -> String {
 
 /// A card (plan §2.4), drawn from the approval's display accessors, with its buttons while it
 /// waits and its outcome after.
-fn card(id: &str, a: &Approval, answer: Option<&Answer>, c: &Conversation) -> Value {
+fn card(id: &str, a: &Approval, answer: Option<&Answer>, closed: bool, c: &Conversation) -> Value {
     let t = &a.tool;
     let mut kids = vec![label(format!("{id}-title"), step_words(t))];
     match a.card() {
@@ -442,6 +497,13 @@ fn card(id: &str, a: &Approval, answer: Option<&Answer>, c: &Conversation) -> Va
                 format!("You chose {chosen}."),
             ));
         }
+        Some(Answer::Cancelled) if closed => {
+            kids.push(toned(
+                format!("{id}-answer"),
+                closed_before_answer(&c.engine),
+                "attention",
+            ));
+        }
         Some(Answer::Cancelled) => {
             kids.push(label(
                 format!("{id}-answer"),
@@ -520,8 +582,22 @@ fn header(c: &Conversation) -> Vec<Value> {
 
 /// The conversation's page.
 pub fn page(c: &Conversation) -> Value {
+    page_from(c, 0)
+}
+
+/// The words in place of the turns a long conversation's page leaves out.
+pub const EARLIER: &str = "Earlier messages aren't shown here to keep the page quick. They are \
+                           kept in the conversation.";
+
+/// The conversation's page from turn `first` on (a long conversation's page stays under the
+/// hub's caps). Nodes keep their turn's own number, so a card's buttons mean the same card
+/// whichever turns are drawn.
+pub fn page_from(c: &Conversation, first: usize) -> Value {
     let mut kids = header(c);
-    for (n, turn) in c.thread.turns.iter().enumerate() {
+    if first > 0 {
+        kids.push(toned("wb-earlier", EARLIER, "off"));
+    }
+    for (n, turn) in c.thread.turns.iter().enumerate().skip(first) {
         let p = format!("t{n}");
         kids.push(label(format!("{p}-who"), "You"));
         kids.push(node(
@@ -530,6 +606,7 @@ pub fn page(c: &Conversation) -> Value {
             json!({"text": visible::cut(&visible::visible(&turn.user, true), SHOWN_REPLY)}),
         ));
         let mut said = false;
+        let closed = interrupted(turn.end.as_ref());
         for (i, item) in turn.items.iter().enumerate() {
             let id = format!("{p}-{i}");
             match item {
@@ -545,22 +622,31 @@ pub fn page(c: &Conversation) -> Value {
                 Item::Tool(t) => kids.push(label(id, step_words(t))),
                 Item::Plan(entries) => kids.push(plan_block(&id, entries)),
                 Item::Approval { approval, answer } => {
-                    kids.push(card(&id, approval, answer.as_ref(), c))
+                    kids.push(card(&id, approval, answer.as_ref(), closed, c))
                 }
                 Item::Mode(m) => kids.push(label(id, format!("Mode: {}", c.mode_name(m)))),
             }
         }
         if let Some(TurnEnd::Failed(f)) = &turn.end {
+            let mut lines = vec![toned(
+                format!("{p}-why"),
+                failure_words(f, &c.engine),
+                "attention",
+            )];
+            // Retry can't pick up a conversation the engine refused to resume: the words say
+            // to start a new one instead.
+            if *f != Failure::ResumeRefused {
+                lines.push(with_children(
+                    node("row", format!("{p}-failed-buttons"), json!({})),
+                    vec![button(format!("{p}-retry"), "Retry")],
+                ));
+            }
             kids.push(with_children(
                 node("column", format!("{p}-failed"), json!({})),
-                vec![
-                    toned(format!("{p}-why"), failure_words(f, &c.engine), "attention"),
-                    with_children(
-                        node("row", format!("{p}-failed-buttons"), json!({})),
-                        vec![button(format!("{p}-retry"), "Retry")],
-                    ),
-                ],
+                lines,
             ));
+        } else if closed {
+            kids.push(toned(format!("{p}-closed"), INTERRUPTED_WORDS, "attention"));
         }
     }
     kids.extend(notice(c));
@@ -584,7 +670,9 @@ pub fn page(c: &Conversation) -> Value {
         composer["send"] = json!("Send");
     }
     kids.push(node("text_input", "wb-composer", composer));
-    if c.phase == Phase::Working {
+    // Stop also while starting: the local route's preparation (the GPU lock, a load) can take
+    // minutes, and a Stop then loads nothing more (review 1761 S5).
+    if matches!(c.phase, Phase::Working | Phase::Starting) {
         kids.push(with_children(
             node("row", "wb-buttons", json!({})),
             vec![button("wb-stop", "Stop")],

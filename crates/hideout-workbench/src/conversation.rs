@@ -107,6 +107,11 @@ pub struct Conversation {
     /// A quiet line about how the route served this conversation (the local route's fallback
     /// model: "{fallback} is loaded instead of {model}: {reason}.").
     pub route_note: Option<String>,
+    /// An engine runs for this conversation now (the Workbench service sets it). With none, a
+    /// turn that failed leaves the status at "Not running" rather than "Ready".
+    pub engine_live: bool,
+    /// The message waits for room: as many engines as may live are working (plan A3 §4.2 M).
+    pub waiting_room: bool,
     /// Held card ticket -> its tool call id.
     tickets: HashMap<u64, String>,
 }
@@ -128,6 +133,8 @@ impl Conversation {
             card_limit: hideout_acp::Limits::default().permission,
             preparing: None,
             route_note: None,
+            engine_live: false,
+            waiting_room: false,
             tickets: HashMap::new(),
         }
     }

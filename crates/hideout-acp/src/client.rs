@@ -691,21 +691,36 @@ impl Engine {
             .is_some_and(|s| s.mode.may_prompt())
     }
 
-    /// Picks an existing session up: `session/resume` when offered (no replay), else
-    /// `session/load` (replays as events first), else [`Failure::ResumeRefused`]. Both carry
-    /// the spec's `_meta` and the project notes, as `session/new` does.
+    /// Picks an existing session up: `session/resume` when offered (no replay); when it isn't
+    /// offered or the engine refuses it, `session/load` (replays as events first, before its
+    /// answer); else [`Failure::ResumeRefused`]. Both carry the spec's `_meta` and the project
+    /// notes, as `session/new` does.
     pub fn resume(&self, session: &str, cwd: &Path) -> Result<Opened, Failure> {
+        if self.info.resume {
+            match self.open_existing(Method::ResumeSession, false, session, cwd) {
+                Err(Failure::ResumeRefused) if self.info.load => {
+                    log::info!("acp: the engine refused to resume; loading the session instead");
+                }
+                r => return r,
+            }
+        }
+        if self.info.load {
+            return self.open_existing(Method::LoadSession, true, session, cwd);
+        }
+        Err(Failure::ResumeRefused)
+    }
+
+    fn open_existing(
+        &self,
+        method: Method,
+        replayed: bool,
+        session: &str,
+        cwd: &Path,
+    ) -> Result<Opened, Failure> {
         let params = self.session_params(
             json!({"sessionId": session, "cwd": cwd, "mcpServers": []}),
             cwd,
         );
-        let (method, replayed) = if self.info.resume {
-            (Method::ResumeSession, false)
-        } else if self.info.load {
-            (Method::LoadSession, true)
-        } else {
-            return Err(Failure::ResumeRefused);
-        };
         // Marked unsafe and the resume queued under one lock: a prompt checked before this
         // is on the wire before the resume, one checked after is refused.
         let answer = {

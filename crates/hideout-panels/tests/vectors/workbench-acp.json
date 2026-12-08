@@ -641,6 +641,21 @@
             "hint": "Message Claude",
             "send": "Send"
           }
+        },
+        {
+          "type": "row",
+          "id": "wb-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-stop",
+              "props": {
+                "label": "Stop",
+                "focus_after": "wb-state"
+              }
+            }
+          ]
         }
       ]
     },
@@ -1882,7 +1897,7 @@
           "id": "wb-state",
           "props": {
             "label": "Claude",
-            "value": "Ready",
+            "value": "Not running",
             "tone": "off",
             "live": true
           }

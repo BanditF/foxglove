@@ -1,0 +1,834 @@
+//! Live conversations (A3 S3) driven whole through the app, window-free and mock-only: the fake
+//! ACP agent (`hideout-fake-acp`, built by hideout-acp, a pinned copy in a scratch install
+//! folder, hidden in its own job), a recorded machine for the local route (no server, no tool,
+//! no GPU), the engine probe's (A0) real turns, isolated stores in scratch folders next to the
+//! test binary (never %TEMP%).
+//!
+//! What must hold:
+//! - Send writes the message, then starts the engine off the page's thread; the session is in
+//!   the index and the transcript (`opened`) before the first update; every event the engine
+//!   sends is a transcript line, in order; the row says Working, then nothing.
+//! - A card waits with its buttons and says "Waits for you" on the row; the answer is on the
+//!   disk before the engine hears it; Allow goes on, Deny goes on, Stop answers no.
+//! - Stop while working ends the reply; the page has no Stop after it.
+//! - A key in Hideout's own environment never reaches the engine, the page or the transcript.
+//! - After a restart a conversation reads from its transcript as it was drawn live (the A0
+//!   turns too); a reply that was running ends once as "Hideout closed during this reply", with
+//!   its card answered no; Send resumes, else loads (without its replay twice), else says to
+//!   start a new conversation, with no Retry.
+//! - Past the live limit a message waits for room and says so; it starts when room is made.
+//! - The Mode chip sets the mode, writes it, and keeps it in the index.
+//! - The gaming reservation closes idle engines and unloads only what the route loaded.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use foxglove_plugin::hideout::Session;
+use hideout_acp::engine::FilePin;
+use hideout_acp::model::{Item, TurnEnd, INTERRUPTED};
+use hideout_acp::scenario::{from_transcript, RpcError, Scenario, Step};
+use hideout_acp::{EngineSpec, Lifecycle, Limits};
+use hideout_workbench::conversation::Phase;
+use hideout_workbench::live::Setup;
+use hideout_workbench::page::{closed_before_answer, INTERRUPTED_WORDS};
+use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, Ran};
+use hideout_workbench::service::{self, Engine, Service, PANEL};
+use hideout_workbench::store::Store;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+const WAIT: Duration = Duration::from_secs(30);
+const MODEL: &str = "qwen/qwen4-35b-a3b";
+const FAKE: &str = "hideout-fake-acp.exe";
+const CANARY: &str = "sk-ant-canary-0451";
+const A0_S1: &str = include_str!("../../hideout-acp/tests/a0/acp-s1.jsonl");
+
+// ---------------------------------------------------------------------------------------------
+// The machine the local route acts on: one server with the route's model, a tool that loads and
+// unloads, and no GPU lock held. Thread-safe: the app calls it from its own threads.
+
+struct Fake {
+    models: Mutex<Vec<Value>>,
+    runs: Mutex<Vec<Vec<String>>>,
+    ran: Condvar,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake {
+            models: Mutex::new(vec![json!({"key": MODEL, "size_bytes": 21u64 << 30,
+                                          "loaded_instances": []})]),
+            runs: Mutex::new(vec![]),
+            ran: Condvar::new(),
+        }
+    }
+
+    fn runs(&self) -> Vec<Vec<String>> {
+        self.runs.lock().unwrap().clone()
+    }
+
+    /// Waits (bounded) until a run starting with `verb` was made.
+    fn wait_for(&self, verb: &str) -> bool {
+        let runs = self.runs.lock().unwrap();
+        let (runs, _) = self
+            .ran
+            .wait_timeout_while(runs, WAIT, |r| {
+                !r.iter()
+                    .any(|x| x.first().map(String::as_str) == Some(verb))
+            })
+            .unwrap();
+        runs.iter()
+            .any(|x| x.first().map(String::as_str) == Some(verb))
+    }
+}
+
+impl Machine for Fake {
+    fn list(&self, _: Duration) -> Option<Value> {
+        Some(json!({"models": self.models.lock().unwrap().clone()}))
+    }
+    fn tool_present(&self) -> bool {
+        true
+    }
+    fn run_tool(&self, args: &[String], _: Duration) -> Ran {
+        let mut models = self.models.lock().unwrap();
+        match args.first().map(String::as_str) {
+            Some("load") => {
+                let at = args.iter().position(|a| a == "--identifier").unwrap();
+                for m in models.iter_mut() {
+                    if m["key"] == args[1].as_str() {
+                        m["loaded_instances"] = json!([{"id": args[at + 1],
+                            "config": {"context_length": 262_144}}]);
+                    }
+                }
+            }
+            Some("unload") => {
+                for m in models.iter_mut() {
+                    if let Some(a) = m["loaded_instances"].as_array_mut() {
+                        a.retain(|i| i["id"] != args[1].as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
+        drop(models);
+        self.runs.lock().unwrap().push(args.to_vec());
+        self.ran.notify_all();
+        Ran::Exited(0)
+    }
+    fn free_vram_mib(&self) -> Option<u64> {
+        Some(30_000)
+    }
+    fn reserved_file(&self) -> bool {
+        false
+    }
+    fn lock(&self, _: &str, _: Duration, _: &mut dyn FnMut()) -> Option<Held> {
+        Some(Held::new(()))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The world: a scratch root with the store, a folder to work in, the fake agent's install.
+
+struct World {
+    root: PathBuf,
+    data: PathBuf,
+    den: PathBuf,
+    spec: EngineSpec,
+    install: PathBuf,
+    machine: Arc<Fake>,
+}
+
+/// A scratch folder next to the test binary, inside the target folder (never %TEMP%).
+fn scratch(name: &str) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().join(format!(
+        "hideout-workbench-live-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The fake agent hideout-acp builds (`cargo test --workspace` builds it before the tests).
+fn fake_exe() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let debug = exe.parent().unwrap().parent().unwrap();
+    let fake = debug.join(FAKE);
+    assert!(
+        fake.is_file(),
+        "{} isn't built: run the workspace's tests (cargo test --workspace) or build hideout-acp \
+         first",
+        fake.display()
+    );
+    fake
+}
+
+fn world(name: &str) -> World {
+    let root = scratch(name);
+    let (data, den, install) = (
+        root.join("data"),
+        root.join("fox den"),
+        root.join("install"),
+    );
+    for d in [&data, &den, &install] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let bytes = std::fs::read(fake_exe()).unwrap();
+    std::fs::write(install.join(FAKE), &bytes).unwrap();
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let claude = hideout_acp::claude_agent();
+    let mut env = BTreeMap::new();
+    env.insert("CLAUDE_AGENT_ACP_PROTOCOL".to_string(), "v1".to_string());
+    let spec = EngineSpec {
+        id: claude.id.clone(),
+        name: claude.name.clone(),
+        version: claude.version.clone(),
+        program: FAKE.into(),
+        args: vec![],
+        env,
+        key_var: claude.key_var.clone(),
+        route_var: claude.route_var.clone(),
+        config_dir_var: claude.config_dir_var.clone(),
+        safe_mode: claude.safe_mode.clone(),
+        memory_mib: 512,
+        archive: None,
+        files: vec![FilePin {
+            path: FAKE.into(),
+            sha256,
+        }],
+        session_meta: claude.session_meta.clone(),
+        notes_files: claude.notes_files.clone(),
+        routes: claude.routes.clone(),
+        short_name: claude.short_name.clone(),
+    };
+    World {
+        root,
+        data,
+        den,
+        spec,
+        install,
+        machine: Arc::new(Fake::new()),
+    }
+}
+
+/// The A0 session (modes and config options as the real engine sent them), with `sc`'s turns.
+fn a0_session() -> Value {
+    from_transcript(A0_S1)[0].session.clone()
+}
+
+fn scenario(turns: Vec<Vec<Step>>) -> Scenario {
+    Scenario {
+        session: a0_session(),
+        resume: true,
+        load: true,
+        close: Some("ok".into()),
+        turns,
+        ..Scenario::default()
+    }
+}
+
+fn chunk(t: &str) -> Step {
+    Step::Update(
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}),
+    )
+}
+
+fn edit_card(path: &Path) -> Step {
+    Step::Permission(json!({
+    "toolCall": {"toolCallId": "t-write", "title": "Write hello.txt", "kind": "edit",
+        "content": [{"type": "diff", "path": path.display().to_string(), "oldText": null,
+                     "newText": "hello\n"}]},
+    "options": [
+        {"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "a2", "name": "Always allow edits in this folder", "kind": "allow_always"},
+        {"optionId": "r1", "name": "Reject", "kind": "reject_once"},
+        {"optionId": "r2", "name": "Never allow", "kind": "reject_always"}
+    ]}))
+}
+
+/// The app on `w`'s store, its engine the fake agent playing `sc`.
+fn app(w: &World, name: &str, sc: &Scenario, lifecycle: Option<Lifecycle>) -> Service {
+    let path = w.root.join(format!("{name}.json"));
+    std::fs::write(&path, serde_json::to_string(sc).unwrap()).unwrap();
+    // The parent's own variables: what Windows needs to run a program, and a key the engine
+    // must never get.
+    let parent: BTreeMap<String, OsString> = [("ANTHROPIC_API_KEY", OsString::from(CANARY))]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .chain(
+            ["SYSTEMROOT", "PATH"]
+                .into_iter()
+                .filter_map(|n| std::env::var_os(n).map(|v| (n.to_string(), v))),
+        )
+        .collect();
+    let route = LocalSpec::shipped();
+    let setup = Setup {
+        spec: w.spec.clone(),
+        install: Some(w.install.clone()),
+        config_dir: w.root.join("engine-config"),
+        extra_args: vec![path.display().to_string()],
+        parent: Some(Arc::new(move |n: &str| parent.get(n).cloned())),
+        limits: Limits {
+            call: WAIT,
+            ..Limits::default()
+        },
+        route: Arc::new(Mutex::new(LocalRoute::new(route))),
+        machine: w.machine.clone(),
+    };
+    let mut a = Service::live(
+        Store::open(&w.data).0,
+        Engine::claude_local(MODEL),
+        "i1",
+        setup,
+    );
+    if let Some(l) = lifecycle {
+        a.set_lifecycle(l);
+    }
+    a
+}
+
+// ---------------------------------------------------------------------------------------------
+// The hub's side, in process.
+
+fn sent(w: &[u8]) -> Vec<Value> {
+    String::from_utf8(w.to_vec())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// One hub call or notification, then what the app sent after it.
+fn hub(app: &mut Service, msg: Value) -> Vec<Value> {
+    let mut s = Session::new(io::empty(), Vec::new());
+    s.handle_line(&msg.to_string(), app).unwrap();
+    app.flush(&mut s).unwrap();
+    sent(s.writer_mut())
+}
+
+fn call(method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
+}
+
+fn event(id: &str, node: &str, kind: &str, value: Value) -> Value {
+    call(
+        "ui.event",
+        json!({"panel": format!("{PANEL}.{id}"), "node": node, "kind": kind, "value": value}),
+    )
+}
+
+/// The answer to the one call in `out`.
+fn answer(out: &[Value]) -> &Value {
+    out.iter().find(|m| m["id"] == 7).expect("an answer")
+}
+
+/// A new conversation in `w.den`, `text` sent: its id.
+fn send_new(app: &mut Service, w: &World, text: &str) -> String {
+    let out = hub(
+        app,
+        call("ui.child.open", json!({"panel": PANEL, "new": true})),
+    );
+    let id = answer(&out)["result"]["child"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = hub(
+        app,
+        event(&id, "wb-pick", "picked", json!(w.den.display().to_string())),
+    );
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+    send(app, &id, text);
+    id
+}
+
+fn send(app: &mut Service, id: &str, text: &str) {
+    let out = hub(app, event(id, "wb-composer", "submit", json!(text)));
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+}
+
+/// Runs the app's loop (the starts' and engines' inputs) until `done`, bounded.
+fn until(app: &mut Service, what: &str, mut done: impl FnMut(&Service) -> bool) {
+    let end = Instant::now() + WAIT;
+    while !done(app) {
+        let left = end.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for {what}");
+        app.pump(left);
+    }
+}
+
+fn phase(app: &Service, id: &str) -> Option<Phase> {
+    app.conversation(id).map(|c| c.phase)
+}
+
+fn turn_ended(app: &Service, id: &str, n: usize) -> bool {
+    app.conversation(id)
+        .and_then(|c| c.thread.turns.get(n))
+        .is_some_and(|t| t.end.is_some())
+}
+
+fn waiting(app: &Service, id: &str) -> bool {
+    app.conversation(id).is_some_and(|c| c.thread.waiting() > 0)
+}
+
+fn reply(app: &Service, id: &str, n: usize) -> String {
+    app.conversation(id)
+        .and_then(|c| c.thread.turns.get(n))
+        .map(|t| {
+            t.items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The row's mark words in the list ("Working", "Waits for you"), if any.
+fn mark(app: &Service, id: &str) -> Option<String> {
+    app.children()
+        .groups
+        .iter()
+        .flat_map(|g| g.rows.iter())
+        .find(|r| r.id == id)
+        .and_then(|r| r.said.clone())
+}
+
+fn lines(app: &Service, id: &str) -> Vec<Value> {
+    app.store().read_transcript(id).unwrap()
+}
+
+fn kinds(lines: &[Value]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|l| l["kind"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn find<'a>(n: &'a Value, id: &str) -> Option<&'a Value> {
+    if n["id"] == id {
+        return Some(n);
+    }
+    n["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|c| find(c, id))
+}
+
+fn tree(app: &Service, id: &str) -> Value {
+    service::conversation_tree(app.conversation(id).unwrap())
+}
+
+fn status(app: &Service, id: &str) -> String {
+    find(&tree(app, id), "wb-state").unwrap()["props"]["value"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_send_starts_the_engine_and_every_event_is_written_in_order() {
+    let w = world("send");
+    let sc = scenario(vec![vec![
+        chunk("Hello "),
+        chunk("from the den."),
+        Step::EchoKeys,
+    ]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Say hello");
+    // Sent: the row says Working while the engine starts; Stop is there from the start.
+    assert_eq!(mark(&a, &id).as_deref(), Some(service::words::WORKING));
+    assert!(find(&tree(&a, &id), "wb-stop").is_some());
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    assert_eq!(phase(&a, &id), Some(Phase::Ready));
+    assert_eq!(mark(&a, &id), None);
+    let text = reply(&a, &id, 0);
+    assert!(text.starts_with("Hello from the den."), "{text:?}");
+    assert!(
+        !text.contains(CANARY),
+        "the parent's key reached the engine"
+    );
+
+    // The session is in the index, and the transcript says it before the first update.
+    let session = a.store().get(&id).unwrap().session.clone().unwrap();
+    let l = lines(&a, &id);
+    let k = kinds(&l);
+    assert_eq!(k[0], "prompt");
+    assert_eq!(k[1], "opened");
+    assert_eq!(l[1]["session"], session.as_str());
+    assert_eq!(l[1]["how"], "new");
+    assert_eq!(k.last().unwrap(), "turn_end");
+    assert!(k[2..k.len() - 1].iter().all(|k| k == "update"), "{k:?}");
+    let all = l.iter().map(Value::to_string).collect::<String>();
+    assert!(!all.contains(CANARY), "the key reached the transcript");
+    // The route's model was loaded for it; the Stop is gone.
+    assert!(w.machine.runs().iter().any(|r| r[0] == "load"));
+    assert!(find(&tree(&a, &id), "wb-stop").is_none());
+    a.shutdown();
+    assert!(w.machine.wait_for("unload"), "quit unloads what was loaded");
+}
+
+#[test]
+fn a_card_waits_its_answer_is_written_first_and_allow_or_deny_go_on() {
+    let w = world("card");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![vec![
+        edit_card(&file),
+        Step::WriteFile {
+            path: "hello.txt".into(),
+            text: "hello\n".into(),
+        },
+    ]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Create hello.txt");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    // The card waits with its buttons; the row and the status say so; nothing is written yet.
+    assert_eq!(mark(&a, &id).as_deref(), Some(service::words::WAITS));
+    let t = tree(&a, &id);
+    for o in 0..4 {
+        assert!(find(&t, &format!("t0-0-o{o}")).is_some(), "{t:#}");
+    }
+    assert!(find(&t, "wb-stop").is_some());
+    assert!(!file.exists(), "the fake wrote before the answer");
+    assert_eq!(kinds(&lines(&a, &id)).last().unwrap(), "permission");
+
+    // Allow: the answer line is on the disk before the engine's next word.
+    let out = hub(&mut a, event(&id, "t0-0-o0", "click", Value::Null));
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+    assert_eq!(kinds(&lines(&a, &id)).last().unwrap(), "answer");
+    assert_eq!(mark(&a, &id).as_deref(), Some(service::words::WORKING));
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    assert!(reply(&a, &id, 0).contains("answer: a1"));
+    assert!(file.exists());
+    // Pressed again: already answered, with the next step.
+    let out = hub(&mut a, event(&id, "t0-0-o0", "click", Value::Null));
+    assert_eq!(
+        answer(&out)["error"]["data"]["reason"],
+        service::words::ANSWERED
+    );
+
+    // Deny on the next card.
+    send(&mut a, &id, "Again");
+    until(&mut a, "the second card", |a| waiting(a, &id));
+    hub(&mut a, event(&id, "t1-0-o2", "click", Value::Null));
+    until(&mut a, "the second reply", |a| turn_ended(a, &id, 1));
+    assert!(reply(&a, &id, 1).contains("answer: r1"));
+    let l = lines(&a, &id);
+    let answers: Vec<&Value> = l.iter().filter(|l| l["kind"] == "answer").collect();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[1]["option"], "r1");
+    a.shutdown();
+}
+
+#[test]
+fn stop_ends_the_reply_and_answers_a_waiting_card_no() {
+    let w = world("stop");
+    let sc = scenario(vec![
+        vec![edit_card(&w.den.join("a.txt"))],
+        vec![chunk("Thinking…"), Step::Stall],
+    ]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Edit a");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 0));
+    let t = tree(&a, &id);
+    assert_eq!(
+        find(&t, "t0-0-answer").unwrap()["props"]["text"],
+        "Stopped before you answered."
+    );
+    assert!(find(&t, "wb-stop").is_none());
+    assert_eq!(mark(&a, &id), None);
+
+    send(&mut a, &id, "Think");
+    until(&mut a, "the stall", |a| !reply(a, &id, 1).is_empty());
+    hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    until(&mut a, "the second stop", |a| turn_ended(a, &id, 1));
+    let end = a.conversation(&id).unwrap().thread.turns[1].end.clone();
+    assert_eq!(end, Some(TurnEnd::Stopped("cancelled".into())));
+    assert!(kinds(&lines(&a, &id)).contains(&"stop".to_string()));
+    a.shutdown();
+}
+
+#[test]
+fn the_mode_chip_sets_writes_and_keeps_the_mode() {
+    let w = world("mode");
+    let sc = scenario(vec![vec![Step::EchoMode]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Which mode?");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    assert!(reply(&a, &id, 0).contains("mode: default"));
+    let out = hub(
+        &mut a,
+        event(&id, "wb-mode", "change", json!("Accept edits")),
+    );
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+    assert_eq!(
+        a.store().get(&id).unwrap().user_mode.as_deref(),
+        Some("acceptEdits")
+    );
+    assert!(lines(&a, &id)
+        .iter()
+        .any(|l| l["kind"] == "mode" && l["mode"] == "acceptEdits"));
+    send(&mut a, &id, "And now?");
+    until(&mut a, "the second reply", |a| turn_ended(a, &id, 1));
+    assert!(reply(&a, &id, 1).contains("mode: acceptEdits"));
+    a.shutdown();
+}
+
+#[test]
+fn after_a_restart_a_running_reply_ends_once_as_interrupted() {
+    let w = world("crash");
+    let sc = scenario(vec![vec![
+        chunk("Let me look."),
+        edit_card(&w.den.join("a.txt")),
+    ]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Edit a");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    // The app stops without a word (its engine goes with it).
+    drop(a);
+
+    let mut a = app(&w, "sc", &sc, None);
+    let out = hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    let t = &answer(&out)["result"]["tree"];
+    assert_eq!(
+        find(t, "t0-closed").unwrap()["props"]["text"],
+        INTERRUPTED_WORDS
+    );
+    assert_eq!(
+        find(t, "t0-1-answer").unwrap()["props"]["text"],
+        closed_before_answer("Claude").as_str()
+    );
+    assert!(find(t, "wb-stop").is_none());
+    assert_eq!(mark(&a, &id), None);
+    // Opened again: the end is written once.
+    hub(
+        &mut a,
+        json!({"jsonrpc": "2.0", "method": "ui.visibility",
+                       "params": {"panel": format!("{PANEL}.{id}"), "state": "closed"}}),
+    );
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    let ends: Vec<Value> = lines(&a, &id)
+        .into_iter()
+        .filter(|l| l["kind"] == "turn_end")
+        .collect();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["stop"], INTERRUPTED);
+}
+
+#[test]
+fn send_after_a_restart_resumes_else_loads_else_says_to_start_anew() {
+    // Resume.
+    let w = world("resume");
+    let sc = scenario(vec![vec![chunk("One.")], vec![chunk("Two.")]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "First");
+    until(&mut a, "the first reply", |a| turn_ended(a, &id, 0));
+    let live = a.conversation(&id).unwrap().thread.clone();
+    let session = a.store().get(&id).unwrap().session.clone().unwrap();
+    a.shutdown();
+    drop(a);
+    let mut a = app(&w, "sc", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    assert_eq!(
+        a.conversation(&id).unwrap().thread,
+        live,
+        "read back as drawn"
+    );
+    assert_eq!(phase(&a, &id), Some(Phase::Closed));
+    send(&mut a, &id, "Second");
+    until(&mut a, "the second reply", |a| turn_ended(a, &id, 1));
+    let l = lines(&a, &id);
+    let opened: Vec<&Value> = l.iter().filter(|l| l["kind"] == "opened").collect();
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[1]["how"], "resume");
+    assert_eq!(opened[1]["session"], session.as_str());
+    assert_eq!(a.conversation(&id).unwrap().thread.turns.len(), 2);
+    a.shutdown();
+
+    // Load, its replay not drawn twice.
+    let w = world("load");
+    let mut sc = scenario(vec![vec![chunk("One.")]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "First");
+    until(&mut a, "the first reply", |a| turn_ended(a, &id, 0));
+    a.shutdown();
+    drop(a);
+    sc.resume_only_error = Some(RpcError {
+        code: -32603,
+        message: "no resume here".into(),
+    });
+    sc.replay = vec![
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "One."}}),
+    ];
+    let mut a = app(&w, "sc2", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    send(&mut a, &id, "Second");
+    until(&mut a, "the reply after a load", |a| turn_ended(a, &id, 1));
+    assert_eq!(reply(&a, &id, 0), "One.", "the replay was drawn twice");
+    let l = lines(&a, &id);
+    assert_eq!(
+        l.iter().rfind(|l| l["kind"] == "opened").unwrap()["how"],
+        "load"
+    );
+    a.shutdown();
+
+    // Neither: the words say to start a new conversation, and there's no Retry.
+    let w = world("refused");
+    let mut sc = scenario(vec![vec![chunk("One.")]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "First");
+    until(&mut a, "the first reply", |a| turn_ended(a, &id, 0));
+    a.shutdown();
+    drop(a);
+    sc.resume_error = Some(RpcError {
+        code: -32002,
+        message: "gone".into(),
+    });
+    let mut a = app(&w, "sc2", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    send(&mut a, &id, "Second");
+    until(&mut a, "the refusal", |a| turn_ended(a, &id, 1));
+    let t = tree(&a, &id);
+    let why = find(&t, "t1-why").unwrap()["props"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("Start a new conversation"), "{why}");
+    assert!(find(&t, "t1-retry").is_none());
+    a.shutdown();
+}
+
+#[test]
+fn past_the_live_limit_a_message_waits_for_room() {
+    let w = world("room");
+    let sc = scenario(vec![vec![chunk("Working on it."), Step::Stall]]);
+    let mut a = app(
+        &w,
+        "sc",
+        &sc,
+        Some(Lifecycle::new(Duration::from_secs(600), 1)),
+    );
+    let first = send_new(&mut a, &w, "One");
+    until(&mut a, "the first reply", |a| {
+        !reply(a, &first, 0).is_empty()
+    });
+    let second = send_new(&mut a, &w, "Two");
+    // No room: it waits and says so, with Stop.
+    assert!(!a.is_live(&second));
+    assert!(
+        status(&a, &second).starts_with("3 conversations are working")
+            || status(&a, &second).contains("sends when one finishes")
+    );
+    assert_eq!(mark(&a, &second).as_deref(), Some(service::words::WORKING));
+    assert!(find(&tree(&a, &second), "wb-stop").is_some());
+    // The first stops: the second starts (the first's idle engine closes for it).
+    hub(&mut a, event(&first, "wb-stop", "click", Value::Null));
+    until(&mut a, "the second's start", |a| {
+        !reply(a, &second, 0).is_empty()
+    });
+    assert!(a.is_live(&second));
+    assert!(!a.is_live(&first));
+    hub(&mut a, event(&second, "wb-stop", "click", Value::Null));
+    until(&mut a, "the second's stop", |a| turn_ended(a, &second, 0));
+    a.shutdown();
+}
+
+#[test]
+fn the_reservation_closes_idle_engines_and_says_so_on_the_workbench_page() {
+    let w = world("gaming");
+    let sc = scenario(vec![vec![chunk("Done.")]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Hi");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    assert!(a.is_live(&id));
+    let out = hub(
+        &mut a,
+        json!({"jsonrpc": "2.0", "method": "facts.changed",
+               "params": {"subscription": 1, "key": "gpu.reserved", "value": true}}),
+    );
+    assert!(!a.is_live(&id), "an idle engine closes for the game");
+    assert_eq!(phase(&a, &id), Some(Phase::Closed));
+    let reg = out.iter().find(|m| m["method"] == "ui.register").unwrap();
+    let page = &reg["params"]["panels"][0]["tree"];
+    assert!(find(page, "wb-engine-reserved").is_some());
+    assert!(find(page, "wb-heading").is_some());
+    // What the route loaded is unloaded; nothing else.
+    assert!(w.machine.wait_for("unload"));
+    let unloads: Vec<Vec<String>> = w
+        .machine
+        .runs()
+        .into_iter()
+        .filter(|r| r[0] == "unload")
+        .collect();
+    let loads: Vec<Vec<String>> = w
+        .machine
+        .runs()
+        .into_iter()
+        .filter(|r| r[0] == "load")
+        .collect();
+    assert_eq!(unloads.len(), 1);
+    let at = loads[0].iter().position(|a| a == "--identifier").unwrap();
+    assert_eq!(unloads[0][1], loads[0][at + 1]);
+    a.shutdown();
+}
+
+#[test]
+fn the_a0_turns_read_back_from_the_transcript_as_they_were_drawn_live() {
+    let w = world("a0");
+    let mut sc = from_transcript(A0_S1).remove(0);
+    sc.resume = true;
+    sc.load = true;
+    let turns = sc.turns.len();
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "prompt 0");
+    for n in 0..turns {
+        if n > 0 {
+            send(&mut a, &id, &format!("prompt {n}"));
+        }
+        until(&mut a, "an A0 turn", |a| turn_ended(a, &id, n));
+    }
+    let live = a.conversation(&id).unwrap().thread.clone();
+    assert_eq!(live.turns.len(), turns);
+    a.shutdown();
+    drop(a);
+    let mut a = app(&w, "sc", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    assert_eq!(a.conversation(&id).unwrap().thread, live);
+    // Every line is one JSON object with a direction; no line is the engine's stderr.
+    for l in lines(&a, &id) {
+        assert!(l["dir"] == "in" || l["dir"] == "out", "{l}");
+        assert!(l["at"].is_u64(), "{l}");
+    }
+}

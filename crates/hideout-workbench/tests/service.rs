@@ -141,7 +141,8 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     std::fs::create_dir_all(&den).unwrap();
     let mut a = app(&data);
 
-    // Handshake: initialize, register, the page, ready, then the (empty) list.
+    // Handshake: initialize, register, the page, ready, the (empty) list, then the gaming
+    // reservation's fact (S3).
     let out = handshake(&mut a);
     let methods: Vec<&str> = out.iter().filter_map(|m| m["method"].as_str()).collect();
     assert_eq!(
@@ -151,9 +152,11 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
             "module.register",
             "ui.register",
             "module.ready",
-            "ui.children"
+            "ui.children",
+            "facts.subscribe"
         ]
     );
+    assert_eq!(out[5]["params"]["pattern"], "gpu.reserved");
     assert_eq!(out[0]["params"]["id"], "hideout.workbench");
     assert_eq!(out[0]["params"]["hub"], "1.14");
     let page = &out[2]["params"]["panels"][0];
@@ -170,9 +173,14 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
         find(&page["tree"], "wb-next").unwrap()["props"]["text"],
         "Press New conversation above the list to start one."
     );
-    assert!(
-        find(&page["tree"], "wb-heading").is_none(),
-        "the tab says Workbench"
+    // The page's own heading, and its Engines section's (review 1761 S9; A3 S3).
+    assert_eq!(
+        find(&page["tree"], "wb-heading").unwrap()["props"]["text"],
+        "# Workbench"
+    );
+    assert_eq!(
+        find(&page["tree"], "wb-engines-title").unwrap()["props"]["text"],
+        "## Engines"
     );
     let list = &out[4]["params"];
     check_list(list);
@@ -377,9 +385,15 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     let mut w = Vec::new();
     strings(&page["tree"], &mut w);
     assert!(w.iter().any(|s| s == message), "{w:?}");
+    // Its message never reached an engine before the restart (S3): the turn ends once as
+    // interrupted, with the next step, and Send is ready.
+    assert_eq!(
+        find(&page["tree"], "t0-closed").unwrap()["props"]["text"],
+        hideout_workbench::page::INTERRUPTED_WORDS
+    );
     assert_eq!(
         find(&page["tree"], "wb-state").unwrap()["props"]["value"],
-        "Closed to save memory. Send a message to pick it up again."
+        "Ready"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

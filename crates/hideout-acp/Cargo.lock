@@ -572,6 +572,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
  "windows",
  "windows-sys",
