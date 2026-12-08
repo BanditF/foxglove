@@ -1,0 +1,1444 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "pages": {
+    "loading_model": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Loading qwen/qwen4-35b-a3b. The first load can take a few minutes.",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "waiting_gpu": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Waiting for the GPU: another AI job is using it.",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "refused_reserved": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "The GPU is set aside for a game, so Claude can't run on this PC now. Press Release GPU reservation in the tray menu, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "stopped_reserved": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "The GPU was set aside for a game, so this reply stopped. Nothing was lost. Press Retry after the game.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "refused_no_model": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "qwen/qwen4-35b-a3b isn't on this PC. Download it in LM Studio, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "refused_no_fit": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "qwen/qwen4-35b-a3b needs about 27.6 GB of graphics memory and 9.7 GB is free. Close what uses the GPU, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "refused_server_down": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "LM Studio's server isn't running. Start it in LM Studio, or set it to start at login, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "refused_load_timed_out": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "qwen/qwen4-35b-a3b didn't load within 4 minutes. Press Retry. If it fails again, restart LM Studio.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "refused_gpu_busy": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Another AI job is still using the GPU. Press Retry in a minute.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "refused_tool_missing": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "LM Studio's command-line tool isn't on this PC. Reinstall LM Studio, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "fallback_line": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-route-note",
+          "props": {
+            "text": "qwen/qwen3.8-27b is used instead of qwen/qwen4-35b-a3b: not enough graphics memory.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Starting Claude…",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "engines_not_checked": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "engines_checking": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "engines_ready": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "engines_server_stopped": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "LM Studio's server isn't running. Start it in LM Studio, or set it to start at login, then press Test.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "engines_needs_server": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Needs LM Studio: install it on this PC, then press Test.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "engines_needs_model": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Needs the model qwen/qwen4-35b-a3b: download it in LM Studio, then press Test.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "engines_tool_missing": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "LM Studio's command-line tool isn't on this PC. Reinstall LM Studio, then press Test.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "engines_not_installed": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Claude isn't installed on this PC. Press Test. If it still says this, reinstall Hideout.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "engines_reserved": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-heading",
+          "props": {
+            "text": "Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-line",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready after the game.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-reserved",
+              "props": {
+                "text": "The GPU is set aside for a game, so Claude can't run on this PC now. Press Release GPU reservation in the tray menu when you're done.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

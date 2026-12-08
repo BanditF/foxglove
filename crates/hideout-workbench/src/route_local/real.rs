@@ -1,0 +1,70 @@
+//! The route's [`Machine`] on this PC: the loopback list read, the tool by its path from the
+//! route's data, DXGI for free graphics memory, and Thicket's lock and reservation files.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::{expand, http, lock, tool, vram, Held, LocalSpec, Machine, Ran};
+
+/// The real machine for one route.
+pub struct RealMachine {
+    address: String,
+    list_path: String,
+    tool: PathBuf,
+    gpu_lock: PathBuf,
+    reservation: PathBuf,
+}
+
+impl RealMachine {
+    /// For `spec`, the tool's `%NAME%` expanded from this process's environment.
+    pub fn new(spec: &LocalSpec) -> RealMachine {
+        RealMachine::with_env(spec, &|n| std::env::var(n).ok())
+    }
+
+    /// For `spec`, `%NAME%` expanded with `parent`.
+    pub fn with_env(spec: &LocalSpec, parent: &dyn Fn(&str) -> Option<String>) -> RealMachine {
+        RealMachine {
+            address: spec.address.clone(),
+            list_path: spec.list.path.clone(),
+            tool: PathBuf::from(expand(&spec.lms, parent)),
+            gpu_lock: spec.gpu_lock.clone(),
+            reservation: spec.reservation.clone(),
+        }
+    }
+
+    /// The tool's path, expanded.
+    pub fn tool(&self) -> &std::path::Path {
+        &self.tool
+    }
+}
+
+impl Machine for RealMachine {
+    fn list(&self, limit: Duration) -> Option<Value> {
+        http::get_json(&self.address, &self.list_path, limit)
+    }
+
+    fn tool_present(&self) -> bool {
+        self.tool.is_absolute() && self.tool.is_file()
+    }
+
+    fn run_tool(&self, args: &[String], limit: Duration) -> Ran {
+        if !self.tool_present() {
+            return Ran::NotStarted;
+        }
+        tool::run(&self.tool, args, limit)
+    }
+
+    fn free_vram_mib(&self) -> Option<u64> {
+        vram::free_mib()
+    }
+
+    fn reserved_file(&self) -> bool {
+        self.reservation.exists()
+    }
+
+    fn lock(&self, purpose: &str, wait: Duration, waiting: &mut dyn FnMut()) -> Option<Held> {
+        lock::acquire(&self.gpu_lock, purpose, wait, waiting).map(Held::new)
+    }
+}

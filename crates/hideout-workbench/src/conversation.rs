@@ -101,6 +101,12 @@ pub struct Conversation {
     pub notice: Option<Notice>,
     /// How long a card waits before it is answered `cancelled`, for its words.
     pub card_limit: Duration,
+    /// While [`Phase::Starting`] on a route that prepares first (the local route's server and
+    /// model, plan A3 §4.2 E): the step it is on, in words. None shows "Starting {engine}…".
+    pub preparing: Option<String>,
+    /// A quiet line about how the route served this conversation (the local route's fallback
+    /// model: "{fallback} is loaded instead of {model}: {reason}.").
+    pub route_note: Option<String>,
     /// Held card ticket -> its tool call id.
     tickets: HashMap<u64, String>,
 }
@@ -120,6 +126,8 @@ impl Conversation {
             phase: Phase::Ready,
             notice: None,
             card_limit: hideout_acp::Limits::default().permission,
+            preparing: None,
+            route_note: None,
             tickets: HashMap::new(),
         }
     }
@@ -149,6 +157,15 @@ impl Conversation {
             Phase::Starting
         };
         true
+    }
+
+    /// The route refused the start this message needed (the local route's refusals, plan A3
+    /// §4.2 F): the message's turn ends with `f` and its Retry, no engine involved.
+    pub fn refused(&mut self, f: Failure) {
+        self.thread.end(TurnEnd::Failed(f));
+        self.tickets.clear();
+        self.preparing = None;
+        self.phase = Phase::Ready;
     }
 
     /// The user's mode pick was accepted by the engine.

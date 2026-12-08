@@ -1,0 +1,324 @@
+//! The local route's states (plan A3 S2, §4.2 B, E and F; the server is never started here) as the hub draws them, checked against
+//! the panel contract and kept as `hideout-panels/tests/vectors/workbench-local.json` for the
+//! hub's render tests (hideout-shell `workbench_local_tests.rs`). `HIDEOUT_BLESS=1` writes the
+//! file again; otherwise it must match.
+//!
+//! What must hold: every page passes the contract's checks; Hideout's own words never say
+//! module, plugin, provider, runner, vendor, adapter, ACP, session or Thicket; every refusal and
+//! every Engines state that needs the user says what to do next (a press); each button's
+//! accessible name is its words; no state draws a number it doesn't have.
+
+use std::path::PathBuf;
+
+use hideout_acp::model::Failure;
+use hideout_workbench::conversation::{Conversation, Phase};
+use hideout_workbench::engines;
+use hideout_workbench::page::page;
+use hideout_workbench::route_local::{step_words, Readiness, Step};
+use serde_json::{json, Value};
+
+const VECTORS: &str = "../hideout-panels/tests/vectors/workbench-local.json";
+const QWEN4: &str = "qwen/qwen4-35b-a3b";
+
+fn sent() -> Conversation {
+    let mut c = Conversation::new(r"C:\dev\fox-den".into(), "Claude", "default");
+    c.send("Add a second line to hello.txt.");
+    c
+}
+
+fn starting(step: Step) -> Conversation {
+    let mut c = sent();
+    c.phase = Phase::Starting;
+    c.preparing = Some(step_words(&step));
+    c
+}
+
+fn refused(f: Failure) -> Conversation {
+    let mut c = starting(Step::WaitingGpu);
+    c.refused(f);
+    assert!(c.preparing.is_none() && c.phase == Phase::Ready);
+    c
+}
+
+fn conversations() -> Vec<(&'static str, Conversation)> {
+    let lm = || "LM Studio".to_string();
+    // As the page reads once the model is ready: the line, and Claude starting.
+    let mut fallback = sent();
+    fallback.phase = Phase::Starting;
+    fallback.route_note = Some(
+        "qwen/qwen3.8-27b is used instead of qwen/qwen4-35b-a3b: not enough graphics memory."
+            .into(),
+    );
+    vec![
+        (
+            "loading_model",
+            starting(Step::Loading {
+                model: QWEN4.into(),
+            }),
+        ),
+        ("waiting_gpu", starting(Step::WaitingGpu)),
+        (
+            "refused_reserved",
+            refused(Failure::GpuReserved {
+                during_reply: false,
+            }),
+        ),
+        (
+            "stopped_reserved",
+            refused(Failure::GpuReserved { during_reply: true }),
+        ),
+        (
+            "refused_no_model",
+            refused(Failure::ModelMissing {
+                model: QWEN4.into(),
+                server: lm(),
+            }),
+        ),
+        (
+            "refused_no_fit",
+            refused(Failure::NoFit {
+                model: QWEN4.into(),
+                need_mib: 28_200,
+                free_mib: 10_000,
+            }),
+        ),
+        (
+            "refused_server_down",
+            refused(Failure::ServerDown { server: lm() }),
+        ),
+        (
+            "refused_load_timed_out",
+            refused(Failure::LoadTimedOut {
+                model: QWEN4.into(),
+                server: lm(),
+                limit_s: 240,
+            }),
+        ),
+        ("refused_gpu_busy", refused(Failure::GpuBusy)),
+        (
+            "refused_tool_missing",
+            refused(Failure::ToolMissing { server: lm() }),
+        ),
+        ("fallback_line", fallback),
+    ]
+}
+
+/// The Engines section on a stand-in for the Workbench page (S1 draws the real one).
+fn engines_page(r: Readiness, reserved: bool) -> Value {
+    json!({"type": "column", "id": "workbench", "children": [
+        {"type": "label", "id": "wb-heading", "props": {"text": "Workbench"}},
+        {"type": "label", "id": "wb-line",
+         "props": {"text": "Start a conversation with Claude about a folder on this PC."}},
+        engines::section(&r, reserved, "Claude"),
+    ]})
+}
+
+fn engine_states() -> Vec<(&'static str, Value)> {
+    let lm = || "LM Studio".to_string();
+    vec![
+        (
+            "engines_not_checked",
+            engines_page(Readiness::NotChecked, false),
+        ),
+        ("engines_checking", engines_page(Readiness::Checking, false)),
+        ("engines_ready", engines_page(Readiness::Ready, false)),
+        (
+            "engines_server_stopped",
+            engines_page(
+                Readiness::ServerStopped {
+                    server: "LM Studio".into(),
+                },
+                false,
+            ),
+        ),
+        (
+            "engines_needs_server",
+            engines_page(Readiness::NeedsServer { server: lm() }, false),
+        ),
+        (
+            "engines_needs_model",
+            engines_page(
+                Readiness::NeedsModel {
+                    model: QWEN4.into(),
+                    server: lm(),
+                },
+                false,
+            ),
+        ),
+        (
+            "engines_tool_missing",
+            engines_page(Readiness::ToolMissing { server: lm() }, false),
+        ),
+        (
+            "engines_not_installed",
+            engines_page(Readiness::NotInstalled, false),
+        ),
+        ("engines_reserved", engines_page(Readiness::Ready, true)),
+    ]
+}
+
+fn all() -> Vec<(&'static str, Value)> {
+    let mut out: Vec<(&'static str, Value)> = conversations()
+        .into_iter()
+        .map(|(n, c)| (n, page(&c)))
+        .collect();
+    out.extend(engine_states());
+    out
+}
+
+fn panel(tree: &Value) -> hideout_contract::panel::Panel {
+    serde_json::from_value(
+        json!({"id": "workbench", "slot": "page", "title": "Workbench",
+        "icon": "chat", "tree": tree}),
+    )
+    .unwrap()
+}
+
+/// Every string a node shows: `(node id, kind, words)`.
+fn words(n: &Value, out: &mut Vec<(String, String, String)>) {
+    let id = n["id"].as_str().unwrap_or_default().to_string();
+    let kind = n["type"].as_str().unwrap_or_default().to_string();
+    fn strings(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+            Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+            _ => {}
+        }
+    }
+    let mut s = Vec::new();
+    strings(&n["props"], &mut s);
+    out.extend(s.into_iter().map(|w| (id.clone(), kind.clone(), w)));
+    for c in n["children"].as_array().into_iter().flatten() {
+        words(c, out);
+    }
+}
+
+fn find<'a>(n: &'a Value, id: &str) -> Option<&'a Value> {
+    if n["id"] == id {
+        return Some(n);
+    }
+    n["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|c| find(c, id))
+}
+
+#[test]
+fn the_local_pages_pass_the_contract_and_say_only_what_they_may() {
+    let mut kept = serde_json::Map::new();
+    for (name, tree) in all() {
+        hideout_contract::panel::validate(&panel(&tree), &hideout_contract::panel::LIMITS)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let mut w = Vec::new();
+        words(&tree, &mut w);
+        for (id, kind, text) in &w {
+            let lower = text.to_lowercase();
+            for banned in [
+                "module", "plugin", "provider", "runner", "vendor", "adapter", "acp", "session",
+                "thicket",
+            ] {
+                assert!(
+                    !lower
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|x| x == banned),
+                    "{name} {id} ({kind}): {text:?}"
+                );
+            }
+            assert!(!lower.contains(" 0 gb"), "{name}: a missing reading as 0");
+        }
+        kept.insert(name.into(), tree);
+    }
+    let v = json!({"reply": {"panel": "none", "text": ""}, "pages": kept});
+    let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(VECTORS);
+    if std::env::var_os("HIDEOUT_BLESS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        on_disk.replace("\r\n", "\n") == text,
+        "{} is not what the pages are now; run with HIDEOUT_BLESS=1 and review the diff",
+        path.display()
+    );
+}
+
+#[test]
+fn starting_steps_show_in_the_status_line_while_working_toned() {
+    for (name, c) in conversations().into_iter().take(2) {
+        let tree = page(&c);
+        let status = find(&tree, "wb-state").unwrap();
+        assert_eq!(status["props"]["tone"], "active", "{name}");
+        assert_eq!(
+            status["props"]["value"].as_str(),
+            c.preparing.as_deref(),
+            "{name}"
+        );
+    }
+    let c = conversations().pop().unwrap().1;
+    let tree = page(&c);
+    let note = find(&tree, "wb-route-note").unwrap();
+    assert_eq!(note["props"]["tone"], "off", "the fallback is a quiet line");
+}
+
+#[test]
+fn every_refusal_has_retry_and_names_the_next_step() {
+    for (name, c) in conversations() {
+        let tree = page(&c);
+        let Some(why) = find(&tree, "t0-why") else {
+            continue;
+        };
+        assert!(
+            why["props"]["text"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("press"),
+            "{name}"
+        );
+        assert_eq!(why["props"]["tone"], "attention");
+        assert_eq!(
+            find(&tree, "t0-retry").unwrap()["props"]["label"],
+            "Retry",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_engines_section_says_its_state_and_offers_test() {
+    for (name, tree) in engine_states() {
+        let value = find(&tree, engines::LOCAL).unwrap();
+        assert_eq!(value["props"]["label"], "Claude on this PC", "{name}");
+        let words = value["props"]["value"].as_str().unwrap();
+        if value["props"]["tone"] == "attention" && name != "engines_reserved" {
+            assert!(
+                words.contains("press Test") || words.contains("Press Test"),
+                "{name}"
+            );
+        }
+        let test = find(&tree, engines::TEST).unwrap();
+        assert_eq!(test["props"]["label"], "Test");
+        assert_eq!(test["props"]["focus_after"], engines::LOCAL);
+        if name == "engines_reserved" {
+            assert_eq!(
+                words, "Ready after the game.",
+                "never Ready in green beside it"
+            );
+            assert_eq!(value["props"]["tone"], "attention");
+        }
+        let reserved = find(&tree, "wb-engine-reserved");
+        assert_eq!(reserved.is_some(), name == "engines_reserved", "{name}");
+    }
+    let tree = engines_page(
+        Readiness::ServerStopped {
+            server: "LM Studio".into(),
+        },
+        false,
+    );
+    assert_eq!(
+        find(&tree, engines::LOCAL).unwrap()["props"]["value"],
+        "LM Studio's server isn't running. Start it in LM Studio, or set it to start at login, then press Test."
+    );
+}

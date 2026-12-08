@@ -814,6 +814,36 @@ pub enum Failure {
     /// model this conversation runs on, so your message wasn't sent. Press Retry. If it fails
     /// again, open Engines and press Test."
     ModelNotSet,
+    /// The local route (plan A3 §4.2 F): the GPU is set aside for a game. At Send nothing
+    /// started; `during_reply` when a reply stopped because the reservation began.
+    GpuReserved { during_reply: bool },
+    /// The local route: no model server answers and its command-line tool isn't on this PC.
+    /// `server` is the server's name from the route's data.
+    ServerMissing { server: String },
+    /// The local route: the server's tool is here but nothing answers. The Workbench never
+    /// starts the shared server (#1762 parks a hub-side start).
+    ServerDown { server: String },
+    /// The local route: the server answers, but the tool that loads a model isn't on this PC.
+    ToolMissing { server: String },
+    /// The local route: none of the route's models is on this PC; `model` is the first's name.
+    ModelMissing { model: String, server: String },
+    /// The local route: no model on this PC fits the free graphics memory, a known reading
+    /// (an unknown one counts as fitting). Sizes in MiB.
+    NoFit {
+        model: String,
+        need_mib: u64,
+        free_mib: u64,
+    },
+    /// The local route: the server refused to load the model.
+    LoadFailed { model: String, server: String },
+    /// The local route: the load didn't finish within its time limit.
+    LoadTimedOut {
+        model: String,
+        server: String,
+        limit_s: u64,
+    },
+    /// The local route: another AI job held the GPU lock past the wait.
+    GpuBusy,
     /// Anything else, with the engine's message (shown as text only).
     Other(String),
 }

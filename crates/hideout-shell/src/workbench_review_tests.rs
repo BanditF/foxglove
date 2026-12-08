@@ -469,6 +469,8 @@ fn renders_the_workbench_for_review() {
 mod acp;
 #[path = "workbench_engines_tests.rs"]
 mod engines;
+#[path = "workbench_local_tests.rs"]
+mod local;
 #[path = "workbench_plugins_tests.rs"]
 mod plugins;
 #[path = "workbench_projects_tests.rs"]

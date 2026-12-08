@@ -11,6 +11,10 @@
 //!   text only through the client's `shown_*` accessors.
 //! - [`delete`]: a deleted conversation also leaves the engine's own config folder; what stays
 //!   ([`delete::Kept`]) says why, with Try again or Show folder.
+//! - [`route_local`] (A3 S2): the local route as data (`routes/local.toml`): the reservation
+//!   check, the shared model server (never started or stopped here), the model that fits, its load under
+//!   Thicket's GPU lock, the engine's route variables, and unloading only what it loaded.
+//! - [`engines`] (A3 S2): the Engines section of the Workbench page, with Test.
 //! - [`store`] (A3): the conversation index, written atomically with a `.bak`, and the
 //!   transcripts.
 //! - [`service`] (A3): the app the hub hosts (`hideout-workbench.exe`): the Workbench page, the
@@ -18,7 +22,9 @@
 
 pub mod conversation;
 pub mod delete;
+pub mod engines;
 pub mod page;
+pub mod route_local;
 pub mod service;
 pub mod store;
 

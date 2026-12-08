@@ -22,10 +22,20 @@ hideout-acp = { path = "../hideout-acp" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.9"
 
-# The store's atomic replace (MoveFileExW with REPLACE_EXISTING and WRITE_THROUGH).
+# The store's atomic replace (MoveFileExW with REPLACE_EXISTING and WRITE_THROUGH), and the
+# local route (A3 S2): Thicket's GPU lock (an overlapped byte-range lock), the tool's runs
+# (hidden, time-limited), and free graphics memory (DXGI adapters, the GPU Adapter Memory counter).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
 [dev-dependencies]
 hideout-contract = { path = "../hideout-contract" }
+
+# The tool runner's checks start this test program itself as a stand-in for the server's tool,
+# so no test-only program is ever built next to the app's own.
+[[test]]
+name = "fake_lms"
+harness = false
