@@ -21,6 +21,8 @@
 //!   list by folder, a new conversation's page with its folder, and (S3) live conversations.
 //! - [`live`] (A3 S3): an engine's start off the page's thread, and the app's one channel.
 //! - [`transcript`] (A3 S3): every event as a transcript line, and a conversation read back.
+//! - [`undo`] (A3 S4): Undo and Redo of Claude's file edits: a copy before each edit, a mark
+//!   after it, a journal per conversation, and the note to Claude after an Undo.
 
 pub mod conversation;
 pub mod delete;
@@ -31,6 +33,7 @@ pub mod route_local;
 pub mod service;
 pub mod store;
 pub mod transcript;
+pub mod undo;
 
 /// The Workbench app's job memory ask, in MiB: its manifest's `[limits] memory_mb` (contract
 /// §7.7, v1.38 clarification; A3 S0). 6 GiB covers the service (about 0.3 GiB) and three

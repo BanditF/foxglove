@@ -115,6 +115,9 @@ pub struct Conversation {
     /// The model's name as the index keeps it (the route's shown name): the header says it when
     /// the engine lists no models of its own (plan A3 §4.2 G).
     pub model_name: Option<String>,
+    /// (A3 S4) The Undo row of each completed step that changed files, by tool call id: the
+    /// Workbench service sets it from the conversation's undo journal.
+    pub undo: HashMap<String, crate::undo::StepView>,
     /// Held card ticket -> its tool call id.
     tickets: HashMap<u64, String>,
 }
@@ -139,6 +142,7 @@ impl Conversation {
             engine_live: false,
             waiting_room: false,
             model_name: None,
+            undo: HashMap::new(),
             tickets: HashMap::new(),
         }
     }

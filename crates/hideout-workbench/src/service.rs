@@ -24,6 +24,10 @@
 //!   the conversation, drawn on its page if the page is open (at most one `ui.child.set` a page
 //!   per 100 ms, with no timer when nothing changed) and shown as the row's mark.
 //! - **Cards**: an answer is written to the transcript before it goes to the engine.
+//! - **Undo** (S4, [`crate::undo`]): a card's files are copied before the card is drawn, so
+//!   before any answer can go; an edit announced without a card is copied when it is announced,
+//!   and one never announced from its diff. A completed step that changed files gets Undo (and
+//!   then Redo) on its line; the next message to Claude starts with one plain note about it.
 //! - **After a restart** the list is read from the store; a draft is gone, and the hub is told
 //!   so (`ui.child.gone`) when it asks for one. A conversation is folded from its transcript; a
 //!   reply that was running ends as "Hideout closed during this reply", once.
@@ -45,7 +49,7 @@ use foxglove_plugin::hideout::{
     UiChildSet, UiChildren, UiEvent, MAX_MESSAGE,
 };
 use hideout_acp::lifecycle::Activity;
-use hideout_acp::model::{Answer, Failure, Item, TurnEnd, INTERRUPTED};
+use hideout_acp::model::{Answer, Approval, Failure, Item, ToolStatus, TurnEnd, INTERRUPTED};
 use hideout_acp::{visible, EngineEvent, Lifecycle};
 use serde_json::{json, Value};
 
@@ -56,6 +60,7 @@ use crate::route_local::warm::{self, Alarm, Server, Warm};
 use crate::route_local::{during_reservation, Readiness};
 use crate::store::{self, Entry, ModelPin, Store, TitleFrom};
 use crate::transcript;
+use crate::undo::{Refusal, Source, Undo};
 
 /// The app's id (module.toml).
 pub const ID: &str = "hideout.workbench";
@@ -312,6 +317,12 @@ pub struct Service {
     local: Option<(Warm, Alarm)>,
     /// (A3 S2b) Conversations with a turn counted on the warm-up's model, until it ends.
     warm_turns: HashSet<String>,
+    /// (A3 S4) Every conversation's undo journal, under `<data>\undo`.
+    undo: Undo,
+    /// (A3 S4) The last Undo or Redo press that was refused, per conversation and step.
+    undo_refused: HashMap<String, HashMap<String, Refusal>>,
+    /// (A3 S4) Show file.
+    reveal: Reveal,
 }
 
 /// `s` as one line of plain text, at most `max` characters, ending in "…" when cut.
@@ -384,6 +395,64 @@ pub fn conversation_tree(c: &Conversation) -> Value {
     }
 }
 
+/// What a step's Undo row button does (A3 S4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UndoButton {
+    Undo,
+    Redo,
+    Show,
+}
+
+/// A step's Undo row button's node id, `t{turn}-{item}-u-undo` (or `-u-redo`, `-u-show`), read.
+fn undo_button(node: &str) -> Option<(usize, usize, UndoButton)> {
+    let rest = node.strip_prefix('t')?;
+    let (turn, rest) = rest.split_once('-')?;
+    let (item, what) = rest.split_once("-u-")?;
+    let what = match what {
+        "undo" => UndoButton::Undo,
+        "redo" => UndoButton::Redo,
+        "show" => UndoButton::Show,
+        _ => return None,
+    };
+    Some((turn.parse().ok()?, item.parse().ok()?, what))
+}
+
+/// Opens a file's folder in Explorer with the file selected (Show file, A3 S4); tests pass a
+/// recorder instead, so no window opens.
+pub type Reveal = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+
+/// [`Reveal`] on this PC: `explorer.exe /select,"<path>"` from the Windows folder.
+pub fn show_in_explorer(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let p = path.display().to_string();
+        if p.contains('"') || !path.is_absolute() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a path Explorer can select",
+            ));
+        }
+        let windows = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        // CREATE_NO_WINDOW: no console window; Explorer's own window still opens.
+        std::process::Command::new(windows.join("explorer.exe"))
+            .creation_flags(0x0800_0000)
+            .raw_arg(format!("/select,\"{p}\""))
+            .spawn()
+            .map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Explorer is on Windows only",
+        ))
+    }
+}
+
 /// A card button's node id, `t{turn}-{item}-o{option}`, read.
 fn card_button(node: &str) -> Option<(usize, usize, usize)> {
     let rest = node.strip_prefix('t')?;
@@ -401,6 +470,7 @@ impl Service {
             .max_by_key(|e| e.last_active)
             .map(|e| e.folder.clone());
         let (tx, rx) = mpsc::channel();
+        let undo_root = store.dir().join(crate::undo::FOLDER);
         Service {
             store,
             engine,
@@ -425,6 +495,9 @@ impl Service {
             sent_at: HashMap::new(),
             local: None,
             warm_turns: HashSet::new(),
+            undo: Undo::new(undo_root),
+            undo_refused: HashMap::new(),
+            reveal: Arc::new(show_in_explorer),
         }
     }
 
@@ -433,6 +506,18 @@ impl Service {
         let mut s = Service::new(store, engine, instance);
         s.setup = Some(Arc::new(setup));
         s
+    }
+
+    /// Sets what Show file does (tests: a recorder, so no window opens).
+    pub fn set_reveal(&mut self, reveal: Reveal) {
+        self.reveal = reveal;
+    }
+
+    /// (A3 S4) Removes conversation `id`'s undo copies and journal: delete forever (S5) calls
+    /// this after the conversation's engine has ended.
+    pub fn drop_undo(&mut self, id: &str) -> std::io::Result<()> {
+        self.undo_refused.remove(id);
+        self.undo.forget(id)
     }
 
     /// Sets the live limit and idle time (tests).
@@ -880,8 +965,27 @@ impl Service {
         self.set_page(id, title, tree);
     }
 
+    /// (A3 S4) The Undo rows of conversation `id`, from its journal and the last refused
+    /// presses.
+    fn refresh_undo(&mut self, id: &str) {
+        let Some(c) = self.convs.get_mut(id) else {
+            return;
+        };
+        let Some(j) = self.undo.journal(id, &c.folder) else {
+            return;
+        };
+        let mut view = j.view(&c.thread);
+        for (tool, r) in self.undo_refused.get(id).into_iter().flatten() {
+            if let Some(v) = view.get_mut(tool) {
+                v.refusal = Some(r.clone());
+            }
+        }
+        c.undo = view;
+    }
+
     /// The row's mark follows the conversation, and its page is drawn again.
     fn changed(&mut self, id: &str) {
+        self.refresh_undo(id);
         if let Some(c) = self.convs.get(id) {
             let m = RowMark::of(c);
             if self.marks.get(id).copied().unwrap_or_default() != m {
@@ -1087,8 +1191,12 @@ impl Service {
             if let Some(r) = self.runners.get(id) {
                 r.stop.store(false, Ordering::SeqCst);
             }
-            match engine.prompt(&session, text) {
+            let (out, noted) = self.outgoing(id, text);
+            match engine.prompt(&session, &out) {
                 Ok(()) => {
+                    if noted {
+                        self.noted(id);
+                    }
                     // (A3 S2b) A turn on a live engine: idle waits until it ends.
                     if self.warm().is_some() && self.warm_turns.insert(id.to_string()) {
                         if let Some(w) = self.warm() {
@@ -1388,8 +1496,12 @@ impl Service {
             self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
             self.lifecycle.set(id, Activity::Idle, now);
         } else {
-            match s.engine.prompt(&session, &text) {
+            let (out, noted) = self.outgoing(id, &text);
+            match s.engine.prompt(&session, &out) {
                 Ok(()) => {
+                    if noted {
+                        self.noted(id);
+                    }
                     if let Some(c) = self.convs.get_mut(id) {
                         c.phase = Phase::Working;
                     }
@@ -1470,11 +1582,20 @@ impl Service {
             }
             _ => {}
         }
+        // (A3 S4) A card's files are copied before the card is drawn, so before any answer can
+        // go: in Manual mode the engine writes only after the answer.
+        if let EngineEvent::Permission { params, .. } = &ev {
+            self.copy_for_card(id, params);
+        }
         if let Some(line) = transcript::event_line(&ev) {
             self.record(id, &line);
         }
         if let Some(c) = self.convs.get_mut(id) {
             c.on_event(&ev, &*engine);
+        }
+        // (A3 S4) An edit announced (copied now, racing the write) or ended (its mark).
+        if let EngineEvent::Update { update, .. } = &ev {
+            self.journal_step(id, update);
         }
         match &ev {
             EngineEvent::Permission { .. } => self.lifecycle.set(id, Activity::Waiting, now),
@@ -1503,6 +1624,175 @@ impl Service {
             _ => {}
         }
         self.changed(id);
+    }
+
+    /// (A3 S4) The card's files are copied, before the card is drawn or answered.
+    fn copy_for_card(&mut self, id: &str, params: &Value) {
+        let Some(c) = self.convs.get(id) else {
+            return;
+        };
+        let known = params
+            .pointer("/toolCall/toolCallId")
+            .and_then(Value::as_str)
+            .and_then(|t| c.thread.tool(t));
+        let Some(a) = Approval::parse(params, known) else {
+            return;
+        };
+        if let Some(j) = self.undo.journal(id, &c.folder) {
+            j.before(&a.tool, Source::Card);
+        }
+    }
+
+    /// (A3 S4) A tool call's update: an edit still running is copied if it isn't yet (Accept
+    /// edits and Auto raise no card); one that ended gets its mark, or its copies go.
+    fn journal_step(&mut self, id: &str, update: &Value) {
+        if !matches!(
+            update["sessionUpdate"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        ) {
+            return;
+        }
+        let Some(c) = self.convs.get(id) else {
+            return;
+        };
+        let Some(id_of) = update["toolCallId"].as_str() else {
+            return;
+        };
+        let Some(mut tool) = c.thread.tool(id_of).cloned() else {
+            return;
+        };
+        // A step whose line came only from its updates keeps its kind and files on its card.
+        if !tool.kind.changes_files() {
+            let card = c
+                .thread
+                .turns
+                .iter()
+                .flat_map(|t| &t.items)
+                .find_map(|i| match i {
+                    Item::Approval { approval, .. } if approval.tool.id == id_of => {
+                        Some(approval.tool.clone())
+                    }
+                    _ => None,
+                });
+            if let Some(card) = card {
+                let status = tool.status;
+                tool = card;
+                tool.status = status;
+            }
+        }
+        let Some(j) = self.undo.journal(id, &c.folder) else {
+            return;
+        };
+        match tool.status {
+            ToolStatus::Pending | ToolStatus::InProgress => j.before(&tool, Source::Pending),
+            ToolStatus::Completed | ToolStatus::Failed => j.settled(&tool),
+        }
+    }
+
+    /// (A3 S4) The message as it goes to Claude: after an Undo or Redo not told yet, one plain
+    /// note first (Hub decision Q4), written to the transcript before it goes. True when a note
+    /// went with it.
+    fn outgoing(&mut self, id: &str, text: &str) -> (String, bool) {
+        let Some(folder) = self.convs.get(id).map(|c| c.folder.clone()) else {
+            return (text.to_string(), false);
+        };
+        let Some(note) = self.undo.journal(id, &folder).and_then(|j| j.note()) else {
+            return (text.to_string(), false);
+        };
+        self.record(id, &transcript::note_line(&note));
+        (format!("{note}\n\n{text}"), true)
+    }
+
+    /// (A3 S4) The note went out: it isn't said again.
+    fn noted(&mut self, id: &str) {
+        let Some(folder) = self.convs.get(id).map(|c| c.folder.clone()) else {
+            return;
+        };
+        if let Some(j) = self.undo.journal(id, &folder) {
+            j.noted();
+        }
+    }
+
+    /// (A3 S4) Undo, Redo or Show file on step `item` of turn `turn`. A refusal is drawn on the
+    /// step's line with what to do next, so the press itself is answered `{}`.
+    fn undo_press(
+        &mut self,
+        id: &str,
+        turn: usize,
+        item: usize,
+        what: UndoButton,
+    ) -> Result<Value, RpcError> {
+        if !self.convs.contains_key(id) {
+            let Some(e) = self.store.get(id).cloned() else {
+                return Err(gone());
+            };
+            let c = self.fold(&e).map_err(|_| refused(words::CANT_READ))?;
+            self.convs.insert(id.to_string(), c);
+        }
+        let c = &self.convs[id];
+        let Some(tool) = c
+            .thread
+            .turns
+            .get(turn)
+            .and_then(|t| t.items.get(item))
+            .and_then(crate::page::item_tool)
+            .map(str::to_string)
+        else {
+            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+        };
+        let (folder, busy) = (
+            c.folder.clone(),
+            matches!(c.phase, Phase::Starting | Phase::Working),
+        );
+        let mut lines = Vec::new();
+        let said = self.undo_refused.entry(id.to_string()).or_default();
+        match what {
+            UndoButton::Show => {
+                if let Some(Refusal::Drift { path, .. }) = said.get(&tool).cloned() {
+                    let there = crate::undo::inside(&folder, &path).is_ok() && path.is_file();
+                    if !there {
+                        said.insert(tool, Refusal::Gone { redo: false });
+                    } else if let Err(e) = (self.reveal)(&path) {
+                        log::warn!("workbench: Show file: {e}");
+                    }
+                }
+            }
+            UndoButton::Undo | UndoButton::Redo if busy => {
+                said.insert(
+                    tool,
+                    Refusal::Running {
+                        redo: what == UndoButton::Redo,
+                    },
+                );
+            }
+            UndoButton::Undo | UndoButton::Redo => {
+                let redo = what == UndoButton::Redo;
+                let Some(j) = self.undo.journal(id, &folder) else {
+                    return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+                };
+                let r = if redo { j.redo(&tool) } else { j.undo(&tool) };
+                let paths = j.paths(&tool);
+                match r {
+                    Ok(false) => {
+                        said.remove(&tool);
+                    }
+                    Ok(true) => {
+                        for p in paths {
+                            lines.push(transcript::undo_line(redo, &tool, &p));
+                        }
+                        said.remove(&tool);
+                    }
+                    Err(r) => {
+                        said.insert(tool, r);
+                    }
+                }
+            }
+        }
+        for l in &lines {
+            self.record(id, l);
+        }
+        self.changed(id);
+        Ok(json!({}))
     }
 
     /// The engine titled the conversation (`session_info_update`).
@@ -1846,6 +2136,7 @@ impl Handler for Service {
             let c = self.fold(&entry).map_err(|_| refused(words::CANT_READ))?;
             self.convs.insert(id.clone(), c);
         }
+        self.refresh_undo(&id);
         let tree = conversation_tree(&self.convs[&id]);
         self.visible.insert(id.clone());
         self.sent_at.insert(id.clone(), Instant::now());
@@ -1946,6 +2237,9 @@ impl Service {
             ("wb-retry", "click") => self.retry_notice(&id),
             ("wb-mode", "change") => self.pick_mode(&id, &event.value),
             (n, "click") => {
+                if let Some((turn, item, what)) = undo_button(n) {
+                    return self.undo_press(&id, turn, item, what);
+                }
                 if let Some((turn, item, option)) = card_button(n) {
                     return self.answer(&id, turn, item, option);
                 }
