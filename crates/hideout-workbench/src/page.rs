@@ -1,0 +1,490 @@
+//! A conversation's page as a Hideout panel tree (contract §5.2): header with the Mode and
+//! Model choices, the engine's state (a live status line, a quiet context line, the cost
+//! where the route has a real one), the one line about what the engine did by itself, the
+//! transcript with its cards, the composer.
+//!
+//! Engine text reaches the tree only through the client's display accessors (`shown_*`,
+//! [`hideout_acp::visible`]): never a raw title, path, command, diff or plan. Every control's
+//! words are its accessible name. A missing reading is never drawn as 0.
+
+use std::path::Path;
+
+use hideout_acp::model::{
+    shown_plan, Answer, Approval, Card, Failure, Item, LineKind, PlanStatus, ToolCall, TurnEnd,
+};
+use hideout_acp::visible;
+use serde_json::{json, Value};
+
+use crate::conversation::{Conversation, Notice, Phase};
+
+/// The longest command a card shows; the rest is counted.
+pub const SHOWN_COMMAND: usize = 300;
+/// The most characters of one reply's text in the tree (the hub's node text cap is 16 KiB).
+pub const SHOWN_REPLY: usize = 12_000;
+
+fn node(kind: &str, id: impl Into<String>, props: Value) -> Value {
+    json!({"type": kind, "id": id.into(), "props": props})
+}
+
+fn label(id: impl Into<String>, text: impl Into<String>) -> Value {
+    node("label", id, json!({"text": text.into()}))
+}
+
+fn toned(id: impl Into<String>, text: impl Into<String>, tone: &str) -> Value {
+    node("label", id, json!({"text": text.into(), "tone": tone}))
+}
+
+fn button(id: impl Into<String>, words: impl Into<String>) -> Value {
+    node(
+        "button",
+        id,
+        json!({"label": words.into(), "focus_after": STATUS}),
+    )
+}
+
+fn with_children(mut n: Value, children: Vec<Value>) -> Value {
+    n["children"] = Value::Array(children);
+    n
+}
+
+/// The status line's id: buttons hand the keyboard to it after a press.
+pub const STATUS: &str = "wb-state";
+
+/// The status line's words and tone.
+pub fn status(c: &Conversation) -> (String, &'static str) {
+    let waiting = c.thread.waiting();
+    match c.phase {
+        Phase::Starting => (format!("Starting {}…", c.engine), "active"),
+        Phase::Closed => (
+            "Closed to save memory. Send a message to pick it up again.".into(),
+            "off",
+        ),
+        _ if c.held() => ("Your messages are held".into(), "attention"),
+        Phase::Working if waiting > 0 => {
+            let s = if waiting == 1 { "" } else { "s" };
+            (format!("Waiting for you: {waiting} card{s}"), "attention")
+        }
+        // A0: local compaction can take minutes; it shows as its own state.
+        Phase::Working if c.thread.compacting() => ("Compacting…".into(), "active"),
+        Phase::Working => (format!("{} is working", c.engine), "active"),
+        Phase::Ready => ("Ready".into(), "ok"),
+    }
+}
+
+/// Thousands with commas: 262144 -> "262,144".
+fn count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The context meter, quiet: one muted line of body text, "Context: 42,286 of 262,144
+/// tokens". With no reading it says so and shows no number. (The hub's `meter` bar draws full
+/// width in the accent colour, and a `value` in large type: both too loud for a line on every
+/// page.)
+pub fn context_meter(c: &Conversation) -> Value {
+    let u = c.thread.usage.clone().unwrap_or_default();
+    let words = match (u.used, u.size) {
+        (Some(used), Some(size)) => format!("{} of {} tokens", count(used), count(size)),
+        _ => "no reading yet".to_string(),
+    };
+    toned("wb-context", format!("Context: {words}"), "off")
+}
+
+/// The cost line, only where the route's cost figures are real and the engine sent one.
+pub fn cost_line(c: &Conversation) -> Option<Value> {
+    if !c.show_cost {
+        return None;
+    }
+    let cost = c.thread.usage.as_ref()?.cost.as_ref()?;
+    let amount = if cost.currency == "USD" {
+        format!("${:.2}", cost.amount)
+    } else {
+        format!("{:.2} {}", cost.amount, cost.currency)
+    };
+    Some(label("wb-cost", format!("Cost so far: {amount}")))
+}
+
+/// The one line about the engine moving by itself, with Retry when messages are held.
+fn notice(c: &Conversation) -> Vec<Value> {
+    match &c.notice {
+        None => vec![],
+        Some(Notice::ModeRestored { left, back }) => vec![label(
+            "wb-notice",
+            format!(
+                "{} switched itself to {left}. Hideout switched it back to {back}.",
+                c.engine
+            ),
+        )],
+        Some(Notice::ModeStuck { left, back }) => vec![with_children(
+            node("column", "wb-notice-card", json!({})),
+            vec![
+                toned(
+                    "wb-notice",
+                    format!(
+                        "{} switched itself to {left} and wouldn't switch back to {back}, so \
+                         your messages are held. Press Retry to switch back.",
+                        c.engine
+                    ),
+                    "attention",
+                ),
+                with_children(
+                    node("row", "wb-notice-buttons", json!({})),
+                    vec![button("wb-retry-mode", "Retry")],
+                ),
+            ],
+        )],
+    }
+}
+
+/// A turn's failure, in words that say what to do next (plan §5).
+pub fn failure_words(f: &Failure, engine: &str) -> String {
+    match f {
+        Failure::NeedsKey => {
+            format!("{engine} needs your API key. Open Engines, paste the key, then press Save.")
+        }
+        Failure::KeyRefused => {
+            "Anthropic didn't accept this key. Paste a new key in Engines, then press Test.".into()
+        }
+        Failure::OutOfCredit => "Anthropic says this account is out of credit. Add credit in the \
+                                 Anthropic Console, then press Retry."
+            .into(),
+        Failure::Offline => {
+            "Can't reach Anthropic. Check the internet connection, then press Retry.".into()
+        }
+        Failure::NotInstalled => format!(
+            "{engine} isn't installed on this PC. Ask On-call to install the pinned engine, then \
+             press Retry."
+        ),
+        Failure::EngineStopped => format!(
+            "{engine} stopped during this reply. Press Retry to pick up the conversation; \
+             nothing was lost."
+        ),
+        Failure::ResumeRefused => format!(
+            "{engine} couldn't pick this conversation up. Press New from here to continue with \
+             the transcript attached."
+        ),
+        Failure::ModeNotSet => format!(
+            "{engine} couldn't switch this conversation to ask before it acts, so your message \
+             wasn't sent. Press Retry; if it keeps failing, ask On-call to check the engine."
+        ),
+        Failure::ModelNotSet => format!(
+            "{engine} couldn't switch to a model that runs here, so your message wasn't sent. \
+             Press Retry; if it keeps failing, ask On-call to check the engine."
+        ),
+        Failure::Other(why) => format!(
+            "{engine} stopped with an error: {}. Press Retry.",
+            visible::cut(why, 300)
+        ),
+    }
+}
+
+/// One tool step as one line, through the call's display accessors.
+fn step_words(t: &ToolCall) -> String {
+    use hideout_acp::model::ToolStatus::*;
+    if t.is_compact() {
+        return match t.status {
+            Pending | InProgress => "Compacting the conversation…".into(),
+            Completed => "Compacted the conversation".into(),
+            Failed => "Couldn't compact the conversation".into(),
+        };
+    }
+    let title = t.shown_title();
+    let title = if title.is_empty() {
+        "A step".to_string()
+    } else {
+        title
+    };
+    match t.status {
+        Failed => format!("{title} (failed)"),
+        _ => title,
+    }
+}
+
+fn diff_node(id: String, d: &hideout_acp::model::Diff) -> Value {
+    let lines: Vec<Value> = d
+        .shown_lines()
+        .into_iter()
+        .map(|(k, text)| {
+            let kind = match k {
+                LineKind::Add => "add",
+                LineKind::Del => "del",
+                LineKind::Same => "same",
+                LineKind::Gap => "gap",
+            };
+            json!([kind, text])
+        })
+        .collect();
+    node(
+        "diff",
+        id,
+        json!({"lines": lines, "name": format!("Changes to {}", file_name(&d.shown_path()))}),
+    )
+}
+
+fn file_name(shown: &str) -> String {
+    shown
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(shown)
+        .to_string()
+}
+
+/// A card (plan §2.4), drawn from the approval's display accessors, with its buttons while it
+/// waits and its outcome after.
+fn card(id: &str, a: &Approval, answer: Option<&Answer>, c: &Conversation) -> Value {
+    let t = &a.tool;
+    let mut kids = vec![label(format!("{id}-title"), step_words(t))];
+    match a.card() {
+        Card::File => {
+            for (i, d) in t.shown_diffs().iter().enumerate() {
+                kids.push(label(format!("{id}-file-{i}"), "File"));
+                kids.push(node(
+                    "text",
+                    format!("{id}-path-{i}"),
+                    json!({"text": d.shown_path(), "mono": true}),
+                ));
+                kids.push(diff_node(format!("{id}-d{i}"), d));
+            }
+        }
+        Card::Command => {
+            let folder = c.folder.display().to_string();
+            let name = file_name(&folder);
+            kids.push(label(
+                format!("{id}-where"),
+                visible::one_line(&format!("In {name} · {folder}")),
+            ));
+            if let Some(cmd) = t.shown_command(SHOWN_COMMAND) {
+                kids.push(node(
+                    "text",
+                    format!("{id}-command"),
+                    json!({"text": cmd, "mono": true}),
+                ));
+            }
+            kids.push(label(
+                format!("{id}-undo"),
+                "Undo doesn't cover what commands change.",
+            ));
+        }
+        Card::Plain => {
+            if let Some(plan) = t.shown_plan() {
+                kids.push(node("text", format!("{id}-plan"), json!({"text": plan})));
+            } else {
+                for (i, p) in t.shown_paths().into_iter().enumerate() {
+                    kids.push(node(
+                        "text",
+                        format!("{id}-path-{i}"),
+                        json!({"text": p, "mono": true}),
+                    ));
+                }
+            }
+        }
+    }
+    match answer {
+        None => {
+            let buttons = a
+                .options
+                .iter()
+                .enumerate()
+                .map(|(i, o)| button(format!("{id}-o{i}"), o.label()))
+                .collect();
+            kids.push(with_children(
+                node("row", format!("{id}-buttons"), json!({})),
+                buttons,
+            ));
+            kids.push(label(format!("{id}-wait"), "Waiting for you"));
+        }
+        Some(Answer::Selected(opt)) => {
+            let chosen = a
+                .options
+                .iter()
+                .find(|o| &o.id == opt)
+                .map(|o| o.label())
+                .unwrap_or_else(|| "Deny".into());
+            kids.push(label(
+                format!("{id}-answer"),
+                format!("You chose {chosen}."),
+            ));
+        }
+        Some(Answer::Cancelled) => {
+            kids.push(label(
+                format!("{id}-answer"),
+                "Stopped before you answered.",
+            ));
+        }
+        Some(Answer::Expired) => {
+            let minutes = (c.card_limit.as_secs() / 60).max(1);
+            kids.push(toned(
+                format!("{id}-answer"),
+                format!(
+                    "No answer in {minutes} minutes, so Hideout said no for you. Send your \
+                     message again to have {} ask again.",
+                    c.engine
+                ),
+                "attention",
+            ));
+        }
+    }
+    with_children(node("column", id, json!({})), kids)
+}
+
+fn plan_block(id: &str, entries: &[hideout_acp::model::PlanEntry]) -> Value {
+    let (shown, more) = shown_plan(entries);
+    let mut kids = vec![label(format!("{id}-title"), "Plan")];
+    for (i, (status, text)) in shown.into_iter().enumerate() {
+        let lead = match status {
+            PlanStatus::Completed => "Done",
+            PlanStatus::InProgress => "Doing",
+            PlanStatus::Pending => "To do",
+        };
+        kids.push(label(format!("{id}-{i}"), format!("{lead}: {text}")));
+    }
+    if more > 0 {
+        let s = if more == 1 { "" } else { "s" };
+        kids.push(label(
+            format!("{id}-more"),
+            format!("…and {more} more step{s}."),
+        ));
+    }
+    with_children(node("column", id, json!({})), kids)
+}
+
+/// The header: the folder, the engine, its Mode and its Model.
+fn header(c: &Conversation) -> Vec<Value> {
+    let folder = c.folder.display().to_string();
+    let mut out = vec![label(
+        "wb-title",
+        visible::one_line(&format!("{} · {}", file_name(&folder), c.engine)),
+    )];
+    if let Some(m) = &c.modes {
+        let options: Vec<String> = m.available.iter().map(|(id, _)| m.name_of(id)).collect();
+        out.push(node(
+            "choice",
+            "wb-mode",
+            json!({"label": "Mode", "options": options, "value": m.name_of(&m.current)}),
+        ));
+    }
+    if let Some(m) = &c.models {
+        let options: Vec<String> = m.available.iter().map(|(id, _)| m.name_of(id)).collect();
+        let current = m.name_of(&m.current);
+        // One model on this route: its name, not a choice of one.
+        out.push(if options.len() > 1 {
+            node(
+                "choice",
+                "wb-model",
+                json!({"label": "Model", "options": options, "value": current}),
+            )
+        } else {
+            node(
+                "value",
+                "wb-model",
+                json!({"label": "Model", "value": current}),
+            )
+        });
+    }
+    out
+}
+
+/// The conversation's page.
+pub fn page(c: &Conversation) -> Value {
+    let mut kids = header(c);
+    for (n, turn) in c.thread.turns.iter().enumerate() {
+        let p = format!("t{n}");
+        kids.push(label(format!("{p}-who"), "You"));
+        kids.push(node(
+            "text",
+            format!("{p}-you"),
+            json!({"text": visible::cut(&visible::visible(&turn.user, true), SHOWN_REPLY)}),
+        ));
+        let mut said = false;
+        for (i, item) in turn.items.iter().enumerate() {
+            let id = format!("{p}-{i}");
+            match item {
+                Item::Text(t) => {
+                    if !said {
+                        kids.push(label(format!("{p}-engine"), c.engine.clone()));
+                        said = true;
+                    }
+                    let text = visible::cut(&visible::visible(t, true), SHOWN_REPLY);
+                    kids.push(node("markdown", id, json!({"text": text})));
+                }
+                Item::Thought(_) => {}
+                Item::Tool(t) => kids.push(label(id, step_words(t))),
+                Item::Plan(entries) => kids.push(plan_block(&id, entries)),
+                Item::Approval { approval, answer } => {
+                    kids.push(card(&id, approval, answer.as_ref(), c))
+                }
+                Item::Mode(m) => kids.push(label(id, format!("Mode: {}", c.mode_name(m)))),
+            }
+        }
+        if let Some(TurnEnd::Failed(f)) = &turn.end {
+            kids.push(with_children(
+                node("column", format!("{p}-failed"), json!({})),
+                vec![
+                    toned(format!("{p}-why"), failure_words(f, &c.engine), "attention"),
+                    with_children(
+                        node("row", format!("{p}-failed-buttons"), json!({})),
+                        vec![button(format!("{p}-retry"), "Retry")],
+                    ),
+                ],
+            ));
+        }
+    }
+    kids.extend(notice(c));
+    let (words, tone) = status(c);
+    kids.push(node(
+        "value",
+        STATUS,
+        json!({"label": c.engine, "value": words, "tone": tone, "live": true}),
+    ));
+    kids.push(context_meter(c));
+    kids.extend(cost_line(c));
+    kids.push(node(
+        "text_input",
+        "wb-composer",
+        json!({"label": "Message", "hint": format!("Message {}. Ctrl+Enter sends.", c.engine),
+            "multiline": true, "send": "Send", "home": true}),
+    ));
+    if c.phase == Phase::Working {
+        kids.push(with_children(
+            node("row", "wb-buttons", json!({})),
+            vec![button("wb-stop", "Stop")],
+        ));
+    }
+    with_children(
+        node("column", "conversation", json!({"follow_end": true})),
+        kids,
+    )
+}
+
+/// The folder a conversation works in, for words: its last name.
+pub fn folder_name(folder: &Path) -> String {
+    file_name(&folder.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_have_commas() {
+        assert_eq!(count(0), "0");
+        assert_eq!(count(999), "999");
+        assert_eq!(count(262144), "262,144");
+        assert_eq!(count(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn file_names_are_the_last_part() {
+        assert_eq!(file_name("C:\\dev\\fox-den"), "fox-den");
+        assert_eq!(file_name("a/b.txt"), "b.txt");
+        assert_eq!(folder_name(Path::new("C:\\dev\\x")), "x");
+    }
+}

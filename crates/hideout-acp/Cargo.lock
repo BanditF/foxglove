@@ -528,6 +528,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hideout-workbench"
+version = "0.1.0"
+dependencies = [
+ "hideout-acp",
+ "hideout-contract",
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"

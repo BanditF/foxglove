@@ -108,6 +108,18 @@ pub enum Auth {
     None,
 }
 
+impl Auth {
+    /// The route this start is on, by the names [`crate::EngineSpec::routes`] uses: the user's
+    /// key, a local endpoint, or neither.
+    pub fn route_name(&self) -> Option<&'static str> {
+        match self {
+            Auth::ApiKey(_) => Some(crate::engine::ROUTE_KEY),
+            Auth::Route { .. } => Some(crate::engine::ROUTE_LOCAL),
+            Auth::None => None,
+        }
+    }
+}
+
 /// The key a route's engine gets: never a real one.
 pub const ROUTE_DUMMY_KEY: &str = "hideout-local-route";
 
@@ -125,6 +137,7 @@ impl fmt::Debug for Auth {
 pub struct ChildEnv {
     vars: Vec<(String, OsString)>,
     secret: Option<(String, Secret)>,
+    route: Option<&'static str>,
 }
 
 impl fmt::Debug for ChildEnv {
@@ -171,6 +184,7 @@ impl ChildEnv {
             vars.push((var.clone(), dir.into_os_string()));
         }
         let mut secret = None;
+        let route = auth.route_name();
         match auth {
             Auth::ApiKey(key) => {
                 if let Some(var) = &spec.key_var {
@@ -187,7 +201,11 @@ impl ChildEnv {
             }
             Auth::None => {}
         }
-        Ok(ChildEnv { vars, secret })
+        Ok(ChildEnv {
+            vars,
+            secret,
+            route,
+        })
     }
 
     /// [`ChildEnv::build`] with this process's variables.
@@ -197,6 +215,11 @@ impl ChildEnv {
         auth: Auth,
     ) -> Result<ChildEnv, EngineProblem> {
         ChildEnv::build(spec, config_dir, auth, |n| std::env::var_os(n))
+    }
+
+    /// The route the block was built for ([`Auth::route_name`]).
+    pub fn route(&self) -> Option<&'static str> {
+        self.route
     }
 
     /// The names that will be set, for logs and tests. Never the values.
@@ -241,7 +264,7 @@ impl ChildEnv {
 
 /// Refuses a config folder that is relative, or at or under the user's own Claude folders
 /// (`%USERPROFILE%\.claude`, `%APPDATA%\Claude`).
-fn check_config_dir(
+pub(crate) fn check_config_dir(
     dir: &Path,
     parent: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<(), EngineProblem> {
@@ -321,6 +344,7 @@ mod tests {
             files: vec![],
             session_meta: serde_json::Map::new(),
             notes_files: vec![],
+            routes: BTreeMap::new(),
         }
     }
 

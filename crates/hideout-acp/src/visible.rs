@@ -43,6 +43,71 @@ pub fn cut(s: &str, max: usize) -> String {
     format!("{head}…and {} more characters.", n - max)
 }
 
+/// Limits of one block of engine text drawn as plain text (a diff side, a plan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Block {
+    pub lines: usize,
+    /// Characters per line; a longer line is cut with "…".
+    pub line: usize,
+    /// Characters in all.
+    pub chars: usize,
+}
+
+/// A diff side or a plan: at most 400 lines (the hub's `diff` node cap), 400 characters a line
+/// (where the hub cuts a diff line), 12,000 characters (under the hub's 16 KiB node text cap).
+pub const BLOCK: Block = Block {
+    lines: 400,
+    line: 400,
+    chars: 12_000,
+};
+
+/// Multi-line engine text as plain text, bounded: line ends made `\n` (`\r\n` and a lone `\r`
+/// both end a line), a tab as four spaces, every other control character dropped, bidi and
+/// invisible characters written out (as [`visible`] does: dropping those would hide what the
+/// engine sent). A line past `max.line` characters ends in "…"; past `max.lines` lines or
+/// `max.chars` characters the rest is left out and the last line says "…and N more lines.".
+pub fn block(s: &str, max: Block) -> String {
+    let text = s.replace("\r\n", "\n").replace('\r', "\n");
+    let all: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for (i, raw) in all.iter().enumerate() {
+        let line = plain_line(raw, max.line);
+        let n = line.chars().count();
+        if out.len() == max.lines || used + n > max.chars {
+            let left = all.len() - i;
+            let s = if left == 1 { "" } else { "s" };
+            out.push(format!("…and {left} more line{s}."));
+            break;
+        }
+        used += n;
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+/// One line of engine text as [`block`] draws it: a tab as four spaces, other control
+/// characters (line ends too) dropped, bidi and invisible characters written out, cut at `max`
+/// characters with "…".
+pub fn plain_line(raw: &str, max: usize) -> String {
+    let mut line = String::new();
+    for c in raw.chars() {
+        if c == '\t' {
+            line.push_str("    ");
+        } else if c.is_control() {
+            // Dropped: no terminal codes, no form feeds, no bells.
+        } else if hidden(c) {
+            line.push_str(&format!("\\u{{{:04X}}}", c as u32));
+        } else {
+            line.push(c);
+        }
+    }
+    if line.chars().count() > max {
+        line = line.chars().take(max).collect::<String>() + "…";
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,6 +119,31 @@ mod tests {
         assert_eq!(visible("x\ny\u{1b}", true), "x\ny\\u{001B}");
         assert_eq!(one_line("tag\u{E0041}"), "tag\\u{E0041}");
         assert_eq!(one_line("plain é"), "plain é");
+    }
+
+    #[test]
+    fn blocks_drop_controls_write_out_bidi_and_stay_bounded() {
+        let b = block("a\r\nb\rc\u{1b}[31m\td\u{202E}e\u{7}", BLOCK);
+        assert_eq!(b, "a\nb\nc[31m    d\\u{202E}e");
+        let small = Block {
+            lines: 2,
+            line: 3,
+            chars: 100,
+        };
+        assert_eq!(
+            block("abcdef\nx\ny\nz", small),
+            "abc…\nx\n…and 2 more lines."
+        );
+        let tight = Block {
+            lines: 10,
+            line: 10,
+            chars: 4,
+        };
+        assert_eq!(block("ab\ncd\ne", tight), "ab\ncd\n…and 1 more line.");
+        let long = "x\n".repeat(1000);
+        let b = block(&long, BLOCK);
+        assert_eq!(b.lines().count(), 401);
+        assert!(b.ends_with("…and 601 more lines."), "{b:?}");
     }
 
     #[test]

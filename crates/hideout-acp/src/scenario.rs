@@ -9,6 +9,9 @@
 //!   "turns": [ [ {"update": {...}}, {"permission": {...}}, {"stop": "end_turn"} ] ] }
 //! ```
 //!
+//! [`from_transcript`] turns a recorded transcript of the real engine (A0) into the same
+//! shape, so its message sequences replay through the fake.
+//!
 //! Turn `n` (0-based) of a session answers the `n`th prompt; past the last, the last repeats.
 //!
 //! Like Claude Agent (A0), every session starts in mode "auto", and a prompt to a session still in
@@ -37,6 +40,8 @@ pub struct Scenario {
     /// `session/set_mode` (and the mode config option) fail with this error (the client must
     /// then refuse to prompt).
     pub set_mode_error: Option<RpcError>,
+    /// `session/set_config_option` of any other option (the model) fails with this error.
+    pub config_error: Option<RpcError>,
     /// `session/resume` / `session/load` wait this long before they answer (the prompt-during-
     /// resume race test).
     pub resume_delay_ms: u64,
@@ -94,6 +99,101 @@ pub enum Step {
     OwnMode(String),
     /// Write this many bytes to stdout with no newline (the overlong-line test).
     Flood(usize),
+}
+
+/// A recorded ACP transcript (the engine probe's `acp-s*.jsonl`) as fake-agent scenarios,
+/// one per engine run (each `initialize`). Each line is `> ` (client to engine) or `< ` (engine
+/// to client) and one JSON-RPC message; a line that isn't whole JSON (the probe cut lines at
+/// 8,000 bytes) is skipped, except that a cut `> ` line still starts a prompt when it names
+/// `session/prompt`.
+///
+/// What is kept: the first `session/new` result's modes and config options as the session;
+/// per prompt, every `session/update` and `session/request_permission` the engine sent, then
+/// the stop reason (or error) of its answer. Updates outside a prompt (answers to set_mode,
+/// sign-in status) are left out: the client under test makes its own calls.
+pub fn from_transcript(text: &str) -> Vec<Scenario> {
+    let mut runs: Vec<Scenario> = Vec::new();
+    let mut turn: Option<Vec<Step>> = None;
+    for line in text.lines() {
+        let (dir, body) = match line.split_at_checked(2) {
+            Some(("> ", b)) => ('>', b),
+            Some(("< ", b)) => ('<', b),
+            _ => continue,
+        };
+        let msg: Option<Value> = serde_json::from_str(body).ok();
+        let method = msg
+            .as_ref()
+            .and_then(|m| m.get("method"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if dir == '>' {
+            if method.as_deref() == Some("initialize") || body.contains(r#""method": "initialize""#)
+            {
+                runs.push(Scenario::default());
+                turn = None;
+            } else if method.as_deref() == Some("session/prompt")
+                || body.contains(r#""method": "session/prompt""#)
+            {
+                if let (Some(t), Some(run)) = (turn.take(), runs.last_mut()) {
+                    run.turns.push(t);
+                }
+                turn = Some(Vec::new());
+            }
+            continue;
+        }
+        let (Some(msg), Some(run)) = (msg, runs.last_mut()) else {
+            continue;
+        };
+        match method.as_deref() {
+            Some("session/update") => {
+                if let (Some(t), Some(u)) = (turn.as_mut(), msg.pointer("/params/update")) {
+                    t.push(Step::Update(u.clone()));
+                }
+            }
+            Some("session/request_permission") => {
+                if let (Some(t), Some(Value::Object(p))) = (turn.as_mut(), msg.get("params")) {
+                    let mut p = p.clone();
+                    p.remove("sessionId");
+                    t.push(Step::Permission(Value::Object(p)));
+                }
+            }
+            Some(_) => {}
+            None => {
+                if let Some(r) = msg.get("result") {
+                    if r.get("sessionId").is_some() && run.session.is_null() {
+                        let mut v = serde_json::Map::new();
+                        for k in ["modes", "configOptions"] {
+                            if let Some(x) = r.get(k) {
+                                v.insert(k.into(), x.clone());
+                            }
+                        }
+                        run.session = Value::Object(v);
+                    } else if let Some(stop) = r.get("stopReason").and_then(Value::as_str) {
+                        if let Some(mut t) = turn.take() {
+                            t.push(Step::Stop(stop.into()));
+                            run.turns.push(t);
+                        }
+                    }
+                } else if let Some(e) = msg.get("error") {
+                    if let Some(mut t) = turn.take() {
+                        t.push(Step::Error(RpcError {
+                            code: e.get("code").and_then(Value::as_i64).unwrap_or(-32603),
+                            message: e
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .into(),
+                        }));
+                        run.turns.push(t);
+                    }
+                }
+            }
+        }
+    }
+    if let (Some(t), Some(run)) = (turn, runs.last_mut()) {
+        run.turns.push(t);
+    }
+    runs
 }
 
 impl Scenario {

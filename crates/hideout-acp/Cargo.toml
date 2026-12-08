@@ -8,8 +8,9 @@ publish = false
 
 # Its own workspace (excluded from the root one; see the root Cargo.toml): the ACP crate enables
 # serde_json's `preserve_order`, which must not reach the hub's and the plug-ins' builds. The
-# Workbench app (hideout-workbench, wave 2) joins this workspace.
+# Workbench's own crate (hideout-workbench, wave 2) is in this workspace too.
 [workspace]
+members = [".", "../hideout-workbench"]
 
 [profile.release]
 opt-level = "s"

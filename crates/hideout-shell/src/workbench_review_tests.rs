@@ -465,6 +465,8 @@ fn renders_the_workbench_for_review() {
     }
 }
 
+#[path = "workbench_acp_tests.rs"]
+mod acp;
 #[path = "workbench_engines_tests.rs"]
 mod engines;
 #[path = "workbench_plugins_tests.rs"]

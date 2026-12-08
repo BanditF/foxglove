@@ -1,0 +1,1762 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "pages": {
+    "local_compacting": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Read alpha.txt and beta.txt, then drop alpha."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-0",
+          "props": {
+            "text": "Read alpha.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-1",
+          "props": {
+            "text": "Read beta.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-engine",
+          "props": {
+            "text": "Claude Agent"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-2",
+          "props": {
+            "text": "Both files read:\n\n- **alpha.txt**: value 237\n- **beta.txt**: value 756\n\nPer your decision, removing alpha:"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-3",
+          "props": {
+            "text": "rm \"C:/a0/s1-work/proj/alpha.txt\""
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-4",
+          "props": {
+            "text": "Find `C:\\a0\\s1-work\\proj` `*.txt`"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-5",
+          "props": {
+            "text": "Done. alpha.txt (237) deleted; beta.txt (756) kept.\n\ndecided"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t1-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t1-you",
+          "props": {
+            "text": "/compact"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t1-0",
+          "props": {
+            "text": "Compacting the conversation…"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Compacting…",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 45,037 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-stop",
+              "props": {
+                "label": "Stop",
+                "focus_after": "wb-state"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "local_done": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Read alpha.txt and beta.txt, then drop alpha."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-0",
+          "props": {
+            "text": "Read alpha.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-1",
+          "props": {
+            "text": "Read beta.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-engine",
+          "props": {
+            "text": "Claude Agent"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-2",
+          "props": {
+            "text": "Both files read:\n\n- **alpha.txt**: value 237\n- **beta.txt**: value 756\n\nPer your decision, removing alpha:"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-3",
+          "props": {
+            "text": "rm \"C:/a0/s1-work/proj/alpha.txt\""
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-4",
+          "props": {
+            "text": "Find `C:\\a0\\s1-work\\proj` `*.txt`"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-5",
+          "props": {
+            "text": "Done. alpha.txt (237) deleted; beta.txt (756) kept.\n\ndecided"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t1-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t1-you",
+          "props": {
+            "text": "/compact"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t1-0",
+          "props": {
+            "text": "Compacted the conversation"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t2-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t2-you",
+          "props": {
+            "text": "/compact keep only the file list and the last decision"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t2-0",
+          "props": {
+            "text": "Compacted the conversation"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t3-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t3-you",
+          "props": {
+            "text": "Without using tools: which files have we touched so far, and what did we decide last?"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t3-engine",
+          "props": {
+            "text": "Claude Agent"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t3-0",
+          "props": {
+            "text": "Files touched: alpha.txt (read, then deleted) and beta.txt (read); gamma.txt untouched.\nLast decision: keep beta, drop alpha — executed and confirmed."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Ready",
+            "tone": "ok",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        }
+      ]
+    },
+    "key_done": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "qwen/qwen4-35b-a3b (opus)",
+              "Fable 5.2",
+              "qwen/qwen4-35b-a3b (sonnet)",
+              "qwen/qwen4-35b-a3b (haiku)"
+            ],
+            "value": "qwen/qwen4-35b-a3b (opus)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Read alpha.txt and beta.txt, then drop alpha."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-0",
+          "props": {
+            "text": "Read alpha.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-1",
+          "props": {
+            "text": "Read beta.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-engine",
+          "props": {
+            "text": "Claude Agent"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-2",
+          "props": {
+            "text": "Both files read:\n\n- **alpha.txt**: value 237\n- **beta.txt**: value 756\n\nPer your decision, removing alpha:"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-3",
+          "props": {
+            "text": "rm \"C:/a0/s1-work/proj/alpha.txt\""
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-4",
+          "props": {
+            "text": "Find `C:\\a0\\s1-work\\proj` `*.txt`"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-5",
+          "props": {
+            "text": "Done. alpha.txt (237) deleted; beta.txt (756) kept.\n\ndecided"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t1-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t1-you",
+          "props": {
+            "text": "/compact"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t1-0",
+          "props": {
+            "text": "Compacted the conversation"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t2-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t2-you",
+          "props": {
+            "text": "/compact keep only the file list and the last decision"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t2-0",
+          "props": {
+            "text": "Compacted the conversation"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t3-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t3-you",
+          "props": {
+            "text": "Without using tools: which files have we touched so far, and what did we decide last?"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t3-engine",
+          "props": {
+            "text": "Claude Agent"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t3-0",
+          "props": {
+            "text": "Files touched: alpha.txt (read, then deleted) and beta.txt (read); gamma.txt untouched.\nLast decision: keep beta, drop alpha — executed and confirmed."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Ready",
+            "tone": "ok",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-cost",
+          "props": {
+            "text": "Cost so far: $0.96"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        }
+      ]
+    },
+    "starting_no_reading": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Hello"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Starting Claude Agent…",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        }
+      ]
+    },
+    "mode_restored": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Read alpha.txt and beta.txt, then drop alpha."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-0",
+          "props": {
+            "text": "Read alpha.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-1",
+          "props": {
+            "text": "Read beta.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-engine",
+          "props": {
+            "text": "Claude Agent"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-2",
+          "props": {
+            "text": "Both files read:\n\n- **alpha.txt**: value 237\n- **beta.txt**: value 756\n\nPer your decision, removing alpha:"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-3",
+          "props": {
+            "text": "rm \"C:/a0/s1-work/proj/alpha.txt\""
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-4",
+          "props": {
+            "text": "Find `C:\\a0\\s1-work\\proj` `*.txt`"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-5",
+          "props": {
+            "text": "Done. alpha.txt (237) deleted; beta.txt (756) kept.\n\ndecided"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-notice",
+          "props": {
+            "text": "Claude Agent switched itself to Auto. Hideout switched it back to Manual."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Ready",
+            "tone": "ok",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 45,037 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        }
+      ]
+    },
+    "mode_held": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Auto"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Read alpha.txt and beta.txt, then drop alpha."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-0",
+          "props": {
+            "text": "Read alpha.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-1",
+          "props": {
+            "text": "Read beta.txt"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-engine",
+          "props": {
+            "text": "Claude Agent"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-2",
+          "props": {
+            "text": "Both files read:\n\n- **alpha.txt**: value 237\n- **beta.txt**: value 756\n\nPer your decision, removing alpha:"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-3",
+          "props": {
+            "text": "rm \"C:/a0/s1-work/proj/alpha.txt\""
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-4",
+          "props": {
+            "text": "Find `C:\\a0\\s1-work\\proj` `*.txt`"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-5",
+          "props": {
+            "text": "Done. alpha.txt (237) deleted; beta.txt (756) kept.\n\ndecided"
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-notice-card",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-notice",
+              "props": {
+                "text": "Claude Agent switched itself to Auto and wouldn't switch back to Manual, so your messages are held. Press Retry to switch back.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-notice-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-retry-mode",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Your messages are held",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 45,037 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        }
+      ]
+    },
+    "cards_waiting": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Tidy the den: fix the greeting and list the files."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-0",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-0-title",
+              "props": {
+                "text": "Plan"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-0-0",
+              "props": {
+                "text": "Done: Read greet.rs"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-0-1",
+              "props": {
+                "text": "Doing: Fix the greeting"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-0-2",
+              "props": {
+                "text": "To do: List the files"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "t0-1",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-1-title",
+              "props": {
+                "text": "Edit src\\gre\\u{202E}et.rs"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-1-file-0",
+              "props": {
+                "text": "File"
+              }
+            },
+            {
+              "type": "text",
+              "id": "t0-1-path-0",
+              "props": {
+                "text": "C:\\dev\\fox-den\\src\\gre\\u{202E}et.rs",
+                "mono": true
+              }
+            },
+            {
+              "type": "diff",
+              "id": "t0-1-d0",
+              "props": {
+                "lines": [
+                  [
+                    "gap",
+                    ""
+                  ],
+                  [
+                    "same",
+                    "}"
+                  ],
+                  [
+                    "same",
+                    ""
+                  ],
+                  [
+                    "same",
+                    "fn greet(name: &str) {"
+                  ],
+                  [
+                    "del",
+                    "    println!(\"hi {name}\");"
+                  ],
+                  [
+                    "add",
+                    "    println!(\"Hello, {name}[31m\\u{202E}!\");"
+                  ],
+                  [
+                    "same",
+                    "}"
+                  ]
+                ],
+                "name": "Changes to u{202E}et.rs"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-1-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-1-o0",
+                  "props": {
+                    "label": "Allow",
+                    "focus_after": "wb-state"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "t0-1-o1",
+                  "props": {
+                    "label": "Always allow edits in fox-den",
+                    "focus_after": "wb-state"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "t0-1-o2",
+                  "props": {
+                    "label": "Deny",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "t0-1-wait",
+              "props": {
+                "text": "Waiting for you"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "t0-2",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-2-title",
+              "props": {
+                "text": "dir /s"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · C:\\dev\\fox-den"
+              }
+            },
+            {
+              "type": "text",
+              "id": "t0-2-command",
+              "props": {
+                "text": "dir /s\\u{000A}REM xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…and 118 more characters.",
+                "mono": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-undo",
+              "props": {
+                "text": "Undo doesn't cover what commands change."
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-2-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-2-o0",
+                  "props": {
+                    "label": "Allow",
+                    "focus_after": "wb-state"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "t0-2-o1",
+                  "props": {
+                    "label": "Always allow edits in fox-den",
+                    "focus_after": "wb-state"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "t0-2-o2",
+                  "props": {
+                    "label": "Deny",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "t0-2-wait",
+              "props": {
+                "text": "Waiting for you"
+              }
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Waiting for you: 2 cards",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-stop",
+              "props": {
+                "label": "Stop",
+                "focus_after": "wb-state"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "cards_expired": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Tidy the den: fix the greeting and list the files."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-0",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-0-title",
+              "props": {
+                "text": "Plan"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-0-0",
+              "props": {
+                "text": "Done: Read greet.rs"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-0-1",
+              "props": {
+                "text": "Doing: Fix the greeting"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-0-2",
+              "props": {
+                "text": "To do: List the files"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "t0-1",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-1-title",
+              "props": {
+                "text": "Edit src\\gre\\u{202E}et.rs"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-1-file-0",
+              "props": {
+                "text": "File"
+              }
+            },
+            {
+              "type": "text",
+              "id": "t0-1-path-0",
+              "props": {
+                "text": "C:\\dev\\fox-den\\src\\gre\\u{202E}et.rs",
+                "mono": true
+              }
+            },
+            {
+              "type": "diff",
+              "id": "t0-1-d0",
+              "props": {
+                "lines": [
+                  [
+                    "gap",
+                    ""
+                  ],
+                  [
+                    "same",
+                    "}"
+                  ],
+                  [
+                    "same",
+                    ""
+                  ],
+                  [
+                    "same",
+                    "fn greet(name: &str) {"
+                  ],
+                  [
+                    "del",
+                    "    println!(\"hi {name}\");"
+                  ],
+                  [
+                    "add",
+                    "    println!(\"Hello, {name}[31m\\u{202E}!\");"
+                  ],
+                  [
+                    "same",
+                    "}"
+                  ]
+                ],
+                "name": "Changes to u{202E}et.rs"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-1-answer",
+              "props": {
+                "text": "No answer in 30 minutes, so Hideout said no for you. Send your message again to have Claude Agent ask again.",
+                "tone": "attention"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "t0-2",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-2-title",
+              "props": {
+                "text": "dir /s"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · C:\\dev\\fox-den"
+              }
+            },
+            {
+              "type": "text",
+              "id": "t0-2-command",
+              "props": {
+                "text": "dir /s\\u{000A}REM xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…and 118 more characters.",
+                "mono": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-undo",
+              "props": {
+                "text": "Undo doesn't cover what commands change."
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-answer",
+              "props": {
+                "text": "No answer in 30 minutes, so Hideout said no for you. Send your message again to have Claude Agent ask again.",
+                "tone": "attention"
+              }
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Ready",
+            "tone": "ok",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        }
+      ]
+    },
+    "plan_approval": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Plan the cleanup first."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-0",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-0-title",
+              "props": {
+                "text": "Approve Plan"
+              }
+            },
+            {
+              "type": "text",
+              "id": "t0-0-plan",
+              "props": {
+                "text": "## Plan\n1. Read greet.rs\n2. Fix the greeting\n3. List the files"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-0-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-0-o0",
+                  "props": {
+                    "label": "Yes, and auto-accept edits",
+                    "focus_after": "wb-state"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "t0-0-o1",
+                  "props": {
+                    "label": "Allow",
+                    "focus_after": "wb-state"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "t0-0-o2",
+                  "props": {
+                    "label": "Deny",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "t0-0-wait",
+              "props": {
+                "text": "Waiting for you"
+              }
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Waiting for you: 1 card",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-stop",
+              "props": {
+                "label": "Stop",
+                "focus_after": "wb-state"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "failed_model": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude Agent"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Hello"
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Claude Agent couldn't switch to a model that runs here, so your message wasn't sent. Press Retry; if it keeps failing, ask On-call to check the engine.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude Agent",
+            "value": "Ready",
+            "tone": "ok",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude Agent. Ctrl+Enter sends.",
+            "multiline": true,
+            "send": "Send",
+            "home": true
+          }
+        }
+      ]
+    }
+  }
+}

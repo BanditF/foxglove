@@ -55,3 +55,19 @@ sha256 = "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a"
 [session_meta.claudeCode.options]
 settingSources = ["user"]
 strictMcpConfig = true
+
+# What each route may offer (A0 MUST, 2026-12-07). Data, not code per vendor: step 6 adds
+# routes and engines here.
+# - key: the user's own API key on Anthropic. Every model the engine lists; its cost figures are
+#   Anthropic's own, so they are shown.
+# - local: a server on this PC (ANTHROPIC_BASE_URL, dummy key). The engine also lists models the
+#   server can't serve (A0: "Fable 5.2"); its "default" choice is the server's model, so every
+#   session is pinned to it. The engine prices local tokens at Anthropic's rates (A0: $6.94 for a
+#   local run), so no cost is shown.
+[routes.key]
+cost = true
+
+[routes.local]
+models = ["default"]
+pin = "default"
+cost = false

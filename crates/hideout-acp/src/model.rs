@@ -75,6 +75,146 @@ pub struct Diff {
     pub new_text: String,
 }
 
+/// The kind of one line of a shown diff (the hub's `diff` node kinds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineKind {
+    Add,
+    Del,
+    Same,
+    /// Unchanged lines left out.
+    Gap,
+}
+
+/// Unchanged lines kept on each side of a change.
+const CONTEXT: usize = 3;
+
+/// Display accessors of a diff: plain text, bounded, control characters dropped, bidi and
+/// invisible characters written out ([`crate::visible::block`]). The fields keep the engine's
+/// text as received, for Undo.
+impl Diff {
+    pub fn shown_path(&self) -> String {
+        crate::visible::cut(&crate::visible::one_line(&self.path), SHOWN_LINE)
+    }
+
+    /// The text before, or None for a new file.
+    pub fn shown_old(&self) -> Option<String> {
+        self.old_text
+            .as_deref()
+            .map(|t| crate::visible::block(t, crate::visible::BLOCK))
+    }
+
+    pub fn shown_new(&self) -> String {
+        crate::visible::block(&self.new_text, crate::visible::BLOCK)
+    }
+
+    /// The change as lines for the hub's `diff` node: the unchanged start and end trimmed to
+    /// three lines of context around one changed run (removed lines, then added ones), with a
+    /// gap where lines are left out. At most [`crate::visible::BLOCK`] lines and characters;
+    /// past them the last line is a gap that says how many lines are left out.
+    pub fn shown_lines(&self) -> Vec<(LineKind, String)> {
+        let max = crate::visible::BLOCK;
+        let split = |t: &str| -> Vec<String> {
+            let t = t.replace("\r\n", "\n").replace('\r', "\n");
+            let mut v: Vec<String> = t.split('\n').map(str::to_string).collect();
+            if v.last().is_some_and(String::is_empty) {
+                v.pop();
+            }
+            v
+        };
+        let old = self.old_text.as_deref().map(split).unwrap_or_default();
+        let new = split(&self.new_text);
+        let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let tail = old[head..]
+            .iter()
+            .rev()
+            .zip(new[head..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut all: Vec<(LineKind, &str)> = Vec::new();
+        if head > CONTEXT {
+            all.push((LineKind::Gap, ""));
+        }
+        for l in &old[head.saturating_sub(CONTEXT)..head] {
+            all.push((LineKind::Same, l));
+        }
+        for l in &old[head..old.len() - tail] {
+            all.push((LineKind::Del, l));
+        }
+        for l in &new[head..new.len() - tail] {
+            all.push((LineKind::Add, l));
+        }
+        for l in old[old.len() - tail..].iter().take(CONTEXT) {
+            all.push((LineKind::Same, l));
+        }
+        if tail > CONTEXT {
+            all.push((LineKind::Gap, ""));
+        }
+        let mut out = Vec::new();
+        let mut used = 0;
+        for (i, (kind, text)) in all.iter().enumerate() {
+            let line = crate::visible::plain_line(text, max.line);
+            used += line.chars().count();
+            if out.len() + 1 == max.lines || used > max.chars {
+                let left = all.len() - i;
+                let s = if left == 1 { "" } else { "s" };
+                out.push((LineKind::Gap, format!("…and {left} more line{s}.")));
+                break;
+            }
+            out.push((*kind, line));
+        }
+        out
+    }
+}
+
+/// One entry of the engine's plan (ACP `plan` update).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanEntry {
+    pub content: String,
+    pub status: PlanStatus,
+}
+
+/// ACP `PlanEntryStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// The most plan entries shown; the rest are counted.
+pub const SHOWN_PLAN: usize = 50;
+
+impl PlanEntry {
+    fn read(v: &Value) -> Option<PlanEntry> {
+        let status = match v.get("status").and_then(Value::as_str) {
+            Some("in_progress") => PlanStatus::InProgress,
+            Some("completed") => PlanStatus::Completed,
+            _ => PlanStatus::Pending,
+        };
+        Some(PlanEntry {
+            content: v.get("content")?.as_str()?.to_string(),
+            status,
+        })
+    }
+
+    /// The entry as one line of plain text, cut at [`SHOWN_LINE`].
+    pub fn shown(&self) -> String {
+        crate::visible::plain_line(&self.content.replace(['\r', '\n'], " "), SHOWN_LINE)
+    }
+}
+
+/// A plan's entries as shown: at most [`SHOWN_PLAN`], with the number left out.
+pub fn shown_plan(entries: &[PlanEntry]) -> (Vec<(PlanStatus, String)>, usize) {
+    let shown = entries
+        .iter()
+        .take(SHOWN_PLAN)
+        .map(|e| (e.status, e.shown()))
+        .collect();
+    (shown, entries.len().saturating_sub(SHOWN_PLAN))
+}
+
 /// One tool call, as far as the updates so far tell.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
@@ -87,6 +227,10 @@ pub struct ToolCall {
     pub text: Vec<String>,
     pub locations: Vec<String>,
     pub raw_input: Option<Value>,
+    /// The engine's own name for the tool, from `_meta.<engine>.toolName` (Claude Agent:
+    /// `Read`, `Bash`, `compact`).
+    #[serde(default)]
+    pub tool_name: Option<String>,
 }
 
 impl ToolCall {
@@ -100,6 +244,7 @@ impl ToolCall {
             text: vec![],
             locations: vec![],
             raw_input: None,
+            tool_name: None,
         }
     }
 
@@ -146,6 +291,25 @@ impl ToolCall {
         if let Some(r) = v.get("rawInput") {
             self.raw_input = Some(r.clone());
         }
+        if let Some(n) = v
+            .get("_meta")
+            .and_then(Value::as_object)
+            .and_then(|m| m.values().find_map(|x| x.get("toolName")?.as_str()))
+        {
+            self.tool_name = Some(n.to_string());
+        }
+    }
+
+    /// The engine compacting the conversation (A0: Claude Agent reports `/compact` and its own
+    /// auto-compaction as a `think` tool call named `compact`, "Compact conversation").
+    pub fn is_compact(&self) -> bool {
+        self.tool_name.as_deref() == Some("compact")
+            || (self.kind == ToolKind::Think && self.title == "Compact conversation")
+    }
+
+    /// Whether it still runs.
+    pub fn running(&self) -> bool {
+        matches!(self.status, ToolStatus::Pending | ToolStatus::InProgress)
     }
 
     /// The paths this call changes: its diffs' paths, else its locations.
@@ -205,6 +369,26 @@ impl ToolCall {
             .map(|t| crate::visible::visible(t, true))
             .collect()
     }
+
+    /// The plan a mode switch asks to approve (Claude Agent's "Approve Plan": its text content,
+    /// else `rawInput.plan`), as bounded plain text ([`crate::visible::block`]). None for other
+    /// calls or no plan.
+    pub fn shown_plan(&self) -> Option<String> {
+        if self.kind != ToolKind::SwitchMode {
+            return None;
+        }
+        let text = if self.text.is_empty() {
+            self.raw_input.as_ref()?.get("plan")?.as_str()?.to_string()
+        } else {
+            self.text.join("\n\n")
+        };
+        (!text.trim().is_empty()).then(|| crate::visible::block(&text, crate::visible::BLOCK))
+    }
+
+    /// The diffs, for display through [`Diff`]'s own accessors.
+    pub fn shown_diffs(&self) -> &[Diff] {
+        &self.diffs
+    }
 }
 
 fn str_of(v: &Value, key: &str) -> String {
@@ -233,7 +417,9 @@ pub enum Update {
     ToolCall(Value),
     /// An update to a tool call by id (partial body).
     ToolUpdate(Value),
-    Plan(Vec<String>),
+    Plan(Vec<PlanEntry>),
+    /// Context use (`usage_update`).
+    Usage(Usage),
     /// The engine switched mode by itself (`current_mode_update`).
     Mode(String),
     /// Config options changed (the mode list may live there).
@@ -266,19 +452,66 @@ impl Update {
                 update
                     .get("entries")
                     .and_then(Value::as_array)
-                    .map(|e| {
-                        e.iter()
-                            .filter_map(|x| x.get("content").and_then(Value::as_str))
-                            .map(str::to_string)
-                            .collect()
-                    })
+                    .map(|e| e.iter().filter_map(PlanEntry::read).collect())
                     .unwrap_or_default(),
             ),
+            "usage_update" => Update::Usage(Usage::read(update)),
             "current_mode_update" => Update::Mode(str_of(update, "currentModeId")),
             "config_option_update" => {
                 Update::ConfigOptions(update.get("configOptions").cloned().unwrap_or(Value::Null))
             }
             other => Update::Other(other.to_string()),
+        }
+    }
+}
+
+/// How much of its context the engine uses (`usage_update`). A field the engine didn't send
+/// is None, never 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Usage {
+    /// Tokens in the context now.
+    pub used: Option<u64>,
+    /// The context's size.
+    pub size: Option<u64>,
+    /// The engine's own cost figure for the session so far.
+    pub cost: Option<Cost>,
+}
+
+/// An amount the engine reported.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+impl Usage {
+    fn read(u: &Value) -> Usage {
+        let cost = u.get("cost").and_then(|c| {
+            Some(Cost {
+                amount: c
+                    .get("amount")?
+                    .as_f64()
+                    .filter(|a| a.is_finite() && *a >= 0.0)?,
+                currency: crate::visible::plain_line(c.get("currency")?.as_str()?, 8),
+            })
+        });
+        Usage {
+            used: u.get("used").and_then(Value::as_u64),
+            size: u.get("size").and_then(Value::as_u64).filter(|s| *s > 0),
+            cost,
+        }
+    }
+
+    /// Takes a newer report: what it has replaces, what it lacks stays.
+    pub fn merge(&mut self, newer: &Usage) {
+        if newer.used.is_some() {
+            self.used = newer.used;
+        }
+        if newer.size.is_some() {
+            self.size = newer.size;
+        }
+        if newer.cost.is_some() {
+            self.cost = newer.cost.clone();
         }
     }
 }
@@ -378,6 +611,9 @@ pub enum Answer {
     Selected(String),
     /// The turn was cancelled or Stop pressed: ACP requires this answer for a waiting card.
     Cancelled,
+    /// Nobody answered before the card's deadline, so the client answered `cancelled`
+    /// ([`crate::EngineEvent::PermissionExpired`]).
+    Expired,
 }
 
 impl Answer {
@@ -385,7 +621,7 @@ impl Answer {
     pub fn to_json(&self) -> Value {
         match self {
             Answer::Selected(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
-            Answer::Cancelled => json!({"outcome": {"outcome": "cancelled"}}),
+            Answer::Cancelled | Answer::Expired => json!({"outcome": {"outcome": "cancelled"}}),
         }
     }
 }
@@ -411,10 +647,21 @@ impl Modes {
     }
 
     pub fn from_config_options(opts: &Value) -> Option<Modes> {
+        Modes::from_category(opts, "mode")
+    }
+
+    /// The session's model choice, from its config option of category `model` (the same
+    /// shape as the mode list; ACP v1 has no other model list).
+    pub fn models_of(result: &Value) -> Option<Modes> {
+        Modes::from_category(result.get("configOptions")?, "model")
+    }
+
+    /// The config option of `category` (`mode`, `model`) as a choice.
+    pub fn from_category(opts: &Value, category: &str) -> Option<Modes> {
         let o = opts
             .as_array()?
             .iter()
-            .find(|o| o.get("category").and_then(Value::as_str) == Some("mode"))?;
+            .find(|o| o.get("category").and_then(Value::as_str) == Some(category))?;
         let available = o
             .get("options")?
             .as_array()?
@@ -452,6 +699,31 @@ impl Modes {
             .unwrap_or(self.current.as_str());
         format!("Mode: {}", crate::visible::one_line(name))
     }
+
+    /// The shown name of choice `id` (its id when the engine named none).
+    pub fn name_of(&self, id: &str) -> String {
+        let name = self
+            .available
+            .iter()
+            .find(|(i, n)| i == id && !n.is_empty())
+            .map(|(_, n)| n.as_str())
+            .unwrap_or(id);
+        crate::visible::cut(&crate::visible::one_line(name), SHOWN_LINE)
+    }
+
+    /// Only the choices `rule` allows (a route's models).
+    pub fn only(&self, rule: &crate::engine::RouteSpec) -> Modes {
+        Modes {
+            current: self.current.clone(),
+            available: self
+                .available
+                .iter()
+                .filter(|(id, _)| rule.allows(id))
+                .cloned()
+                .collect(),
+            config_id: self.config_id.clone(),
+        }
+    }
 }
 
 /// How a turn ended.
@@ -484,6 +756,11 @@ pub enum Failure {
     /// so your message wasn't sent. Press Retry; if it keeps failing, ask On-call to check the
     /// engine."
     ModeNotSet,
+    /// The engine would not use a model this route serves (a route's pin or filter), so
+    /// nothing was sent. Words: "Claude Agent couldn't switch to a model that runs here, so
+    /// your message wasn't sent. Press Retry; if it keeps failing, ask On-call to check the
+    /// engine."
+    ModelNotSet,
     /// Anything else, with the engine's message (shown as text only).
     Other(String),
 }
@@ -531,7 +808,7 @@ pub enum Item {
     Text(String),
     Thought(String),
     Tool(ToolCall),
-    Plan(Vec<String>),
+    Plan(Vec<PlanEntry>),
     /// A card, with the answer once given.
     Approval {
         approval: Approval,
@@ -554,6 +831,9 @@ pub struct Turn {
 pub struct Thread {
     pub turns: Vec<Turn>,
     pub mode: Option<String>,
+    /// The engine's latest context use; None until it reports.
+    #[serde(default)]
+    pub usage: Option<Usage>,
 }
 
 impl Thread {
@@ -629,6 +909,7 @@ impl Thread {
                 }
             }
             Update::Plan(p) => self.turn().items.push(Item::Plan(p.clone())),
+            Update::Usage(u) => self.usage.get_or_insert_with(Usage::default).merge(u),
             Update::Mode(m) => {
                 self.mode = Some(m.clone());
                 self.turn().items.push(Item::Mode(m.clone()));
@@ -669,6 +950,22 @@ impl Thread {
                 }
             }
         }
+    }
+
+    /// Whether the engine is compacting the conversation now: a compact call still running in
+    /// a turn that hasn't ended.
+    pub fn compacting(&self) -> bool {
+        self.turns.last().is_some_and(|t| {
+            t.end.is_none()
+                && t.items
+                    .iter()
+                    .any(|i| matches!(i, Item::Tool(c) if c.is_compact() && c.running()))
+        })
+    }
+
+    /// The card for tool call `tool_id` expired unanswered.
+    pub fn expired(&mut self, tool_id: &str) {
+        self.answered(tool_id, Answer::Expired);
     }
 
     /// The cards still waiting.
@@ -802,6 +1099,141 @@ mod tests {
         let m = Modes::from_session(&legacy).unwrap();
         assert_eq!(m.config_id, None);
         assert_eq!(m.chip(), "Mode: Plan");
+    }
+
+    #[test]
+    fn diffs_are_shown_as_bounded_plain_lines_with_context() {
+        let old: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        let new = old.replace("line 5\n", "line five\u{1b}[2J\u{202E}\n");
+        let d = Diff {
+            path: "C:\\w\\a\u{200B}.txt".into(),
+            old_text: Some(old),
+            new_text: new,
+        };
+        assert_eq!(d.shown_path(), "C:\\w\\a\\u{200B}.txt");
+        let lines = d.shown_lines();
+        use LineKind::*;
+        let kinds: Vec<LineKind> = lines.iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            kinds,
+            [Gap, Same, Same, Same, Del, Add, Same, Same, Same, Gap]
+        );
+        assert_eq!(lines[1].1, "line 2");
+        assert_eq!(lines[4].1, "line 5");
+        assert_eq!(
+            lines[5].1, "line five[2J\\u{202E}",
+            "controls dropped, bidi written"
+        );
+        // A new file: every line added; a huge one is cut with a count.
+        let big = Diff {
+            path: "n".into(),
+            old_text: None,
+            new_text: "x\n".repeat(5000),
+        };
+        let lines = big.shown_lines();
+        assert_eq!(lines.len(), crate::visible::BLOCK.lines);
+        assert!(lines[..399].iter().all(|(k, _)| *k == Add));
+        assert_eq!(lines[399], (Gap, "…and 4601 more lines.".into()));
+        assert_eq!(big.shown_old(), None);
+        assert!(big.shown_new().ends_with("more lines."));
+    }
+
+    #[test]
+    fn plans_usage_and_compaction_are_read() {
+        let mut th = Thread::default();
+        th.send("/compact keep the file list");
+        assert!(th.usage.is_none(), "no reading is None, never 0");
+        th.update(&upd(json!({"sessionUpdate": "plan", "entries": [
+            {"content": "Read a\nfile", "status": "completed", "priority": "high"},
+            {"content": "Edit it", "status": "in_progress", "priority": "medium"}]})));
+        // A0 S1: the compact call, then usage with and without cost.
+        th.update(&upd(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+            "title": "Compact conversation", "kind": "think", "status": "in_progress",
+            "_meta": {"claudeCode": {"toolName": "compact"}}}),
+        ));
+        assert!(th.compacting());
+        th.update(&upd(
+            json!({"sessionUpdate": "usage_update", "used": 3753, "size": 262144,
+            "cost": {"amount": 0.51, "currency": "USD"}}),
+        ));
+        th.update(&upd(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}),
+        ));
+        th.update(&upd(
+            json!({"sessionUpdate": "usage_update", "used": 3186, "size": 262144}),
+        ));
+        assert!(!th.compacting());
+        let u = th.usage.clone().unwrap();
+        assert_eq!((u.used, u.size), (Some(3186), Some(262144)));
+        assert_eq!(
+            u.cost.unwrap().amount,
+            0.51,
+            "a report without cost keeps the last"
+        );
+        let Item::Plan(p) = &th.turns[0].items[0] else {
+            panic!("{:?}", th.turns[0].items)
+        };
+        let (shown, more) = shown_plan(p);
+        assert_eq!(
+            shown,
+            [
+                (PlanStatus::Completed, "Read a file".to_string()),
+                (PlanStatus::InProgress, "Edit it".to_string())
+            ]
+        );
+        assert_eq!(more, 0);
+        assert!(th.tool("c1").unwrap().is_compact());
+        th.update(&upd(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c2",
+            "title": "Compact conversation", "kind": "think", "status": "in_progress"}),
+        ));
+        assert!(th.compacting(), "by title and kind, with no _meta");
+        th.end(TurnEnd::Stopped("end_turn".into()));
+        assert!(!th.compacting(), "an ended turn compacts no more");
+    }
+
+    #[test]
+    fn a_plan_to_approve_is_bounded_plain_text() {
+        let mut t = ToolCall::new("p");
+        t.apply(&json!({"title": "Approve Plan", "kind": "switch_mode",
+            "content": [{"type": "content", "content": {"type": "text",
+                "text": "1. Read\r\n2. Edit\u{1b}[31m\u{202E}"}}]}));
+        assert_eq!(
+            t.shown_plan().as_deref(),
+            Some("1. Read\n2. Edit[31m\\u{202E}")
+        );
+        let mut t = ToolCall::new("q");
+        t.apply(&json!({"kind": "switch_mode", "rawInput": {"plan": "Only this"}}));
+        assert_eq!(t.shown_plan().as_deref(), Some("Only this"));
+        let mut t = ToolCall::new("r");
+        t.apply(&json!({"kind": "edit", "rawInput": {"plan": "not a plan"}}));
+        assert_eq!(t.shown_plan(), None);
+    }
+
+    #[test]
+    fn a_routes_models_are_its_own() {
+        let r = json!({"configOptions": [
+            {"id": "model", "category": "model", "currentValue": "opus", "options": [
+                {"value": "default", "name": "Default (recommended)"},
+                {"value": "opus", "name": "qwen (opus)"},
+                {"value": "fable", "name": "Fable 5.2"}]}]});
+        let m = Modes::models_of(&r).unwrap();
+        assert_eq!(m.config_id.as_deref(), Some("model"));
+        let local = &crate::claude_agent().routes[crate::ROUTE_LOCAL];
+        let only = m.only(local);
+        assert_eq!(
+            only.available,
+            [("default".into(), "Default (recommended)".into())]
+        );
+        assert_eq!(only.name_of("default"), "Default (recommended)");
+        assert_eq!(
+            m.only(&crate::claude_agent().routes[crate::ROUTE_KEY])
+                .available
+                .len(),
+            3
+        );
+        assert_eq!(Answer::Expired.to_json(), Answer::Cancelled.to_json());
     }
 
     #[test]

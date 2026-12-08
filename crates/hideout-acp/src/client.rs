@@ -68,6 +68,9 @@ pub enum CallError {
     /// The session is not in its safe mode (the engine refused `session/set_mode`, or it was
     /// never set): no prompt goes to it.
     ModeNotSet,
+    /// The session's model is not one its route serves (the engine offers none, refused the
+    /// pin, or the pick is not offered on this route): no prompt goes to it.
+    ModelNotSet,
 }
 
 impl CallError {
@@ -77,6 +80,7 @@ impl CallError {
             CallError::Rpc { code, message } => Failure::classify(*code, message),
             CallError::Timeout | CallError::Closed => Failure::EngineStopped,
             CallError::ModeNotSet => Failure::ModeNotSet,
+            CallError::ModelNotSet => Failure::ModelNotSet,
         }
     }
 }
@@ -88,6 +92,9 @@ impl std::fmt::Display for CallError {
             CallError::Timeout => f.write_str("the engine did not answer in time"),
             CallError::Closed => f.write_str("the engine is gone"),
             CallError::ModeNotSet => f.write_str("the session is not in its safe mode"),
+            CallError::ModelNotSet => {
+                f.write_str("the session's model is not one its route serves")
+            }
         }
     }
 }
@@ -161,6 +168,9 @@ pub struct Opened {
     /// The `session/new`, `session/resume` or `session/load` result as received.
     pub raw: Value,
     pub modes: Option<crate::model::Modes>,
+    /// The models this session may use on its route (the engine's list, filtered by the
+    /// route's rule), current one set; None when the engine lists none.
+    pub models: Option<crate::model::Modes>,
     /// Opened by `session/load`: the updates it replayed came as events before this answer and
     /// are already in the transcript.
     pub replayed: bool,
@@ -219,6 +229,8 @@ pub struct Engine {
     install: VerifiedInstall,
     /// The spec's `[session_meta]` and `notes_files`, for every session the engine opens.
     open: OpenSpec,
+    /// This start's route rule (the spec's `routes` entry for the auth's route), if any.
+    route: Option<crate::engine::RouteSpec>,
 }
 
 /// What every `session/new`, `session/load` and `session/resume` carries, from the spec.
@@ -303,6 +315,11 @@ impl Engine {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         start.env.apply(&mut cmd);
+        let route = start
+            .env
+            .route()
+            .and_then(|r| start.spec.routes.get(r))
+            .cloned();
         drop(start.env);
         #[cfg(windows)]
         let job =
@@ -367,6 +384,7 @@ impl Engine {
                 meta: start.spec.session_meta.clone(),
                 notes_files: start.spec.notes_files.clone(),
             },
+            route,
         };
         let init = json!({
             "protocolVersion": 1,
@@ -385,6 +403,12 @@ impl Engine {
 
     pub fn info(&self) -> &EngineInfo {
         &self.info
+    }
+
+    /// This start's route rule: which models it offers and whether cost figures are shown.
+    /// None: every model, no cost.
+    pub fn route(&self) -> Option<&crate::engine::RouteSpec> {
+        self.route.as_ref()
     }
 
     /// The engine process's id (for logs and the stop-by-pid rule).
@@ -435,6 +459,7 @@ impl Engine {
                 .unwrap_or_default()
                 .to_string(),
             modes: Modes::from_session(&raw),
+            models: Modes::models_of(&raw),
             raw,
             replayed,
         }
@@ -446,8 +471,9 @@ impl Engine {
         self.shared.sessions().insert(
             opened.session.clone(),
             SessionState {
-                mode: ModeState::Unsafe,
-                config_id: opened.modes.as_ref().and_then(|m| m.config_id.clone()),
+                // A route with a rule holds prompts until its model is set (pin_model).
+                model_ok: self.route.is_none() || opened.models.is_none(),
+                ..SessionState::opened(opened.modes.as_ref().and_then(|m| m.config_id.clone()))
             },
         );
     }
@@ -473,7 +499,71 @@ impl Engine {
         let mut opened = Engine::opened(raw, None, false);
         self.track(&opened);
         self.make_safe(&opened.session, opened.modes.as_mut())?;
+        self.pin_model(&mut opened)?;
         Ok(opened)
+    }
+
+    /// A0 MUST (2026-12-07): each route offers only its own models. Right after the safe
+    /// mode, the session's model is set to the route's pin (or, with a filter, kept when
+    /// allowed, else the first allowed one), and `opened.models` lists only what the route
+    /// allows. Until that succeeds the session gets no prompt ([`CallError::ModelNotSet`]).
+    fn pin_model(&self, opened: &mut Opened) -> Result<(), CallError> {
+        let (Some(rule), Some(models)) = (self.route.as_ref(), opened.models.as_mut()) else {
+            return Ok(());
+        };
+        let ids = models.available.iter().map(|(id, _)| id.as_str());
+        let target = rule.target(&models.current, ids).map_err(|_| {
+            log::warn!("acp: the engine offers no model this route serves");
+            CallError::ModelNotSet
+        })?;
+        if let Some(id) = target {
+            self.send_model(&opened.session, models.config_id.as_deref(), &id)?;
+            models.current = id;
+        }
+        *models = models.only(rule);
+        if let Some(st) = self.shared.sessions().get_mut(&opened.session) {
+            st.model_ok = true;
+        }
+        Ok(())
+    }
+
+    /// Sets the session's model config option to `id` and checks the answer lists it.
+    fn send_model(
+        &self,
+        session: &str,
+        config_id: Option<&str>,
+        id: &str,
+    ) -> Result<(), CallError> {
+        let cfg = config_id.ok_or(CallError::ModelNotSet)?;
+        let r = self.call(
+            Method::SetConfigOption,
+            json!({"sessionId": session, "configId": cfg, "value": id}),
+        );
+        let now = r
+            .as_ref()
+            .ok()
+            .and_then(Modes::models_of)
+            .map(|m| m.current);
+        match (r, now) {
+            (Ok(_), Some(cur)) if cur == id => Ok(()),
+            (Ok(_), None) => Ok(()),
+            (r, now) => {
+                log::warn!(
+                    "acp: the engine refused model {id:?}: {:?} {now:?}",
+                    r.err()
+                );
+                Err(CallError::ModelNotSet)
+            }
+        }
+    }
+
+    /// The user picked model `id`. Refused ([`CallError::ModelNotSet`]) when the session's
+    /// route doesn't offer it; the session's model stays as it was when the engine refuses.
+    pub fn set_model(&self, session: &str, config_id: &str, id: &str) -> Result<(), CallError> {
+        if self.route.as_ref().is_some_and(|r| !r.allows(id)) {
+            return Err(CallError::ModelNotSet);
+        }
+        self.send_model(session, Some(config_id), id)
     }
 
     /// Sends a mode change the way the session's modes came (config option, else the legacy
@@ -517,10 +607,9 @@ impl Engine {
     ) -> Result<Value, CallError> {
         let (config_id, before) = {
             let mut all = self.shared.sessions();
-            let st = all.entry(session.to_string()).or_insert(SessionState {
-                mode: ModeState::Unsafe,
-                config_id: None,
-            });
+            let st = all
+                .entry(session.to_string())
+                .or_insert(SessionState::opened(None));
             let before = std::mem::replace(&mut st.mode, ModeState::Switching(target.into()));
             (st.config_id.clone(), before)
         };
@@ -600,10 +689,7 @@ impl Engine {
         let answer = {
             let mut all = self.shared.sessions();
             all.entry(session.to_string())
-                .or_insert(SessionState {
-                    mode: ModeState::Unsafe,
-                    config_id: None,
-                })
+                .or_insert(SessionState::opened(None))
                 .mode = ModeState::Unsafe;
             self.enqueue(method, params).map_err(|e| e.failure())?
         };
@@ -613,6 +699,7 @@ impl Engine {
                 self.track(&opened);
                 self.make_safe(session, opened.modes.as_mut())
                     .map_err(|e| e.failure())?;
+                self.pin_model(&mut opened).map_err(|e| e.failure())?;
                 Ok(opened)
             }
             Err(CallError::Rpc { code, message }) => match Failure::classify(code, &message) {
@@ -628,8 +715,10 @@ impl Engine {
     /// pick. The check and the send happen under one lock (see [`Engine::resume`]).
     pub fn prompt(&self, session: &str, text: &str) -> Result<(), CallError> {
         let all = self.shared.sessions();
-        if !all.get(session).is_some_and(|s| s.mode.may_prompt()) {
-            return Err(CallError::ModeNotSet);
+        match all.get(session) {
+            Some(s) if s.may_prompt() => {}
+            Some(s) if s.mode.may_prompt() => return Err(CallError::ModelNotSet),
+            _ => return Err(CallError::ModeNotSet),
         }
         self.cmd
             .unbounded_send(Cmd::Prompt {

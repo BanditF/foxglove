@@ -64,3 +64,10 @@ ones. `vulpes.json` was copied again from this commit (two values now say "Model
 
 The file names keep `vulpes`. The manifest's id is `thicket`; the vector's `module` field is still
 `vulpes`. Tests use `thicket` and cover the old id `vulpes`, which Hideout still accepts.
+
+`workbench-acp.json` is not from Thicket: it is what `crates/hideout-workbench` (the Workbench's
+own crate on the ACP client, step 3 wave 2) builds for a conversation page, written by that
+crate's `tests/vectors.rs` (`HIDEOUT_BLESS=1` writes it again; otherwise the test checks it is
+current). Most pages fold A0's real S1 transcript (`crates/hideout-acp/tests/a0/acp-s1.jsonl`,
+Claude Agent 0.115.1 on a local model) on the local and the key route; the cards, the plan and
+the mode lines are made up there. `crates/hideout-shell/src/workbench_acp_tests.rs` draws them.

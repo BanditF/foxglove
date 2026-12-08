@@ -83,6 +83,23 @@ pub(crate) struct SessionState {
     pub mode: ModeState,
     /// The config option that carries the mode, when the engine uses config options.
     pub config_id: Option<String>,
+    /// The session's model is one its route serves (always true on a route with no rule).
+    /// False holds every prompt, like an unsafe mode.
+    pub model_ok: bool,
+}
+
+impl SessionState {
+    pub(crate) fn opened(config_id: Option<String>) -> SessionState {
+        SessionState {
+            mode: ModeState::Unsafe,
+            config_id,
+            model_ok: true,
+        }
+    }
+
+    pub(crate) fn may_prompt(&self) -> bool {
+        self.mode.may_prompt() && self.model_ok
+    }
 }
 
 /// A permission request waiting for the user.
@@ -472,6 +489,7 @@ mod tests {
             SessionState {
                 mode,
                 config_id: None,
+                model_ok: true,
             },
         );
         s

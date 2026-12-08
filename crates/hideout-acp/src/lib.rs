@@ -13,6 +13,8 @@
 //!   no `unstable_*` features): initialize, new / resume / load / close, prompt, cancel,
 //!   per-session mode state (no prompt outside the safe mode or the user's pick), permission
 //!   requests held until answered, expired, or the engine stops (default deny).
+//! - [`forget`]: what the engine keeps of a conversation in its own config folder, removed
+//!   on delete (the SDK's project key, never a path outside that folder).
 //! - [`lifecycle`]: start on send, event-reset idle close, live limit, gaming close.
 //! - [`model`]: the neutral thread / turn / item / approval model, read from wire JSON.
 //! - [`notes`]: the project's `CLAUDE.md` (else `AGENTS.md`), read by the client as plain
@@ -27,6 +29,7 @@ pub mod client;
 mod conn;
 pub mod engine;
 pub mod env;
+pub mod forget;
 pub mod install;
 pub mod job;
 pub mod lifecycle;
@@ -39,7 +42,7 @@ pub mod visible;
 pub use client::{
     CallError, Engine, EngineEvent, EngineInfo, Limits, Opened, StartError, StartSpec,
 };
-pub use engine::{EngineProblem, EngineSpec};
+pub use engine::{EngineProblem, EngineSpec, RouteSpec, ROUTE_KEY, ROUTE_LOCAL};
 pub use env::{Auth, ChildEnv, Secret};
 pub use install::VerifiedInstall;
 pub use lifecycle::{Activity, Admit, Lifecycle};
@@ -82,6 +85,13 @@ mod tests {
             "exactly settingSources [\"user\"] and strictMcpConfig, nothing else"
         );
         assert_eq!(s.notes_files, ["CLAUDE.md", "AGENTS.md"]);
+        // A0 MUST: a local route offers only its own model and no cost; the key route all.
+        let local = &s.routes[super::ROUTE_LOCAL];
+        assert_eq!(local.models, ["default"]);
+        assert_eq!(local.pin.as_deref(), Some("default"));
+        assert!(!local.cost && !local.allows("fable"));
+        let key = &s.routes[super::ROUTE_KEY];
+        assert!(key.cost && key.models.is_empty() && key.pin.is_none());
         let a = s.archive.clone().expect("archive recorded");
         assert_eq!(
             a.sha256,
