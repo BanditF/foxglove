@@ -473,5 +473,7 @@ mod engines;
 mod plugins;
 #[path = "workbench_projects_tests.rs"]
 mod projects;
+#[path = "workbench_service_tests.rs"]
+mod service;
 #[path = "workbench_terminal_tests.rs"]
 mod terminal;

@@ -477,7 +477,7 @@ pub fn page(c: &Conversation) -> Value {
     if c.held() {
         composer["hint"] = json!("Sending is paused. Press Retry above first.");
     } else {
-        composer["hint"] = json!(format!("Message {}. Ctrl+Enter sends.", c.engine));
+        composer["hint"] = json!(format!("Message {}", c.engine));
         composer["send"] = json!("Send");
     }
     kids.push(node("text_input", "wb-composer", composer));

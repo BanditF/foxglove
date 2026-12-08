@@ -1,0 +1,331 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "own": {
+    "page_empty": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-next",
+          "props": {
+            "text": "Press New conversation above the list to start one."
+          }
+        }
+      ]
+    },
+    "page_with": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "6 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        }
+      ]
+    },
+    "page_newer": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-store",
+          "props": {
+            "text": "Your conversations were saved by a newer Hideout. Update Hideout, then press Send again.",
+            "tone": "attention"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-next",
+          "props": {
+            "text": "Press New conversation above the list to start one."
+          }
+        }
+      ]
+    }
+  },
+  "lists": {
+    "list_empty": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": []
+    },
+    "list_groups_marks": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "f-af9a0b61c660dd70",
+          "title": "fox-den",
+          "note": "C:\\dev\\fox-den",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000001",
+              "title": "Create hello.txt with one line.",
+              "mark": "running",
+              "said": "Working"
+            },
+            {
+              "id": "c0000000000000000000000000000002",
+              "title": "Why does the left half stop typing after a flash?",
+              "mark": "none"
+            },
+            {
+              "id": "c0000000000000000000000000000003",
+              "title": "Rename the palette settings to match the docs",
+              "mark": "none"
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-f3148cae20954858",
+          "title": "keeb-firmware",
+          "note": "C:\\dev\\keeb-firmware",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000004",
+              "title": "Add a battery dimming step for the right half",
+              "mark": "attention",
+              "said": "Waits for you"
+            },
+            {
+              "id": "c0000000000000000000000000000005",
+              "title": "New conversation",
+              "mark": "none"
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-402e5a7eb40b66f2",
+          "title": "garden plan",
+          "note": "D:\\notes\\garden plan",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000006",
+              "title": "Sort the seed list by sowing month and add a column for whe…",
+              "mark": "none"
+            }
+          ],
+          "new": "New conversation here"
+        }
+      ]
+    }
+  },
+  "pages": {
+    "new_draft": {
+      "child": "d0000000000000000000000000000001",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "wb-new",
+        "props": {},
+        "children": [
+          {
+            "type": "row",
+            "id": "wb-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "value",
+                "id": "wb-folder",
+                "props": {
+                  "label": "Folder",
+                  "value": "C:\\dev\\fox-den"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-pick",
+                "props": {
+                  "label": "Choose folder…",
+                  "pick": "folder"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-route",
+            "props": {
+              "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-asks",
+            "props": {
+              "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "hint": "Message Claude",
+              "multiline": true,
+              "send": "Send",
+              "home": true
+            }
+          }
+        ]
+      }
+    },
+    "new_no_folder": {
+      "child": "d0000000000000000000000000000001",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "wb-new",
+        "props": {},
+        "children": [
+          {
+            "type": "row",
+            "id": "wb-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "value",
+                "id": "wb-folder",
+                "props": {
+                  "label": "Folder",
+                  "value": "None chosen"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-pick",
+                "props": {
+                  "label": "Choose folder…",
+                  "pick": "folder"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-route",
+            "props": {
+              "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-asks",
+            "props": {
+              "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "hint": "Message Claude",
+              "multiline": true,
+              "send": "Send",
+              "home": true
+            }
+          }
+        ]
+      }
+    },
+    "sent_starting": {
+      "child": "c0000000000000000000000000000001",
+      "title": "Create hello.txt with one line.",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Create hello.txt with one line."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Starting Claude…",
+              "tone": "active",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
