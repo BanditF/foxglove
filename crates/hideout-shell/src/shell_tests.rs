@@ -348,7 +348,7 @@ fn rasterise_events(
 }
 
 /// [`rasterise_events`] on the given theme.
-fn rasterise_in(
+pub(super) fn rasterise_in(
     theme: ThemeChoice,
     w: u32,
     h: u32,
@@ -360,7 +360,7 @@ fn rasterise_in(
 
 /// [`rasterise_in`] at a display scale: a window of `size` pixels, laid out in `size / scale`
 /// points.
-fn rasterise_scaled(
+pub(super) fn rasterise_scaled(
     theme: ThemeChoice,
     scale: f32,
     (w, h): (u32, u32),
@@ -510,7 +510,7 @@ fn scaled(points: u32, ppp: f32) -> u32 {
 
 /// Writes into `HIDEOUT_REVIEW_DIR`, else into `<target>\tmp\review`, never a folder other
 /// builds share.
-fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
+pub(super) fn save_png(name: &str, w: u32, h: u32, rgba: Vec<u8>) {
     let dir = std::env::var_os("HIDEOUT_REVIEW_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(crate::scratch::review_dir);
@@ -6152,7 +6152,7 @@ fn a_waiting_save_says_saving_and_turns_the_saving_controls_off() {
         let said = named(SAVING);
         assert_eq!(said.len(), usize::from(saving.is_some()), "{saving:?}");
         assert!(said.iter().all(|n| n.live() == Some(Live::Polite)));
-        for name in [USE_SWITCH, remove, ADD, RESTART_SWITCH] {
+        for name in [remove, ADD, RESTART_SWITCH] {
             let control = named(name);
             assert_eq!(control.len(), 1, "{name}: {saving:?}");
             assert_eq!(
@@ -6162,7 +6162,16 @@ fn a_waiting_save_says_saving_and_turns_the_saving_controls_off() {
             );
         }
         assert_eq!(named(RESTART_SWITCH)[0].toggled(), Some(Toggled::False));
-        assert_eq!(named(USE_SWITCH)[0].toggled(), Some(Toggled::True));
+        // Dev folders are on: no switch (slice 8b), except at its own save that waits, where it
+        // keeps its saved position and is off.
+        let switch = named(USE_SWITCH);
+        if saving == Some(Saving::Folders) {
+            assert_eq!(switch.len(), 1);
+            assert!(switch[0].is_disabled());
+            assert_eq!(switch[0].toggled(), Some(Toggled::True));
+        } else {
+            assert!(switch.is_empty(), "{saving:?}");
+        }
     }
 }
 
@@ -6251,38 +6260,41 @@ fn the_developer_section_reads_well_to_a_screen_reader() {
         crate::dev_settings::MODE_OFF,
         crate::dev_settings::FOLDERS_HEADING,
         crate::dev_settings::EMPTY,
-        crate::dev_settings::FOOTNOTE,
+        crate::dev_settings::INTRO,
     ] {
         assert!(!has(&bare, gone), "{gone}: {bare:?}");
     }
     assert!(no_controls(&bare), "{bare:?}");
-    // On: the off line is not there.
+    // On (the default, slice 8b): the section's line, no switch and no off line.
     assert!(!has(&on, crate::dev_settings::MODE_OFF), "{on:?}");
-    assert!(has(&on, crate::dev_settings::FOOTNOTE), "{on:?}");
+    assert!(has(&on, crate::dev_settings::INTRO), "{on:?}");
+    assert!(!switch(&on), "{on:?}");
 }
 
-/// F10: the switch is a checkbox named by its line and described by the line under it, and a
-/// click on it asks for the other state and nothing else.
+/// F10, slice 8b: only while dev folders are off is there a switch, a checkbox named by its line
+/// and described by the line under it; a click on it turns them on and asks nothing else. On
+/// (the default) there is no switch to turn them off.
 #[test]
-fn the_use_dev_folders_switch_asks_for_the_other_state() {
+fn the_use_dev_folders_switch_only_turns_them_on() {
     use crate::dev_settings::{self as w, DevClick};
     use egui::accesskit::Role;
-    for (case, want) in [("off", true), ("empty", false)] {
-        let mut d = DevDriver::new(case);
-        assert!(d.sent.is_empty(), "drawing asks for nothing");
-        let id = d.id_of(Role::CheckBox, w::USE_SWITCH).expect("the switch");
-        assert_eq!(d.names[&id].2, w::USE_SUB);
-        d.press(w::USE_SWITCH);
-        assert_eq!(d.sent, [DevClick::Folders(want)], "{case}");
-    }
+    let mut d = DevDriver::new("off");
+    assert!(d.sent.is_empty(), "drawing asks for nothing");
+    let id = d.id_of(Role::CheckBox, w::USE_SWITCH).expect("the switch");
+    assert_eq!(d.names[&id].2, w::USE_SUB);
+    d.press(w::USE_SWITCH);
+    assert_eq!(d.sent, [DevClick::Folders(true)]);
+    let d = DevDriver::new("empty");
+    assert!(d.id_of(Role::CheckBox, w::USE_SWITCH).is_none());
+    assert!(d.names.values().any(|(_, l, _)| l == w::INTRO));
 }
 
-/// F10: started with the path on: shown on and greyed, with the reason in its description, and
-/// no line that tells the user to turn it off.
+/// F10, slice 8b: started with the path on, as with dev folders on by default: no switch and no
+/// line that tells the user to turn it off; the list and Add are there.
 #[test]
-fn a_switch_on_from_the_start_up_setting_is_greyed_and_says_why() {
+fn started_with_the_path_on_there_is_no_switch() {
     use crate::dev_settings as w;
-    use egui::accesskit::{Role, Toggled};
+    use egui::accesskit::Role;
     let ctx = ctx();
     ctx.enable_accesskit();
     let view = dev_view("from-env");
@@ -6298,24 +6310,15 @@ fn a_switch_on_from_the_start_up_setting_is_greyed_and_says_why() {
         .accesskit_update
         .unwrap()
         .nodes;
-    let switch = nodes
+    assert!(!nodes
         .iter()
-        .map(|(_, n)| n)
-        .find(|n| n.role() == Role::CheckBox && n.label() == Some(w::USE_SWITCH))
-        .expect("the switch");
-    assert!(switch.is_disabled());
-    assert_eq!(switch.toggled(), Some(Toggled::True));
-    assert_eq!(
-        switch.description(),
-        Some(format!("{} {}", w::USE_SUB, w::FROM_ENV).as_str())
-    );
+        .any(|(_, n)| n.role() == Role::CheckBox && n.label() == Some(w::USE_SWITCH)));
     let has = |want: &str| {
         nodes
             .iter()
             .any(|(_, n)| n.label().or(n.value()) == Some(want))
     };
-    assert!(has(w::FROM_ENV) && has(w::ADD));
-    assert!(!has(w::FOOTNOTE));
+    assert!(has(w::INTRO) && has(w::ADD));
 }
 
 /// F10: a change of the saved state is said once, politely; opening the page says nothing, and
@@ -6361,9 +6364,10 @@ fn a_change_of_the_switch_is_said_once() {
         .all(|(_, l, _)| l.as_deref() != Some(w::MODE_OFF)));
 }
 
-/// F10: turning it never moves the focus, and Tab goes switch, list rows, Add, restart switch.
+/// F10: turning it never moves the focus, and Tab goes list rows, Add, restart switch (dev
+/// folders on: no switch, slice 8b).
 #[test]
-fn the_switch_comes_first_in_tab_order_and_moves_no_focus() {
+fn tab_goes_through_the_list_and_turning_moves_no_focus() {
     use crate::dev_settings as w;
     let mut d = DevDriver::new("ok");
     let mut seen = vec![];
@@ -6382,7 +6386,6 @@ fn the_switch_comes_first_in_tab_order_and_moves_no_focus() {
             .unwrap_or_else(|| panic!("{name}: {seen:?}"))
     };
     let order = [
-        w::USE_SWITCH.to_string(),
         w::remove_name(FOX),
         w::ADD.to_string(),
         w::RESTART_SWITCH.to_string(),

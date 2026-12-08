@@ -4,8 +4,8 @@
 //! app whose program canonically sits inside one keeps its grants over a rebuild (a new file hash,
 //! even another file in the folder) with no new Allow. Guard rails:
 //!
-//! - the path is off unless the user turned on **Use dev folders** (`[dev] on` in hideout.toml,
-//!   [`Registry::set_dev_on`]) or a build with lab switches was started with it
+//! - the path is on by default (slice 8b, #1700): off only when hideout.toml says `[dev] on =
+//!   false` ([`Registry::set_dev_on`]), unless a build with lab switches was started with it
 //!   ([`crate::dev_folders_from_env`]); with it off the folder list is kept but counts for nothing;
 //! - a folder is accepted only as a canonical directory on this PC's local fixed drive, never a
 //!   drive root, UNC, removable or network path; the program path is canonical too (a junction,
@@ -523,7 +523,7 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// The dev-folder path is on: the user's "Use dev folders" switch (`[dev] on`), or
+    /// The dev-folder path is on: `[dev] on` (on unless it says `false`, slice 8b), or
     /// `HIDEOUT_DEV_MODE` in a build with lab switches. Unsigned sideload
     /// (`HIDEOUT_DEV_UNSIGNED`, the legacy Foxglove variable) is a different switch and never
     /// turns this on. A switch turned off since this registry was opened counts at once (a file
@@ -543,8 +543,8 @@ impl Registry {
         self.dev_forced
     }
 
-    /// Saves the "Use dev folders" switch (`[dev] on`). Only Settings > Developer calls this,
-    /// for the user's own click. Turning it on enrols nothing: each app still needs an Allow in
+    /// Saves `[dev] on` (on by default, slice 8b). Only Settings > Developer calls this, for the
+    /// user's own click on **Use dev folders**, which it shows only while they are off. Turning it on enrols nothing: each app still needs an Allow in
     /// its permission dialog. It is saved as on only once the list of apps on disk holds no
     /// dev-folder enrolment: one an earlier "off" could not save ends here, or the switch stays
     /// off. Turning it off ends every dev-folder enrolment at once. A process that keeps the path
@@ -557,16 +557,15 @@ impl Registry {
             self.end_dev_enrolments(|_| true)?;
         }
         self.change_hub_file(|disk| {
-            disk.set_dev_on(on);
             // A hand-written `dev` that is not a table takes no key: say so, don't claim it.
-            if disk.dev_on() != on {
+            if !disk.set_dev_on(on) {
                 return Err(crate::permission::io_invalid(
                     "hideout.toml has a `dev` entry that is not a table",
                 ));
             }
             Ok((true, ()))
         })?;
-        self.hub.set_dev_on(on);
+        let _ = self.hub.set_dev_on(on);
         self.dev_folders = self.dev_forced || on;
         if !self.dev_folders {
             // The switch is saved; the next open ends them again if this write fails.

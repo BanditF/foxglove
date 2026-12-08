@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! **Add to ribbon** and **Start with Hideout** as saved in hideout.toml (§7.3, v1.37): anything
-//! unclear reads as empty, removing an app takes its choices with it, only the shell's click
-//! handlers may write them, and only an added app can carry an entry Hideout keeps running.
-//! Window-free.
+//! **Start with Hideout** as saved in hideout.toml (§7.3, v1.37): anything unclear reads as
+//! empty, removing an app takes its choices with it, only the shell's click handler may write it,
+//! and only an added app can carry an entry Hideout keeps running. The old `[ribbon] added` list
+//! is not read any more (slice 8b, #1700): its lines are left as they are. Window-free.
 
 use std::path::{Path, PathBuf};
 
@@ -64,38 +64,31 @@ fn reopened(home: &Path) -> Registry {
     Registry::open_with(home, DevFlags::OFF).unwrap()
 }
 
+/// Every app is on the one ribbon (slice 8b): old `[ribbon] added` lines, whatever they hold,
+/// neither stop the registry opening nor change what it reads, and a save leaves them as they
+/// are.
 #[test]
-fn a_ribbon_list_that_is_anything_but_app_ids_is_empty() {
+fn old_ribbon_lines_are_ignored_and_kept() {
     for (i, text) in [
-        "",
-        "[ribbon]\n",
-        "[ribbon]\nadded = \"foxglove\"\n",
+        "[ribbon]\nadded = [\"foxglove\"]\n",
         "[ribbon]\nadded = true\n",
-        "[ribbon]\nadded = [1]\n",
-        "[ribbon]\nadded = [\"foxglove\", 2]\n",
-        "[ribbon]\nadded = [\"foxglove\", \"..\\\\x\"]\n",
-        "[ribbon]\nadded = [\"Not An Id\"]\n",
         "ribbon = 5\n",
-        "ribbon = [\"foxglove\"]\n",
-        "added = [\"foxglove\"]\n",
-        "[ribbon]\nadded = [\"foxglove\"]\nthis is not toml",
     ]
     .into_iter()
     .enumerate()
     {
-        let home = temp(&format!("ribbon-{i}"));
-        std::fs::write(home.join("hideout.toml"), text).unwrap();
-        // A file that stops the registry opening puts nothing on either.
-        let reg = Registry::open_with(&home, DevFlags::OFF).ok();
-        assert!(reg.is_none_or(|r| r.ribbon_added().is_empty()), "{text:?}");
+        let mut a = added(&format!("ribbon-{i}"));
+        std::fs::write(a.home.join("hideout.toml"), text).unwrap();
+        a.reg = Registry::open(&a.home, true).unwrap();
+        a.reg.set_start_with_hideout(ID, "web", true).unwrap();
+        assert_eq!(
+            reopened(&a.home).starts_with_hideout(ID),
+            ["web"],
+            "{text:?}"
+        );
+        let kept = text.lines().next().unwrap().split(" = ").next().unwrap();
+        assert!(toml_of(&a.home).contains(kept), "{text:?}");
     }
-    let home = temp("ribbon-good");
-    std::fs::write(
-        home.join("hideout.toml"),
-        "[ribbon]\nadded = [\"vulpes.b\", \"foxglove\", \"vulpes.b\"]\n",
-    )
-    .unwrap();
-    assert_eq!(reopened(&home).ribbon_added(), ["vulpes.b", "foxglove"]);
 }
 
 #[test]
@@ -127,26 +120,20 @@ fn a_start_list_that_is_anything_but_entry_ids_is_empty() {
 }
 
 #[test]
-fn both_choices_are_saved_and_taken_back() {
+fn the_choice_is_saved_and_taken_back() {
     let mut a = added("saved");
-    assert!(a.reg.ribbon_added().is_empty() && a.reg.starts_with_hideout(ID).is_empty());
-    a.reg.set_ribbon_added(ID, true).unwrap();
-    a.reg.set_ribbon_added(ID, true).unwrap();
+    assert!(a.reg.starts_with_hideout(ID).is_empty());
+    a.reg.set_start_with_hideout(ID, "web", true).unwrap();
     a.reg.set_start_with_hideout(ID, "web", true).unwrap();
     for reg in [&a.reg, &reopened(&a.home)] {
-        assert_eq!(reg.ribbon_added(), [ID]);
         assert_eq!(reg.starts_with_hideout(ID), ["web"]);
     }
-    // Neither choice allows anything.
+    // The choice allows nothing.
     assert!(a.reg.permission_view(ID).unwrap().granted.is_empty());
-    a.reg.set_ribbon_added(ID, false).unwrap();
     a.reg.set_start_with_hideout(ID, "web", false).unwrap();
-    assert!(a.reg.ribbon_added().is_empty() && a.reg.starts_with_hideout(ID).is_empty());
+    assert!(a.reg.starts_with_hideout(ID).is_empty());
     let text = toml_of(&a.home);
-    assert!(
-        !text.contains("added") && !text.contains("start_with_hideout"),
-        "{text}"
-    );
+    assert!(!text.contains("start_with_hideout"), "{text}");
 }
 
 #[test]
@@ -159,13 +146,11 @@ fn only_an_entry_hideout_can_keep_running_can_be_set_to_start() {
             "{id} {entry}"
         );
     }
-    assert!(a.reg.set_ribbon_added("vulpes.gone", true).is_err());
     assert_eq!(toml_of(&a.home), before);
     // Taking back always works, also for what is not there, and makes no table.
     a.reg
         .set_start_with_hideout("vulpes.gone", "web", false)
         .unwrap();
-    a.reg.set_ribbon_added("vulpes.gone", false).unwrap();
     let text = toml_of(&a.home);
     assert!(
         !text.contains("vulpes.gone") && !text.contains("ribbon"),
@@ -176,34 +161,15 @@ fn only_an_entry_hideout_can_keep_running_can_be_set_to_start() {
 #[test]
 fn lines_that_are_not_tables_are_left_as_they_are() {
     let mut a = added("odd");
-    for (text, ribbon, start) in [
-        ("ribbon = 5\n", true, false),
-        ("modules = 5\n", false, true),
-        ("[modules]\nfoxglove = 5\n", false, true),
-    ] {
+    for text in ["modules = 5\n", "[modules]\nfoxglove = 5\n"] {
         std::fs::write(a.home.join("hideout.toml"), text).unwrap();
-        if ribbon {
-            assert!(a.reg.set_ribbon_added(ID, true).is_err(), "{text}");
-            assert!(a.reg.ribbon_added().is_empty());
-        }
-        if start {
-            assert!(
-                a.reg.set_start_with_hideout(ID, "web", true).is_err(),
-                "{text}"
-            );
-            assert!(a.reg.starts_with_hideout(ID).is_empty());
-        }
+        assert!(
+            a.reg.set_start_with_hideout(ID, "web", true).is_err(),
+            "{text}"
+        );
+        assert!(a.reg.starts_with_hideout(ID).is_empty());
         assert_eq!(toml_of(&a.home), text);
     }
-    // A list that read as empty is replaced by what the user chose; the rest stays.
-    std::fs::write(
-        a.home.join("hideout.toml"),
-        "[ribbon]\nadded = [1]\nother = true\n",
-    )
-    .unwrap();
-    a.reg.set_ribbon_added(ID, true).unwrap();
-    assert_eq!(reopened(&a.home).ribbon_added(), [ID]);
-    assert!(toml_of(&a.home).contains("other = true"));
 }
 
 #[test]
@@ -211,16 +177,20 @@ fn removing_an_app_takes_its_choices_with_it() {
     let mut a = added("removed");
     std::fs::write(
         a.home.join("hideout.toml"),
-        "[ribbon]\nadded = [\"vulpes.other\"]\n\n[modules.\"vulpes.other\"]\n\
+        "[ribbon]\nadded = [\"vulpes.other\", \"foxglove\"]\n\n[modules.\"vulpes.other\"]\n\
          start_with_hideout = [\"web\"]\n",
     )
     .unwrap();
     a.reg = Registry::open(&a.home, true).unwrap();
-    a.reg.set_ribbon_added(ID, true).unwrap();
     a.reg.set_start_with_hideout(ID, "web", true).unwrap();
     a.reg.remove(ID).unwrap();
+    // The old ribbon list no longer names the removed app.
+    let text = toml_of(&a.home);
+    assert!(
+        text.contains("vulpes.other") && !text.contains("\"foxglove\""),
+        "{text}"
+    );
     for reg in [&a.reg, &reopened(&a.home)] {
-        assert_eq!(reg.ribbon_added(), ["vulpes.other"]);
         assert!(reg.starts_with_hideout(ID).is_empty());
         assert_eq!(reg.starts_with_hideout("vulpes.other"), ["web"]);
     }
@@ -340,30 +310,29 @@ fn only_the_listed_lines_write_the_two_choices() {
         walk(&root.join(top), &mut files);
     }
     assert!(files.len() > 100, "the sources were not found");
-    for writer in ["set_ribbon_added", "set_start_with_hideout"] {
-        let mut found: Vec<(String, usize)> = files
-            .iter()
-            .filter_map(|f| {
-                let text = std::fs::read_to_string(f).ok()?;
-                let n = shipped(&text)
-                    .iter()
-                    .map(|l| l.matches(writer).count())
-                    .sum::<usize>();
-                let name = f.strip_prefix(&root).ok()?.display().to_string();
-                (n > 0).then(|| (name.replace('\\', "/"), n))
-            })
-            .collect();
-        found.sort();
-        let want = [
-            // The definition and the call into the file layer, twice (disk and memory).
-            ("crates/hideout-registry/src/app_switches.rs", 3),
-            // The definition of the file layer.
-            ("crates/hideout-registry/src/hub_config.rs", 1),
-            // The shell's click handler (slice 8 F15): `Save::run`, for a click on the host
-            // strip (Add to ribbon, Start with Hideout) or an Apps row's menu.
-            ("crates/hideout/src/host_ui.rs", 1),
-        ];
-        let want: Vec<(String, usize)> = want.iter().map(|(f, n)| (f.to_string(), *n)).collect();
-        assert_eq!(found, want, "{writer}");
-    }
+    let writer = "set_start_with_hideout";
+    let mut found: Vec<(String, usize)> = files
+        .iter()
+        .filter_map(|f| {
+            let text = std::fs::read_to_string(f).ok()?;
+            let n = shipped(&text)
+                .iter()
+                .map(|l| l.matches(writer).count())
+                .sum::<usize>();
+            let name = f.strip_prefix(&root).ok()?.display().to_string();
+            (n > 0).then(|| (name.replace('\\', "/"), n))
+        })
+        .collect();
+    found.sort();
+    let want = [
+        // The definition and the call into the file layer, twice (disk and memory).
+        ("crates/hideout-registry/src/app_switches.rs", 3),
+        // The definition of the file layer.
+        ("crates/hideout-registry/src/hub_config.rs", 1),
+        // The shell's click handler (slice 8 F15): `Save::run`, for a click on the host
+        // strip's Start with Hideout.
+        ("crates/hideout/src/host_ui.rs", 1),
+    ];
+    let want: Vec<(String, usize)> = want.iter().map(|(f, n)| (f.to_string(), *n)).collect();
+    assert_eq!(found, want, "{writer}");
 }

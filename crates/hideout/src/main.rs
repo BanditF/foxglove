@@ -433,8 +433,8 @@ fn main() {
     if let Some(f) = &started.finder {
         watch_search(f, start_in_tray);
     }
-    // The strip on an app's page, the ribbon's In progress group and the Apps rows' ribbon
-    // menu (slice 8 F15): one control, the hub that holds the router only, like Add an app....
+    // The strip on an app's page, the dev-folder mark on the ribbon and the Apps rows' running
+    // line (slice 8 F15, 8b): one control, the hub that holds the router only, like Add an app....
     let host = started._router.is_some().then(|| {
         let mut h =
             host_ui::RegistryHost::new(paths.root.clone(), Box::new(host_ui::WindowsOpener));

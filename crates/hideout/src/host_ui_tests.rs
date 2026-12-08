@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The host strip's control over a scratch hub folder: the two saved choices go through the
-//! registry's setters for the user's click only and are read back from disk; a press goes to
+//! The host strip's control over a scratch hub folder: Start with Hideout goes through the
+//! registry's setter for the user's click only and is read back from disk; a press goes to
 //! the engine off the window's thread; refusals say what to do next; only a parsed address is
 //! opened. Window-free: nothing is started and nothing opens.
 
@@ -168,25 +168,23 @@ fn on_disk(home: &Path) -> Registry {
     Registry::open_with(home, DevFlags::OFF).unwrap()
 }
 
+/// Every app is on the one ribbon (slice 8b): an old `[ribbon] added` list on disk changes
+/// nothing the control reads, and a dev-folder app is known only by where it runs from.
 #[test]
-fn add_to_ribbon_and_back_are_saved_from_the_click_and_read_from_disk() {
+fn an_old_ribbon_list_is_not_read() {
     let a = added("ribbon");
+    std::fs::write(
+        a.home.join("hideout.toml"),
+        "[ribbon]\nadded = [\"vulpes.hello\"]\n",
+    )
+    .unwrap();
     let (mut c, _) = host(&a.home);
     let ids = vec![ID.to_string()];
-    assert!(c.apps(&ids).added.is_empty());
-    c.click(HostClick::AddToRibbon(ID.into()));
-    assert_eq!(on_disk(&a.home).ribbon_added(), [ID]);
-    assert_eq!(c.apps(&ids).added, [ID]);
+    let apps = c.apps(&ids);
+    assert!(!apps.from_dev(ID) && apps.dev.is_empty());
     assert_eq!(
-        c.notes(ID).stage.map(|n| (n.text, n.error)),
-        Some(("hello is on the ribbon.".to_string(), false))
-    );
-    c.click(HostClick::MoveToInProgress(ID.into()));
-    assert!(on_disk(&a.home).ribbon_added().is_empty());
-    assert!(c.apps(&ids).added.is_empty());
-    assert_eq!(
-        c.notes(ID).stage.map(|n| n.text),
-        Some("hello is under In progress.".into())
+        apps.hosted[ID],
+        [("web".to_string(), "Web page".to_string())]
     );
 }
 
@@ -203,10 +201,14 @@ fn the_choices_are_read_again_after_every_save() {
         on: true,
     });
     assert_eq!(c.apps(&ids).start_with.get(ID), Some(&vec!["web".into()]));
-    // Taken off on disk beside it (as Remove's clean-up does): the next save of the ribbon
+    // Taken off on disk beside it (as Remove's clean-up does): the next save of another entry
     // does not bring it back from a stale copy.
     std::fs::write(a.home.join("hideout.toml"), "").unwrap();
-    c.click(HostClick::AddToRibbon(ID.into()));
+    c.click(HostClick::StartWith {
+        id: ID.into(),
+        entry: "window".into(),
+        on: false,
+    });
     let reg = on_disk(&a.home);
     assert!(reg.starts_with_hideout(ID).is_empty());
     assert_eq!(c.apps(&ids).start_with.get(ID), None);

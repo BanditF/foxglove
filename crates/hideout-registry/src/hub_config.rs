@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! `hideout.toml` (spec §7.3), the hub's own state: `[modules.<id>] enabled` and
-//! `start_with_hideout`, `[ribbon] added`, `[[sources]]` and `[[trust.anchors]]` (§13.4, §13.6).
-//! Tables this crate doesn't use are kept as they are.
+//! `start_with_hideout`, `[[sources]]` and `[[trust.anchors]]` (§13.4, §13.6). Tables this crate
+//! doesn't use are kept as they are. `[ribbon] added` (v1.37) is no longer read: every app is on
+//! the one ribbon (slice 8b, #1700); a removed app's id is still taken out of it.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
 use hideout_contract::config::Config;
-use hideout_contract::module::{id_grammar_ok, launch_id_ok};
+use hideout_contract::module::launch_id_ok;
 use hideout_contract::{Error, ErrorId};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -135,31 +136,42 @@ impl HubConfig {
             .unwrap_or(false)
     }
 
-    /// `[dev] on`: the user's "Use dev folders" switch (Settings > Developer). Only exactly
-    /// `true` is on; absent or any other value is off. It turns on the dev-folder path and
-    /// nothing else.
+    /// `[dev] on`: dev folders, **on by default** (slice 8b, #1700: a development-phase rule for
+    /// this PC's one user). Absent, or exactly `true`, is on; exactly `false` turns them off (a
+    /// line written by hand, or by [`crate::Registry::set_dev_on`]); any other value, or a `dev`
+    /// that is not a table, is off (fail closed). It turns on the dev-folder path and nothing
+    /// else: each app still needs the user's Allow.
     pub fn dev_on(&self) -> bool {
-        self.table
-            .get("dev")
-            .and_then(|d| d.get("on"))
-            .and_then(|v| v.as_bool())
-            == Some(true)
+        match self.table.get("dev") {
+            None => true,
+            Some(toml::Value::Table(dev)) => match dev.get("on") {
+                None => true,
+                Some(v) => v.as_bool() == Some(true),
+            },
+            Some(_) => false,
+        }
     }
 
-    /// Sets [`HubConfig::dev_on`]; off (the default) removes the key. Only
-    /// [`crate::Registry::set_dev_on`] calls it, for the user's own click on the switch.
-    pub fn set_dev_on(&mut self, on: bool) {
+    /// Sets [`HubConfig::dev_on`]: on (the default) removes the key, off writes `on = false`.
+    /// False, with nothing changed, when a hand-written `dev` is not a table. Only
+    /// [`crate::Registry::set_dev_on`] calls it.
+    pub fn set_dev_on(&mut self, on: bool) -> bool {
         let dev = self
             .table
             .entry("dev")
             .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        if let toml::Value::Table(dev) = dev {
-            if on {
-                dev.insert("on".into(), toml::Value::Boolean(true));
-            } else {
-                dev.remove("on");
+        let toml::Value::Table(t) = dev else {
+            return false;
+        };
+        if on {
+            t.remove("on");
+            if t.is_empty() {
+                self.table.remove("dev");
             }
+        } else {
+            t.insert("on".into(), toml::Value::Boolean(false));
         }
+        true
     }
 
     /// `[dev] folders`: the dev folders the user marked (trust model, dev mode). Canonical paths
@@ -224,39 +236,6 @@ impl HubConfig {
                 dev.insert("restart_after_rebuild".into(), toml::Value::Boolean(false));
             }
         }
-    }
-
-    /// `[ribbon] added`: the apps the user put on the ribbon, in the file's order. A list that
-    /// is anything but app ids reads as empty.
-    pub fn ribbon_added(&self) -> Vec<String> {
-        id_list(
-            self.table.get("ribbon").and_then(|r| r.get("added")),
-            id_grammar_ok,
-        )
-    }
-
-    /// Puts `id` on [`HubConfig::ribbon_added`] or takes it off. `false`, with nothing changed,
-    /// when `ribbon` is not a table. Only [`crate::Registry::set_ribbon_added`] calls it, for
-    /// the user's own click.
-    pub fn set_ribbon_added(&mut self, id: &str, on: bool) -> bool {
-        let mut list = self.ribbon_added();
-        list.retain(|x| x != id);
-        if on {
-            list.push(id.into());
-        }
-        let ribbon = match self.table.get_mut("ribbon") {
-            None if !on => return true,
-            None => self
-                .table
-                .entry("ribbon")
-                .or_insert_with(|| toml::Value::Table(toml::Table::new())),
-            Some(v) => v,
-        };
-        let toml::Value::Table(ribbon) = ribbon else {
-            return false;
-        };
-        put_list(ribbon, "added", list);
-        true
     }
 
     /// `[modules.<id>] start_with_hideout`: the `[[launch]]` entries of `id` the user set to
@@ -332,7 +311,8 @@ impl HubConfig {
         true
     }
 
-    /// Drops what the file keeps about a removed app: its table and its place on the ribbon.
+    /// Drops what the file keeps about a removed app: its table, and its id in the old
+    /// `[ribbon] added` list (not read any more, but not left naming an app that is gone).
     pub fn forget(&mut self, id: &str) {
         if let Some(toml::Value::Table(modules)) = self.table.get_mut("modules") {
             modules.remove(id);

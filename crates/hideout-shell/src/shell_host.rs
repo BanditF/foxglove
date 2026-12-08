@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The host strip on an app's page and the ribbon's In progress group, in the hub window
-//! (slice 8 F15, [`crate::host_strip`]). The strip is hub-drawn above the app's own page, like
+//! The host strip on an app's page and what the ribbon marks of a dev-folder app, in the hub
+//! window (slice 8 F15 and 8b, [`crate::host_strip`]). The strip is hub-drawn above the app's own page, like
 //! the crash bar, so an app cannot dress it; the rows come from the facts as they are now.
 
 use super::*;
@@ -17,8 +17,8 @@ pub(super) struct HostView {
 }
 
 impl Hub {
-    /// The app pages' modules in the shell's order, without repeats.
-    fn page_modules(&self) -> Vec<String> {
+    /// The app pages' modules in the shell's order, without repeats: the ribbon's order.
+    pub(super) fn page_modules(&self) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
         for p in self.panels.in_slot(Slot::Page) {
             if !ids.contains(&p.key.module) {
@@ -28,7 +28,8 @@ impl Hub {
         ids
     }
 
-    /// Reads the saved ribbon choices (the control reads them again only on a change).
+    /// Reads the saved choices and where each app runs from (the control reads them again only
+    /// on a change).
     pub(super) fn host_refresh(&mut self) {
         let ids = self.page_modules();
         if let Some(h) = self.host.as_mut() {
@@ -36,33 +37,17 @@ impl Hub {
         }
     }
 
-    /// The app's modules on the ribbon: (above the divider, under In progress).
-    pub(super) fn ribbon_modules(&self) -> (Vec<String>, Vec<String>) {
-        host::ribbon_order(&self.page_modules(), &self.host_view.apps)
-    }
-
     /// The strip of `module`'s page as it is now.
     fn strip_view(&mut self, module: &str) -> StripView {
         let app = host::plain(&self.panels.module_name(module), 260);
-        let stage = self
-            .host_view
-            .apps
-            .in_progress(module)
-            .then(|| self.host_view.apps.dev.get(module).cloned())
-            .flatten();
         let mut v = StripView {
             app: app.clone(),
-            stage,
-            stage_saving: false,
-            stage_note: None,
             rows: Vec::new(),
         };
         let Some(h) = self.host.as_mut() else {
             return v;
         };
         let notes = h.notes(module);
-        v.stage_note = notes.stage;
-        v.stage_saving = notes.stage_saving;
         if !h.can_start() {
             return v;
         }

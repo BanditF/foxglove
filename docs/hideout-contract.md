@@ -58,6 +58,24 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   the cold page (§2.4) is also made for a `page` panel that the app's installed file declares and
   the hub's copy does not, when that file names the same id, version and program; and a cold page
   is not on the ribbon while the app is off. No message, no manifest key, no new version.
+- **1.37, clarification** (#1700, slice 8b: Hideout hosts every app), hub-side only:
+  - every app's pages are on the one ribbon. `[ribbon] added` in `hideout.toml` is **ignored on
+    read** and no longer written (removing an app still takes its id out of an old list); a
+    dev-folder app's item only carries a pencil mark (§7.3);
+  - `[dev] on` reads as **on when absent**: dev folders are on by default and `on = false` turns
+    them off. The Settings > Developer switch shows only while they are off and only turns them
+    on; only a hand edit of `hideout.toml` turns them off. Each app still needs
+    the user's Allow, and nothing else changes about the checks on a dev folder (§3, §12.6);
+  - after a dev-folder app's rebuild settles, and once the app is not restarting, stopping or
+    updating, the hub uses its changed app file by itself when the file asks for nothing the user
+    has not answered and keeps the same program line (`run[0]`, its arguments, and each hosted
+    entry's `run` and address); otherwise the row keeps **Update in Hideout**. Nothing is said;
+  - the cold-page clarification above also leaves out a `page` panel of the hub's copy that the
+    installed file no longer declares, when that file names the same id and program, whatever
+    its version, except that a newer file that would leave the app with no page keeps the copy's
+    pages until the update.
+
+  No message, no manifest key, no new version.
 - **1.36** (#1699, a switch for dev folders), hub 1.13: `[dev] on` in `hideout.toml`, written only
   by the hub's Settings > Developer switch, turns dev folders on in any build; `HIDEOUT_DEV_MODE=1`
   keeps doing so in builds with lab switches, and the installed hub still ignores it and
@@ -698,8 +716,10 @@ The hub MUST NOT contain:
   would find for the app (the same finder as its Found card) and, when that file names the same
   id, version and program, makes a cold page for each `page` panel without `when` that the file
   declares and the copy does not: its `id`, and its `title` and `icon` cleaned and cut like other
-  text another program wrote (a page whose title is empty once cleaned is not taken). It writes
-  nothing, changes no page the copy has, and takes nothing else from that file; how the app
+  text another program wrote (a page whose title is empty once cleaned is not taken). (Slice 8b)
+  When that file names the same id and program, whatever its version, a `page` panel of the copy
+  that the file no longer declares (with or without `when`) gets no ribbon item. It writes
+  nothing, changes no page both have, and takes nothing else from that file; how the app
   starts, its grants and its record stay the copy's. A cold page is not on the ribbon while the
   app is `off` (the user's choice; its row in the Apps page is the way back); in every other
   state it keeps its greyed item and its line, "needs your OK" included. Showing it is the
@@ -875,7 +895,10 @@ plug-ins** (no dylibs, no scripts in the hub).
   an adopted app inside a folder the user marked keeps its grants across a rebuild; sensitive
   growth and leaving the folder still ask again.
   (v1.36) The switch is off by default and only the user turns it on, adds a folder and allows
-  an app: nothing else, an installer or a migration included, does any of the three. Turning it
+  an app: nothing else, an installer or a migration included, does any of the three.
+  (v1.37, slice 8b) Dev folders are **on by default**: `[dev] on` absent reads as on, and the
+  switch shows only while `on = false` turned them off. Adding a folder and the Allow per app
+  stay the user's own steps. Turning it
   off counts at once: nothing is watched, carried over or restarted after a rebuild, and the next
   build of an app allowed from a dev folder asks again. Copies already running are not stopped.
   Known limit of the trust model (#1362): a folder counts as cloud-synced only when its sync
@@ -2566,7 +2589,8 @@ error 5.
   Not now (a preference, never a grant);
 - (v1.37) `[modules.<id>] start_with_hideout`, the ids of the app's `hosted` entries (§4.11) the
   user switched **Start with Hideout** on for, and `[ribbon] added`, the ids of the apps the user
-  chose **Add to ribbon** for. Only the handler of the user's own click writes either (adding
+  chose **Add to ribbon** for (slice 8b: **ignored on read** and no longer written; every app is
+  on the one ribbon). Only the handler of the user's own click writes either (adding
   an app may only take names off **Start with Hideout**, below): no app,
   method, pipe, lab control, command line, adoption, update or installer step. A list that is
   anything but valid ids reads as empty. Removing an app removes both for it. Adding an app
@@ -2574,7 +2598,8 @@ error 5.
   each name whose entry is gone, no longer `hosted`, or has another `run`. Neither is a
   permission: a name in `start_with_hideout` starts nothing that fails the checks of §4.11;
 - `autostart`, the main window's placement, theme;
-- `[dev]`: `on` (v1.36, the **Use dev folders** switch; anything but `true` is off), `folders` (the
+- `[dev]`: `on` (v1.36, the **Use dev folders** switch; v1.37 slice 8b: absent or `true` is on,
+  anything else is off), `folders` (the
   dev folders the user added) and `restart_after_rebuild` (§3, §12.6);
 - (v1.6) `[windows]`: per page, popped out or not, Keep on top and its places per screen layout
   (§2.5). Checked on its own (`config.windows`); a bad entry is dropped, never the file;
@@ -4124,7 +4149,7 @@ Two switches, kept apart; neither implies the other, and each variable is on onl
 | Switch | Turns on | Never turns on |
 |---|---|---|
 | `HIDEOUT_DEV_UNSIGNED=1` (or the legacy `FOXGLOVE_DEV_UNSIGNED_PLUGINS=1`) | unsigned sideload: install and launch of a module in no catalog | dev folders |
-| `HIDEOUT_DEV_MODE=1` (builds with lab switches) **or** (v1.36) `[dev] on = true` in `hideout.toml` (any build), which only the hub's Settings > Developer switch writes | the dev-folder path: an app run from a dev folder, its carry over a rebuild, the dev chip, the rebuild watch | unsigned sideload |
+| `HIDEOUT_DEV_MODE=1` (builds with lab switches) **or** (v1.36) `[dev] on` in `hideout.toml` (any build; v1.37 slice 8b: on unless it says `false`, which only a hand edit of `hideout.toml` writes; the Settings > Developer switch only turns them back on) | the dev-folder path: an app run from a dev folder, its carry over a rebuild, the dev chip, the rebuild watch | unsigned sideload |
 
 - Outside any catalog, a module installs only with unsigned sideload on (`HIDEOUT_DEV_UNSIGNED=1`,
   or the legacy `FOXGLOVE_DEV_UNSIGNED_PLUGINS=1`). Source id `sideload`. Without it the install is

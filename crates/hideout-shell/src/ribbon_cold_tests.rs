@@ -100,9 +100,8 @@ fn set_state(hub: &mut Hub, state: &str) {
 }
 
 fn on_ribbon(hub: &Hub) -> Vec<TabId> {
-    let (top, progress, _) = hub.rail_entries();
+    let (top, _) = hub.rail_entries();
     top.iter()
-        .chain(progress.iter())
         .map(|e| e.target.clone())
         .filter(|t| *t == TabId::panel(AI, "page") || *t == TabId::panel(AI, "workbench"))
         .collect()
