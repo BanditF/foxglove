@@ -24,6 +24,7 @@
 //! Clean-room: written from `docs/hideout-contract.md`, the Hideout design doc and the MIT crates
 //! in `crates/`. It knows no module ids and no device code.
 
+mod asset_view;
 pub mod assets;
 mod card;
 mod diff;

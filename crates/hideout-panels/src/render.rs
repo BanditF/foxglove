@@ -4,6 +4,7 @@
 //! [`Interaction`]s that the host turns into `ui.event`. Live streams are stubs until H2.9: a
 //! `canvas` draws its declared shapes, `image` and `text` show what they are bound to.
 
+use crate::asset_view;
 use crate::assets::Assets;
 use crate::model::{
     binding, send_words, ChildPage, ChildPhase, HostedPanel, Interaction, PanelHost, PanelKey,
@@ -1435,44 +1436,13 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             }
         }
         "image" | "gallery" => {
-            let hashes: Vec<String> = match n.kind.as_str() {
-                "image" => s(&p, "hash").map(str::to_string).into_iter().collect(),
-                _ => p
-                    .get("hashes")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|h| h.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            };
             if n.stream_name().is_some() {
                 stream_view::image(ui, n, &p, &mut d.stream());
-                return;
+            } else if n.kind == "image" {
+                asset_view::image(ui, n, &p, d.assets);
+            } else {
+                asset_view::gallery(ui, n, &p, d.assets);
             }
-            // The image's place, and whether its asset arrived.
-            ui.horizontal_wrapped(|ui| {
-                for h in &hashes {
-                    let have = d.assets.get(h).is_some();
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
-                    ui.painter().rect_stroke(
-                        r,
-                        4.0,
-                        Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
-                        egui::StrokeKind::Inside,
-                    );
-                    if !have {
-                        ui.painter().text(
-                            r.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "\u{2026}",
-                            egui::FontId::proportional(14.0),
-                            ui.visuals().weak_text_color(),
-                        );
-                    }
-                }
-            });
         }
         "log" => {
             let lines: Vec<String> = p
