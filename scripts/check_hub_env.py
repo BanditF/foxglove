@@ -54,6 +54,9 @@ OPEN = {
         'a test probe writing the names of its own variables to the file it was told; acts on none',
     ('crates/hideout-acp/src/env.rs', 'from_process'):
         "copies only the fixed WINDOWS_VARS list into an ACP engine's block; reads no switch",
+    ('crates/hideout-workbench/src/store.rs', 'data_dir'):
+        "the Workbench app's own store folder: FOXGLOVE_CONFIG_DIR (the lab's and tests' isolated "
+        'folder, as Foxglove reads it) else LOCALAPPDATA; it moves where its own files go, grants nothing',
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'key_values'):
         "the test-only fake ACP agent echoing its own *_KEY values for the key canary test; acts on none",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'echo_env'):
