@@ -28,4 +28,12 @@ url = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download
 sha256 = "82ea45790c7d20e744714a43a9ca4434c8e8cb6be2bf68cdf71d15a558c60f39"
 size = 230538835
 
-# [[files]] path = "...", sha256 = "..."  (recorded by On-call after extraction)
+# Every file of the extracted archive, hashed by On-call on 2026-12-07 (archive digest above checked
+# first). The install folder holds exactly these two files.
+[[files]]
+path = "claude-agent-acp.exe"
+sha256 = "f921555e9db901fbb8c1feaf73bd6331ef7d087eab4c155b11eae11b162ce971"
+
+[[files]]
+path = "claude.exe"
+sha256 = "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a"
