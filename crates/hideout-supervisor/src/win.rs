@@ -120,25 +120,71 @@ pub struct Caps {
     pub cpu_rate: u32,
 }
 
+/// What a module's `[limits] memory_mb` comes to (§7.7, v1.38 clarification).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryAsk {
+    /// No ask: the default holds.
+    Default,
+    /// Honoured: this many bytes for all its processes.
+    Honoured(usize),
+    /// Over [`Caps::MEMORY_ASK_MAX`] (the MiB asked): refused, the default holds.
+    TooLarge(u32),
+    /// Not a size a module can run in (the MiB asked, under the contract's 16): the default
+    /// holds.
+    Malformed(u32),
+}
+
+impl MemoryAsk {
+    /// What a `memory_mb` ask comes to against `default` bytes: up to the larger of `default`
+    /// and [`Caps::MEMORY_ASK_MAX`] it is honoured, as is any ask under the default.
+    pub fn of(memory_mb: Option<u32>, default: usize) -> MemoryAsk {
+        let Some(mb) = memory_mb else {
+            return MemoryAsk::Default;
+        };
+        if mb < hideout_contract::module::LIMITS_MEMORY_MB_MIN {
+            return MemoryAsk::Malformed(mb);
+        }
+        let bytes = (mb as usize).saturating_mul(1 << 20);
+        if bytes > default.max(Caps::MEMORY_ASK_MAX) {
+            MemoryAsk::TooLarge(mb)
+        } else {
+            MemoryAsk::Honoured(bytes)
+        }
+    }
+
+    /// The job's memory cap in bytes: the ask when honoured, else `default`.
+    pub fn bytes(self, default: usize) -> usize {
+        match self {
+            MemoryAsk::Honoured(b) => b,
+            _ => default,
+        }
+    }
+}
+
 impl Caps {
-    /// The hub's maximum (§7.7, v1.10): what a module with no `[limits]` gets, and the most any
-    /// module gets. 4 GiB for all its processes, half the machine's CPU.
+    /// The hub's default (§7.7, v1.10): what a module with no `[limits]` gets. 4 GiB for all its
+    /// processes, half the machine's CPU. CPU is never more than this; memory may ask up to
+    /// [`Caps::MEMORY_ASK_MAX`].
     pub const HUB_MAX: Caps = Caps {
         memory: 4 << 30,
         cpu_rate: 5000,
     };
 
-    /// A module's caps from its manifest's `[limits]` (§7.7, v1.10): each value clamped to
-    /// `max`; an absent value (or no `[limits]`) is `max`'s.
-    pub fn for_module(limits: Option<&ResourceLimits>, max: Caps) -> Caps {
+    /// The most job memory an app may ask for in `[limits] memory_mb` (§7.7, v1.38
+    /// clarification): 8 GiB. A larger ask is refused and the default holds.
+    pub const MEMORY_ASK_MAX: usize = 8 << 30;
+
+    /// A module's caps from its manifest's `[limits]` (§7.7): memory as [`MemoryAsk::of`] has it
+    /// (asks up to [`Caps::MEMORY_ASK_MAX`] are honoured, larger or malformed ones keep
+    /// `default`'s), CPU clamped to `default`'s; an absent value (or no `[limits]`) is
+    /// `default`'s.
+    pub fn for_module(limits: Option<&ResourceLimits>, default: Caps) -> Caps {
         let l = limits.copied().unwrap_or_default();
         Caps {
-            memory: l
-                .memory_mb
-                .map_or(max.memory, |m| ((m as usize) << 20).min(max.memory)),
-            cpu_rate: l
-                .cpu_percent
-                .map_or(max.cpu_rate, |c| (c * 100).min(max.cpu_rate)),
+            memory: MemoryAsk::of(l.memory_mb, default.memory).bytes(default.memory),
+            cpu_rate: l.cpu_percent.map_or(default.cpu_rate, |c| {
+                c.saturating_mul(100).min(default.cpu_rate)
+            }),
         }
     }
 }
@@ -1025,6 +1071,87 @@ mod tests {
     fn job(tag: &str) -> Job {
         let name = Job::name_for("test", tag, std::process::id() as u64);
         Job::create(&name, Caps::default()).unwrap()
+    }
+
+    fn mem(memory_mb: Option<u32>) -> Caps {
+        Caps::for_module(
+            Some(&ResourceLimits {
+                memory_mb,
+                cpu_percent: None,
+            }),
+            Caps::HUB_MAX,
+        )
+    }
+
+    #[test]
+    fn the_default_job_memory_stays_4_gib() {
+        assert_eq!(Caps::HUB_MAX.memory, 4 << 30);
+        assert_eq!(Caps::for_module(None, Caps::HUB_MAX), Caps::HUB_MAX);
+        assert_eq!(mem(None), Caps::HUB_MAX);
+        assert_eq!(
+            MemoryAsk::of(None, Caps::HUB_MAX.memory),
+            MemoryAsk::Default
+        );
+    }
+
+    #[test]
+    fn an_ask_of_6_gib_is_honoured_up_to_8() {
+        assert_eq!(
+            mem(Some(6144)),
+            Caps {
+                memory: 6 << 30,
+                cpu_rate: 5000
+            },
+            "the CPU cap is unchanged"
+        );
+        assert_eq!(mem(Some(8192)).memory, Caps::MEMORY_ASK_MAX);
+        assert_eq!(
+            mem(Some(256)).memory,
+            256 << 20,
+            "a smaller ask still holds"
+        );
+    }
+
+    #[test]
+    fn an_ask_of_9_gib_is_refused_and_the_default_kept() {
+        assert_eq!(
+            MemoryAsk::of(Some(9216), Caps::HUB_MAX.memory),
+            MemoryAsk::TooLarge(9216)
+        );
+        assert_eq!(mem(Some(9216)), Caps::HUB_MAX);
+        assert_eq!(mem(Some(8193)), Caps::HUB_MAX);
+        assert_eq!(mem(Some(1 << 20)), Caps::HUB_MAX);
+        // CPU over the default is still clamped, not refused.
+        assert_eq!(
+            Caps::for_module(
+                Some(&ResourceLimits {
+                    memory_mb: Some(9216),
+                    cpu_percent: Some(100)
+                }),
+                Caps::HUB_MAX
+            ),
+            Caps::HUB_MAX
+        );
+    }
+
+    #[test]
+    fn a_malformed_ask_falls_back_to_the_default() {
+        for mb in [0, 1, 15] {
+            assert_eq!(
+                MemoryAsk::of(Some(mb), Caps::HUB_MAX.memory),
+                MemoryAsk::Malformed(mb)
+            );
+            assert_eq!(mem(Some(mb)), Caps::HUB_MAX, "{mb} MiB");
+        }
+        assert_eq!(mem(Some(u32::MAX)), Caps::HUB_MAX);
+    }
+
+    #[test]
+    fn a_job_holds_an_honoured_6_gib_ask() {
+        let name = Job::name_for("test", "ask6", std::process::id() as u64);
+        let caps = mem(Some(6144));
+        let j = Job::create(&name, caps).unwrap();
+        assert_eq!(j.caps().unwrap(), caps);
     }
 
     #[test]

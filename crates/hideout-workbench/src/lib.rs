@@ -16,5 +16,14 @@ pub mod conversation;
 pub mod delete;
 pub mod page;
 
+/// The Workbench app's job memory ask, in MiB: its manifest's `[limits] memory_mb` (contract
+/// §7.7, v1.38 clarification; A3 S0). 6 GiB covers the service (about 0.3 GiB) and three
+/// engines at about 1 GiB each, with room for long sessions near 262K tokens (measured in
+/// `review\workbench\a3-engine-footprint.md`: one engine peaked at 782 MB private). Above the
+/// hub's 4 GiB default and under its 8 GiB most, so the hub honours it; CPU keeps the default.
+/// The app's `module.toml` (A3 S1) writes `[limits] memory_mb = 6144`, and
+/// `tests/job_memory.rs` holds the two together.
+pub const JOB_MEMORY_MB: u32 = 6144;
+
 pub use conversation::{Conversation, Notice, Ops, Phase};
 pub use delete::{Kept, KeptAction};
