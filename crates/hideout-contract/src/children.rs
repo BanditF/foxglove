@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use crate::error::{fail, Error, ErrorId};
-use crate::messages::{Mark, UiChildren};
+use crate::messages::{Mark, RowAction, UiChildren};
 use crate::module::{clean_line, item_id_ok};
 
 /// The longest id of a child, a group or a row.
@@ -25,6 +25,8 @@ pub const SAID_CHARS: usize = 40;
 pub const NOTE_CHARS: usize = 120;
 /// The most characters of the words of the New button and of the Show more row.
 pub const BUTTON_CHARS: usize = 40;
+/// The most bytes of a row action's question, the words of the hub's confirm (v1.38).
+pub const ASK_BYTES: usize = 240;
 /// The most bytes of the reason an app gives for not opening a child page.
 pub const REASON_BYTES: usize = 64;
 /// The most child pages of one app that are open at once.
@@ -72,6 +74,31 @@ fn maybe(raw: Option<String>, max: usize) -> Option<String> {
     raw.and_then(|r| clean_line(&r, max))
 }
 
+/// `raw` cleaned to one line of at most `max` bytes, cut on a character with an ellipsis when
+/// longer. `None` when nothing is left.
+pub fn bytes_line(raw: &str, max: usize) -> Option<String> {
+    let mut line = clean_line(raw, max)?;
+    if line.len() > max {
+        let ellipsis = '\u{2026}';
+        while line.len() > max - ellipsis.len_utf8() {
+            line.pop();
+        }
+        line.push(ellipsis);
+    }
+    Some(line)
+}
+
+/// A row's action with its words cleaned and cut (v1.38): each one has to say something.
+fn row_action(mut action: RowAction) -> Result<RowAction, Error> {
+    action.label = words("a row action's label", &action.label, BUTTON_CHARS)?;
+    action.confirm = words("a row action's confirm", &action.confirm, BUTTON_CHARS)?;
+    action.ask = match bytes_line(&action.ask, ASK_BYTES) {
+        Some(ask) => ask,
+        None => return fail(ErrorId::UiProp, "a row action's ask needs words"),
+    };
+    Ok(action)
+}
+
 /// A `ui.children` list as the hub keeps it: ids checked (`ui.prop`), the group and row caps
 /// (`ui.limits`), every word cleaned and cut, and a mark other than `none` said in words
 /// (`ui.prop`). Group ids are unique, and so are row ids within a group; the same row may be in
@@ -103,6 +130,7 @@ pub fn accept(mut list: UiChildren) -> Result<UiChildren, Error> {
             if row.mark != Mark::None && row.said.is_none() {
                 return fail(ErrorId::UiProp, "a mark needs said, the words for it");
             }
+            row.action = row.action.take().map(row_action).transpose()?;
         }
     }
     list.new = maybe(list.new.take(), BUTTON_CHARS);
@@ -121,6 +149,7 @@ mod tests {
             title: title.into(),
             mark: Mark::None,
             said: None,
+            action: None,
         }
     }
 
@@ -182,5 +211,48 @@ mod tests {
         assert_eq!(accept(list(many)).unwrap_err().id, ErrorId::UiLimits);
         let twice = vec![row("a", "A"), row("a", "B")];
         assert_eq!(accept(list(twice)).unwrap_err().id, ErrorId::UiProp);
+    }
+
+    #[test]
+    fn a_row_action_is_cleaned_cut_and_needs_words() {
+        let mut acted = row("a", "A");
+        acted.action = Some(RowAction {
+            label: "Delete\u{202e}".into(),
+            ask: format!("Delete \u{7}this{}", "\u{e9}".repeat(ASK_BYTES)),
+            confirm: "Delete\nforever".into(),
+        });
+        let kept = accept(list(vec![acted.clone()])).unwrap();
+        let action = kept.groups[0].rows[0].action.clone().unwrap();
+        assert_eq!(action.label, "Delete");
+        assert_eq!(action.confirm, "Delete forever");
+        assert!(action.ask.starts_with("Delete this"), "{}", action.ask);
+        assert!(action.ask.len() <= ASK_BYTES, "{}", action.ask.len());
+        assert!(action.ask.ends_with('\u{2026}'));
+        for empty in ["label", "ask", "confirm"] {
+            let mut bad = acted.clone();
+            let a = bad.action.as_mut().unwrap();
+            let field = match empty {
+                "label" => &mut a.label,
+                "ask" => &mut a.ask,
+                _ => &mut a.confirm,
+            };
+            *field = "\u{200b} ".into();
+            let id = accept(list(vec![bad])).unwrap_err().id;
+            assert_eq!(id, ErrorId::UiProp, "{empty}");
+        }
+        // Absent stays absent, and a list from before v1.38 reads the same.
+        let plain: UiChildren = serde_json::from_value(serde_json::json!({
+            "panel": "page", "groups": [{"id": "g", "title": "G",
+                "rows": [{"id": "a", "title": "A"}]}]}))
+        .unwrap();
+        assert_eq!(accept(plain).unwrap().groups[0].rows[0].action, None);
+    }
+
+    #[test]
+    fn bytes_lines_cut_on_a_character() {
+        assert_eq!(bytes_line("short", 10).as_deref(), Some("short"));
+        let cut = bytes_line(&"\u{e9}".repeat(20), 9).unwrap();
+        assert!(cut.len() <= 9 && cut.ends_with('\u{2026}'), "{cut}");
+        assert_eq!(bytes_line("\u{7}\u{200b}", 9), None);
     }
 }

@@ -3,7 +3,7 @@
 //! the facts the panels need (module states, `when` facts, bindings), `ui.asset.put` (whose
 //! answer goes back to the module) and the answers to the hub's calls go to the shell; `ui.event`, `ui.visibility`, `action.invoke`, `settings.get`
 //! and `settings.set` go to the module, bridged stdio plugins included, as do `ui.child.open`
-//! and the lists and child pages an app sends (§5.10, v1.33). Event-driven: the
+//! and (v1.38) `ui.child.action`, and the lists and child pages an app sends (§5.10, v1.33). Event-driven: the
 //! router's events thread pushes and wakes the shell; nothing polls.
 
 use std::collections::HashMap;
@@ -28,6 +28,11 @@ enum Tag {
     Event(u64),
     /// `ui.child.open`, by the panel host's `seq`.
     ChildOpen {
+        module: String,
+        seq: u64,
+    },
+    /// `ui.child.action` (v1.38), by the panel host's `seq`.
+    ChildAction {
         module: String,
         seq: u64,
     },
@@ -505,6 +510,16 @@ impl RouterSide {
                     return;
                 }
             },
+            Out::ChildGone { module, params } => match serde_json::from_value(params.clone()) {
+                Ok(gone) => Inbound::ChildGone {
+                    module: module.clone(),
+                    gone,
+                },
+                Err(e) => {
+                    log::warn!("panels: {module}: ui.child.gone not read: {e}");
+                    return;
+                }
+            },
             // The router checked the params' shape; the panel host stores the image and its
             // answer goes back through `Router::host_answer` (§5.3, v1.7).
             Out::AssetPut {
@@ -561,6 +576,19 @@ impl RouterSide {
                         result: r.as_ref().map(|_| ()).map_err(reason),
                     },
                     (Tag::ChildOpen { module, seq }, r) => child_opened(&module, seq, r),
+                    (Tag::ChildAction { module, seq }, r) => Inbound::ChildActed {
+                        module,
+                        seq,
+                        // Only the app's own `data.reason` is shown.
+                        result: r.as_ref().map(|_| ()).map_err(|e| ChildError {
+                            id: None,
+                            reason: e
+                                .pointer("/data/reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                        }),
+                    },
                     (Tag::SettingsGet(module), Ok(v)) => Inbound::Settings {
                         module,
                         values: v
@@ -747,6 +775,15 @@ impl PanelFeed for HubFeed {
                 let params = serde_json::to_value(&c.params).unwrap_or_default();
                 self.hub
                     .act(|r| r.call_module(&c.module, "ui.child.open", params, tag, now));
+            }
+            Outbound::ChildAction(c) => {
+                let tag = self.tag(Tag::ChildAction {
+                    module: c.module.clone(),
+                    seq: c.seq,
+                });
+                let params = serde_json::to_value(&c.params).unwrap_or_default();
+                self.hub
+                    .act(|r| r.call_module(&c.module, "ui.child.action", params, tag, now));
             }
             Outbound::Visibility { module, visibility } => {
                 let params = serde_json::to_value(&visibility).unwrap_or_default();

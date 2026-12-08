@@ -11,7 +11,7 @@ from typing import Any, ClassVar, Literal, Optional, Union
 from ._model import Model
 
 HUB = '1.14'
-SPEC = '1.37'
+SPEC = '1.38'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -701,6 +701,34 @@ class UiBadge(Model):
 
 
 @dataclass(kw_only=True)
+class UiChildAction(Model):
+    """`ui.child.action` (H → M, call, v1.38, §5.10): the user confirmed the row action of the child
+`panel` (`<parent>.<child>`). The result `{}` says the thing is gone: the hub closes the
+child's page and takes its row off the list it shows until the next `ui.children`. An error
+carries `data.reason`, shown on the parent page."""
+
+    panel: str
+
+    FIELDS: ClassVar[dict] = {
+        'panel': ('panel', 'str'),
+    }
+
+
+@dataclass(kw_only=True)
+class UiChildGone(Model):
+    """`ui.child.gone` (M → H, notification, v1.38, §5.10): the thing of the child `panel`
+(`<parent>.<child>`) is gone for good, however it went (deleted outside Hideout too). The hub
+closes its page and every tab of it, shown or not, takes its row off the list it shows and
+forgets its title."""
+
+    panel: str
+
+    FIELDS: ClassVar[dict] = {
+        'panel': ('panel', 'str'),
+    }
+
+
+@dataclass(kw_only=True)
 class UiChildOpen(Model):
     """`ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`
 (`<parent>.<child>`), or with `new: true` a new child of the page `panel`."""
@@ -754,12 +782,14 @@ class ChildGroup(Model):
 class ChildRow(Model):
     """One row of a child list (v1.33, §5.10). It opens as the child page `<panel>.<id>`."""
 
+    action: Any = None
     id: str
     mark: Mark = 'none'
     said: Optional[str] = None
     title: str
 
     FIELDS: ClassVar[dict] = {
+        'action': ('action', 'any'),
         'id': ('id', 'str'),
         'mark': ('mark', ('ref', 'Mark')),
         'said': ('said', ('opt', 'str')),
@@ -769,6 +799,23 @@ class ChildRow(Model):
 
 Mark = Literal['none', 'running', 'attention', 'ok']
 MARK_SPEC = ('enum', ('none', 'running', 'attention', 'ok'))
+
+
+@dataclass(kw_only=True)
+class RowAction(Model):
+    """The one action a row of a child list offers (v1.38, §5.10): a button on the row that ends the
+row's thing for good (delete, remove). The hub asks first, in its own confirm with the app's
+words, and sends `ui.child.action` only when the user confirms. All three are plain text."""
+
+    ask: str
+    confirm: str
+    label: str
+
+    FIELDS: ClassVar[dict] = {
+        'ask': ('ask', 'str'),
+        'confirm': ('confirm', 'str'),
+        'label': ('label', 'str'),
+    }
 
 
 @dataclass(kw_only=True)
@@ -1300,6 +1347,8 @@ TYPES = {
     'messages.SettingsSet': SettingsSet,
     'messages.UiAssetPut': UiAssetPut,
     'messages.UiBadge': UiBadge,
+    'messages.UiChildAction': UiChildAction,
+    'messages.UiChildGone': UiChildGone,
     'messages.UiChildOpen': UiChildOpen,
     'messages.UiChildSet': UiChildSet,
     'messages.UiChildren': UiChildren,

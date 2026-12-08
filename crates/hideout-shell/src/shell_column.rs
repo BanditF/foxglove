@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The list column beside the rail (§5.10, spec v1.33): the rows an app listed under one of its
-//! pages, their marks, New, and the tabs of the child pages the rows open. The hub draws all of
-//! it; the app's words are plain text.
+//! pages, their marks, New, a row's action and its confirm (v1.38), and the tabs of the child
+//! pages the rows open. The hub draws all of it; the app's words are plain text.
 //!
 //! An "entry" here is the rail entry's panel: the page panel a list is under. A child page
 //! (`<panel>.<child>`) belongs to the entry of its parent.
@@ -9,7 +9,7 @@
 use super::*;
 use crate::prefs::ColumnPrefs;
 use hideout_contract::children;
-use hideout_contract::messages::{ChildGroup, ChildRow, Mark as RowMark, UiChildren};
+use hideout_contract::messages::{ChildGroup, ChildRow, Mark as RowMark, RowAction, UiChildren};
 use hideout_panels::ChildTab;
 
 pub(super) const HIDE_LIST: &str = "Hide the list";
@@ -18,6 +18,8 @@ pub(super) const SHOW_LIST: &str = "Show the list";
 pub(super) const LIST_STARTING: &str = "Starting\u{2026}";
 /// A list the app sent with no rows and no notes.
 pub(super) const LIST_EMPTY: &str = "Nothing here yet.";
+/// The confirm's button that sends nothing (v1.38).
+pub(super) const ASK_CANCEL: &str = "Cancel";
 const HIDE_GLYPH: &str = "\u{2039}";
 const SHOW_GLYPH: &str = "\u{203A}";
 const FOLDED_GLYPH: &str = "\u{25B8}";
@@ -34,6 +36,8 @@ const GROUP_NEW_H: f32 = 24.0;
 /// The room left of a row's title for its mark, and right of it for its close button.
 const MARK_W: f32 = 22.0;
 const CLOSE_W: f32 = 24.0;
+/// The room of a row's action button, left of its close button.
+const ACT_W: f32 = 24.0;
 
 /// What the window keeps for the column.
 #[derive(Default)]
@@ -50,6 +54,25 @@ pub(super) struct Column {
     shown: Option<PanelKey>,
     /// The entry whose New was pressed and not answered yet: a refusal must be seen.
     asked_new: Option<PanelKey>,
+    /// A row action's confirm on screen (v1.38).
+    ask: Option<RowAsk>,
+    /// Where the focus goes once this frame is drawn: back to the list after a confirm.
+    focus_to: Option<egui::Id>,
+}
+
+/// A row action's confirm (v1.38): drawn by the hub under the row it was pressed on.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RowAsk {
+    entry: PanelKey,
+    group: String,
+    row: String,
+    /// The row's own id: Cancel and Escape give it the focus back.
+    back: egui::Id,
+    /// The row after it in its group, else the one before: it takes the focus once the row
+    /// is going.
+    after: Option<egui::Id>,
+    /// Not drawn yet: its Cancel takes the focus when it is.
+    fresh: bool,
 }
 
 impl Column {
@@ -159,10 +182,26 @@ pub(super) fn row_name(row: &ChildRow) -> String {
     }
 }
 
+/// The name of a row's action button, and the words it shows on hover: "Delete Tax notes".
+pub(super) fn act_name(action: &RowAction, row: &ChildRow) -> String {
+    format!("{} {}", action.label, row.title)
+}
+
 /// What the user did in the column this frame.
 enum Pick {
     Row(String, String),
     Close(String),
+    /// A row's action button: its confirm opens under the row (group, row, focus ids).
+    Ask {
+        group: String,
+        row: String,
+        back: egui::Id,
+        after: Option<egui::Id>,
+    },
+    /// The confirm's button that does it.
+    Act,
+    /// Cancel, or Escape, on the confirm.
+    Cancel,
     /// New, on the list or on the header of this group.
     New(Option<String>),
     Hide,
@@ -332,11 +371,12 @@ impl Hub {
         }
     }
 
-    /// The tabs the panel host asks for: a page New made, or one it closed. Returns whether
-    /// there were any.
+    /// The tabs the panel host asks for: a page New made, or one it closed, or one whose thing is
+    /// gone (v1.38). Returns whether there were any.
     pub(super) fn drain_child_tabs(&mut self) -> bool {
         let asked = self.panels.take_child_tabs();
-        let any = !asked.is_empty();
+        let mut any = !asked.is_empty();
+        let mut gone = Vec::new();
         for tab in asked {
             match tab {
                 ChildTab::Open(key) => {
@@ -362,8 +402,12 @@ impl Hub {
                         self.closed(&[id]);
                     }
                 }
+                ChildTab::Gone(key) => gone.push(tab_of(&key)),
             }
         }
+        gone.extend(self.unlisted_tabs());
+        any |= !gone.is_empty();
+        self.forget_tabs(&gone);
         // New refused after the press: its words are on the entry's page and column.
         if let Some(entry) = self.column.asked_new.clone() {
             if self
@@ -376,6 +420,63 @@ impl Hub {
             }
         }
         any
+    }
+
+    /// The title of a child page's tab before its page is open (v1.38): the row's in the app's
+    /// list on hand, else the name of the page it is under. Never a title kept from before.
+    pub(super) fn unconfirmed_child_title(&self, key: &PanelKey) -> String {
+        if let Some(title) = self.panels.listed_title(key) {
+            return title;
+        }
+        children::split(&key.panel)
+            .and_then(|(parent, _)| self.panels.panel(&PanelKey::new(&key.module, parent)))
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| self.panels.module_name(&key.module))
+    }
+
+    /// Restored child tabs, not opened yet, whose app just sent a whole list without them
+    /// (v1.38): their things are gone, so they go before they are ever shown.
+    fn unlisted_tabs(&mut self) -> Vec<TabId> {
+        let listed = self.panels.take_listed();
+        self.tabs
+            .tabs()
+            .iter()
+            .filter_map(|t| key_of(&t.id).map(|k| (t.id.clone(), k)))
+            .filter(|(_, k)| self.panels.panel(k).is_none() && self.panels.unlisted(k))
+            .filter(|(_, k)| {
+                children::split(&k.panel)
+                    .is_some_and(|(parent, _)| listed.contains(&PanelKey::new(&k.module, parent)))
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The tabs `ids` show things that are gone for good (v1.38): each closes at once, with no
+    /// question, its pop-out with it, it is forgotten (no Ctrl+Shift+T), and the saved tabs are
+    /// written again right away (atomically), so no title of it is left anywhere.
+    pub(super) fn forget_tabs(&mut self, ids: &[TabId]) {
+        if ids.is_empty() {
+            return;
+        }
+        if let Some(a) = self.asking.as_mut() {
+            a.retain(|x| !ids.contains(x));
+            if a.is_empty() {
+                self.asking = None;
+            }
+        }
+        let open: Vec<TabId> = ids
+            .iter()
+            .filter(|id| self.tabs.is_open(id))
+            .cloned()
+            .collect();
+        self.closed(&open);
+        if self.tabs.forget(ids) {
+            self.tabs.take_changed();
+            let f = self.shared.paths.tabs_file();
+            if let Err(e) = self.tabs.save(&f) {
+                log::warn!("saving {}: {e}", f.display());
+            }
+        }
     }
 
     /// A child page's tab that is on screen (restored, or brought back with Ctrl+Shift+T) and
@@ -457,6 +558,14 @@ impl Hub {
         {
             self.column.asked_new = None;
         }
+        if self
+            .column
+            .ask
+            .as_ref()
+            .is_some_and(|a| a.entry.module == module)
+        {
+            self.column.ask = None;
+        }
     }
 
     /// The column of the entry on screen: beside the rail while the page keeps its least width,
@@ -469,7 +578,11 @@ impl Hub {
         if self.column.wide || self.column.overlay != entry {
             self.column.overlay = None;
         }
-        let Some(entry) = entry else { return };
+        let Some(entry) = entry else {
+            self.column.ask = None;
+            return;
+        };
+        self.settle_ask(&entry);
         let frame = egui::Frame::new()
             .fill(c(t.chrome))
             .inner_margin(egui::Margin::same(8));
@@ -484,7 +597,7 @@ impl Hub {
                 .frame(frame)
                 .show(ctx, |ui| self.column_body(ui, t, &entry))
                 .inner;
-            self.picked(&entry, picks);
+            self.picked_in(ctx, &entry, picks);
             return;
         }
         if self.column.overlay.is_none() {
@@ -492,6 +605,7 @@ impl Hub {
         }
         if self.asking.is_none()
             && !self.palette.open
+            && self.column.ask.is_none()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.column.overlay = None;
@@ -530,7 +644,37 @@ impl Hub {
         if beside {
             self.column.overlay = None;
         }
-        self.picked(&entry, area.inner);
+        self.picked_in(ctx, &entry, area.inner);
+    }
+
+    /// A confirm goes when its row, or the row's action, is no longer in the list on screen.
+    fn settle_ask(&mut self, entry: &PanelKey) {
+        let keep = self.column.ask.as_ref().is_some_and(|a| {
+            &a.entry == entry
+                && self.panels.children(entry).is_some_and(|l| {
+                    l.groups.iter().any(|g| {
+                        g.id == a.group
+                            && g.rows.iter().any(|r| r.id == a.row && r.action.is_some())
+                    })
+                })
+        });
+        if !keep {
+            self.column.ask = None;
+        }
+    }
+
+    /// What was picked, then the focus the column asks for.
+    fn picked_in(&mut self, ctx: &egui::Context, entry: &PanelKey, pick: Option<Pick>) {
+        if let Some(a) = self.column.ask.as_mut() {
+            a.fresh = false;
+        }
+        if pick.is_some() {
+            ctx.request_repaint();
+        }
+        self.picked(entry, pick);
+        if let Some(id) = self.column.focus_to.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
     }
 
     fn picked(&mut self, entry: &PanelKey, pick: Option<Pick>) {
@@ -543,6 +687,34 @@ impl Hub {
                 }
             }
             Some(Pick::New(group)) => self.press_new(entry, group.as_deref()),
+            Some(Pick::Ask {
+                group,
+                row,
+                back,
+                after,
+            }) => {
+                self.column.ask = Some(RowAsk {
+                    entry: entry.clone(),
+                    group,
+                    row,
+                    back,
+                    after,
+                    fresh: true,
+                });
+            }
+            // Only now is the app told (`ui.child.action`); the focus moves on in the list.
+            Some(Pick::Act) => {
+                if let Some(ask) = self.column.ask.take() {
+                    self.column.focus_to = ask.after.or(Some(ask.back));
+                    self.panels.act_on_child(&child_key(entry, &ask.row));
+                    self.reveal_notice(entry);
+                }
+            }
+            Some(Pick::Cancel) => {
+                if let Some(ask) = self.column.ask.take() {
+                    self.column.focus_to = Some(ask.back);
+                }
+            }
             Some(Pick::Hide) => self.hide_column(entry),
             Some(Pick::Fold(group)) => {
                 let k = format!("{}/{group}", entry_id(entry));
@@ -593,10 +765,14 @@ impl Hub {
         let list = list?;
         // Greyed while there is no app to make it.
         let refusal = self.panels.new_refusal(&entry.module);
+        // Where the focus goes when a group's last row is deleted, after the group's own New
+        // and the next group's first row.
+        let mut list_new = None;
         if let Some(words) = &list.new {
             let button = egui::Button::new(format!("+ {words}"))
                 .min_size(egui::vec2(ui.available_width(), crate::kit::CONTROL));
             let r = ui.add_enabled(refusal.is_none(), button);
+            list_new = Some(r.id);
             if say_refusal(ui, r, refusal.as_deref()).clicked() {
                 pick = Some(Pick::New(None));
             }
@@ -624,8 +800,19 @@ impl Hub {
                         n.set_role(egui::accesskit::Role::List);
                         n.set_label(name);
                     });
-                    for group in &list.groups {
-                        if let Some(p) = self.group_ui(ui, t, entry, group) {
+                    for (i, group) in list.groups.iter().enumerate() {
+                        let next = list.groups.get(i + 1).and_then(|g| {
+                            let open = !self.column.prefs.folded.contains(&format!(
+                                "{}/{}",
+                                entry_id(entry),
+                                g.id
+                            ));
+                            let first = g.rows.first().filter(|_| open)?;
+                            let salt = ("hideout.row", entry_id(entry), &g.id, &first.id);
+                            Some(ui.make_persistent_id(salt))
+                        });
+                        let fallback = next.or(list_new);
+                        if let Some(p) = self.group_ui(ui, t, entry, group, fallback) {
                             pick = Some(p);
                         }
                     }
@@ -640,13 +827,15 @@ impl Hub {
         t: &Tokens,
         entry: &PanelKey,
         group: &ChildGroup,
+        fallback: Option<egui::Id>,
     ) -> Option<Pick> {
         let mut pick = None;
         let key = format!("{}/{}", entry_id(entry), group.id);
         let folded = self.column.prefs.folded.contains(&key);
         ui.add_space(crate::kit::GAP);
         let refusal = self.panels.new_refusal(&entry.module);
-        if let Some(p) = group_header(ui, t, group, folded, refusal.as_deref()) {
+        let (head, group_new) = group_header(ui, t, group, folded, refusal.as_deref());
+        if let Some(p) = head {
             pick = Some(p);
         }
         if folded {
@@ -658,16 +847,42 @@ impl Hub {
                 .color(c(t.text_muted));
             ui.add(egui::Label::new(note).wrap());
         }
-        for row in &group.rows {
+        let ids: Vec<egui::Id> = group
+            .rows
+            .iter()
+            .map(|r| ui.make_persistent_id(("hideout.row", entry_id(entry), &group.id, &r.id)))
+            .collect();
+        for (i, row) in group.rows.iter().enumerate() {
             let id = tab_of(&child_key(entry, &row.id));
             let selected = self.tabs.active_id() == Some(&id);
             let closable = !selected && self.tabs.is_open(&id);
-            let salt = ("hideout.row", entry_id(entry), &group.id, &row.id);
-            let salt = ui.make_persistent_id(salt);
-            match row_ui(ui, t, salt, row, selected, closable) {
-                (_, true) => pick = Some(Pick::Close(row.id.clone())),
-                (true, _) => pick = Some(Pick::Row(row.id.clone(), row.title.clone())),
-                _ => {}
+            let press = row_ui(ui, t, ids[i], row, selected, closable);
+            if press.close {
+                pick = Some(Pick::Close(row.id.clone()));
+            } else if press.act {
+                // The row after, else before; a row alone in its group: the group's New, the
+                // next group's first row, the list's New.
+                let after = ids.get(i + 1).or(i.checked_sub(1).map(|j| &ids[j]));
+                pick = Some(Pick::Ask {
+                    group: group.id.clone(),
+                    row: row.id.clone(),
+                    back: ids[i],
+                    after: after.copied().or(group_new).or(fallback),
+                });
+            } else if press.open {
+                pick = Some(Pick::Row(row.id.clone(), row.title.clone()));
+            }
+            let asked = self
+                .column
+                .ask
+                .as_ref()
+                .filter(|a| &a.entry == entry && a.group == group.id && a.row == row.id);
+            if let (Some(ask), Some(action)) = (asked, row.action.as_ref()) {
+                match ask_ui(ui, t, action, row, ask.fresh) {
+                    Some(true) => pick = Some(Pick::Act),
+                    Some(false) => pick = Some(Pick::Cancel),
+                    None => {}
+                }
             }
         }
         pick
@@ -725,8 +940,9 @@ fn group_header(
     group: &ChildGroup,
     folded: bool,
     refusal: Option<&str>,
-) -> Option<Pick> {
+) -> (Option<Pick>, Option<egui::Id>) {
     let mut pick = None;
+    let mut new_id = None;
     let glyph = if folded { FOLDED_GLYPH } else { OPEN_GLYPH };
     let line = format!("{glyph} {}", group.title);
     let new = group.new.as_ref().map(|words| format!("+ {words}"));
@@ -763,6 +979,7 @@ fn group_header(
         // Lower than the list's own New.
         ui.spacing_mut().interact_size.y = GROUP_NEW_H;
         let r = ui.add_enabled(refusal.is_none(), egui::Button::new(words).truncate());
+        new_id = Some(r.id);
         pressed = say_refusal(ui, r, refusal).clicked();
     };
     match &new {
@@ -785,7 +1002,7 @@ fn group_header(
     if pressed {
         pick = Some(Pick::New(Some(group.id.clone())));
     }
-    pick
+    (pick, new_id)
 }
 
 /// `text` on one line of at most `width`, cut with "…". Returns whether it was cut.
@@ -807,8 +1024,18 @@ fn one_line(
     (galley, cut)
 }
 
-/// One row: its mark, its title and, when marked, the app's words for the mark. Returns
-/// (pressed, its close button pressed).
+/// What was pressed on a row this frame.
+#[derive(Default)]
+struct RowPress {
+    open: bool,
+    close: bool,
+    /// Its action button (v1.38).
+    act: bool,
+}
+
+/// One row: its mark, its title and, when marked, the app's words for the mark. On hover or
+/// keyboard focus it shows its action button (v1.38) and, when its page is open elsewhere, its
+/// close button.
 fn row_ui(
     ui: &mut egui::Ui,
     t: &Tokens,
@@ -816,60 +1043,25 @@ fn row_ui(
     row: &ChildRow,
     selected: bool,
     closable: bool,
-) -> (bool, bool) {
+) -> RowPress {
     let said = row.said.as_deref().filter(|_| row.mark != RowMark::None);
     let height = if said.is_some() { MARKED_H } else { ROW_H };
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
-    let close_id = id.with("close");
+    let (close_id, act_id) = (id.with("close"), id.with("act"));
     // Read before the widgets: a Tab press moves the focus while they are made.
-    let focused = ui.memory(|m| m.has_focus(id) || m.has_focus(close_id));
+    let focused = ui.memory(|m| m.has_focus(id) || m.has_focus(close_id) || m.has_focus(act_id));
     let resp = ui.interact(rect, id, egui::Sense::click());
     let hovered = ui.rect_contains_pointer(rect);
-    let fill = if selected {
-        Some(crate::kit::raised(t))
-    } else if hovered {
-        Some(crate::kit::row_hover(t))
-    } else {
-        None
-    };
-    if let Some(fill) = fill {
-        ui.painter()
-            .rect_filled(rect, f32::from(crate::kit::RADIUS), c(fill));
-    }
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            f32::from(crate::kit::RADIUS),
-            egui::Stroke::new(1.5_f32, c(t.accent)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    if selected {
-        let bar = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), rect.top() + 6.0),
-            egui::pos2(rect.left() + 3.0, rect.bottom() - 6.0),
-        );
-        ui.painter().rect_filled(bar, 1.5, c(t.accent));
-    }
+    row_ground(ui, t, rect, selected, hovered, resp.has_focus());
     let first = rect.top() + ROW_H / 2.0;
-    let at = egui::pos2(rect.left() + 12.0, first);
-    match row.mark {
-        RowMark::None => {}
-        RowMark::Running => {
-            let ring = egui::Stroke::new(1.5_f32, c(t.accent));
-            ui.painter()
-                .add(egui::Shape::line(strip::ring_points(at, 5.0), ring));
-        }
-        RowMark::Attention => {
-            ui.painter().circle_filled(at, 4.0, c(t.accent));
-        }
-        RowMark::Ok => {
-            ui.painter().circle_filled(at, 4.0, c(t.ok));
-        }
-    }
-    let show_close = closable && (hovered || focused || resp.has_focus());
+    row_mark(ui, t, row.mark, egui::pos2(rect.left() + 12.0, first));
+    let shown = hovered || focused || resp.has_focus();
+    let show_close = closable && shown;
+    let action = row.action.as_ref().filter(|_| shown);
     let x = rect.left() + MARK_W;
-    let end = rect.right() - if show_close { CLOSE_W } else { 6.0 };
+    let close_room = if show_close { CLOSE_W } else { 6.0 };
+    let act_room = if action.is_some() { ACT_W } else { 0.0 };
+    let end = rect.right() - close_room - act_room;
     let (title, mut cut) = one_line(ui, &row.title, crate::kit::BODY, c(t.text), end - x);
     let y = first - title.size().y / 2.0;
     ui.painter().galley(egui::pos2(x, y), title, c(t.text));
@@ -889,41 +1081,178 @@ fn row_ui(
         n.add_action(egui::accesskit::Action::Click);
     });
     let resp = if cut { resp.on_hover_text(name) } else { resp };
-    let mut closed = false;
-    if show_close {
-        let area = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - CLOSE_W / 2.0 - 2.0, first),
-            egui::vec2(CLOSE_W - 2.0, CLOSE_W - 2.0),
-        );
-        let close = ui.interact(area, close_id, egui::Sense::click());
-        let col = if close.hovered() || close.has_focus() {
-            t.text
-        } else {
-            t.text_muted
-        };
-        ui.painter().text(
-            area.center(),
-            egui::Align2::CENTER_CENTER,
-            CLOSE_GLYPH,
-            egui::FontId::proportional(16.0),
-            c(col),
-        );
-        if close.has_focus() {
-            ui.painter().rect_stroke(
-                area,
-                f32::from(crate::kit::RADIUS),
-                egui::Stroke::new(1.5_f32, c(t.accent)),
-                egui::StrokeKind::Inside,
-            );
-        }
-        let words = format!("Close {}", row.title);
-        let label = words.clone();
-        ui.ctx().accesskit_node_builder(close_id, |n| {
-            n.set_role(egui::accesskit::Role::Button);
-            n.set_label(label);
-            n.add_action(egui::accesskit::Action::Click);
-        });
-        closed = close.on_hover_text(words).clicked();
+    let mut press = RowPress {
+        open: resp.clicked(),
+        ..RowPress::default()
+    };
+    let right = |n: f32| egui::pos2(rect.right() - CLOSE_W * n + CLOSE_W / 2.0 - 2.0, first);
+    // Left of the close button, and before it in tab order as on screen.
+    if let Some(action) = action {
+        let at = if show_close { right(2.0) } else { right(1.0) };
+        let words = act_name(action, row);
+        press.act = row_button(ui, t, act_id, at, words, trash);
     }
-    (resp.clicked(), closed)
+    if show_close {
+        let words = format!("Close {}", row.title);
+        press.close = row_button(ui, t, close_id, right(1.0), words, |p, at, col| {
+            p.text(
+                at,
+                egui::Align2::CENTER_CENTER,
+                CLOSE_GLYPH,
+                egui::FontId::proportional(16.0),
+                col,
+            );
+        });
+    }
+    press
+}
+
+/// A row's fill (selected, hovered), its focus ring and its selected bar.
+fn row_ground(
+    ui: &egui::Ui,
+    t: &Tokens,
+    rect: egui::Rect,
+    selected: bool,
+    hovered: bool,
+    focus: bool,
+) {
+    let fill = if selected {
+        Some(crate::kit::raised(t))
+    } else if hovered {
+        Some(crate::kit::row_hover(t))
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        ui.painter()
+            .rect_filled(rect, f32::from(crate::kit::RADIUS), c(fill));
+    }
+    if focus {
+        ui.painter().rect_stroke(
+            rect,
+            f32::from(crate::kit::RADIUS),
+            egui::Stroke::new(1.5_f32, c(t.accent)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if selected {
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + 6.0),
+            egui::pos2(rect.left() + 3.0, rect.bottom() - 6.0),
+        );
+        ui.painter().rect_filled(bar, 1.5, c(t.accent));
+    }
+}
+
+/// A row's mark at `at`: a ring while running, a dot for a look or for done.
+fn row_mark(ui: &egui::Ui, t: &Tokens, mark: RowMark, at: egui::Pos2) {
+    match mark {
+        RowMark::None => {}
+        RowMark::Running => {
+            let ring = egui::Stroke::new(1.5_f32, c(t.accent));
+            ui.painter()
+                .add(egui::Shape::line(strip::ring_points(at, 5.0), ring));
+        }
+        RowMark::Attention => {
+            ui.painter().circle_filled(at, 4.0, c(t.accent));
+        }
+        RowMark::Ok => {
+            ui.painter().circle_filled(at, 4.0, c(t.ok));
+        }
+    }
+}
+
+/// A small button on a row, centred at `at`: `draw` paints its glyph. Its name and its hover
+/// words are `words`. Returns whether it was pressed.
+fn row_button(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    id: egui::Id,
+    at: egui::Pos2,
+    words: String,
+    draw: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
+) -> bool {
+    let area = egui::Rect::from_center_size(at, egui::vec2(CLOSE_W - 2.0, CLOSE_W - 2.0));
+    let button = ui.interact(area, id, egui::Sense::click());
+    let col = if button.hovered() || button.has_focus() {
+        t.text
+    } else {
+        t.text_muted
+    };
+    draw(ui.painter(), area.center(), c(col));
+    if button.has_focus() {
+        ui.painter().rect_stroke(
+            area,
+            f32::from(crate::kit::RADIUS),
+            egui::Stroke::new(1.5_f32, c(t.accent)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let label = words.clone();
+    ui.ctx().accesskit_node_builder(id, |n| {
+        n.set_role(egui::accesskit::Role::Button);
+        n.set_label(label);
+        n.add_action(egui::accesskit::Action::Click);
+    });
+    button.on_hover_text(words).clicked()
+}
+
+/// A trash can, drawn: no font has to carry the glyph.
+fn trash(p: &egui::Painter, at: egui::Pos2, col: Color32) {
+    let s = egui::Stroke::new(1.3_f32, col);
+    let v = egui::vec2;
+    p.line_segment([at + v(-5.5, -4.0), at + v(5.5, -4.0)], s);
+    p.line_segment([at + v(-2.0, -6.0), at + v(2.0, -6.0)], s);
+    let body = egui::Rect::from_min_max(at + v(-4.0, -3.0), at + v(4.0, 6.0));
+    p.rect_stroke(body, 1.0, s, egui::StrokeKind::Inside);
+    p.line_segment([at + v(0.0, -1.0), at + v(0.0, 4.0)], s);
+}
+
+/// A row action's confirm under its row (v1.38): the app's question, Cancel and the app's words
+/// for doing it. Cancel has the focus when it opens, so Enter never does it; Escape is Cancel.
+/// `Some(true)` when confirmed, `Some(false)` for Cancel or Escape.
+fn ask_ui(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    action: &RowAction,
+    row: &ChildRow,
+    fresh: bool,
+) -> Option<bool> {
+    let mut answer = None;
+    let frame = egui::Frame::new()
+        .fill(c(t.bg))
+        .stroke(egui::Stroke::new(1.0_f32, c(t.danger)))
+        .corner_radius(egui::CornerRadius::same(crate::kit::RADIUS))
+        .inner_margin(egui::Margin::same(8));
+    let shown = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(egui::Label::new(egui::RichText::new(&action.ask).color(c(t.text))).wrap());
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let cancel = ui.add(egui::Button::new(ASK_CANCEL).truncate());
+            if fresh {
+                cancel.request_focus();
+                // On the last row of a long list the confirm would open below the fold. At
+                // once: the focus is already there.
+                cancel.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
+            let words = egui::RichText::new(&action.confirm).color(c(t.on_accent));
+            let go = ui.add(egui::Button::new(words).fill(c(t.danger)).truncate());
+            if go.clicked() {
+                answer = Some(true);
+            } else if cancel.clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if answer.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        answer = Some(false);
+    }
+    let (name, ask) = (act_name(action, row), action.ask.clone());
+    ui.ctx().accesskit_node_builder(shown.response.id, |n| {
+        n.set_role(egui::accesskit::Role::AlertDialog);
+        n.set_label(name);
+        n.set_description(ask);
+    });
+    answer
 }

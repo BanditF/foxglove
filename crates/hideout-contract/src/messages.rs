@@ -233,6 +233,42 @@ pub struct ChildRow {
     pub mark: Mark,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// The row's one action that ends its thing for good, such as Delete (v1.38); absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<RowAction>,
+}
+
+/// The one action a row of a child list offers (v1.38, §5.10): a button on the row that ends the
+/// row's thing for good (delete, remove). The hub asks first, in its own confirm with the app's
+/// words, and sends `ui.child.action` only when the user confirms. All three are plain text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RowAction {
+    /// The words of the row's button, e.g. "Delete". It is named "<label> <row title>".
+    pub label: String,
+    /// The confirm's question, e.g. "Delete this conversation and everything in it? This can't
+    /// be undone."
+    pub ask: String,
+    /// The words of the confirm's button that does it, e.g. "Delete forever". The other one is
+    /// the hub's Cancel.
+    pub confirm: String,
+}
+
+/// `ui.child.action` (H → M, call, v1.38, §5.10): the user confirmed the row action of the child
+/// `panel` (`<parent>.<child>`). The result `{}` says the thing is gone: the hub closes the
+/// child's page and takes its row off the list it shows until the next `ui.children`. An error
+/// carries `data.reason`, shown on the parent page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UiChildAction {
+    pub panel: String,
+}
+
+/// `ui.child.gone` (M → H, notification, v1.38, §5.10): the thing of the child `panel`
+/// (`<parent>.<child>`) is gone for good, however it went (deleted outside Hideout too). The hub
+/// closes its page and every tab of it, shown or not, takes its row off the list it shows and
+/// forgets its title.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UiChildGone {
+    pub panel: String,
 }
 
 /// A titled group of rows in a child list (v1.33, §5.10).
@@ -748,6 +784,9 @@ pub fn check_params(method: &str, params: &serde_json::Value) -> Result<(), Stri
         }
         "ui.child.open" => typed::<UiChildOpen>(params),
         "ui.child.set" => typed::<UiChildSet>(params),
+        // A row's action, confirmed (§5.10, v1.38).
+        "ui.child.action" => typed::<UiChildAction>(params),
+        "ui.child.gone" => typed::<UiChildGone>(params),
         "action.invoke" => typed::<ActionInvoke>(params),
         "settings.set" => typed::<SettingsSet>(params),
         "hub.notify" => typed::<HubNotify>(params),

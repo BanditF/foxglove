@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.37",
+  "spec": "1.38",
   "streams": {
     "nodes": [
       "canvas",
@@ -1244,6 +1244,32 @@
       "title": "UiBadge",
       "type": "object"
     },
+    "messages.UiChildAction": {
+      "description": "`ui.child.action` (H → M, call, v1.38, §5.10): the user confirmed the row action of the child\n`panel` (`<parent>.<child>`). The result `{}` says the thing is gone: the hub closes the\nchild's page and takes its row off the list it shows until the next `ui.children`. An error\ncarries `data.reason`, shown on the parent page.",
+      "properties": {
+        "panel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "title": "UiChildAction",
+      "type": "object"
+    },
+    "messages.UiChildGone": {
+      "description": "`ui.child.gone` (M → H, notification, v1.38, §5.10): the thing of the child `panel`\n(`<parent>.<child>`) is gone for good, however it went (deleted outside Hideout too). The hub\ncloses its page and every tab of it, shown or not, takes its row off the list it shows and\nforgets its title.",
+      "properties": {
+        "panel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "title": "UiChildGone",
+      "type": "object"
+    },
     "messages.UiChildOpen": {
       "description": "`ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`\n(`<parent>.<child>`), or with `new: true` a new child of the page `panel`.",
       "properties": {
@@ -1332,6 +1358,17 @@
         "ChildRow": {
           "description": "One row of a child list (v1.33, §5.10). It opens as the child page `<panel>.<id>`.",
           "properties": {
+            "action": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RowAction"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The row's one action that ends its thing for good, such as Delete (v1.38); absent: none."
+            },
             "id": {
               "type": "string"
             },
@@ -1379,6 +1416,29 @@
               "type": "string"
             }
           ]
+        },
+        "RowAction": {
+          "description": "The one action a row of a child list offers (v1.38, §5.10): a button on the row that ends the\nrow's thing for good (delete, remove). The hub asks first, in its own confirm with the app's\nwords, and sends `ui.child.action` only when the user confirms. All three are plain text.",
+          "properties": {
+            "ask": {
+              "description": "The confirm's question, e.g. \"Delete this conversation and everything in it? This can't\nbe undone.\"",
+              "type": "string"
+            },
+            "confirm": {
+              "description": "The words of the confirm's button that does it, e.g. \"Delete forever\". The other one is\nthe hub's Cancel.",
+              "type": "string"
+            },
+            "label": {
+              "description": "The words of the row's button, e.g. \"Delete\". It is named \"<label> <row title>\".",
+              "type": "string"
+            }
+          },
+          "required": [
+            "label",
+            "ask",
+            "confirm"
+          ],
+          "type": "object"
         }
       },
       "description": "`ui.children` (M → H, notification, v1.33, §5.10): the list under one of the module's `page`\npanels. It replaces the list before it.",

@@ -41,9 +41,12 @@ pub use foxglove_plugin_api::hideout::messages::{
     RegisterResult, SettingsSet, UiAssetPut, UiEvent, UiPatch, UiWindowOpen,
 };
 pub use foxglove_plugin_api::hideout::messages::{ChannelClosed, CHANNEL_CLOSED};
-/// Child pages (§5.10, v1.33): the list under a `page` panel and the pages its rows open.
+/// Child pages (§5.10, v1.33): the list under a `page` panel and the pages its rows open;
+/// (v1.38) a row's one action and `ui.child.action`, its confirmed press, which arrives at
+/// [`Handler::call`].
 pub use foxglove_plugin_api::hideout::messages::{
-    ChildGroup, ChildOpened, ChildRow, Mark, UiChildOpen, UiChildSet, UiChildren,
+    ChildGroup, ChildOpened, ChildRow, Mark, RowAction, UiChildAction, UiChildGone, UiChildOpen,
+    UiChildSet, UiChildren,
 };
 pub use foxglove_plugin_api::hideout::panel::{Node, Panel, Register};
 
@@ -520,6 +523,12 @@ impl<R: BufRead, W: Write> Session<R, W> {
     /// `ui.children` (§5.10, v1.33): the list under a `page` panel; it replaces the one before.
     pub fn ui_children(&mut self, params: &UiChildren) -> Result<()> {
         self.notify("ui.children", params)
+    }
+
+    /// `ui.child.gone` (§5.10, v1.38): a child's thing is gone, however it went; the hub closes
+    /// and forgets every tab of it.
+    pub fn ui_child_gone(&mut self, params: &UiChildGone) -> Result<()> {
+        self.notify("ui.child.gone", params)
     }
 
     /// `ui.child.set` (§5.10, v1.33): replaces the tree of one open child page.

@@ -1,6 +1,8 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.37** (v1.36 plus `hosted` and `address` on a `[[launch]]`
+Status: spec, contract version **1.38** (v1.37 plus a row's one `action` in a child list, a
+button Hideout draws on the row with a confirm of its own, `ui.child.action`, the confirmed
+press, and `ui.child.gone`, a thing gone however it went, whose tabs close at once; v1.37 was v1.36 plus `hosted` and `address` on a `[[launch]]`
 entry, a program of the app that Hideout keeps for the user, `[[launch]]` in a `service` app file,
 the `hideout.toml` keys `[ribbon] added` and `start_with_hideout`, and the facts
 `module.<id>.launch.<entry>`, #1700; v1.36 was v1.35 plus the `[dev] on` key of `hideout.toml`, which
@@ -38,6 +40,15 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.38** (a row's one action, such as Delete, and things gone for good), hub stays 1.14:
+  `action {label, ask, confirm}` on a row of `ui.children`, the call `ui.child.action {panel}`
+  and the notification `ui.child.gone {panel}` (§5.10). Hideout draws the row's button and its
+  confirm; only the confirm sends the call. The answer `{}`, `ui.child.gone`, and now also a
+  `ui.gone` answer to `ui.child.open`, close every tab of that child at once, with no click, and
+  forget it: no Ctrl+Shift+T, and its title is kept nowhere. A child page's title is no longer
+  saved with the hub's tabs at all, and a restored child tab is dropped unseen when a whole list
+  (no `more`) arrives without it. Additive for apps: an older hub ignores `action` and
+  `ui.child.gone` and never sends the call. No manifest key, no permission and no new error id.
 - **1.37** (#1700, a program Hideout keeps for an app), hub 1.14: `hosted` and `address` on a
   `[[launch]]` entry (§4.11); a `service` app file added by the user may declare `[[launch]]` (§3);
   `[ribbon] added` and `[modules.<id>] start_with_hideout` in `hideout.toml`, written only for the
@@ -1854,8 +1865,9 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   `{title, tree}`, and for `new` also `child`, the new child's id, whose page `<parent>.<child>`
   the hub then opens. The hub sends the page's `ui.visibility` after the answer. An error carries
   `data.reason`, at most 64 bytes that say what to do, shown on the page with the hub's **Try
-  again**. With `data.id` `ui.gone` the thing is gone: the page shows `data.reason` with the
-  hub's **Close tab**, and a patch to it is refused. For `new`, a reason is shown on the parent
+  again**. With `data.id` `ui.gone` the thing is gone: (v1.38) its tabs close at once and are
+  forgotten (see "Gone for good"; up to v1.37 the page showed `data.reason` with the hub's
+  **Close tab**), and a patch to it is refused. For `new`, a reason is shown on the parent
   page and no page opens.
 - **`ui.child.set {panel, title?, tree}`** (M → H, notification) replaces the tree, and the title
   if given, of one open child page. View state stays by node id (§5.6). For a page that is not
@@ -1868,9 +1880,42 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
 - **Caps.** At most 32 child pages of one app are open at once. Opening one more closes the page
   least recently shown, never one whose badge is `dirty`; when all are, nothing opens and the
   parent page says why.
+- **A row's action (v1.38).** A row may carry `action {label, ask, confirm}`: its one action
+  that ends the row's thing for good, such as Delete. `label` is the words of the row's button
+  and `confirm` of the confirm's button that does it, at most 40 characters each; `ask` is the
+  confirm's question, at most 240 bytes. All three are cleaned like the others and cut (`ask` on
+  a character, ending in "…"); one with nothing left is `ui.prop`. The hub draws the button, a
+  trash can, on the row while the row is hovered or has the keyboard focus; its name and its
+  hover words are "`<label>` `<row title>`". Pressing it opens the hub's own confirm under the
+  row: `ask`, the hub's **Cancel**, which has the focus, and `confirm`. Cancel and Escape close
+  it and send nothing, and the focus goes back to the row; only `confirm` sends
+  **`ui.child.action {panel}`** (H → M, call), `panel` the child page `<parent>.<child>`, once
+  while one is in flight, and the focus moves to the next row. The answer `{}` says the thing is
+  gone: the hub closes the child page and its tab, open or not yet shown, drops its kept view
+  state, and takes the row off the list it shows until the app's next `ui.children`, which
+  SHOULD follow without it. An error carries `data.reason`, at most 64 bytes that say what to
+  do, shown on the parent page; without one the hub says "The app didn't do that. Try again."
+  While the app is away nothing is sent and the parent page says to start it. The hub gives the
+  action no other meaning and never sends it for a row without one.
+- **Gone for good (v1.38).** **`ui.child.gone {panel}`** (M → H, notification), `panel` a child
+  page `<parent>.<child>`, says the thing is gone however it went: deleted outside Hideout, or a
+  wiped history (one per child). An app SHOULD send it for every child it knows was open or
+  listed, and then a list without them. The hub, at once and with no click, closes every tab of
+  that child, shown, restored and not yet shown, or popped out, without asking even when it was
+  `dirty`; ends a confirm or call in flight for it; takes its row off the list shown; and forgets
+  it, so Ctrl+Shift+T can't bring it back. A `ui.gone` answer to `ui.child.open` does the same
+  (before v1.38 the page stayed with **Close tab**). A name that is no child page is ignored and
+  logged.
+- **Titles of children are not kept (v1.38).** The hub saves which tabs are open between runs,
+  but never a child page's title: a restored child tab is named by its row in the app's list,
+  else by the page it is under, until the app answers for it; the tab of a thing that is gone
+  never shows its old title. A restored child tab that is not open yet is dropped unseen when
+  the app sends a list with no `more` that doesn't hold its row.
 - **Older hubs.** A hub of contract 1.32 or older (`hub` 1.9 or earlier) drops `ui.children` and
   `ui.child.set` and never sends `ui.child.open`, so a module keeps its page usable without the
-  list there. A hub of contract 1.33 (`hub` 1.10) ignores `new` on a group.
+  list there. A hub of contract 1.33 (`hub` 1.10) ignores `new` on a group. A hub of contract
+  1.37 or older ignores a row's `action` and never sends `ui.child.action`, so a module keeps
+  its own way to do it (a button on the child page) where it needs one.
 
 ## 6. Capabilities and permissions
 
@@ -3599,7 +3644,8 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   `hub` 1.13 (the `[dev] on` key of `hideout.toml`, §12.6; no message and no manifest key).
   (v1.37) Spec 1.37 is `hub` 1.14 (`hosted` and `address` of a `[[launch]]` entry, §4.11,
   `[[launch]]` in a `service` app file, §3, two keys of `hideout.toml`, §7.3, and the facts
-  `module.<id>.launch.<entry>`, §7.8).
+  `module.<id>.launch.<entry>`, §7.8). (v1.38) Spec 1.38 stays `hub` 1.14: a row's `action`
+  and `ui.child.action` (§5.10) are additive, so no app needs to ask for them.
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -3642,9 +3688,11 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `ui.asset.put` | M → H | call | `{hash, mime, data}` (base64, ≤ 256 KiB) | `{}`; (v1.7) the panel host's refusal as -32602 with `data.id` (§5.3) | — |
 | `ui.window.open` | H → M | call | `{window}` | `{}` | `ui.window` |
 | `ui.badge` (v1.3) | M → H | notification | `{panel, badge: "none" \| "attention" \| "dirty" \| "count", count?}` (`count` ≥ 1 with `count`) | — | the panel is the module's |
-| `ui.children` (v1.33) | M → H | notification | `{panel, new?, groups: [{id, title, note?, rows: [{id, title, mark?, said?}], new?}], more?}` (§5.10; `new` of a group v1.34) | — | the panel is the module's |
+| `ui.children` (v1.33) | M → H | notification | `{panel, new?, groups: [{id, title, note?, rows: [{id, title, mark?, said?, action?}], new?}], more?}` (§5.10; `new` of a group v1.34; `action {label, ask, confirm}` of a row v1.38) | — | the panel is the module's |
 | `ui.child.open` (v1.33) | H → M | call | `{panel, new?, group?}` (`group` v1.34) | `{title, tree, child?}`, or an error with `data.reason` and, when the thing is gone, `data.id` `ui.gone` | — |
 | `ui.child.set` (v1.33) | M → H | notification | `{panel, title?, tree}` | — | the panel is the module's |
+| `ui.child.action` (v1.38) | H → M | call | `{panel}`, the child whose row action the user confirmed | `{}` (the thing is gone), or an error with `data.reason` | — |
+| `ui.child.gone` (v1.38) | M → H | notification | `{panel}`, a child whose thing is gone however it went: every tab of it closes and is forgotten | — | the panel is the module's |
 | `ui.visibility` (v1.3) | H → M | notification | `{panel, state: "visible" \| "hidden" \| "closed"}` (v1.4: `page` and `tile` panels) | — | — |
 | `action.invoke` | H → M | call | `{action, source: "key" \| "tray" \| "palette" \| "panel"}` (v1.4: `panel` for a button with `action`; (v1.16) `tray` is the user's click on a tray menu item, a user source: a module MUST accept it wherever it accepts `key`) | `{}` | — |
 | `settings.get` | H → M | call | `{}` | `{values: {name: value}}` | — |

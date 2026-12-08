@@ -1842,6 +1842,12 @@ impl Hub {
             },
             Some(Target::Panel(key)) => match self.panels.panel(&key) {
                 Some(p) => self.panel_look(p, tab.popped),
+                // A child page's tab never shows a kept title (v1.38): the app's row, else the
+                // name of the page it is under, until the app answers for it.
+                None if tab.id.is_child() => {
+                    let title = self.unconfirmed_child_title(&key);
+                    self.unregistered_look(&key.module, &title, tab.popped)
+                }
                 None => self.unregistered_look(&key.module, &tab.title, tab.popped),
             },
             None => Look {

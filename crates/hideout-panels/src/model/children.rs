@@ -6,15 +6,16 @@
 //! and again after the app registers as a new instance.
 //!
 //! Nothing here draws a list or a tab: the window reads [`PanelHost::children`], calls
-//! [`PanelHost::open_child`] and [`PanelHost::new_child`], and drains
-//! [`PanelHost::take_child_tabs`].
+//! [`PanelHost::open_child`], [`PanelHost::new_child`] and [`PanelHost::act_on_child`], and
+//! drains [`PanelHost::take_child_tabs`].
 
 use super::{cold_words, empty_tree, HostedPanel, PanelHost, PanelKey, PanelState, PatchGate};
 use crate::tree;
 use hideout_contract::children::{self, KEPT_CLOSED, OPEN_PAGES, REASON_BYTES, TITLE_CHARS};
 use hideout_contract::error::{Error, ErrorId};
 use hideout_contract::messages::{
-    Badge, ChildOpened, Mark, UiChildOpen, UiChildSet, UiChildren, UiVisibility, Visibility,
+    Badge, ChildOpened, Mark, RowAction, UiChildAction, UiChildGone, UiChildOpen, UiChildSet,
+    UiChildren, UiVisibility, Visibility,
 };
 use hideout_contract::module::{clean_line, Slot};
 use hideout_contract::panel::{self, Node, Panel};
@@ -29,6 +30,12 @@ pub const CHILD_STARTING: &str = "Starting\u{2026}";
 pub const CHILD_NO_ANSWER: &str = "The app didn't open this. Try again.";
 /// The words of a child page the app says is gone, without words of its own.
 pub const CHILD_GONE: &str = "This is gone. Close this tab.";
+/// The reason shown when the app refused a row's action, or did not answer, without words of its
+/// own (v1.38).
+pub const CHILD_ACT_FAILED: &str = "The app didn't do that. Try again.";
+/// The title of a child page whose thing is gone (v1.38): never the old one, which may name what
+/// was deleted. Such a page closes in the frame it is told, so this is only ever a fallback.
+pub const CHILD_GONE_TITLE: &str = "Deleted page";
 /// The reason shown when the app's tree breaks the contract.
 pub const CHILD_UNREADABLE: &str = "This page couldn't be shown. Try again.";
 /// The title of a child page nothing has named yet.
@@ -92,6 +99,15 @@ pub struct ChildCall {
     pub params: UiChildOpen,
 }
 
+/// One `ui.child.action` for an app (v1.38): the user confirmed a row's action. `seq` comes back
+/// with its result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildActionCall {
+    pub seq: u64,
+    pub module: String,
+    pub params: UiChildAction,
+}
+
 /// An app's error answer to `ui.child.open`: `data.id` and `data.reason`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChildError {
@@ -106,6 +122,9 @@ pub enum ChildTab {
     Open(PanelKey),
     /// Close this child page's tab: the user pressed Close tab, or the open cap took it.
     Close(PanelKey),
+    /// Its thing is gone for good (v1.38): close the tab, shown or not, and forget it and its
+    /// title, so neither Ctrl+Shift+T nor the saved tabs bring the old title back.
+    Gone(PanelKey),
 }
 
 /// The host's record of lists, calls in flight and closed pages.
@@ -120,7 +139,13 @@ pub(super) struct Children {
     /// `ui.child.open {new: true}`, by `seq`: the parent page.
     news: HashMap<u64, PanelKey>,
     calls: Vec<ChildCall>,
+    /// `ui.child.action` in flight, by `seq`: the child page it is for (v1.38).
+    acts: HashMap<u64, PanelKey>,
+    act_calls: Vec<ChildActionCall>,
     tabs: Vec<ChildTab>,
+    /// Page panels whose list arrived since the window last looked (v1.38): a restored tab of a
+    /// child the list no longer has is dropped.
+    listed: Vec<PanelKey>,
     /// Closed child pages whose view state is kept, oldest first.
     closed: VecDeque<PanelKey>,
     seq: u64,
@@ -168,9 +193,13 @@ impl Children {
         self.opens.retain(|_, k| k.module != module);
         self.news.retain(|_, k| k.module != module);
         self.calls.retain(|c| c.module != module);
-        self.tabs
-            .retain(|(ChildTab::Open(k) | ChildTab::Close(k))| k.module != module);
+        self.acts.retain(|_, k| k.module != module);
+        self.act_calls.retain(|c| c.module != module);
+        self.tabs.retain(
+            |(ChildTab::Open(k) | ChildTab::Close(k) | ChildTab::Gone(k))| k.module != module,
+        );
         self.closed.retain(|k| k.module != module);
+        self.listed.retain(|k| k.module != module);
     }
 }
 
@@ -205,6 +234,31 @@ impl PanelHost {
         std::mem::take(&mut self.children.calls)
     }
 
+    /// The page panels whose list arrived since the last call (v1.38).
+    pub fn take_listed(&mut self) -> Vec<PanelKey> {
+        std::mem::take(&mut self.children.listed)
+    }
+
+    /// Whether the list under the child page `key`'s parent says for sure that the child is no
+    /// longer there (v1.38): the list arrived, holds every row (no `more`) and not this one.
+    pub fn unlisted(&self, key: &PanelKey) -> bool {
+        let Some((parent, child)) = children::split(&key.panel) else {
+            return false;
+        };
+        self.children
+            .lists
+            .get(&PanelKey::new(&key.module, parent))
+            .is_some_and(|l| {
+                l.more.is_none() && !l.groups.iter().flat_map(|g| &g.rows).any(|r| r.id == child)
+            })
+    }
+
+    /// The title of the row that names the child page `key`, from the app's list on hand: the only
+    /// title a child tab shows before its page is answered (v1.38).
+    pub fn listed_title(&self, key: &PanelKey) -> Option<String> {
+        self.row_title(key)
+    }
+
     /// The tabs to open or close since the last call.
     pub fn take_child_tabs(&mut self) -> Vec<ChildTab> {
         std::mem::take(&mut self.children.tabs)
@@ -228,6 +282,9 @@ impl PanelHost {
             Ok(list) => {
                 self.children.lists.insert(key.clone(), list);
                 self.title_from_rows(&key);
+                if !self.children.listed.contains(&key) {
+                    self.children.listed.push(key);
+                }
             }
             Err(e) => log::warn!("{module}: ui.children on {} refused: {e}", key.panel),
         }
@@ -256,7 +313,9 @@ impl PanelHost {
             .filter(|(_, p)| p.key.module == parent.module)
             .filter(|(_, p)| {
                 p.child.as_ref().is_some_and(|c| {
-                    c.parent == parent.panel && (c.bare() || p.title == CHILD_UNTITLED)
+                    c.parent == parent.panel
+                        && !matches!(c.phase, ChildPhase::Gone(_))
+                        && (c.bare() || p.title == CHILD_UNTITLED)
                 })
             })
             .filter_map(|(i, p)| self.row_title(&p.key).map(|t| (i, t)))
@@ -344,12 +403,33 @@ impl PanelHost {
         }
     }
 
-    /// **Close tab** on a child page that is gone: the page closes and the window is told.
+    /// **Close tab** on a child page that is gone: the page closes and the window is told. A page
+    /// the app said is gone (`ui.gone`) is forgotten with it (v1.38).
     pub fn close_child_tab(&mut self, key: &PanelKey) {
-        if self.panel(key).is_some_and(|p| p.child.is_some()) {
-            self.close_panel(key);
-            self.children.tabs.push(ChildTab::Close(key.clone()));
+        let Some(c) = self.panel(key).and_then(|p| p.child.as_ref()) else {
+            return;
+        };
+        if matches!(c.phase, ChildPhase::Gone(_)) {
+            self.forget_child(key);
+            return;
         }
+        self.close_panel(key);
+        self.children.tabs.push(ChildTab::Close(key.clone()));
+    }
+
+    /// `ui.child.gone` from `module` (v1.38): the child's thing is gone, however it went. Its row
+    /// leaves the list shown, a call in flight for it is dropped, and its page and tab close and
+    /// are forgotten. An id that names no child is ignored and logged.
+    pub fn child_reported_gone(&mut self, module: &str, gone: &UiChildGone) {
+        let key = PanelKey::new(module, &gone.panel);
+        if children::split(&key.panel).is_none() {
+            log::warn!(
+                "{module}: ui.child.gone for {} ignored: no child",
+                gone.panel
+            );
+            return;
+        }
+        self.forget_child(&key);
     }
 
     /// `module`'s answer to the `ui.child.open` call `seq`. An answer to another app's call is
@@ -384,15 +464,124 @@ impl PanelHost {
         }
         match result {
             Ok(opened) => self.fill_child(i, Some(&opened.title), &opened.tree),
+            // Gone for good (v1.38): the page and its tab close at once, no click, and nothing
+            // keeps its title.
             Err(e) if e.id.as_deref() == Some(ErrorId::UiGone.id()) => {
-                let words = reason_line(&e.reason).unwrap_or_else(|| CHILD_GONE.into());
-                self.drop_child_tree(i, ChildPhase::Gone(words));
+                log::info!("{module}: {} is gone: {}", key.panel, e.reason);
+                self.forget_child(&key);
             }
             Err(e) => {
                 let words = reason_line(&e.reason).unwrap_or_else(|| CHILD_NO_ANSWER.into());
                 self.drop_child_tree(i, ChildPhase::Refused(words));
             }
         }
+    }
+
+    /// The action of the row that names the child page `key`, when its list offers one (v1.38).
+    pub fn row_action(&self, key: &PanelKey) -> Option<&RowAction> {
+        let (parent, child) = children::split(&key.panel)?;
+        let list = self
+            .children
+            .lists
+            .get(&PanelKey::new(&key.module, parent))?;
+        list.groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .find(|r| r.id == child)
+            .and_then(|r| r.action.as_ref())
+    }
+
+    /// The user confirmed the row action of the child `key` (v1.38): `ui.child.action` is sent,
+    /// once. Nothing is sent for a row with no action. When the app is not there to ask, the
+    /// parent page says so and what to do.
+    pub fn act_on_child(&mut self, key: &PanelKey) {
+        let Some((parent, _)) = children::split(&key.panel) else {
+            return;
+        };
+        if self.row_action(key).is_none() || self.children.acts.values().any(|k| k == key) {
+            return;
+        }
+        let parent = PanelKey::new(&key.module, parent);
+        if let Some(words) = self.new_refusal(&key.module) {
+            self.child_notice(&parent, words);
+            return;
+        }
+        if let Some(i) = self.index(&parent) {
+            self.panels[i].notice = None;
+        }
+        self.children.seq += 1;
+        let seq = self.children.seq;
+        self.children.act_calls.push(ChildActionCall {
+            seq,
+            module: key.module.clone(),
+            params: UiChildAction {
+                panel: key.panel.clone(),
+            },
+        });
+        self.children.acts.insert(seq, key.clone());
+    }
+
+    /// The `ui.child.action` calls to send, oldest first (v1.38).
+    pub fn take_child_actions(&mut self) -> Vec<ChildActionCall> {
+        std::mem::take(&mut self.children.act_calls)
+    }
+
+    /// `module`'s answer to the `ui.child.action` call `seq` (v1.38). `Ok` says the thing is gone:
+    /// its row leaves the list shown until the app sends the next one, and its page and tab
+    /// close. A refusal's words go on the parent page.
+    pub fn child_acted(&mut self, module: &str, seq: u64, result: Result<(), ChildError>) {
+        if self
+            .children
+            .acts
+            .get(&seq)
+            .is_some_and(|k| k.module != module)
+        {
+            log::warn!("{module}: ui.child.action answer ignored: not its call");
+            return;
+        }
+        let Some(key) = self.children.acts.remove(&seq) else {
+            return;
+        };
+        let Some((parent, _)) = children::split(&key.panel) else {
+            return;
+        };
+        if let Err(e) = result {
+            let words = reason_line(&e.reason).unwrap_or_else(|| CHILD_ACT_FAILED.into());
+            self.child_notice(&PanelKey::new(&key.module, parent), words);
+            return;
+        }
+        self.forget_child(&key);
+    }
+
+    /// The child `key`'s thing is gone for good, however it went (v1.38): its row leaves the list
+    /// shown, a row action in flight for it is dropped, its page closes, its kept view state
+    /// goes, and the window closes and forgets every tab of it, shown or not.
+    fn forget_child(&mut self, key: &PanelKey) {
+        let Some((parent, child)) = children::split(&key.panel) else {
+            return;
+        };
+        if let Some(list) = self
+            .children
+            .lists
+            .get_mut(&PanelKey::new(&key.module, parent))
+        {
+            for group in &mut list.groups {
+                group.rows.retain(|r| r.id != child);
+            }
+        }
+        self.children.acts.retain(|_, k| k != key);
+        self.children
+            .act_calls
+            .retain(|c| c.module != key.module || c.params.panel != key.panel);
+        if self.panel(key).is_some_and(|p| p.child.is_some()) {
+            self.close_panel(key);
+        }
+        self.children.closed.retain(|k| k != key);
+        self.views.remove(key);
+        self.children
+            .tabs
+            .retain(|t| t != &ChildTab::Open(key.clone()));
+        self.children.tabs.push(ChildTab::Gone(key.clone()));
     }
 
     /// `ui.child.set` from `module`: replaces the tree of an open child page. For a page that is
@@ -704,8 +893,12 @@ impl PanelHost {
         let key = self.panels[i].key.clone();
         self.forget_panel(&key);
         let p = &mut self.panels[i];
-        // Nothing is opening any more: a page no one named takes the app's name.
-        if p.title == CHILD_UNTITLED && !matches!(phase, ChildPhase::Waiting | ChildPhase::Opening)
+        // Nothing is opening any more: a page no one named takes the app's name. A gone page
+        // never keeps its old title (v1.38).
+        if matches!(phase, ChildPhase::Gone(_)) {
+            p.title = CHILD_GONE_TITLE.into();
+        } else if p.title == CHILD_UNTITLED
+            && !matches!(phase, ChildPhase::Waiting | ChildPhase::Opening)
         {
             p.title = p.module_name.clone();
         }
@@ -836,6 +1029,9 @@ impl PanelHost {
         self.children.opens.retain(|_, k| k.module != module);
         self.children.news.retain(|_, k| k.module != module);
         self.children.calls.retain(|c| c.module != module);
+        // An action in flight is not made again: the user asks again if it didn't happen.
+        self.children.acts.retain(|_, k| k.module != module);
+        self.children.act_calls.retain(|c| c.module != module);
         let mut was_live = false;
         for i in 0..self.panels.len() {
             let p = &mut self.panels[i];
