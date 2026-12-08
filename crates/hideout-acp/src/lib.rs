@@ -2,13 +2,17 @@
 //! `review\workbench\step3-acp-engine-plan.md`).
 //!
 //! - [`engine`]: an engine is data ([`EngineSpec`], read from `engine.toml`) with every file
-//!   pinned by SHA-256; checked before each start.
+//!   pinned by SHA-256.
+//! - [`install`]: the install checked against the pins and held open (no write or delete
+//!   sharing) for the engine's life; [`Engine::start`] verifies by itself.
 //! - [`env`]: the engine's environment, built from nothing: a fixed list of Windows variables,
 //!   its own config folder, and the API key or a local route. The key is never an argument.
 //! - [`job`]: one kill-on-close Job Object per engine, started suspended, hidden, below normal.
-//! - [`client`]: the ACP v1 connection (the official `agent-client-protocol` crate, major 5,
+//! - [`pipes`]: the engine's stdout and stderr read with bounded lines.
+//! - [`client`] (with `conn`, its connection thread): the ACP v1 connection (the official `agent-client-protocol` crate, major 5,
 //!   no `unstable_*` features): initialize, new / resume / load / close, prompt, cancel,
-//!   permission requests held until answered.
+//!   per-session mode state (no prompt outside the safe mode or the user's pick), permission
+//!   requests held until answered, expired, or the engine stops (default deny).
 //! - [`lifecycle`]: start on send, event-reset idle close, live limit, gaming close.
 //! - [`model`]: the neutral thread / turn / item / approval model, read from wire JSON.
 //! - [`visible`]: engine text shown as text, hidden characters written out.
@@ -18,17 +22,23 @@
 //! nothing here signs in to claude.ai or reads OAuth tokens.
 
 pub mod client;
+mod conn;
 pub mod engine;
 pub mod env;
+pub mod install;
 pub mod job;
 pub mod lifecycle;
 pub mod model;
+pub mod pipes;
 pub mod scenario;
 pub mod visible;
 
-pub use client::{CallError, Engine, EngineEvent, EngineInfo, Opened, StartError, StartSpec};
+pub use client::{
+    CallError, Engine, EngineEvent, EngineInfo, Limits, Opened, StartError, StartSpec,
+};
 pub use engine::{EngineProblem, EngineSpec};
 pub use env::{Auth, ChildEnv, Secret};
+pub use install::VerifiedInstall;
 pub use lifecycle::{Activity, Admit, Lifecycle};
 
 /// The pinned Claude Agent engine's spec, as committed (`engines/claude-agent-acp/engine.toml`).
@@ -65,9 +75,10 @@ mod tests {
         // No install is checked here: verify() on any folder refuses until On-call records the
         // files (NotPinned), never starts unpinned bytes.
         if s.files.is_empty() {
+            let here = std::env::current_exe().unwrap();
             assert_eq!(
-                s.verify(std::path::Path::new(".")),
-                Err(super::EngineProblem::NotPinned)
+                s.verify(here.parent().unwrap()).unwrap_err(),
+                super::EngineProblem::NotPinned
             );
         }
     }

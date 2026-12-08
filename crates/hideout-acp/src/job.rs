@@ -23,13 +23,17 @@ pub fn no_window(cmd: &mut Command) {
 }
 
 #[cfg(windows)]
-pub use win::EngineJob;
+pub use win::{priority_class, wait_exit, EngineJob};
+
+/// `BELOW_NORMAL_PRIORITY_CLASS`, for tests that read a process's class back.
+pub const BELOW_NORMAL: u32 = 0x4000;
 
 #[cfg(windows)]
 mod win {
     use super::*;
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -40,10 +44,11 @@ mod win {
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_PRIORITY_CLASS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenThread, ResumeThread, BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED,
-        THREAD_SUSPEND_RESUME,
+        GetPriorityClass, OpenThread, ResumeThread, WaitForSingleObject,
+        BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
     };
 
     struct Handle(HANDLE);
@@ -65,10 +70,6 @@ mod win {
         }
     }
 
-    /// Serialises starts so no other start in this process picks up a child's pipe handles
-    /// while they are inheritable.
-    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// The job of one engine.
     pub struct EngineJob {
         handle: Handle,
@@ -83,8 +84,11 @@ mod win {
                 handle: check(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?,
             };
             let mut ext = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            // No BREAKAWAY_OK: children stay in the job.
-            ext.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // No BREAKAWAY_OK: children stay in the job. The priority limit holds every process
+            // in it (grandchildren too) at below normal, whatever they ask for.
+            ext.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+            ext.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
             if memory_mib > 0 {
                 ext.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
                 ext.JobMemoryLimit = (memory_mib as usize).saturating_mul(1 << 20);
@@ -153,10 +157,7 @@ mod win {
         pub fn spawn(&self, mut command: Command) -> io::Result<Child> {
             command
                 .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
-            let mut child = {
-                let _spawning = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-                command.spawn()?
-            };
+            let mut child = command.spawn()?;
             // SAFETY: the child's process handle is valid while `child` lives.
             let ok = unsafe { AssignProcessToJobObject(self.handle.0, child.as_raw_handle() as _) };
             if ok == 0 {
@@ -183,6 +184,18 @@ mod win {
                 );
             }
         }
+    }
+
+    /// Waits up to `ms` for `child` to end; true when it has.
+    pub fn wait_exit(child: &Child, ms: u32) -> bool {
+        // SAFETY: the child's process handle is valid while `child` lives.
+        unsafe { WaitForSingleObject(child.as_raw_handle() as _, ms) == WAIT_OBJECT_0 }
+    }
+
+    /// The child's priority class (`BELOW_NORMAL_PRIORITY_CLASS` inside an engine job).
+    pub fn priority_class(child: &Child) -> u32 {
+        // SAFETY: the child's process handle is valid while `child` lives.
+        unsafe { GetPriorityClass(child.as_raw_handle() as _) }
     }
 
     /// Resumes the threads of a process started suspended (only its first thread exists).

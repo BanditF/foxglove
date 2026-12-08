@@ -34,8 +34,12 @@ pub struct Scenario {
     pub new_error: Option<RpcError>,
     /// `session/resume` / `session/load` fail with this error.
     pub resume_error: Option<RpcError>,
-    /// `session/set_mode` fails with this error (the client must then refuse to prompt).
+    /// `session/set_mode` (and the mode config option) fail with this error (the client must
+    /// then refuse to prompt).
     pub set_mode_error: Option<RpcError>,
+    /// `session/resume` / `session/load` wait this long before they answer (the prompt-during-
+    /// resume race test).
+    pub resume_delay_ms: u64,
     /// What `session/load` replays before it answers.
     pub replay: Vec<Value>,
     /// One list of steps per prompt.
@@ -81,6 +85,10 @@ pub enum Step {
     EchoKeys,
     /// Say the session's current mode as agent text: `mode: <id>`.
     EchoMode,
+    /// Move the session to this mode by itself and say so with a `current_mode_update`.
+    OwnMode(String),
+    /// Write this many bytes to stdout with no newline (the overlong-line test).
+    Flood(usize),
 }
 
 impl Scenario {

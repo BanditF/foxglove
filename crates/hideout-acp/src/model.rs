@@ -174,6 +174,39 @@ impl ToolCall {
     }
 }
 
+/// The longest title or path a card shows (the rest is cut with a count).
+pub const SHOWN_LINE: usize = 300;
+
+/// Display accessors (security review S6). The fields above keep the engine's text as
+/// received, for the transcript and Undo; the UI draws a tool call only through these, which
+/// write out control, direction and invisible characters and cut long values.
+impl ToolCall {
+    pub fn shown_title(&self) -> String {
+        crate::visible::cut(&crate::visible::one_line(&self.title), SHOWN_LINE)
+    }
+
+    pub fn shown_paths(&self) -> Vec<String> {
+        self.paths()
+            .iter()
+            .map(|p| crate::visible::cut(&crate::visible::one_line(p), SHOWN_LINE))
+            .collect()
+    }
+
+    /// The command as one line, cut at `max` characters.
+    pub fn shown_command(&self, max: usize) -> Option<String> {
+        self.command()
+            .map(|c| crate::visible::cut(&crate::visible::one_line(&c), max))
+    }
+
+    /// The text content items, line breaks kept.
+    pub fn shown_text(&self) -> Vec<String> {
+        self.text
+            .iter()
+            .map(|t| crate::visible::visible(t, true))
+            .collect()
+    }
+}
+
 fn str_of(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(Value::as_str)
@@ -669,6 +702,22 @@ impl Thread {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_values_write_hidden_characters_out_and_cut() {
+        let mut t = ToolCall::new("t");
+        t.apply(&json!({
+            "title": "Edit a\u{202E}txt.exe",
+            "locations": [{"path": "C:\\w\\a\u{200B}.rs"}],
+            "rawInput": {"command": format!("echo hi\nrm -rf {}", "x".repeat(50))}
+        }));
+        assert_eq!(t.title, "Edit a\u{202E}txt.exe", "stored as received");
+        assert_eq!(t.shown_title(), "Edit a\\u{202E}txt.exe");
+        assert_eq!(t.shown_paths(), ["C:\\w\\a\\u{200B}.rs"]);
+        let c = t.shown_command(20).unwrap();
+        assert!(c.starts_with("echo hi\\u{000A}rm -r"), "{c}");
+        assert!(c.ends_with("more characters."), "{c}");
+    }
 
     fn upd(v: Value) -> Update {
         Update::parse(&v)

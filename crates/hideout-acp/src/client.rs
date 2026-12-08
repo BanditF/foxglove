@@ -11,28 +11,23 @@
 //! The client advertises no file system, no terminal and no sign-in capability: the engine
 //! runs its own tools, and an auth-required answer becomes the "paste your API key" refusal.
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use agent_client_protocol::v1::schema as s;
-use agent_client_protocol::{ByteStreams, Client, Responder, V1};
+use agent_client_protocol::ByteStreams;
 use futures::channel::mpsc as fmpsc;
-use futures::{FutureExt, StreamExt};
-use serde::de::DeserializeOwned;
-use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::conn::{Cmd, Conn, Method, ModeState, SessionState, Shared};
 use crate::engine::{EngineProblem, EngineSpec};
 use crate::env::{mask_secrets, ChildEnv};
-use crate::model::{Answer, Failure, TurnEnd, NOT_FOUND};
-
-/// The longest stderr line kept; the rest is cut (an engine can write huge lines).
-const STDERR_LINE: usize = 4096;
+use crate::install::VerifiedInstall;
+use crate::model::{Answer, Failure, Modes, TurnEnd, NOT_FOUND};
+use crate::pipes::{read_capped_line, CappedLines, LINE_LIMIT, STDERR_LINE};
 
 /// Something the engine sent, or the end of it.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,9 +42,15 @@ pub enum EngineEvent {
     },
     /// A prompt finished.
     TurnEnded { session: String, end: TurnEnd },
+    /// A held permission request passed its deadline and was answered `cancelled`.
+    PermissionExpired { session: String, ticket: u64 },
+    /// The engine moved a session out of its safe mode (or the user's pick) by itself. The
+    /// session gets no prompt until [`Engine::reapply_safe`] or [`Engine::set_mode`] succeeds.
+    ModeLeft { session: String, mode: String },
     /// A line the engine wrote to stderr, key-shaped words masked.
     Stderr(String),
-    /// The connection ended (the engine exited or closed its pipes).
+    /// The connection ended (the engine exited, closed its pipes, or broke the protocol, for
+    /// one with an overlong line); the engine's job is ended before this comes.
     Ended,
 }
 
@@ -161,137 +162,85 @@ pub struct Opened {
     pub replayed: bool,
 }
 
+/// Time and size limits of one engine.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// How long each request may take before it counts as no answer.
+    pub call: Duration,
+    /// The longest stdout line (one message); a longer one ends the engine.
+    pub line: usize,
+    /// How long a permission card waits for the user before it is answered `cancelled`.
+    pub permission: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            call: Duration::from_secs(120),
+            line: LINE_LIMIT,
+            permission: Duration::from_secs(30 * 60),
+        }
+    }
+}
+
 /// How to start one engine.
 pub struct StartSpec<'a> {
     pub spec: &'a EngineSpec,
-    /// The program, from [`EngineSpec::verify`] (or a test program).
-    pub program: PathBuf,
+    /// The install folder (absolute). [`Engine::start`] verifies it against the spec's pins
+    /// and holds it until the engine ends; there is no way to start an unverified program.
+    pub install: PathBuf,
     /// Extra arguments after the spec's (the fake agent's scenario path in tests).
     pub extra_args: Vec<String>,
+    /// From [`ChildEnv::build`], which requires the engine's own config folder.
     pub env: ChildEnv,
     /// The engine's working folder (the conversation's folder).
     pub cwd: PathBuf,
-    /// How long each request may take before it counts as no answer.
-    pub call_limit: Duration,
+    pub limits: Limits,
     pub client_name: String,
     pub client_version: String,
 }
-
-/// Which typed request a call is.
-#[derive(Debug, Clone, Copy)]
-enum Method {
-    Initialize,
-    NewSession,
-    LoadSession,
-    ResumeSession,
-    CloseSession,
-    SetMode,
-    SetConfigOption,
-}
-
-enum Cmd {
-    Call {
-        method: Method,
-        params: Value,
-        reply: mpsc::Sender<Result<Value, CallError>>,
-    },
-    Prompt {
-        session: String,
-        params: Value,
-    },
-    Answer {
-        ticket: u64,
-        answer: Answer,
-    },
-    Cancel {
-        session: String,
-    },
-}
-
-type Held = Arc<Mutex<HashMap<u64, (String, Responder<s::RequestPermissionResponse, V1>)>>>;
 
 /// One running engine. Dropping it ends the engine and everything it started.
 pub struct Engine {
     cmd: fmpsc::UnboundedSender<Cmd>,
     info: EngineInfo,
-    call_limit: Duration,
+    limits: Limits,
     #[cfg(windows)]
-    job: crate::job::EngineJob,
+    job: Arc<crate::job::EngineJob>,
     child: Child,
     pid: u32,
     threads: Vec<std::thread::JoinHandle<()>>,
-    /// The mode every session is put in before its first prompt (the spec's `safe_mode`).
-    safe_mode: Option<String>,
-    /// Sessions whose `safe_mode` the engine accepted: the only ones a prompt may go to.
-    safe: Mutex<std::collections::HashSet<String>>,
+    shared: Arc<Shared>,
+    /// The checked install, held open against change while the engine runs.
+    install: VerifiedInstall,
 }
 
-fn to_value<T: Serialize>(v: &T) -> Value {
-    serde_json::to_value(v).unwrap_or(Value::Null)
-}
-
-fn from_value<T: DeserializeOwned>(v: Value) -> Result<T, CallError> {
-    serde_json::from_value(v).map_err(|e| CallError::Rpc {
-        code: -32602,
-        message: format!("client built a bad request: {e}"),
-    })
-}
-
-/// A crate error as code and message.
-fn call_error(e: &agent_client_protocol::Error) -> CallError {
-    if agent_client_protocol::is_connection_terminated(e)
-        || agent_client_protocol::is_incoming_transport_closed(e)
-    {
-        return CallError::Closed;
+fn stderr_lines(stderr: std::process::ChildStderr, ev: mpsc::Sender<EngineEvent>) {
+    let mut r = BufReader::new(stderr);
+    let mut buf = Vec::new();
+    while let Ok(true) = read_capped_line(&mut r, STDERR_LINE, &mut buf) {
+        let line = String::from_utf8_lossy(&buf);
+        let masked = mask_secrets(&crate::visible::one_line(line.trim_end()));
+        log::debug!("acp engine: {masked}");
+        let _ = ev.send(EngineEvent::Stderr(masked));
     }
-    CallError::Rpc {
-        code: i64::from(i32::from(e.code)),
-        message: e.message.clone(),
-    }
-}
-
-async fn typed<Req>(
-    cx: &agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>,
-    params: Value,
-) -> Result<Value, CallError>
-where
-    Req: agent_client_protocol::JsonRpcRequest + DeserializeOwned,
-    Req::Response: Serialize,
-{
-    let req: Req = from_value(params)?;
-    match cx.send_request(req).block_task().await {
-        Ok(r) => Ok(to_value(&r)),
-        Err(e) => Err(call_error(&e)),
-    }
-}
-
-async fn call(
-    cx: &agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>,
-    method: Method,
-    params: Value,
-) -> Result<Value, CallError> {
-    match method {
-        Method::Initialize => typed::<s::InitializeRequest>(cx, params).await,
-        Method::NewSession => typed::<s::NewSessionRequest>(cx, params).await,
-        Method::LoadSession => typed::<s::LoadSessionRequest>(cx, params).await,
-        Method::ResumeSession => typed::<s::ResumeSessionRequest>(cx, params).await,
-        Method::CloseSession => typed::<s::CloseSessionRequest>(cx, params).await,
-        Method::SetMode => typed::<s::SetSessionModeRequest>(cx, params).await,
-        Method::SetConfigOption => typed::<s::SetSessionConfigOptionRequest>(cx, params).await,
-    }
-}
-
-fn cancelled_answer() -> s::RequestPermissionResponse {
-    serde_json::from_value(Answer::Cancelled.to_json()).expect("the cancelled answer is valid")
 }
 
 impl Engine {
-    /// Starts the engine in a new Job Object and runs `initialize`. Events go to `events`.
+    /// Verifies the install, starts the engine in a new Job Object and runs `initialize`.
+    /// Events go to `events`.
     pub fn start(
         start: StartSpec<'_>,
         events: mpsc::Sender<EngineEvent>,
     ) -> Result<Engine, StartError> {
-        let mut cmd = Command::new(&start.program);
+        let install = start
+            .spec
+            .verify(&start.install)
+            .map_err(StartError::Engine)?;
+        let safe_mode = start.spec.safe_mode.clone().ok_or_else(|| {
+            StartError::Engine(EngineProblem::Spec("the spec names no safe mode".into()))
+        })?;
+        let mut cmd = Command::new(install.program());
         crate::job::no_window(&mut cmd);
         cmd.args(&start.spec.args)
             .args(&start.extra_args)
@@ -302,7 +251,8 @@ impl Engine {
         start.env.apply(&mut cmd);
         drop(start.env);
         #[cfg(windows)]
-        let job = crate::job::EngineJob::create(start.spec.memory_mib).map_err(StartError::Io)?;
+        let job =
+            Arc::new(crate::job::EngineJob::create(start.spec.memory_mib).map_err(StartError::Io)?);
         #[cfg(windows)]
         let mut child = job.spawn(cmd).map_err(StartError::Io)?;
         #[cfg(not(windows))]
@@ -317,47 +267,48 @@ impl Engine {
         threads.push(
             std::thread::Builder::new()
                 .name("acp-stderr".into())
-                .spawn(move || {
-                    let mut r = BufReader::new(stderr);
-                    let mut buf = Vec::new();
-                    loop {
-                        buf.clear();
-                        match r.read_until(b'\n', &mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                let line = String::from_utf8_lossy(&buf);
-                                let line: String =
-                                    line.trim_end().chars().take(STDERR_LINE).collect();
-                                let masked = mask_secrets(&line);
-                                log::debug!("acp engine: {masked}");
-                                let _ = ev.send(EngineEvent::Stderr(masked));
-                            }
-                        }
-                    }
-                })
+                .spawn(move || stderr_lines(stderr, ev))
                 .map_err(StartError::Io)?,
         );
-
+        let limits = start.limits;
+        let shared = Arc::new(Shared::new(safe_mode, limits.permission));
         let (tx, rx) = fmpsc::unbounded::<Cmd>();
-        let held: Held = Arc::new(Mutex::new(HashMap::new()));
+        let conn = Conn {
+            transport: ByteStreams::new(
+                blocking::Unblock::new(stdin),
+                CappedLines::new(blocking::Unblock::new(stdout), limits.line),
+            ),
+            rx,
+            tx: tx.clone(),
+            events: events.clone(),
+            shared: shared.clone(),
+        };
+        #[cfg(windows)]
+        let conn_job = job.clone();
         threads.push(
             std::thread::Builder::new()
                 .name("acp-client".into())
-                .spawn(move || run_connection(stdin, stdout, rx, events, held))
+                .spawn(move || {
+                    crate::conn::run(conn);
+                    // However it ended (exit, EOF, a broken protocol), the engine ends too.
+                    #[cfg(windows)]
+                    conn_job.kill();
+                    let _ = events.send(EngineEvent::Ended);
+                })
                 .map_err(StartError::Io)?,
         );
 
         let mut engine = Engine {
             cmd: tx,
             info: EngineInfo::read(Value::Null),
-            call_limit: start.call_limit,
+            limits,
             #[cfg(windows)]
             job,
             child,
             pid,
             threads,
-            safe_mode: start.spec.safe_mode.clone(),
-            safe: Mutex::default(),
+            shared,
+            install,
         };
         let init = json!({
             "protocolVersion": 1,
@@ -383,7 +334,16 @@ impl Engine {
         self.pid
     }
 
-    fn call(&self, method: Method, params: Value) -> Result<Value, CallError> {
+    /// The held install the engine runs from.
+    pub fn install(&self) -> &VerifiedInstall {
+        &self.install
+    }
+
+    fn enqueue(
+        &self,
+        method: Method,
+        params: Value,
+    ) -> Result<mpsc::Receiver<Result<Value, CallError>>, CallError> {
         let (reply, answer) = mpsc::channel();
         self.cmd
             .unbounded_send(Cmd::Call {
@@ -392,11 +352,20 @@ impl Engine {
                 reply,
             })
             .map_err(|_| CallError::Closed)?;
-        match answer.recv_timeout(self.call_limit) {
+        Ok(answer)
+    }
+
+    fn wait(&self, answer: mpsc::Receiver<Result<Value, CallError>>) -> Result<Value, CallError> {
+        match answer.recv_timeout(self.limits.call) {
             Ok(r) => r,
             Err(mpsc::RecvTimeoutError::Timeout) => Err(CallError::Timeout),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(CallError::Closed),
         }
+    }
+
+    fn call(&self, method: Method, params: Value) -> Result<Value, CallError> {
+        let answer = self.enqueue(method, params)?;
+        self.wait(answer)
     }
 
     fn opened(raw: Value, session: Option<&str>, replayed: bool) -> Opened {
@@ -407,61 +376,137 @@ impl Engine {
                 .or(session)
                 .unwrap_or_default()
                 .to_string(),
-            modes: crate::model::Modes::from_session(&raw),
+            modes: Modes::from_session(&raw),
             raw,
             replayed,
         }
     }
 
+    /// Records a session as just opened (unsafe), keeping the config option that carries its
+    /// mode.
+    fn track(&self, opened: &Opened) {
+        self.shared.sessions().insert(
+            opened.session.clone(),
+            SessionState {
+                mode: ModeState::Unsafe,
+                config_id: opened.modes.as_ref().and_then(|m| m.config_id.clone()),
+            },
+        );
+    }
+
     /// `session/new` in `cwd`, with no MCP servers of ours.
-    /// Then the safe mode (see [`Engine::make_safe`]); a session the engine would not switch is
-    /// [`CallError::ModeNotSet`] and never gets a prompt.
+    /// Then the safe mode (see [`Engine::reapply_safe`]); a session the engine would not
+    /// switch is [`CallError::ModeNotSet`] and never gets a prompt.
     pub fn new_session(&self, cwd: &Path) -> Result<Opened, CallError> {
         let raw = self.call(Method::NewSession, json!({"cwd": cwd, "mcpServers": []}))?;
         let mut opened = Engine::opened(raw, None, false);
-        self.make_safe(&mut opened)?;
+        self.track(&opened);
+        self.make_safe(&opened.session, opened.modes.as_mut())?;
         Ok(opened)
+    }
+
+    /// Sends a mode change the way the session's modes came (config option, else the legacy
+    /// `session/set_mode`). An answer that lists the mode option with another current value
+    /// counts as refused.
+    fn send_mode(
+        &self,
+        session: &str,
+        config_id: Option<&str>,
+        id: &str,
+    ) -> Result<Value, CallError> {
+        let r = match config_id {
+            Some(cfg) => self.call(
+                Method::SetConfigOption,
+                json!({"sessionId": session, "configId": cfg, "value": id}),
+            )?,
+            None => self.call(Method::SetMode, json!({"sessionId": session, "modeId": id}))?,
+        };
+        let now = r
+            .get("configOptions")
+            .and_then(Modes::from_config_options)
+            .map(|m| m.current);
+        match now {
+            Some(cur) if cur != id => Err(CallError::Rpc {
+                code: -32603,
+                message: format!("the engine stayed in mode {cur:?}"),
+            }),
+            _ => Ok(r),
+        }
+    }
+
+    /// Changes `session` to `target` and records the outcome: `done` is the state on success.
+    /// Fails if the engine refused, or if the session's state moved while the change was in
+    /// flight; on failure the state is `on_fail`.
+    fn switch(
+        &self,
+        session: &str,
+        target: &str,
+        done: ModeState,
+        on_fail: impl FnOnce(&ModeState) -> ModeState,
+    ) -> Result<Value, CallError> {
+        let (config_id, before) = {
+            let mut all = self.shared.sessions();
+            let st = all.entry(session.to_string()).or_insert(SessionState {
+                mode: ModeState::Unsafe,
+                config_id: None,
+            });
+            let before = std::mem::replace(&mut st.mode, ModeState::Switching(target.into()));
+            (st.config_id.clone(), before)
+        };
+        let r = self.send_mode(session, config_id.as_deref(), target);
+        let mut all = self.shared.sessions();
+        let Some(st) = all.get_mut(session) else {
+            return Err(CallError::ModeNotSet);
+        };
+        let still = st.mode == ModeState::Switching(target.into());
+        match r {
+            Ok(v) if still => {
+                st.mode = done;
+                Ok(v)
+            }
+            Ok(_) => Err(CallError::ModeNotSet),
+            Err(e) => {
+                if still {
+                    st.mode = on_fail(&before);
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Safety (A0, 2026-12-07): Claude Agent starts every session, a resumed or loaded one
     /// included, in mode "auto", where the model edits and deletes files with no permission
     /// request. So right after a session opens, and before any prompt may go to it, the client
-    /// sets the spec's `safe_mode` ("default": ask before acting) with `session/set_mode` and
-    /// waits for the engine's OK. Until then [`Engine::prompt`] refuses the session.
-    fn make_safe(&self, opened: &mut Opened) -> Result<(), CallError> {
-        let Some(mode) = &self.safe_mode else {
-            self.mark_safe(&opened.session);
-            return Ok(());
-        };
-        let params = json!({"sessionId": opened.session, "modeId": mode});
-        match self.call(Method::SetMode, params) {
+    /// sets the spec's `safe_mode` ("default": ask before acting) and waits for the engine's
+    /// OK. Until then [`Engine::prompt`] refuses the session.
+    fn make_safe(&self, session: &str, modes: Option<&mut Modes>) -> Result<(), CallError> {
+        let safe = self.shared.safe_mode.clone();
+        match self.switch(session, &safe, ModeState::Safe, |_| ModeState::Unsafe) {
             Ok(_) => {
-                if let Some(m) = opened.modes.as_mut() {
-                    m.current = mode.clone();
+                if let Some(m) = modes {
+                    m.current = safe;
                 }
-                self.mark_safe(&opened.session);
                 Ok(())
             }
             Err(e) => {
-                log::warn!("acp: the engine refused mode {mode:?}: {e}");
+                log::warn!("acp: the engine refused mode {safe:?}: {e}");
                 Err(CallError::ModeNotSet)
             }
         }
     }
 
-    fn mark_safe(&self, session: &str) {
-        self.safe
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session.to_string());
+    /// Sets the safe mode again, for a session after [`EngineEvent::ModeLeft`] or a
+    /// [`CallError::ModeNotSet`].
+    pub fn reapply_safe(&self, session: &str) -> Result<(), CallError> {
+        self.make_safe(session, None)
     }
 
-    /// Whether prompts may go to `session` (its safe mode was accepted).
+    /// Whether prompts may go to `session` (in its safe mode, or the mode the user picked).
     pub fn is_safe(&self, session: &str) -> bool {
-        self.safe
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(session)
+        self.shared
+            .sessions()
+            .get(session)
+            .is_some_and(|s| s.mode.may_prompt())
     }
 
     /// Picks an existing session up: `session/resume` when offered (no replay), else
@@ -475,14 +520,24 @@ impl Engine {
         } else {
             return Err(Failure::ResumeRefused);
         };
-        self.safe
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session);
-        match self.call(method, params) {
+        // Marked unsafe and the resume queued under one lock: a prompt checked before this
+        // is on the wire before the resume, one checked after is refused.
+        let answer = {
+            let mut all = self.shared.sessions();
+            all.entry(session.to_string())
+                .or_insert(SessionState {
+                    mode: ModeState::Unsafe,
+                    config_id: None,
+                })
+                .mode = ModeState::Unsafe;
+            self.enqueue(method, params).map_err(|e| e.failure())?
+        };
+        match self.wait(answer) {
             Ok(raw) => {
                 let mut opened = Engine::opened(raw, Some(session), replayed);
-                self.make_safe(&mut opened).map_err(|e| e.failure())?;
+                self.track(&opened);
+                self.make_safe(session, opened.modes.as_mut())
+                    .map_err(|e| e.failure())?;
                 Ok(opened)
             }
             Err(CallError::Rpc { code, message }) => match Failure::classify(code, &message) {
@@ -494,9 +549,11 @@ impl Engine {
     }
 
     /// Sends a prompt. Returns at once; the end comes as [`EngineEvent::TurnEnded`].
-    /// Refused with [`CallError::ModeNotSet`] for a session whose safe mode was not accepted.
+    /// Refused with [`CallError::ModeNotSet`] for a session not in its safe mode or the user's
+    /// pick. The check and the send happen under one lock (see [`Engine::resume`]).
     pub fn prompt(&self, session: &str, text: &str) -> Result<(), CallError> {
-        if !self.is_safe(session) {
+        let all = self.shared.sessions();
+        if !all.get(session).is_some_and(|s| s.mode.may_prompt()) {
             return Err(CallError::ModeNotSet);
         }
         self.cmd
@@ -510,7 +567,8 @@ impl Engine {
             .map_err(|_| CallError::Closed)
     }
 
-    /// Answers a held permission request.
+    /// Answers a held permission request. An option id the request did not offer counts as
+    /// `cancelled`.
     pub fn answer(&self, ticket: u64, answer: Answer) -> Result<(), CallError> {
         self.cmd
             .unbounded_send(Cmd::Answer { ticket, answer })
@@ -526,25 +584,20 @@ impl Engine {
             .map_err(|_| CallError::Closed)
     }
 
-    /// The user picked mode `id` on the chip: through the config option when the list came
-    /// from one, else the legacy `session/set_mode`.
-    pub fn set_mode(
-        &self,
-        session: &str,
-        modes: &crate::model::Modes,
-        id: &str,
-    ) -> Result<Value, CallError> {
-        match &modes.config_id {
-            Some(cfg) => self.call(
-                Method::SetConfigOption,
-                json!({"sessionId": session, "configId": cfg, "value": id}),
-            ),
-            None => self.call(Method::SetMode, json!({"sessionId": session, "modeId": id})),
-        }
+    /// The user picked mode `id` on the chip. Prompts wait while the change is in flight; a
+    /// refused change leaves the session as it was.
+    pub fn set_mode(&self, session: &str, id: &str) -> Result<Value, CallError> {
+        let done = if id == self.shared.safe_mode {
+            ModeState::Safe
+        } else {
+            ModeState::User(id.to_string())
+        };
+        self.switch(session, id, done, ModeState::clone)
     }
 
     /// `session/close` if the engine offers it. An unknown session (-32002) counts as closed.
     pub fn close_session(&self, session: &str) -> Result<(), CallError> {
+        self.shared.sessions().remove(session);
         if !self.info.close {
             return Ok(());
         }
@@ -567,12 +620,27 @@ impl Engine {
     }
 
     fn stop(&mut self) {
+        // Held cards are answered `cancelled` before the engine goes.
+        let (done, wait) = mpsc::channel();
+        if self.cmd.unbounded_send(Cmd::Shutdown { done }).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+        }
         self.cmd.close_channel();
         #[cfg(windows)]
-        self.job.kill();
+        let ended = {
+            self.job.kill();
+            crate::job::wait_exit(&self.child, 10_000)
+        };
         #[cfg(not(windows))]
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let ended = {
+            let _ = self.child.kill();
+            self.child.wait().is_ok()
+        };
+        if !ended {
+            log::warn!("acp: engine {} did not end in time", self.pid);
+            return;
+        }
+        let _ = self.child.try_wait();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -582,162 +650,5 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-fn run_connection(
-    stdin: std::process::ChildStdin,
-    stdout: std::process::ChildStdout,
-    mut rx: fmpsc::UnboundedReceiver<Cmd>,
-    events: mpsc::Sender<EngineEvent>,
-    held: Held,
-) {
-    let transport = ByteStreams::new(
-        blocking::Unblock::new(stdin),
-        blocking::Unblock::new(stdout),
-    );
-    let ev_update = events.clone();
-    let ev_permission = events.clone();
-    let ev_main = events.clone();
-    let held_handler = held.clone();
-    let next_ticket = Arc::new(std::sync::atomic::AtomicU64::new(1));
-    let result = futures::executor::block_on(
-        Client
-            .v1()
-            .name("hideout-acp")
-            .on_receive_notification(
-                async move |n: s::SessionNotification, _cx| {
-                    let v = to_value(&n);
-                    let session = v
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let update = v.get("update").cloned().unwrap_or(Value::Null);
-                    let _ = ev_update.send(EngineEvent::Update { session, update });
-                    Ok(())
-                },
-                agent_client_protocol::on_receive_notification!(),
-            )
-            .on_receive_request(
-                async move |r: s::RequestPermissionRequest,
-                            responder: Responder<s::RequestPermissionResponse, V1>,
-                            _cx| {
-                    let params = to_value(&r);
-                    let session = params
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let ticket = next_ticket.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    held_handler
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(ticket, (session.clone(), responder));
-                    let _ = ev_permission.send(EngineEvent::Permission {
-                        session,
-                        ticket,
-                        params,
-                    });
-                    Ok(())
-                },
-                agent_client_protocol::on_receive_request!(),
-            )
-            .connect_with(transport, async move |cx| {
-                // Commands until the app drops the engine, or the engine's side ends.
-                // The engine closing its stdout (exit or crash) is a clean EOF.
-                let eof = cx.incoming_closed().fuse();
-                let ended = cx.terminated().fuse();
-                futures::pin_mut!(eof, ended);
-                loop {
-                    let next = futures::select! {
-                        c = rx.next() => c,
-                        _ = eof => None,
-                        _ = ended => None,
-                    };
-                    let Some(cmd) = next else { break };
-                    handle(cmd, &cx, &held, &ev_main)?;
-                }
-                Ok(())
-            }),
-    );
-    if let Err(e) = result {
-        log::debug!("acp: connection ended: {e:?}");
-    }
-    let _ = events.send(EngineEvent::Ended);
-}
-
-type AgentLink = agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>;
-
-/// One command from the app, on the connection's thread. Calls and prompts run as their own
-/// tasks, so the dispatch loop never waits on the engine.
-fn handle(
-    cmd: Cmd,
-    cx: &AgentLink,
-    held: &Held,
-    events: &mpsc::Sender<EngineEvent>,
-) -> Result<(), agent_client_protocol::Error> {
-    match cmd {
-        Cmd::Call {
-            method,
-            params,
-            reply,
-        } => {
-            let cx2 = cx.clone();
-            cx.spawn(async move {
-                let r = call(&cx2, method, params).await;
-                let _ = reply.send(r);
-                Ok(())
-            })
-        }
-        Cmd::Prompt { session, params } => {
-            let cx2 = cx.clone();
-            let ev = events.clone();
-            cx.spawn(async move {
-                let end = match typed::<s::PromptRequest>(&cx2, params).await {
-                    Ok(r) => TurnEnd::Stopped(
-                        r.get("stopReason")
-                            .and_then(Value::as_str)
-                            .unwrap_or("end_turn")
-                            .to_string(),
-                    ),
-                    Err(e) => TurnEnd::Failed(e.failure()),
-                };
-                let _ = ev.send(EngineEvent::TurnEnded { session, end });
-                Ok(())
-            })
-        }
-        Cmd::Answer { ticket, answer } => {
-            let r = held
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&ticket);
-            match r {
-                Some((_, responder)) => {
-                    let a: s::RequestPermissionResponse = serde_json::from_value(answer.to_json())
-                        .unwrap_or_else(|_| cancelled_answer());
-                    responder.respond(a)
-                }
-                None => Ok(()),
-            }
-        }
-        Cmd::Cancel { session } => {
-            // ACP: every card still waiting is answered `cancelled` before the cancel.
-            let mine: Vec<_> = {
-                let mut h = held.lock().unwrap_or_else(|e| e.into_inner());
-                let ids: Vec<u64> = h
-                    .iter()
-                    .filter(|(_, (s, _))| *s == session)
-                    .map(|(k, _)| *k)
-                    .collect();
-                ids.into_iter().filter_map(|k| h.remove(&k)).collect()
-            };
-            for (_, responder) in mine {
-                responder.respond(cancelled_answer())?;
-            }
-            let n: s::CancelNotification = serde_json::from_value(json!({"sessionId": session}))
-                .map_err(agent_client_protocol::Error::into_internal_error)?;
-            cx.send_notification(n)
-        }
     }
 }

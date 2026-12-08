@@ -8,9 +8,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::engine::EngineSpec;
+use crate::engine::{EngineProblem, EngineSpec};
 
 /// Windows variables the engine and the commands it runs need. Everything else is dropped.
 pub const WINDOWS_VARS: &[&str] = &[
@@ -100,18 +100,22 @@ impl fmt::Debug for Secret {
 pub enum Auth {
     /// The user's key, read from the vault just before the start.
     ApiKey(Secret),
-    /// A route (a local endpoint for tests and lab runs): a base address and a dummy key. With a
-    /// route the vault is never read, so the real key can't reach a non-Anthropic address.
-    Route { base_url: String, dummy_key: String },
+    /// A route (a local endpoint for tests and lab runs): a base address, and the fixed
+    /// [`ROUTE_DUMMY_KEY`] as the key. With a route the vault is never read and no caller can
+    /// hand a key in, so the real key can't reach a non-Anthropic address.
+    Route { base_url: String },
     /// Neither (the fake agent in tests, or a start that is refused later with "needs a key").
     None,
 }
+
+/// The key a route's engine gets: never a real one.
+pub const ROUTE_DUMMY_KEY: &str = "hideout-local-route";
 
 impl fmt::Debug for Auth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Auth::ApiKey(_) => f.write_str("ApiKey(..)"),
-            Auth::Route { base_url, .. } => write!(f, "Route({base_url})"),
+            Auth::Route { base_url } => write!(f, "Route({base_url})"),
             Auth::None => f.write_str("None"),
         }
     }
@@ -136,12 +140,17 @@ impl fmt::Debug for ChildEnv {
 impl ChildEnv {
     /// Builds the block. `parent` looks a variable up in this process (`std::env::var_os` in
     /// [`ChildEnv::from_process`]; a map in tests).
+    ///
+    /// The engine's own config folder is mandatory when the spec names its variable: without it
+    /// the engine would fall back to the user's own `%USERPROFILE%\.claude` (sessions, memory,
+    /// settings, hooks). A relative folder, or one at or under the user's own Claude folders,
+    /// is refused too.
     pub fn build(
         spec: &EngineSpec,
         config_dir: Option<PathBuf>,
         auth: Auth,
         parent: impl Fn(&str) -> Option<OsString>,
-    ) -> ChildEnv {
+    ) -> Result<ChildEnv, EngineProblem> {
         let mut vars: Vec<(String, OsString)> = Vec::new();
         for name in WINDOWS_VARS {
             if let Some(v) = parent(name) {
@@ -154,7 +163,11 @@ impl ChildEnv {
                 vars.push((k.clone(), v.into()));
             }
         }
-        if let (Some(var), Some(dir)) = (&spec.config_dir_var, config_dir) {
+        if let Some(var) = &spec.config_dir_var {
+            let dir = config_dir.ok_or_else(|| {
+                EngineProblem::Spec("the engine's own config folder is required".into())
+            })?;
+            check_config_dir(&dir, &parent)?;
             vars.push((var.clone(), dir.into_os_string()));
         }
         let mut secret = None;
@@ -164,24 +177,25 @@ impl ChildEnv {
                     secret = Some((var.clone(), key));
                 }
             }
-            Auth::Route {
-                base_url,
-                dummy_key,
-            } => {
+            Auth::Route { base_url } => {
                 if let Some(var) = &spec.route_var {
                     vars.push((var.clone(), base_url.into()));
                 }
                 if let Some(var) = &spec.key_var {
-                    secret = Some((var.clone(), Secret::new(dummy_key)));
+                    secret = Some((var.clone(), Secret::new(ROUTE_DUMMY_KEY.into())));
                 }
             }
             Auth::None => {}
         }
-        ChildEnv { vars, secret }
+        Ok(ChildEnv { vars, secret })
     }
 
     /// [`ChildEnv::build`] with this process's variables.
-    pub fn from_process(spec: &EngineSpec, config_dir: Option<PathBuf>, auth: Auth) -> ChildEnv {
+    pub fn from_process(
+        spec: &EngineSpec,
+        config_dir: Option<PathBuf>,
+        auth: Auth,
+    ) -> Result<ChildEnv, EngineProblem> {
         ChildEnv::build(spec, config_dir, auth, |n| std::env::var_os(n))
     }
 
@@ -202,17 +216,56 @@ impl ChildEnv {
             .map(|(_, v)| v.as_os_str())
     }
 
+    /// Every variable of the block, the key last. Only [`ChildEnv::apply`] and tests read it.
+    pub(crate) fn pairs(&self) -> impl Iterator<Item = (&str, &OsStr)> {
+        self.vars
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_os_str()))
+            .chain(
+                self.secret
+                    .iter()
+                    .map(|(n, s)| (n.as_str(), OsStr::new(s.expose()))),
+            )
+    }
+
     /// Clears `cmd`'s inherited environment and sets this block. The key is copied into the
-    /// command's own block (the child's); this value keeps zeroing its copy on drop.
+    /// command's own block and from there into the child's: those copies are std's and are not
+    /// zeroed; this value zeroes its own on drop.
     pub fn apply(&self, cmd: &mut std::process::Command) {
         cmd.env_clear();
-        for (n, v) in &self.vars {
+        for (n, v) in self.pairs() {
             cmd.env(n, v);
         }
-        if let Some((n, s)) = &self.secret {
-            cmd.env(n, s.expose());
+    }
+}
+
+/// Refuses a config folder that is relative, or at or under the user's own Claude folders
+/// (`%USERPROFILE%\.claude`, `%APPDATA%\Claude`).
+fn check_config_dir(
+    dir: &Path,
+    parent: &impl Fn(&str) -> Option<OsString>,
+) -> Result<(), EngineProblem> {
+    if !dir.is_absolute() {
+        return Err(EngineProblem::Spec(
+            "the engine's config folder must be an absolute path".into(),
+        ));
+    }
+    let lower = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let d = lower(dir);
+    let theirs = [
+        parent("USERPROFILE").map(|h| PathBuf::from(h).join(".claude")),
+        parent("APPDATA").map(|a| PathBuf::from(a).join("Claude")),
+    ];
+    for own in theirs.into_iter().flatten() {
+        let o = lower(&own);
+        let o = o.trim_end_matches('\\');
+        if d == o || d.starts_with(&format!("{o}\\")) {
+            return Err(EngineProblem::Spec(
+                "the engine's config folder may not be the user's own Claude folder".into(),
+            ));
         }
     }
+    Ok(())
 }
 
 /// Masks key-shaped text in a line the engine wrote to stderr before it is logged: anything
@@ -284,16 +337,26 @@ mod tests {
         m.get(name).map(|v| OsString::from(*v))
     }
 
+    const CFG: &str = r"C:\hideout\engine\claude";
+
+    fn build(auth: Auth) -> ChildEnv {
+        ChildEnv::build(&spec(), Some(CFG.into()), auth, parent).unwrap()
+    }
+
     #[test]
     fn only_the_fixed_list_passes_from_the_parent() {
-        let e = ChildEnv::build(&spec(), None, Auth::None, parent);
+        let e = build(Auth::None);
         let names = e.names();
         assert!(names.contains(&"PATH".to_string()));
         assert!(names.contains(&"CLAUDE_AGENT_ACP_PROTOCOL".to_string()));
+        assert_eq!(
+            e.get("CLAUDE_CONFIG_DIR"),
+            Some(OsStr::new(CFG)),
+            "ours, not the parent's"
+        );
         for gone in [
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_BASE_URL",
-            "CLAUDE_CONFIG_DIR",
             "GITHUB_TOKEN",
             "RANDOM_THING",
         ] {
@@ -302,48 +365,56 @@ mod tests {
     }
 
     #[test]
-    fn key_goes_in_its_variable_and_never_in_debug() {
-        let e = ChildEnv::build(
-            &spec(),
-            Some("C:\\cfg".into()),
-            Auth::ApiKey(Secret::new("sk-ant-canary-123".into())),
-            parent,
-        );
-        assert!(e.names().contains(&"ANTHROPIC_API_KEY".to_string()));
-        assert_eq!(e.get("CLAUDE_CONFIG_DIR"), Some(OsStr::new("C:\\cfg")));
-        assert!(!format!("{e:?}").contains("canary"));
-        assert!(!format!("{:?}", Auth::ApiKey(Secret::new("canary".into()))).contains("canary"));
-        // Never started: only its environment block is read back.
-        let mut cmd = std::process::Command::new("unused");
-        crate::job::no_window(&mut cmd);
-        e.apply(&mut cmd);
-        let set: Vec<_> = cmd.get_envs().collect();
-        assert!(
-            set.iter()
-                .any(|(k, v)| *k == "ANTHROPIC_API_KEY"
-                    && *v == Some(OsStr::new("sk-ant-canary-123")))
-        );
-        assert!(!cmd
-            .get_args()
-            .any(|a| a.to_string_lossy().contains("canary")));
+    fn the_config_folder_is_required_and_never_the_users_own() {
+        let refused = |dir: Option<&str>| {
+            ChildEnv::build(&spec(), dir.map(PathBuf::from), Auth::None, |n| match n {
+                "USERPROFILE" => Some(OsString::from(r"C:\Users\me")),
+                "APPDATA" => Some(OsString::from(r"C:\Users\me\AppData\Roaming")),
+                _ => None,
+            })
+            .is_err()
+        };
+        assert!(refused(None), "no folder: refused, never ~/.claude");
+        assert!(refused(Some(r"relative\cfg")));
+        assert!(refused(Some(r"C:\Users\me\.claude")));
+        assert!(refused(Some("C:/users/ME/.Claude/projects")));
+        assert!(refused(Some(r"C:\Users\me\AppData\Roaming\Claude")));
+        assert!(!refused(Some(r"C:\Users\me\.claude-hideout")));
+        assert!(!refused(Some(CFG)));
     }
 
     #[test]
-    fn a_route_sets_base_and_dummy_key() {
-        let e = ChildEnv::build(
-            &spec(),
-            None,
-            Auth::Route {
-                base_url: "http://127.0.0.1:1234".into(),
-                dummy_key: "dummy".into(),
-            },
-            parent,
+    fn key_goes_in_its_variable_and_never_in_debug() {
+        let e = build(Auth::ApiKey(Secret::new("sk-ant-canary-123".into())));
+        assert!(e.names().contains(&"ANTHROPIC_API_KEY".to_string()));
+        assert!(!format!("{e:?}").contains("canary"));
+        assert!(!format!("{:?}", Auth::ApiKey(Secret::new("canary".into()))).contains("canary"));
+        let pairs: Vec<(&str, &OsStr)> = e.pairs().collect();
+        assert!(pairs
+            .iter()
+            .any(|(k, v)| *k == "ANTHROPIC_API_KEY" && *v == OsStr::new("sk-ant-canary-123")));
+        assert_eq!(
+            pairs
+                .iter()
+                .filter(|(_, v)| v.to_string_lossy().contains("canary"))
+                .count(),
+            1,
+            "only in its own variable"
         );
+    }
+
+    #[test]
+    fn a_route_sets_base_and_the_fixed_dummy_key() {
+        let e = build(Auth::Route {
+            base_url: "http://127.0.0.1:1234".into(),
+        });
         assert_eq!(
             e.get("ANTHROPIC_BASE_URL"),
             Some(OsStr::new("http://127.0.0.1:1234"))
         );
-        assert!(e.names().contains(&"ANTHROPIC_API_KEY".to_string()));
+        assert!(e
+            .pairs()
+            .any(|(k, v)| k == "ANTHROPIC_API_KEY" && v == OsStr::new(ROUTE_DUMMY_KEY)));
     }
 
     #[test]

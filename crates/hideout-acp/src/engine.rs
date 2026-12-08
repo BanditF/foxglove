@@ -9,11 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 /// One engine, as read from its `engine.toml`.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -133,21 +131,6 @@ pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, EngineProblem> {
     Ok(out)
 }
 
-/// SHA-256 of a file, as lowercase hex.
-pub fn file_sha256(path: &Path) -> std::io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex(&h.finalize()))
-}
-
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -174,6 +157,15 @@ impl EngineSpec {
             return spec(format!("id {:?}: a-z, 0-9 and -", self.id));
         }
         inside(Path::new("."), &self.program)?;
+        // A program is started directly, never through cmd.exe (no .cmd or .bat).
+        if !self.program.to_ascii_lowercase().ends_with(".exe") {
+            return spec(format!("program {:?} must be an .exe", self.program));
+        }
+        // Every engine names the mode its sessions are put in before any prompt (A0: Claude
+        // Agent starts sessions in "auto"). No safe mode, no start.
+        if self.safe_mode.as_deref().is_none_or(str::is_empty) {
+            return spec("safe_mode is required".into());
+        }
         for f in &self.files {
             inside(Path::new("."), &f.path)?;
             if !is_sha256(&f.sha256) {
@@ -198,53 +190,23 @@ impl EngineSpec {
         }
         Ok(())
     }
+}
 
-    /// The program's full path under `install`.
-    pub fn program_path(&self, install: &Path) -> Result<PathBuf, EngineProblem> {
-        inside(install, &self.program)
-    }
-
-    /// Checks the install against the pins: the program must be pinned too, and every pinned
-    /// file must be there with its digest. Reads every file once; run before each start.
-    pub fn verify(&self, install: &Path) -> Result<PathBuf, EngineProblem> {
-        self.check()?;
-        if self.files.is_empty() {
-            return Err(EngineProblem::NotPinned);
-        }
-        let program = self.program_path(install)?;
-        let norm = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
-        if !self
-            .files
-            .iter()
-            .any(|f| norm(&f.path) == norm(&self.program))
-        {
-            return Err(EngineProblem::Spec("the program has no pin".into()));
-        }
-        if !program.is_file() {
-            return Err(EngineProblem::NotInstalled);
-        }
-        for f in &self.files {
-            let path = inside(install, &f.path)?;
-            match file_sha256(&path) {
-                Ok(d) if d == f.sha256 => {}
-                _ => {
-                    return Err(EngineProblem::Damaged {
-                        path: f.path.clone(),
-                    })
-                }
-            }
-        }
-        Ok(program)
+#[cfg(test)]
+pub(crate) mod tests_support {
+    /// A valid spec for tests, with no files.
+    pub fn spec() -> super::EngineSpec {
+        super::tests::spec(vec![])
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const D: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-    fn spec(files: Vec<FilePin>) -> EngineSpec {
+    pub(crate) fn spec(files: Vec<FilePin>) -> EngineSpec {
         EngineSpec {
             id: "fake".into(),
             name: "Fake".into(),
@@ -255,7 +217,7 @@ mod tests {
             key_var: Some("ANTHROPIC_API_KEY".into()),
             route_var: None,
             config_dir_var: None,
-            safe_mode: None,
+            safe_mode: Some("default".into()),
             memory_mib: 0,
             archive: None,
             files,
@@ -294,39 +256,15 @@ mod tests {
     }
 
     #[test]
-    fn verify_needs_pins_program_and_matching_bytes() {
-        // Scratch next to the test binary, inside the target folder.
-        let exe = std::env::current_exe().unwrap();
-        let dir = exe
-            .parent()
-            .unwrap()
-            .join(format!("hideout-acp-verify-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("bin")).unwrap();
-        assert_eq!(spec(vec![]).verify(&dir), Err(EngineProblem::NotPinned));
-        let pin = |sha: &str| FilePin {
-            path: "bin/agent.exe".into(),
-            sha256: sha.into(),
-        };
-        assert_eq!(
-            spec(vec![pin(D)]).verify(&dir),
-            Err(EngineProblem::NotInstalled)
-        );
-        std::fs::write(dir.join("bin/agent.exe"), b"engine").unwrap();
-        assert!(matches!(
-            spec(vec![pin(D)]).verify(&dir),
-            Err(EngineProblem::Damaged { .. })
-        ));
-        let real = file_sha256(&dir.join("bin/agent.exe")).unwrap();
-        assert!(spec(vec![pin(&real)]).verify(&dir).is_ok());
-        let other = FilePin {
-            path: "bin/other.dll".into(),
-            sha256: D.into(),
-        };
-        assert!(matches!(
-            spec(vec![pin(&real), other]).verify(&dir),
-            Err(EngineProblem::Damaged { .. })
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn spec_needs_an_exe_and_a_safe_mode() {
+        let mut s = spec(vec![]);
+        s.program = "bin/agent.cmd".into();
+        assert!(s.check().is_err());
+        let mut s = spec(vec![]);
+        s.safe_mode = None;
+        assert!(s.check().is_err());
+        let mut s = spec(vec![]);
+        s.safe_mode = Some(String::new());
+        assert!(s.check().is_err());
     }
 }

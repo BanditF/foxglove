@@ -1,6 +1,8 @@
 //! The client against `hideout-fake-acp` (plan §6, A1 + A2): window-free. Each engine is the
 //! fake agent, started hidden in its own kill-on-close Job Object, in a scratch folder under
-//! the target dir; every wait is bounded and every engine ends when its test does.
+//! the target dir; every wait is bounded and every engine ends when its test does. Each test
+//! copies the fake into its own install folder and pins it, so starts go through
+//! [`EngineSpec::verify`] like the real engine's.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -8,12 +10,19 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use hideout_acp::engine::FilePin;
 use hideout_acp::model::{Answer, Approval, Failure, Modes, Thread, ToolKind, TurnEnd, Update};
 use hideout_acp::scenario::{RpcError, Scenario, Step};
-use hideout_acp::{Auth, ChildEnv, Engine, EngineEvent, EngineSpec, Secret, StartSpec};
+use hideout_acp::{
+    Auth, CallError, ChildEnv, Engine, EngineEvent, EngineProblem, EngineSpec, Limits, Secret,
+    StartError, StartSpec,
+};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const WAIT: Duration = Duration::from_secs(20);
+
+const FAKE: &str = "hideout-fake-acp.exe";
 
 fn spec() -> EngineSpec {
     let mut env = BTreeMap::new();
@@ -50,15 +59,66 @@ struct Run {
     dir: PathBuf,
 }
 
-fn start_with(name: &str, sc: &Scenario, auth: Auth, parent: &[(&str, &str)]) -> Run {
+/// Copies the fake agent into `dir\install` and returns the spec pinned to it.
+fn install(dir: &std::path::Path) -> (EngineSpec, PathBuf) {
+    let folder = dir.join("install");
+    std::fs::create_dir_all(&folder).unwrap();
+    let bytes = std::fs::read(env!("CARGO_BIN_EXE_hideout-fake-acp")).unwrap();
+    std::fs::write(folder.join(FAKE), &bytes).unwrap();
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut spec = spec();
+    spec.files = vec![FilePin {
+        path: FAKE.into(),
+        sha256: digest,
+    }];
+    (spec, folder)
+}
+
+struct Opts<'a> {
+    auth: Auth,
+    parent: &'a [(&'a str, &'a str)],
+    limits: Limits,
+}
+
+impl Default for Opts<'_> {
+    fn default() -> Self {
+        Opts {
+            auth: Auth::None,
+            parent: &[],
+            limits: Limits {
+                call: WAIT,
+                ..Limits::default()
+            },
+        }
+    }
+}
+
+fn try_start(
+    name: &str,
+    sc: &Scenario,
+    opts: Opts<'_>,
+    plant: Option<&str>,
+) -> (
+    Result<Engine, StartError>,
+    mpsc::Receiver<EngineEvent>,
+    PathBuf,
+) {
     let dir = scratch(name);
+    let (spec, folder) = install(&dir);
+    if let Some(p) = plant {
+        std::fs::write(folder.join(p), b"planted").unwrap();
+    }
     let path = dir.join("scenario.json");
     std::fs::write(&path, serde_json::to_string(sc).unwrap()).unwrap();
-    let parent: BTreeMap<String, String> = parent
+    let parent: BTreeMap<String, String> = opts
+        .parent
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let env = ChildEnv::build(&spec(), Some(dir.join("config")), auth, |n| {
+    let env = ChildEnv::build(&spec, Some(dir.join("config")), opts.auth, |n| {
         // The real Windows variables the child needs to run, plus the test's own parent.
         parent.get(n).map(OsString::from).or_else(|| {
             ["SYSTEMROOT", "PATH", "TEMP", "TMP"]
@@ -66,31 +126,48 @@ fn start_with(name: &str, sc: &Scenario, auth: Auth, parent: &[(&str, &str)]) ->
                 .then(|| std::env::var_os(n))
                 .flatten()
         })
-    });
+    })
+    .expect("a scratch config folder is allowed");
     let (tx, events) = mpsc::channel();
     let engine = Engine::start(
         StartSpec {
-            spec: &spec(),
-            program: PathBuf::from(env!("CARGO_BIN_EXE_hideout-fake-acp")),
+            spec: &spec,
+            install: folder,
             extra_args: vec![path.to_string_lossy().into_owned()],
             env,
             cwd: dir.clone(),
-            call_limit: WAIT,
+            limits: opts.limits,
             client_name: "hideout-acp-tests".into(),
             client_version: "0".into(),
         },
         tx,
-    )
-    .expect("fake agent starts");
+    );
+    (engine, events, dir)
+}
+
+fn start_opts(name: &str, sc: &Scenario, opts: Opts<'_>) -> Run {
+    let (engine, events, dir) = try_start(name, sc, opts, None);
     Run {
-        engine,
+        engine: engine.expect("fake agent starts"),
         events,
         dir,
     }
 }
 
+fn start_with(name: &str, sc: &Scenario, auth: Auth, parent: &[(&str, &str)]) -> Run {
+    start_opts(
+        name,
+        sc,
+        Opts {
+            auth,
+            parent,
+            ..Opts::default()
+        },
+    )
+}
+
 fn start(name: &str, sc: &Scenario) -> Run {
-    start_with(name, sc, Auth::None, &[])
+    start_opts(name, sc, Opts::default())
 }
 
 impl Run {
@@ -316,6 +393,14 @@ fn modes_from_config_options_legacy_and_the_agents_own_switch() {
         }
     }
     assert_eq!(th.mode.as_deref(), Some("plan"));
+    // The engine left the safe mode by itself: the client says so and holds prompts.
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, EngineEvent::ModeLeft { mode, .. } if mode == "plan")));
+    assert_eq!(
+        r.engine.prompt(&s.session, "again"),
+        Err(CallError::ModeNotSet)
+    );
     r.engine.shutdown();
 
     let legacy = Scenario {
@@ -657,5 +742,178 @@ fn a_refused_set_mode_blocks_every_prompt() {
     // Nothing was sent: no turn ends.
     assert!(!std::iter::from_fn(|| r.events.try_recv().ok())
         .any(|e| matches!(e, EngineEvent::TurnEnded { .. })));
+    r.engine.shutdown();
+}
+
+#[test]
+fn start_verifies_the_install_and_refuses_a_planted_file() {
+    let (engine, _events, _dir) = try_start(
+        "planted",
+        &Scenario::default(),
+        Opts::default(),
+        Some("version.dll"),
+    );
+    match engine {
+        Err(StartError::Engine(EngineProblem::Damaged { path })) => assert_eq!(path, "version.dll"),
+        Err(e) => panic!("wrong refusal: {e}"),
+        Ok(_) => panic!("an install with an unpinned DLL started"),
+    }
+}
+
+#[test]
+fn the_running_engines_files_cannot_be_replaced() {
+    let r = start("held", &Scenario::default());
+    let exe = r.engine.install().program().to_path_buf();
+    assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err());
+    assert!(std::fs::remove_file(&exe).is_err());
+    r.engine.shutdown();
+}
+
+#[test]
+fn an_overlong_line_ends_the_engine_cleanly() {
+    let sc = Scenario {
+        turns: vec![vec![Step::Flood(4 << 20)]],
+        ..Scenario::default()
+    };
+    let r = start_opts(
+        "flood",
+        &sc,
+        Opts {
+            limits: Limits {
+                call: WAIT,
+                line: 256 << 10,
+                ..Limits::default()
+            },
+            ..Opts::default()
+        },
+    );
+    let s = r.engine.new_session(&r.dir).unwrap();
+    r.engine.prompt(&s.session, "go").unwrap();
+    // The connection ends as a protocol error; the app sees Ended (a turn in flight may not
+    // get its own end first).
+    r.until(|e| *e == EngineEvent::Ended);
+    let mut engine = r.engine;
+    // The job was ended with the connection: the process is gone (bounded wait).
+    let deadline = std::time::Instant::now() + WAIT;
+    while !engine.exited() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the engine still runs"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    engine.shutdown();
+}
+
+#[test]
+fn a_prompt_during_a_resume_is_refused_never_sent_in_auto() {
+    let sc = Scenario {
+        resume: true,
+        resume_delay_ms: 800,
+        turns: vec![vec![Step::EchoMode]],
+        ..Scenario::default()
+    };
+    let r = start("race", &sc);
+    let s = r.engine.new_session(&r.dir).unwrap();
+    let (resumed, during) = std::thread::scope(|scope| {
+        let resume = scope.spawn(|| r.engine.resume(&s.session, &r.dir));
+        std::thread::sleep(Duration::from_millis(200));
+        let during = r.engine.prompt(&s.session, "now?");
+        (resume.join().unwrap(), during)
+    });
+    assert_eq!(
+        during,
+        Err(CallError::ModeNotSet),
+        "held while the resume is in flight"
+    );
+    resumed.unwrap();
+    r.engine.prompt(&s.session, "after").unwrap();
+    let (ev, end) = r.until_turn_end();
+    assert_eq!(end, TurnEnd::Stopped("end_turn".into()));
+    assert_eq!(agent_text(&ev), "mode: default");
+    r.engine.shutdown();
+}
+
+#[test]
+fn the_engine_leaving_safe_mode_holds_prompts_until_it_is_set_again() {
+    let sc = Scenario {
+        turns: vec![vec![Step::OwnMode("auto".into())], vec![Step::EchoMode]],
+        ..Scenario::default()
+    };
+    let r = start("mode-left", &sc);
+    let s = r.engine.new_session(&r.dir).unwrap();
+    r.engine.prompt(&s.session, "go").unwrap();
+    let (ev, _) = r.until_turn_end();
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, EngineEvent::ModeLeft { mode, .. } if mode == "auto")));
+    assert!(!r.engine.is_safe(&s.session));
+    assert_eq!(r.engine.prompt(&s.session, "x"), Err(CallError::ModeNotSet));
+    r.engine.reapply_safe(&s.session).unwrap();
+    r.engine.prompt(&s.session, "which?").unwrap();
+    let (ev, _) = r.until_turn_end();
+    assert_eq!(agent_text(&ev), "mode: default");
+    r.engine.shutdown();
+}
+
+#[test]
+fn the_users_mode_pick_is_kept_and_prompts_go_through() {
+    let sc = Scenario {
+        turns: vec![vec![Step::EchoMode]],
+        ..Scenario::default()
+    };
+    let r = start("user-mode", &sc);
+    let s = r.engine.new_session(&r.dir).unwrap();
+    r.engine.set_mode(&s.session, "acceptEdits").unwrap();
+    r.engine.prompt(&s.session, "which?").unwrap();
+    let (ev, _) = r.until_turn_end();
+    assert_eq!(agent_text(&ev), "mode: acceptEdits");
+    r.engine.shutdown();
+}
+
+#[test]
+fn an_unanswered_card_expires_cancelled_and_an_unknown_option_is_cancelled() {
+    let card = Step::Permission(json!({
+        "toolCall": {"toolCallId": "t1", "title": "dir", "kind": "execute"},
+        "options": four_options()
+    }));
+    let sc = Scenario {
+        turns: vec![vec![card]],
+        ..Scenario::default()
+    };
+    let r = start_opts(
+        "expire",
+        &sc,
+        Opts {
+            limits: Limits {
+                call: WAIT,
+                permission: Duration::from_millis(300),
+                ..Limits::default()
+            },
+            ..Opts::default()
+        },
+    );
+    let s = r.engine.new_session(&r.dir).unwrap();
+    r.engine.prompt(&s.session, "go").unwrap();
+    let (ev, end) = r.until_turn_end();
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, EngineEvent::PermissionExpired { .. })));
+    assert_eq!(agent_text(&ev), "answer: cancelled");
+    assert_eq!(end, TurnEnd::Stopped("cancelled".into()));
+    r.engine.shutdown();
+
+    let r = start("unknown-option", &sc);
+    let s = r.engine.new_session(&r.dir).unwrap();
+    r.engine.prompt(&s.session, "go").unwrap();
+    let ev = r.until(|e| matches!(e, EngineEvent::Permission { .. }));
+    let Some(EngineEvent::Permission { ticket, .. }) = ev.last() else {
+        unreachable!()
+    };
+    r.engine
+        .answer(*ticket, Answer::Selected("not-offered".into()))
+        .unwrap();
+    let (ev, _) = r.until_turn_end();
+    assert_eq!(agent_text(&ev), "answer: cancelled");
     r.engine.shutdown();
 }

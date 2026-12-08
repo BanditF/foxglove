@@ -3,6 +3,8 @@
 //! (`hideout_acp::scenario`). It never reaches a network, a model or a key store.
 //!
 //!     hideout-fake-acp <scenario.json>
+//!     hideout-fake-acp --spawn-child    (starts itself again, reports `child <pid> <class>`)
+//!     hideout-fake-acp --wait-forever   (the grandchild: reports its pid and class, waits)
 //!
 //! Only this crate's tests start it, hidden and inside a kill-on-close Job Object.
 
@@ -64,10 +66,58 @@ fn echo_env() {
     }
 }
 
+/// This process's priority class (0 off Windows).
+fn own_priority() -> u32 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass};
+        // SAFETY: the pseudo handle of this process.
+        unsafe { GetPriorityClass(GetCurrentProcess()) }
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// `--spawn-child`: starts a hidden copy of itself that waits, relays its line, then waits
+/// for stdin to close. The job test checks the grandchild is held at below normal and ended
+/// with the job.
+fn spawn_child() {
+    use std::io::{BufRead, Read};
+    let mut cmd = std::process::Command::new(std::env::current_exe().expect("own path"));
+    cmd.arg("--wait-forever")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().expect("grandchild");
+    let mut line = String::new();
+    let mut out = std::io::BufReader::new(child.stdout.take().expect("piped"));
+    let _ = out.read_line(&mut line);
+    println!("child {} {}", child.id(), line.trim());
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    // Stdin closed: end the grandchild by its own handle (pid-exact).
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn main() {
-    let path = std::env::args()
-        .nth(1)
-        .expect("usage: hideout-fake-acp <scenario.json>");
+    let first = std::env::args().nth(1);
+    match first.as_deref() {
+        Some("--spawn-child") => return spawn_child(),
+        Some("--wait-forever") => {
+            println!("{}", own_priority());
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            loop {
+                std::thread::park();
+            }
+        }
+        _ => {}
+    }
+    let path = first.expect("usage: hideout-fake-acp <scenario.json>");
     let text = std::fs::read_to_string(&path).expect("scenario file");
     let sc: Arc<Scenario> = Arc::new(serde_json::from_str(&text).expect("scenario JSON"));
     if sc.echo_env {
@@ -136,25 +186,43 @@ fn open_existing(sc: &Scenario, state: &Shared, v: &Value) -> Result<String, Err
     }
     let id = v["sessionId"].as_str().unwrap_or_default().to_string();
     let cwd = PathBuf::from(v["cwd"].as_str().unwrap_or("."));
+    if sc.resume_delay_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(sc.resume_delay_ms));
+    }
     let mut st = lock(state);
     st.sessions.insert(id.clone(), (cwd, 0));
     st.modes.insert(id.clone(), AUTO.into());
     Ok(id)
 }
 
-/// `session/set_mode`.
+/// `session/set_mode` (`modeId`) and `session/set_config_option` (`value`).
 fn set_mode(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
     if let Some(e) = &sc.set_mode_error {
         return Err(rpc(e));
     }
     let id = v["sessionId"].as_str().unwrap_or_default();
-    let mode = v["modeId"].as_str().unwrap_or_default();
+    let mode = v["modeId"]
+        .as_str()
+        .or(v["value"].as_str())
+        .unwrap_or_default();
     let mut st = lock(state);
     if !st.sessions.contains_key(id) {
         return Err(Error::new(-32002, "Resource not found"));
     }
     st.modes.insert(id.to_string(), mode.to_string());
     Ok(json!({}))
+}
+
+/// `session/set_config_option`: the scenario's config options, the mode one set to the value.
+fn set_config(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
+    set_mode(sc, state, v)?;
+    let mut opts = sc.session["configOptions"].clone();
+    if let Some(list) = opts.as_array_mut() {
+        for o in list.iter_mut().filter(|o| o["id"] == v["configId"]) {
+            o["currentValue"] = v["value"].clone();
+        }
+    }
+    Ok(json!({"configOptions": opts}))
 }
 
 fn close(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
@@ -220,7 +288,7 @@ async fn serve(
     transport: impl agent_client_protocol::ConnectTo<Agent> + 'static,
 ) -> Result<(), Error> {
     let (sc1, sc2, sc3, sc4, sc5) = (sc.clone(), sc.clone(), sc.clone(), sc.clone(), sc.clone());
-    let (sc6, st7) = (sc.clone(), state.clone());
+    let (sc6, st7, sc7, st8) = (sc.clone(), state.clone(), sc.clone(), state.clone());
     let (st2, st3, st4, st5, st6) = (
         state.clone(),
         state.clone(),
@@ -271,6 +339,12 @@ async fn serve(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
+            async move |r: s::SetSessionConfigOptionRequest, responder, _cx| {
+                respond(responder, set_config(&sc7, &st8, &wire(&r)))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
             async move |r: s::CloseSessionRequest, responder, _cx| {
                 respond(responder, close(&sc5, &st5, &wire(&r)))
             },
@@ -301,6 +375,22 @@ fn cancel_waiter(state: &Shared, id: &str) -> oneshot::Receiver<()> {
         .or_default()
         .push(tx);
     rx
+}
+
+/// Writes `n` bytes with no newline straight to stdout.
+fn flood(n: usize) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let chunk = vec![b'x'; 64 * 1024];
+    let mut left = n;
+    while left > 0 {
+        let k = left.min(chunk.len());
+        if out.write_all(&chunk[..k]).is_err() {
+            break;
+        }
+        left -= k;
+    }
+    let _ = out.flush();
 }
 
 fn text(t: &str) -> Value {
@@ -351,6 +441,15 @@ async fn turn(
             Step::EchoMode => {
                 let mode = lock(state).modes.get(id).cloned().unwrap_or_default();
                 send(text(&format!("mode: {mode}")))?
+            }
+            Step::OwnMode(m) => {
+                lock(state).modes.insert(id.to_string(), m.clone());
+                send(json!({"sessionUpdate": "current_mode_update", "currentModeId": m}))?
+            }
+            Step::Flood(n) => {
+                flood(n);
+                let _ = cancel_waiter(state, id).await;
+                return Ok("cancelled".into());
             }
         }
     }
